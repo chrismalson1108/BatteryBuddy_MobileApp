@@ -160,6 +160,9 @@ export default function VehicleScreen() {
   const [estReads, setEstReads] = useState<(ReanchorRead & SocAnchorRead & { reboots: number | null })[]>([]);
   const [busy, setBusy] = useState(false);
   const [fwUpdate, setFwUpdate] = useState<UpdateCheck | null>(null);
+  // Chris, 2026-11-04: the two gauges are the default view; their explanations and the workings are opt-in.
+  const [gaugeDetailsOpen, setGaugeDetailsOpen] = useState(false);
+  const [howCalculatedOpen, setHowCalculatedOpen] = useState(false);
 
   const deviceId = summary?.device?.device_id ?? null;
   const isLive = activeDeviceId === deviceId && connection.phase === 'ready';
@@ -693,7 +696,7 @@ export default function VehicleScreen() {
   // (untieredProvisionalLine).
   const shownHv = hq ? hv : pv;
   const healthReason = shownHv ? tierReasonLine(shownHv, [prov?.reason, soh?.caption]) : null;
-  // B4.1 (PRE-3): the charge gauge shows the qualifier's own text, band and tier; '—' with the reason and
+  // B4.1 (PRE-3): the charge gauge shows the qualifier's own text, band and tier; '—' when withheld, and Details gives the reason and
   // what would unlock it when withheld. The board's count names its anchor kind and age.
   const cgv = gaugeView(charge.q);
   // B5.4: "Fix or replace the temperature sensor" only when the sensor is the cause; a data-quality window (the
@@ -702,7 +705,7 @@ export default function VehicleScreen() {
     stuck: stuckByBoard || stuckByLog, annotations, deviceId, atS: chargeReading?.epochS ?? null,
   }), CAP_TEXT['temperature-invalid'].remedy);
   const chargeDetailText = chargeDetail(charge, boardIn, nowS);
-  // Why a shown charge figure has its tier (plan B4.1: the gauge shows q.reason), unless the detail says it.
+  // Why a shown charge figure has its tier (plan B4.1's q.reason, in Details since 2026-11-04), unless the detail says it.
   const chargeReason = tierReasonLine(cgv, [chargeDetailText, charge.label]);
   // B3.1 hand-off: the current rest's points judged by the same temperature verdict as the rests above,
   // and whether its engine stop was seen (the hint below counts from the log's first row when it was not).
@@ -1040,8 +1043,8 @@ export default function VehicleScreen() {
         <Card>
           <Row style={{ justifyContent: 'space-around', alignItems: 'flex-start' }}>
             <View style={{ alignItems: 'center', flex: 1 }}>
-              {/* B4.1 (PRE-3): the qualifier's text and band, its tier, and what
-                  it is; withheld is '—' with the reason and what would unlock it. */}
+              {/* B4.1 (PRE-3): the qualifier's text and band, its tier, and what it is; withheld
+                  is '—'. Details has the reason and what would unlock it (Chris, 2026-11-04). */}
               <ArcGauge
                 value={cgv.value01}
                 band={cgv.band ?? undefined}
@@ -1053,20 +1056,6 @@ export default function VehicleScreen() {
               />
               <View style={{ marginTop: 4 }}><Pill label={TIER_LABEL[cgv.tier]} color={tierColor(t, cgv.tier)} /></View>
               {cgv.range ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{`Range ${cgv.range}`}</Caption> : null}
-              <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>
-                {chargeDetailText}
-              </Caption>
-              <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: cgv.tier === 'withheld' ? t.watch : t.textFaint }}>
-                {cgv.tierSentence}
-              </Caption>
-              {chargeReason ? (
-                <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.textFaint }}>{chargeReason}</Caption>
-              ) : null}
-              {cgv.tier === 'withheld' && chargeUnlocks.length ? (
-                <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.accent }}>
-                  {`To improve: ${chargeUnlocks.join(' ')}`}
-                </Caption>
-              ) : null}
             </View>
 
             <View style={{ alignItems: 'center', flex: 1 }}>
@@ -1083,30 +1072,78 @@ export default function VehicleScreen() {
               />
               {shownHv ? <View style={{ marginTop: 4 }}><Pill label={TIER_LABEL[shownHv.tier]} color={tierColor(t, shownHv.tier)} /></View> : null}
               {shownHv?.range ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{`Range ${shownHv.range}`}</Caption> : null}
-              <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>
-                {prov ? prov.reason
-                  : hq ? [headlineCcaRangeText(soh), soh?.caption].filter(Boolean).join(' · ') || hv.tierSentence
-                    : soh?.cranksSeen ? 'no health figure yet' : 'needs crank data'}
-              </Caption>
+              {/* With no pill beside it these short lines are all that says what the gauge is showing. */}
+              {!hq && !prov ? (
+                <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>
+                  {soh?.cranksSeen ? 'no health figure yet' : 'needs crank data'}
+                </Caption>
+              ) : null}
               {untieredProvisionalLine(prov) ? (
                 <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.watch }}>{`Provisional, ${untieredProvisionalLine(prov)}.`}</Caption>
-              ) : null}
-              {shownHv && shownHv.tier === 'withheld' ? (
-                <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.watch }}>{shownHv.tierSentence}</Caption>
-              ) : healthReason ? (
-                <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.textFaint }}>{healthReason}</Caption>
               ) : null}
             </View>
           </Row>
 
-          {/* Charge vs health is the single most confused pair in this domain,
-              so the distinction is stated on the screen rather than assumed. */}
-          <View style={{ marginTop: space.md, padding: space.md, backgroundColor: t.surfaceAlt, borderRadius: radius.md }}>
-            <Caption>
-              <Text style={{ fontWeight: '700', color: t.textDim }}>Charge</Text> is how full the battery is right now — it goes back up when you drive.{'  '}
-              <Text style={{ fontWeight: '700', color: t.textDim }}>Health</Text> is read from internal resistance: 100 % at a new battery&apos;s, 0 % at twice that — it only goes down.
-            </Caption>
-          </View>
+          <Divider />
+          <DetailsToggle testID="vehicle-gauge-details-toggle" title="Details" open={gaugeDetailsOpen}
+            onPress={() => setGaugeDetailsOpen((o) => !o)} />
+          {gaugeDetailsOpen ? (
+            <View testID="vehicle-gauge-details" style={{ marginTop: space.sm, gap: space.md }}>
+              <View>
+                <Text style={[T.label, { color: t.text }]}>Charge</Text>
+                <Caption style={{ marginTop: 2 }}>{chargeDetailText}</Caption>
+                <Caption style={{ marginTop: 2, color: cgv.tier === 'withheld' ? t.watch : t.textFaint }}>
+                  {cgv.tierSentence}
+                </Caption>
+                {chargeReason ? (
+                  <Caption style={{ marginTop: 2, color: t.textFaint }}>{chargeReason}</Caption>
+                ) : null}
+                {cgv.tier === 'withheld' && chargeUnlocks.length ? (
+                  <Caption style={{ marginTop: 2, color: t.accent }}>
+                    {`To improve: ${chargeUnlocks.join(' ')}`}
+                  </Caption>
+                ) : null}
+              </View>
+
+              <View>
+                <Text style={[T.label, { color: t.text }]}>Health</Text>
+                <Caption style={{ marginTop: 2 }}>
+                  {prov ? prov.reason
+                    : hq ? [headlineCcaRangeText(soh), soh?.caption].filter(Boolean).join(' · ') || hv.tierSentence
+                      : soh?.cranksSeen ? 'no health figure yet' : 'needs crank data'}
+                </Caption>
+                {shownHv && shownHv.tier === 'withheld' ? (
+                  <Caption style={{ marginTop: 2, color: t.watch }}>{shownHv.tierSentence}</Caption>
+                ) : healthReason ? (
+                  <Caption style={{ marginTop: 2, color: t.textFaint }}>{healthReason}</Caption>
+                ) : null}
+              </View>
+
+              {/* Charge vs health is the single most confused pair in this domain,
+                  so the distinction is stated here rather than assumed. */}
+              <View style={{ padding: space.md, backgroundColor: t.surfaceAlt, borderRadius: radius.md }}>
+                <Caption>
+                  <Text style={{ fontWeight: '700', color: t.textDim }}>Charge</Text> is how full the battery is right now — it goes back up when you drive.{'  '}
+                  <Text style={{ fontWeight: '700', color: t.textDim }}>Health</Text> is read from internal resistance: 100 % at a new battery&apos;s, 0 % at twice that — it only goes down.
+                </Caption>
+              </View>
+
+              {/* ⚠️ SOH-3 PHASE A: "NO SHARP RISE" ONLY WHEN THE CHECK RAN. A clear
+                  bit is not a clean result while the board's own health gate has
+                  admitted no start since it restarted (TFlag.SOH_VALID clear): on
+                  733a every start since #14 carries SAMPLES_LOST, which the board's
+                  gate refuses, so its jump check has not run at all. */}
+              {rinJump && rinJump.state !== 'rise' ? (
+                <View>
+                  <Row style={{ justifyContent: 'space-between' }}>
+                    <Text style={[T.label, { color: t.text }]}>Resistance-jump check</Text>
+                    <Pill label={rinJump.state === 'none-reported' ? 'Checked' : 'Not evaluated'} color={rinJump.state === 'none-reported' ? t.good : t.unknown} />
+                  </Row>
+                  <Caption style={{ marginTop: space.xs }}>{rinJump.text}</Caption>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
         </Card>
 
         {/* ---------------- sharp internal-resistance rise ---------------- */}
@@ -1114,7 +1151,8 @@ export default function VehicleScreen() {
             alert raises, shown beside the health figure it bears on. ⚠️ ONLY
             WITH A CRANK ON THIS BATTERY: 0.31.0 latches the bit until its next
             gated crank, so after a swap it is still the old battery's. 0.31.1
-            clears it when the new battery's install date reaches the board. */}
+            clears it when the new battery's install date reaches the board.
+            ⚠️ A WARNING, SO NOT BEHIND Details: only the check's routine states moved there. */}
         {rinJump?.state === 'rise' ? (
           <Card>
             <Row style={{ justifyContent: 'space-between' }}>
@@ -1127,19 +1165,6 @@ export default function VehicleScreen() {
               connection, often before the health figure moves. Check the terminals and clamps, and watch the next
               few starts; this clears by itself if the next qualifying start reads normally.
             </Caption>
-          </Card>
-        ) : rinJump ? (
-          /* ⚠️ SOH-3 PHASE A: "NO SHARP RISE" ONLY WHEN THE CHECK RAN. A clear
-             bit is not a clean result while the board's own health gate has
-             admitted no start since it restarted (TFlag.SOH_VALID clear): on
-             733a every start since #14 carries SAMPLES_LOST, which the board's
-             gate refuses, so its jump check has not run at all. */
-          <Card>
-            <Row style={{ justifyContent: 'space-between' }}>
-              <Heading>Resistance-jump check</Heading>
-              <Pill label={rinJump.state === 'none-reported' ? 'Checked' : 'Not evaluated'} color={rinJump.state === 'none-reported' ? t.good : t.unknown} />
-            </Row>
-            <Caption style={{ marginTop: space.sm }}>{rinJump.text}</Caption>
           </Card>
         ) : null}
 
@@ -1214,12 +1239,14 @@ export default function VehicleScreen() {
             catches sulfation and self-discharge, which a healthy-looking crank
             hides completely. The app has always derived charge from OCV to correct
             its coulomb counter and then thrown the reading away. */}
-        {/* ⚠️ PLACED ABOVE THE CHARTS, BELOW THE HEADLINE GAUGES. This is
-            the evidence for the numbers at the top of the screen, so it
-            belongs next to them - buried under the graphs it becomes a
-            debug panel nobody opens, which defeats the point of building
-            it to validate the algorithm. */}
-        <SectionHeader title="How this is calculated" />
+        {/* The evidence for the numbers at the top of the screen, so it stays next to them, above the charts.
+            Opt-in since 2026-11-04 (Chris). Nothing here is computed until it is opened. */}
+        <Card>
+          <DetailsToggle testID="vehicle-how-calculated-toggle" title="How this is calculated" open={howCalculatedOpen}
+            onPress={() => setHowCalculatedOpen((o) => !o)} />
+        </Card>
+        {howCalculatedOpen ? (
+        <>
         <MethodComparison
           title="State of charge"
           methods={socMethods({
@@ -1374,6 +1401,8 @@ export default function VehicleScreen() {
             baselineResistance: battery?.baseline_resistance ?? null,
           })}
         />
+        </>
+        ) : null}
 
         {/* ---------------- what it draws while parked ---------------- *
          * ⚠️ READ FROM THE STORED ROW, NOT FROM A LIVE CONNECTION. The whole
@@ -1905,6 +1934,16 @@ function fmtParked(seconds: number): string {
   if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
   if (seconds < 86400) return `${(seconds / 3600).toFixed(1)} h`;
   return `${(seconds / 86400).toFixed(1)} d`;
+}
+
+/** An inline disclosure header, the same caret, role and expanded state as developer.tsx's Calibration toggle. */
+function DetailsToggle({ testID, title, open, onPress }: { testID: string; title: string; open: boolean; onPress: () => void }) {
+  const t = useTheme();
+  return (
+    <Pressable testID={testID} accessibilityRole="button" accessibilityState={{ expanded: open }} hitSlop={space.lg} onPress={onPress}>
+      <Text style={[T.label, { color: t.text }]}>{open ? '▾' : '▸'} {title}</Text>
+    </Pressable>
+  );
 }
 
 function ConnectionBanner({

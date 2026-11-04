@@ -19,6 +19,20 @@ section Z for the current state.
 
 ---
 
+## E11. Vehicle screen: gauges by default, the rest opt-in (Chris, 2026-11-04)
+
+- **Asked for:** Charge and Health always visible and prominent. The long paragraphs, the definition box, the
+  Resistance-jump check card and "How this is calculated" move behind a disclosure. Nothing is deleted. Visual only.
+- **Waiting on Chris:** a screenshot and his visual sign-off before merge or OTA.
+- **Kept on the default view on purpose:** tier pill and range (the range is part of the number), and the warning
+  cards "Sharp internal-resistance rise" and "Temperature sensor stuck". Say if the warnings should move too.
+- **For his sign-off, each now one tap away (found in review):**
+  - A withheld Charge shows "—", the Withheld pill and its short label; the specific reason and remedy are in Details.
+  - A provisional Health shows "Provisional" and its pill; what makes it provisional is in Details.
+  - The jump check's "Not evaluated" is in Details, so no card on the default view no longer means the check ran.
+
+---
+
 ## E10. Capture rev 5 is its own app-R segment D, 2026-11-04
 
 - **Decision: rev 5 -> segment D, r5. Not pooled with C.** `APP_R_SEGMENT` and

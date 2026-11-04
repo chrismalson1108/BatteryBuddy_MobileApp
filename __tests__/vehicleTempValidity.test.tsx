@@ -53,6 +53,7 @@ jest.mock('expo-file-system', () => ({}));
 jest.mock('expo-sharing', () => ({}));
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 
+import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 import * as DB from '../src/db';
 import { FIX, fixtureStore, fixtureTelemetry, resetFixture, seedDatabase } from '../test-utils/storeFixture';
 import type { MethodResult } from '../src/domain/methodsCore';
@@ -94,6 +95,7 @@ async function socMethodsShown(nowMs: number, tempValid: boolean): Promise<Recor
     // eslint-disable-next-line no-await-in-loop
     await act(async () => { await new Promise((r) => setImmediate(r)); });
   }
+  await openVehicleDisclosures(rendered!);
   const panel = rendered!.root.findAll((n) => n.props?.title === 'State of charge' && Array.isArray(n.props?.methods))[0];
   expect(panel).toBeDefined();
   return Object.fromEntries((panel.props.methods as MethodResult[]).map((m) => [m.id, m]));

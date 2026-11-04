@@ -57,6 +57,7 @@ jest.mock('expo-file-system', () => ({}));
 jest.mock('expo-sharing', () => ({}));
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 
+import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 import * as DB from '../src/db';
 import { CFlag, Chemistry } from '../src/device/contract';
 import { FIXTURE_CRANKS, fixtureStore, resetFixture, seedDatabase } from '../test-utils/storeFixture';
@@ -90,6 +91,8 @@ async function mount(el: React.ReactElement): Promise<ReactTestRenderer> {
   await act(async () => { tree = TestRenderer.create(el); });
   const r = tree as unknown as ReactTestRenderer;
   mounted.add(r);
+  await settle();
+  await openVehicleDisclosures(r);
   await settle();
   return r;
 }
