@@ -619,7 +619,7 @@ named here):
    adds the ledger section, each row beside its cited metrics' values in this run.
 6. **Run** `node scripts/backtest/record-baseline.mjs --column <name> --dir backtest-report` **only after acceptance, in
    its own commit.** Nothing automated records the baseline: no workflow or script runs it (the ledger test checks
-   the scripts, the workflows and the CI patch), and the tests that exercise it (`__tests__/backtest/reportRender.test.ts`,
+   the scripts and the workflows), and the tests that exercise it (`__tests__/backtest/reportRender.test.ts`,
    `__tests__/backtest/baselineArchive.test.ts`) write only to a temporary `--out`, never to `__tests__/backtest/baseline.json`.
 7. **Update the ledger rows whose evidence changed,** then `LEDGER_REGENERATE=1 npx jest __tests__/validationLedger.test.ts`
    to rebuild the generated block (a new fixture changes its table), and run the gate. A widening or resolution also

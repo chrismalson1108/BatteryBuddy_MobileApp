@@ -1969,6 +1969,9 @@ unreliable), so no box can widen yet.
   report step proposed in `docs/ci/app-test-backtest-report.patch` could
   render with `--ledger docs/VALIDATION_LEDGER.md`, so the CI artifact
   shows every ledger row beside its metrics. Proposed only.
+  **2026-11-04: the report now runs in `.github/workflows/backtest-report.yml`
+  (PR #60), on demand and weekly, and the patch is deleted. In `app-test.yml` it hit
+  the 35 min cap. The `--ledger` idea is still only proposed.**
 
 ### E4 hand-offs recorded by B5.3 (RELEASE-PREP, code and document corrections), binding on the named package
 

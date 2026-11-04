@@ -11,11 +11,7 @@
 #   2. check-rnmaps-defines.mjs    one byte of drift changes the EAS fingerprint
 #   3. npx tsc --noEmit
 #   4. npx jest --ci
-#   5. scripts/backtest/run.mjs    re-runs __tests__/backtest with reporting on and
-#                                  renders report.json / report.html (uploaded as the
-#                                  backtest-report artifact). It never records a
-#                                  baseline: record-baseline.mjs is run by hand only.
-#   6. deno test, in supabase/functions - the edge functions' own suites
+#   5. deno test, in supabase/functions - the edge functions' own suites
 #      (device-ingest, device-uplink-token, _shared/uplink), offline: they
 #      import nothing from the network. jest skips that directory
 #      (testPathIgnorePatterns) because it is Deno, not Node.
@@ -25,6 +21,10 @@
 # insists JS_BUILD was bumped; both are release-time questions, not "does this
 # change pass", and its `--record` half must never run from automation at all: a
 # check must not mark its own homework (the 2026-09-27 lesson in CLAUDE.md).
+#
+# NOR DOES IT RUN THE BACKTEST REPORT. That is backtest-report.yml: the suite here
+# already takes 21-31 min of the 35 min below, and the report's extra run hit the
+# cap, cancelled the job and skipped the Deno step (PR #60, 2026-11-04).
 #
 # WHAT A GREEN CHECK MEANS: the app type-checks and its suites pass. It does not
 # mean any screen was opened, and it says nothing about the board.
@@ -69,17 +69,6 @@ jobs:
 
       - name: Tests
         run: npx jest --ci
-
-      - name: Backtest report (real-data fixtures)
-        run: BACKTEST_REPORT_DIR=backtest-report node scripts/backtest/run.mjs
-
-      - name: Upload backtest report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: backtest-report
-          path: backtest-report/
-          if-no-files-found: warn
 
       - uses: denoland/setup-deno@v2
         with:

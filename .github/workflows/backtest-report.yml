@@ -1,0 +1,45 @@
+# The backtest report (plan B1.2), on demand and weekly, never on a pull request.
+#
+# It re-runs __tests__/backtest with reporting on and renders report.json /
+# report.html, uploaded as the backtest-report artifact. It is its own workflow
+# because app-test.yml has no room for it: see the note there. app-test.yml's
+# jest run already fails on a backtest regression; this only produces the report.
+#
+# No secrets, no publish, no eas. It never records a baseline:
+# record-baseline.mjs is run by hand only. reportRender.test.ts pins all of this.
+
+name: Backtest report
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 9 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install (runs patch-package)
+        run: npm ci
+
+      - name: Backtest report (real-data fixtures)
+        run: BACKTEST_REPORT_DIR=backtest-report node scripts/backtest/run.mjs
+
+      - name: Upload backtest report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backtest-report
+          path: backtest-report/
+          if-no-files-found: warn
