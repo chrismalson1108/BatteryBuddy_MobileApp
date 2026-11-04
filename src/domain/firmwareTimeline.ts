@@ -10,7 +10,7 @@
  * older record takes its revision from the firmware timeline here. Rev 5
  * (0.40.0 source, first shipped as 0.43.0) runs the ADC at OSR 512, 128 us
  * instead of 256 us, which moves the crank scalars (v_min, i_at_vmin, i_peak,
- * t_*). It is stamped in the record, so it never comes from revForVersion.
+ * t_*). It is stamped in the record, so revForVersion does not derive it.
  *
  * ⚠️ AN AMBIGUITY WINDOW GIVES null, NEVER A GUESS. Between the last time the
  * phone saw version A and the first time it saw version B the board could be
