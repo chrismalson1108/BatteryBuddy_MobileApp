@@ -22,6 +22,10 @@
 # change pass", and its `--record` half must never run from automation at all: a
 # check must not mark its own homework (the 2026-09-27 lesson in CLAUDE.md).
 #
+# NOR DOES IT RUN THE BACKTEST REPORT. That is backtest-report.yml: the suite here
+# already takes 21-31 min of the 35 min below, and the report's extra run hit the
+# cap, cancelled the job and skipped the Deno step (PR #60, 2026-11-04).
+#
 # WHAT A GREEN CHECK MEANS: the app type-checks and its suites pass. It does not
 # mean any screen was opened, and it says nothing about the board.
 #
