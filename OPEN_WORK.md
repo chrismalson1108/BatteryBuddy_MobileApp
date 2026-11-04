@@ -33,12 +33,21 @@ section Z for the current state.
   citing a passing check: the median R25 of the first 10 rested 0.43.0 starts
   inside segment C's rank interval. Not run: no such starts exist yet.
 - **What this changes on screen.** Before this, `appSegment(5)` was null, the
-  bucket for an ambiguity window, so a rev 5 newest crank gave no band. Under D,
-  rev 5 starts get a band from segment D alone, behind the same gates as every
-  known segment (`MIN_CRANKS_FOR_A_BAND`, the grade and rest rules). The band still compares R25 with the rated or commissioning
-  reference, which C17 does not rescale for a capture step, so a rev 5 offset
-  would show in the band until the check above is run. The wear trend restarts
-  in D.
+  bucket for an ambiguity window, so a rev 5 newest crank gave no band and its
+  provisional figure was capped `outside-validated-domain`. Under D, rev 5 starts
+  get a band from segment D alone, behind the same gates as every known segment
+  (`MIN_CRANKS_FOR_A_BAND`, the grade and rest rules). The wear trend restarts in
+  D. Same exposure as C has today.
+- **What D does not protect.** `sohTerms` has no term or cap for an unmeasured
+  capture step, so until the check above passes, a rev 5 offset can read as wear:
+  - the band compares R25 with the rated or commissioning reference, and a
+    baseline written from C is compared with D readings;
+  - `baselineFromCranks` accepts five D starts, so a battery fitted on 0.43.0 can
+    get a permanent "when new" reference from unverified captures;
+  - the `legacy` alert rule pools any segment (D51), so it mixes revs 4 and 5.
+- **Needs Chris: cap D until the check passes?** Adding
+  `outside-validated-domain` for segment D (as the null path did) would hold rev 5
+  at Rough. Not built: a product call, and C has no such cap either.
 - **Ratchet.** `soh.appRSegment` (any-change) is kept at its old value and
   superseded by `soh.appRSegmentMappings` (removed, a probe of `rev:segment`
   strings). A same-looserIs successor cannot pass: any-change reports every

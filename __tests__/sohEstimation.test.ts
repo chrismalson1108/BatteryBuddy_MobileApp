@@ -1070,8 +1070,17 @@ describe('SOH-7 / C2 / C17: which starts the headline is over', () => {
     const c4 = series(1.0, 2, 'rested', 4, 20);
     const s = computeSoh({ cranks: [...c4, ...b], ratedCca: RATED, chemistry: CHEM });
     expect([s.segment, s.subsets.rested.n, s.band]).toEqual(['C', 2, 'unknown']);
-    expect([crankSegmentKey({ captureRev: 1 }), crankSegmentKey({ captureRev: 2 }), crankSegmentKey({ captureRev: 3 }), crankSegmentKey({ captureRev: 4 }), crankSegmentKey({ captureRev: null }), crankSegmentKey({})])
-      .toEqual(['A', 'B', 'B', 'C', 'null', '*']);
+    expect([crankSegmentKey({ captureRev: 1 }), crankSegmentKey({ captureRev: 2 }), crankSegmentKey({ captureRev: 3 }), crankSegmentKey({ captureRev: 4 }), crankSegmentKey({ captureRev: 5 }), crankSegmentKey({ captureRev: null }), crankSegmentKey({})])
+      .toEqual(['A', 'B', 'B', 'C', 'D', 'null', '*']);
+  });
+
+  it('E10: rev 5 never pools with C; a band needs MIN_CRANKS_FOR_A_BAND of its own starts', () => {
+    const c = series(2.0, 8, 'rested', 4);
+    const two = computeSoh({ cranks: [...series(1.0, 2, 'rested', 5, 20), ...c], ratedCca: RATED, chemistry: CHEM });
+    expect([two.segment, two.subsets.rested.n, two.band]).toEqual(['D', 2, 'unknown']);
+    const three = computeSoh({ cranks: [...series(1.0, 3, 'rested', 5, 20), ...c], ratedCca: RATED, chemistry: CHEM });
+    expect([three.segment, three.subsets.rested.n]).toEqual(['D', 3]);
+    expect(three.band).not.toBe('unknown');
   });
 
   it('D51 for B4.4: `legacy` is today\'s rule - newest 10 measurement-grade, any rest, any segment, point band', () => {

@@ -57,7 +57,7 @@ export interface FirmwareSpan {
  * passing check, the median R25 of the first 10 rested starts on 0.43.0 inside
  * segment C's rank interval. Rev 5 changed the ADC's sampling rate, a different
  * kind of step from rev 4's, and nothing has measured what it does to R.
- * Ratchet-pinned (soh.appRSegment, superseded by soh.appRSegmentExact).
+ * Ratchet-pinned (soh.appRSegmentExact, the whole table; soh.appRSegmentMappings).
  */
 export const APP_R_SEGMENT: Readonly<Record<number, 'A' | 'B' | 'C' | 'D'>> = Object.freeze({ 1: 'A', 2: 'B', 3: 'B', 4: 'C', 5: 'D' });
 /** The board's r_int: every revision is its own segment (rev 3 subtracts the pre-crank current). */
