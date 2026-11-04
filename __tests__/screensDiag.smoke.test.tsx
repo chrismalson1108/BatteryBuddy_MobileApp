@@ -868,7 +868,7 @@ describe('Developer Mode: board temperature calibration', () => {
     const { tree, text } = await render(React.createElement(Dev()));
     expect(text()).toContain('Board temperature calibration');
     expect(text()).toContain('not the dashboard or cabin ambient');
-    expect(text()).toContain("Watch the Live card's °C above");
+    expect(text()).toContain('Watch the live °C at the top of the screen');
     expect(text()).toContain('Now: only the calibration date is reported');
     expect(text()).toContain('19.5');
 

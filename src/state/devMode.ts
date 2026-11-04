@@ -1,3 +1,5 @@
+import type { DiscoveredDevice } from '../device/transport';
+
 /**
  * Developer Mode's hidden unlock: seven taps on the app version in Settings >
  * About, the usual hidden-debug-menu convention. There is no feature-flag
@@ -27,4 +29,15 @@ export function tapForDevMode(nowMs: number = Date.now()): boolean {
 }
 
 /** For tests. */
-export function resetDevMode(): void { unlocked = false; taps = 0; lastTapMs = 0; }
+export function resetDevMode(): void { unlocked = false; taps = 0; lastTapMs = 0; benchBoard = null; }
+
+/**
+ * The board last paired through Developer Mode, kept for this session only (as
+ * the unlock is). A bench board has no vehicle, so it is not in the fleet and
+ * the automatic reconnect (autoConnectNearby walks the fleet) never tries it:
+ * after a drop the only way back used to be a fresh scan and another tap on
+ * its row. /developer's Reconnect connects to this directly.
+ */
+let benchBoard: DiscoveredDevice | null = null;
+export function rememberBenchBoard(d: DiscoveredDevice): void { benchBoard = { ...d, rssi: null }; }
+export function lastBenchBoard(): DiscoveredDevice | null { return benchBoard; }
