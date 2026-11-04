@@ -152,6 +152,40 @@ describe('gaugeView: the number is its text, band, range and tier; withheld is "
     expect(topUnlocks(['a', 'b', 'c', 'd']).length).toBe(GAUGE_UNLOCKS_MAX);
   });
 
+  it('E11 (Chris, 2026-11-04): a health_pct withheld only for width still shows a number and band', () => {
+    const q: Qualified = {
+      quantity: 'health_pct', value: null, lo: null, hi: null, tier: 'withheld', caps: [], terms: [],
+      reason: 'the range is wider than the Rough bar', unlocks: ['More starts after 8 h or more of rest.'],
+      wideRangeFigure: { value: 53.2, lo: 10, hi: 95 },
+    };
+    const v = gaugeView(q);
+    // Same rounding as Rough: nearest 5.
+    expect(v.label).toBe('≈55%');
+    expect(v.value01).toBeCloseTo(0.532, 12);
+    expect(v.band).toEqual([0.10, 0.95]);
+    expect(v.range).toBe('10–95%');
+    // The tier itself is unchanged: still withheld, still pilled "Withheld" - this is display only.
+    expect(v.tier).toBe('withheld');
+    expect(v.tierWord).toBe('Withheld');
+    expect(v.tierSentence).toBe(
+      "Shown anyway, at Chris's instruction: the range is wider than the Rough bar; treat it as Rough or worse.",
+    );
+    expect(v.reason).toBe('the range is wider than the Rough bar');
+    expect(v.unlocks).toEqual(['More starts after 8 h or more of rest.']);
+  });
+
+  it('E11: charge_pct is untouched - qualify() never sets wideRangeFigure for it, so a width-withheld charge figure still shows "—"', () => {
+    const terms: Term[] = [{ id: 'derate', label: 'x', kind: 'bound', lo: 40, hi: 40, resolved: true }];
+    const q = qualify('charge_pct', 50, terms);
+    expect(q.tier).toBe('withheld');
+    expect(q.reason).toBe('the range is wider than the Rough bar');
+    expect(q.wideRangeFigure).toBeUndefined();
+    const v = gaugeView(q);
+    expect(v.label).toBe('—');
+    expect(v.value01).toBeNull();
+    expect(v.band).toBeNull();
+  });
+
   it('property: "Confirmed" is never shown with a cap or an unresolved term (2,000 random figures)', () => {
     let seed = 3;
     const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };

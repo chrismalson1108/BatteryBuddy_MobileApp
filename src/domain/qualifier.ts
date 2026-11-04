@@ -84,6 +84,16 @@ export interface Qualified {
   reason: string;
   /** "To improve" texts: the dominant terms' remedies (largest first), then every cap's. */
   unlocks: string[];
+  /**
+   * HEALTH ONLY (OPEN_WORK.md E11, Chris's call 2026-11-04: "Show the health.
+   * I don't care."): the point estimate and range this figure already had
+   * before `qualify()` withheld it for exceeding the Rough bar. Set on no
+   * other quantity and no other withheld reason - a withheld `health_pct`
+   * with no value, a withheld-ceiling cap, or a percentage out of range
+   * genuinely has no number to carry here. `tier` stays `'withheld'`
+   * regardless: this is a display-only escape hatch, not a looser tier.
+   */
+  wideRangeFigure?: { value: number; lo: number; hi: number } | null;
 }
 
 export interface QualifyContext {
@@ -254,8 +264,15 @@ export const TIER_TEXT: Readonly<Record<Tier, string>> = {
   withheld: 'No number: <reason>.',
 };
 
-/** The tier sentence for a qualified figure. */
-export function tierText(q: Pick<Qualified, 'tier' | 'reason'>): string {
+/**
+ * The tier sentence for a qualified figure. A health figure shown anyway
+ * despite a withheld tier (`wideRangeFigure`, E11) says so instead of
+ * "No number: ...", since a number is in fact on screen beside this sentence.
+ */
+export function tierText(q: Pick<Qualified, 'tier' | 'reason'> & { wideRangeFigure?: Qualified['wideRangeFigure'] }): string {
+  if (q.tier === 'withheld' && q.wideRangeFigure) {
+    return `Shown anyway, at Chris's instruction: ${q.reason || 'the range is wide'}; treat it as Rough or worse.`;
+  }
   return TIER_TEXT[q.tier].replace('<reason>', q.reason || 'no value');
 }
 
@@ -382,8 +399,9 @@ export function qualify(
   const unlocks = unlocksFor(ts, cs, cons);
   const withheldCap = cs.find((c) => CAP_CEILING[c] === 'withheld');
   const extra = cons ? { constituents: cons } : {};
-  const withheld = (reason: string): Qualified => ({
+  const withheld = (reason: string, wideRangeFigure?: { value: number; lo: number; hi: number }): Qualified => ({
     quantity, value: null, lo: null, hi: null, tier: 'withheld', caps: cs, terms: ts, ...extra, reason, unlocks,
+    ...(wideRangeFigure ? { wideRangeFigure } : {}),
   });
 
   if (value == null || !Number.isFinite(value)) return withheld('no value');
@@ -404,7 +422,10 @@ export function qualify(
     if (tier === 'withheld') return withheld(!Number.isFinite(hi) ? 'the range is open-ended' : `the range is wider than ${EOL_RATIO.rough} to 1`);
   } else {
     tier = barTier(quantity, value, Math.max(u.lo, u.hi), ctx);
-    if (tier === 'withheld') return withheld('the range is wider than the Rough bar');
+    if (tier === 'withheld') {
+      // E11: health_pct keeps the number it already computed, for display only - no other quantity does.
+      return withheld('the range is wider than the Rough bar', quantity === 'health_pct' ? { value, lo, hi } : undefined);
+    }
   }
   for (const c of cs) tier = lowerTier(tier, CAP_CEILING[c]);
   if (tier === 'confirmed' && (cs.length > 0 || ts.some((t) => !t.resolved))) tier = 'good';
@@ -474,7 +495,7 @@ export function domainCaps(terms: readonly Term[], ctx: DomainContext): Cap[] {
 
 const approx = (t: Tier) => (t === 'estimated' || t === 'rough' ? '≈' : '');
 
-function fmtNumber(q: Qualified, x: number): string {
+function fmtNumber(q: Pick<Qualified, 'quantity' | 'tier' | 'value' | 'lo' | 'hi'>, x: number): string {
   const u = q.value != null && q.lo != null && q.hi != null ? Math.max(q.value - q.lo, q.hi - q.value) : Infinity;
   switch (q.quantity) {
     case 'charge_pct': case 'health_pct':
@@ -546,6 +567,26 @@ export function displayRange(q: Qualified): string | null {
   if (q.quantity === 'eol_months') return displayText(q).replace(/^≈/, '');
   const g = rangeGrid(q);
   return `${outward(q.lo, g.step, g.decimals, 'down')}–${outward(q.hi, g.step, g.decimals, 'up')}${g.unit}`;
+}
+
+/**
+ * HEALTH ONLY (E11, Chris's call 2026-11-04): the number and range to show
+ * for a withheld health_pct whose `wideRangeFigure` survived qualify() - the
+ * range exceeded the Rough bar, not a cap and not a missing value. Same
+ * rounding and '≈' as Rough (fmtNumber/rangeGrid read `tier: 'rough'`
+ * regardless of the figure's real, worse tier, which is display-only here -
+ * the real tier stays 'withheld' on the Qualified itself). null when there is
+ * nothing to show: every other quantity, and every other withheld reason.
+ */
+export function wideRangeDisplay(q: Pick<Qualified, 'quantity' | 'tier' | 'wideRangeFigure'>): { text: string; range: string } | null {
+  if (q.quantity !== 'health_pct' || q.tier !== 'withheld' || !q.wideRangeFigure) return null;
+  const { value, lo, hi } = q.wideRangeFigure;
+  const rough = { quantity: 'health_pct' as const, tier: 'rough' as const, value, lo, hi };
+  const g = rangeGrid(rough);
+  return {
+    text: `≈${fmtNumber(rough, value)}`,
+    range: `${outward(lo, g.step, g.decimals, 'down')}–${outward(hi, g.step, g.decimals, 'up')}${g.unit}`,
+  };
 }
 
 /**
