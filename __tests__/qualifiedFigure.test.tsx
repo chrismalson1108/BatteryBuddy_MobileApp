@@ -61,6 +61,24 @@ describe('QualifiedFigure', () => {
     act(() => tree!.unmount());
   });
 
+  test('E11 (Chris, 2026-11-04): a health_pct withheld only for a range wider than the Rough bar still shows its number and range', () => {
+    let tree: TestRenderer.ReactTestRenderer;
+    // health_pct is on LINEAR_FALLBACK: one term's lo/hi (31/5) pass straight through as the combined
+    // half-widths. max(31, 5) = 31 exceeds the 30-point Rough bar, so this is the width-withheld path.
+    const wShown = qualify('health_pct', 60, [{ id: 'derate', label: 'x', kind: 'bound', lo: 31, hi: 5, resolved: true }]);
+    expect(wShown.tier).toBe('withheld');
+    expect(wShown.wideRangeFigure).toEqual({ value: 60, lo: 29, hi: 65 });
+    act(() => { tree = TestRenderer.create(<QualifiedFigure q={wShown} />); });
+    const t = texts(tree!);
+    expect(t).not.toMatch(/^—$/m);
+    expect(t).toMatch(/≈60%/);
+    expect(t).toMatch(/Range 25–65%/);
+    expect(t).toMatch(/Shown anyway, at Chris's instruction/);
+    // Still pilled "Withheld": the tier itself did not change, only the number's visibility.
+    expect(t).toMatch(/Withheld/);
+    act(() => tree!.unmount());
+  });
+
   test('term sizes in the figure\'s units (a sigma shown at 2 sigma)', () => {
     expect(termText({ quantity: 'rest_volts' }, { id: 'relax-beyond-12h', label: 'x', kind: 'bound', lo: 0.162, hi: 0, resolved: false })).toBe('−162 mV / +0 mV');
     expect(termText({ quantity: 'r_mohm' }, { id: 'r-repeat', label: 'x', kind: 'sigma', lo: 0.1, hi: 0.1, resolved: true })).toBe('±0.20 mΩ');

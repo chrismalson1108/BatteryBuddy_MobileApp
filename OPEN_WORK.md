@@ -33,6 +33,58 @@ section Z for the current state.
 
 ---
 
+## E12. Asked for by Chris, 2026-11-04: show the health number even when withheld for width
+
+**"Show the health. I don't care."** Health (`health_pct`) on Luke v2.2
+(device `1c8f5733cfae`, 625 CCA / 50 Ah rated, no commissioning baseline, so
+every figure is on the rated basis) shows no number at all today - just '—'
+and a reason. Real data, run through today's `computeSoh` unchanged (8 real
+cranks, 7 measurement-grade): `soh` 50.3 %, precision band `threshold`
+(straddles the 46.2 % replace line - this is exactly the battery an owner
+most needs a number for), `q.tier` **withheld**, `q.reason` "the range is
+wider than the Rough bar". This is E8/L-0119's documented mechanism (a
+rated-basis derate alone spans ~25-31 points against the unchanged 30-point
+Rough bar) working as designed - and Chris's instruction overrides the
+"no number when withheld" half of that design, not the alert severity half.
+
+**Decision: `health_pct` ONLY, and ONLY the "range wider than the Rough bar"
+path.** `qualify()` now keeps the point estimate and range it already computed
+before withholding a `health_pct` figure for THAT reason, on a new optional
+field `Qualified.wideRangeFigure`. Every other withheld reason for
+`health_pct` (no value, a withheld-ceiling cap, a percentage out of range)
+still has no number to show and is untouched - this field is set in exactly
+the one place a real number already existed. `charge_pct` and every other
+quantity are untouched: `wideRangeFigure` is populated for no other quantity,
+so `qualify()`'s existing contract ("withheld" implies `value: null`) still
+holds everywhere else, and nothing that reads `q.tier`/`q.value` for gating
+(alerts, exports, `TIER_CONFIDENCE`, the `CAP_CEILING` ratchet) changes at
+all - `tier` stays `'withheld'` for every downstream consumer.
+
+**Display only, three call sites.** `wideRangeDisplay()` (qualifier.ts) turns
+`wideRangeFigure` into Rough's own "≈NN%" text and range grid (same rounding,
+same '≈'). `vehicleView.gaugeView()` - shared by the fleet list
+((tabs)/index.tsx) and the vehicle detail screen (vehicle/[id].tsx), both of
+which already render from its output - uses it when present, so both screens
+pick the number up with no screen-level change. `QualifiedFigure.tsx` (the
+standalone component, unit-tested but not currently mounted on either screen)
+gets the same treatment, so it stays consistent if a screen starts using it.
+The tier pill still reads "Withheld", the range and `tierSentence` still show
+beside the number (now worded for the shown-anyway case, not "No number:"),
+and "To improve" still lists what would lift it - only the big number itself
+stops being blank.
+
+**Not changed:** `healthLabel`/`healthColor` (theme.ts) still read `null` for
+a withheld figure's `displayEdges` and keep the fleet pill at "Unknown" / grey
+- a wide-range estimate is shown as a number, not promoted to a confident
+Good/Watch/Replace verdict. `MethodComparison.tsx`'s per-method comparison
+rows (`fmt`, `qualifiedWithheld`) are a different, more detailed diagnostic
+display that does not route through `QualifiedFigure`/`gaugeView`; Chris's
+complaint was about the headline number, and this PR does not touch that
+panel. `charge_pct`'s identical bar-exceeded path is deliberately left
+printing '—' as before - a stale charge estimate is a worse failure mode
+(SoC moves both ways and ages fast) than a wide health estimate (health only
+ever falls), and Chris's ask named health specifically.
+
 ## E10. Capture rev 5 is its own app-R segment D, 2026-11-04
 
 - **Decision: rev 5 -> segment D, r5. Not pooled with C.** `APP_R_SEGMENT` and

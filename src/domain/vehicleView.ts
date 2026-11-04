@@ -18,7 +18,9 @@ import { coveringAnnotations, DQ_POLICY, isDqKind, type DqAnnotation } from './d
 import { crankRTerms, impliedCcaRange, SOH_VALIDATED_TEMP_C } from './bands';
 import { SETTLED_REST_S } from './chemistry';
 import { OCV_GOOD_FROM_S, OCV_ROUGH_FROM_S } from './ocvQuality';
-import { displayRange, displayText, lowerTier, qualify, TIER_LABEL, tierText, TIER_ORDER, type Qualified, type Tier } from './qualifier';
+import {
+  displayRange, displayText, lowerTier, qualify, TIER_LABEL, tierText, TIER_ORDER, wideRangeDisplay, type Qualified, type Tier,
+} from './qualifier';
 import { SOH_BOX } from './provenance';
 import { accuracyRawFields, rawStateMeaning } from './rawState';
 import { voltsCalibratedAt, withheldCharge, type BoardCountInput, type ChargeCal } from './socCharge';
@@ -97,8 +99,23 @@ export function topUnlocks(unlocks: readonly string[]): string[] {
   return out;
 }
 
-/** The gauge view of any percentage Qualified (charge_pct or health_pct). */
+/**
+ * The gauge view of any percentage Qualified (charge_pct or health_pct).
+ *
+ * E11 (Chris, 2026-11-04): a health_pct withheld only for a range wider than
+ * the Rough bar still shows its number and band here, from `wideRangeFigure`
+ * - qualify() sets that field for no other quantity, so charge_pct and every
+ * other withheld reason are unaffected. The tier/tierWord stay 'withheld'.
+ */
 export function gaugeView(q: Qualified | null | undefined): GaugeView {
+  const wide = q ? wideRangeDisplay(q) : null;
+  if (wide && q) {
+    const { value, lo, hi } = q.wideRangeFigure!;
+    return {
+      label: wide.text, value01: value / 100, band: [lo / 100, hi / 100], range: wide.range, tier: 'withheld',
+      tierWord: TIER_WORD.withheld, tierSentence: tierText(q), reason: q.reason, unlocks: topUnlocks(q.unlocks ?? []),
+    };
+  }
   if (!q || q.tier === 'withheld' || q.value == null) {
     const reason = q?.reason || 'nothing measured yet';
     return {

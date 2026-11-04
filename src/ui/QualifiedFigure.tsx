@@ -14,7 +14,7 @@ import { Pressable, Text, View } from 'react-native';
 
 import { PROVENANCE } from '../domain/provenance';
 import {
-  displayRange, displayText, TIER_LABEL, tierText, type Qualified, type Term, type Tier,
+  displayRange, displayText, TIER_LABEL, tierText, wideRangeDisplay, type Qualified, type Term, type Tier,
 } from '../domain/qualifier';
 import { Caption, Pill, Row } from './components';
 import { radius, space, type as T, useTheme, type Theme } from './theme';
@@ -77,18 +77,21 @@ export function QualifiedFigure({
 }: { q: Qualified; label?: string; big?: boolean }) {
   const t = useTheme();
   const [open, setOpen] = useState(false);
-  const range = displayRange(q);
-  const text = q.tier === 'withheld' ? '—' : displayText(q);
+  // E11 (Chris, 2026-11-04): a health_pct withheld only for width still shows its number and range here.
+  const wide = wideRangeDisplay(q);
+  const range = wide ? wide.range : displayRange(q);
+  const text = q.tier === 'withheld' ? (wide ? wide.text : '—') : displayText(q);
+  const a11yNumber = wide ? wide.text : displayText(q);
   return (
     <Pressable
       onPress={() => setOpen((o) => !o)}
       accessibilityRole="button"
-      accessibilityLabel={`${label ? `${label}, ` : ''}${displayText(q)}${range ? `, range ${range}` : ''}, ${TIER_LABEL[q.tier]}. Tap for what the range is made of.`}
+      accessibilityLabel={`${label ? `${label}, ` : ''}${a11yNumber}${range ? `, range ${range}` : ''}, ${TIER_LABEL[q.tier]}. Tap for what the range is made of.`}
     >
       <Row style={{ alignItems: 'baseline', justifyContent: 'space-between' }}>
         <View style={{ flexShrink: 1 }}>
           {label ? <Caption>{label}</Caption> : null}
-          <Text style={[big ? T.display : T.title, { color: q.tier === 'withheld' ? t.textDim : t.text }]}>{text}</Text>
+          <Text style={[big ? T.display : T.title, { color: q.tier === 'withheld' && !wide ? t.textDim : t.text }]}>{text}</Text>
           {range ? <Caption style={{ marginTop: 2 }}>{`Range ${range}`}</Caption> : null}
           {q.tier === 'withheld' ? (
             <Caption style={{ marginTop: 2, color: t.watch }}>{tierText(q)}</Caption>

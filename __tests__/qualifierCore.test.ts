@@ -7,7 +7,7 @@ import { Chemistry } from '../src/device/contract';
 import {
   CAPS, CAP_CEILING, CAP_CEILING_CLAIMS, CAP_TEXT, LINEAR_FALLBACK, TIER_BARS, TIER_CONFIDENCE, TIER_ORDER, TIER_TEXT,
   combine, displayRange, displayText, lowerTier, ocvSlopeVPerPoint, outsideBox, outsideValidated, qualify, tierText,
-  type Cap, type Term,
+  wideRangeDisplay, type Cap, type Term,
 } from '../src/domain/qualifier';
 import { OCV_BOX, OFFSET_BOX, SOH_BOX } from '../src/domain/provenance';
 
@@ -278,6 +278,46 @@ describe('display', () => {
   test('lowerTier', () => {
     expect(lowerTier('good', 'rough')).toBe('rough');
     expect(lowerTier('withheld', 'confirmed')).toBe('withheld');
+  });
+});
+
+describe('E11 (Chris, 2026-11-04): health_pct keeps a point estimate when withheld only for width', () => {
+  // Single term lo=31/hi=5: health_pct is on LINEAR_FALLBACK, so one term's lo/hi pass straight through as the
+  // combined half-widths. max(31, 5) = 31 > the Rough bar (30), so this is 'the range is wider than the Rough
+  // bar' - not a cap, not a missing value, not an out-of-range percentage - exactly the one path that gets it.
+  test('qualify() sets wideRangeFigure on exactly that path, for health_pct only; the Qualified contract is otherwise unchanged', () => {
+    const q = qualify('health_pct', 60, [b(31, 5)]);
+    expect(q.tier).toBe('withheld');
+    expect(q.reason).toBe('the range is wider than the Rough bar');
+    expect([q.value, q.lo, q.hi]).toEqual([null, null, null]);
+    expect(q.wideRangeFigure).toEqual({ value: 60, lo: 29, hi: 65 });
+  });
+  test('wideRangeDisplay: the same "nearest 5, ≈" rounding and range grid as Rough', () => {
+    const q = qualify('health_pct', 60, [b(31, 5)]);
+    expect(wideRangeDisplay(q)).toEqual({ text: '≈60%', range: '25–65%' });
+  });
+  test('no other withheld reason sets it: no value, a withheld cap, or a percentage out of range genuinely has no number', () => {
+    expect(qualify('health_pct', null, [b(1)]).wideRangeFigure).toBeUndefined();
+    expect(qualify('health_pct', 50, [b(0)], ['no-rating']).wideRangeFigure).toBeUndefined();
+    expect(qualify('health_pct', 150, [b(1)]).wideRangeFigure).toBeUndefined();
+  });
+  test('no other quantity gets it, even charge_pct on the identical bar-exceeded path (Chris named health only)', () => {
+    const charge = qualify('charge_pct', 60, [b(31, 5)]);
+    expect(charge.tier).toBe('withheld');
+    expect(charge.reason).toBe('the range is wider than the Rough bar');
+    expect(charge.wideRangeFigure).toBeUndefined();
+    expect(wideRangeDisplay(charge)).toBeNull();
+  });
+  test('wideRangeDisplay is null off the withheld tier, and null with no wideRangeFigure to show', () => {
+    const notWithheld = qualify('health_pct', 60, [b(5)]);
+    expect(notWithheld.tier).not.toBe('withheld');
+    expect(wideRangeDisplay(notWithheld)).toBeNull();
+    expect(wideRangeDisplay({ quantity: 'health_pct', tier: 'withheld' })).toBeNull();
+  });
+  test('tierText says "shown anyway" instead of "No number" exactly when wideRangeFigure is present', () => {
+    const q = qualify('health_pct', 60, [b(31, 5)]);
+    expect(tierText(q)).toBe("Shown anyway, at Chris's instruction: the range is wider than the Rough bar; treat it as Rough or worse.");
+    expect(tierText(qualify('health_pct', 50, [b(1)], ['no-rating']))).toBe('No number: no battery rating.');
   });
 });
 
