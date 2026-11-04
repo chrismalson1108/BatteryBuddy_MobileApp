@@ -551,6 +551,53 @@ function sohWatchLegacy(v: string, ratingAssumed: boolean, s: SohResult | null):
 }
 
 /**
+ * E8 / L-0119, C1's precedent for a width-withheld figure (alerts.ts
+ * chargeCeiling, countCeilingPct): `band` (bandFromInterval) is judged on the
+ * SOH-8 precision interval ALONE, never on the wider combined interval that
+ * decides `q`'s tier (precision + derate + temperature curve + catalogue
+ * rating, health_pct's LINEAR_FALLBACK sum). So a figure can be too wide for
+ * the Rough bar (q withheld, no number may print - D16) while its OWN
+ * precision band still reads 'replace' (the healthiest edge of THAT interval
+ * is still under the line) or 'threshold' (it straddles the line) - exactly
+ * the case the Rin/SOH linear-formula port widened (OPEN_WORK.md E8): the
+ * SAME real resistance now produces a wider health-point interval than the
+ * old ratio formula did, pushing many figures from shown-and-'replace' to
+ * withheld-but-still-'replace'-banded. Letting `band` alone raise here (never
+ * printing the number `q` refuses to show) keeps those alerts exactly as
+ * severe as before the port, instead of silently falling through to the
+ * legacy rule's different ten-start window (which may not agree) or to no
+ * alert at all (D51; the four #73-76 updates that failed it outright).
+ * `cReplace`/`cWatch` in evaluateAlerts gate this on q.reason === WIDTH_REASON
+ * specifically: a figure withheld for 'no battery rating' or another cap
+ * carries no precision band worth trusting this way (band is already
+ * 'unknown' in that case, so the caller's own gate excludes it in practice -
+ * this is the same belt-and-braces check countCeilingPct makes for charge).
+ */
+function widthWithheld(s: SohResult): boolean {
+  return s.q != null && s.q.tier === 'withheld' && s.q.reason === WIDTH_REASON;
+}
+
+function sohReplaceCeiling(v: string, s: SohResult): Candidate {
+  const line = s.band === 'threshold'
+    ? ': the range this figure would have been judged on straddles the replacement line.'
+    : ': even the healthiest edge of the range this figure would have been judged on is at or under the replacement line.';
+  return {
+    kind: 'soh_replace', severity: 'critical',
+    title: `${v}: replace the battery`,
+    body: `The health figure is too uncertain to show a number${line} No measured figure with a range is published for it.`,
+  };
+}
+
+function sohWatchCeiling(v: string): Candidate {
+  return {
+    kind: 'soh_watch', severity: 'warn',
+    title: `${v}: battery is weakening`,
+    body: 'The health figure is too uncertain to show a number, but the range it would have been judged on sits below the watch line. '
+      + 'No measured figure with a range is published for it. Still starting reliably, but plan a replacement.',
+  };
+}
+
+/**
  * The health figure's own qualifier publishes it: q not withheld. `q === undefined` is only the
  * pre-B3.3 hand-built shape (computeSoh always sets q, null when it has no figure).
  */
@@ -738,16 +785,23 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   const sq = ctx.soh && healthShown(ctx.soh) && ctx.soh.band !== 'unknown' && ctx.soh.confidence >= 0.4 && Number.isFinite(ctx.soh.soh) ? ctx.soh : null;
   const lgFig = legacyFigure(ctx.soh);
   const legacySoh = lgFig?.soh ?? null;
+  // E8 / L-0119, C1's precedent (widthWithheld above): a figure withheld only
+  // because its full combined range is wider than the Rough bar may still
+  // raise from its OWN (narrower) precision band, never printing the number.
+  // Mutually exclusive with sq: healthShown(sq) is required there, refused here.
+  const cq = ctx.soh && widthWithheld(ctx.soh) && ctx.soh.band !== 'unknown' && ctx.soh.confidence >= 0.4 && Number.isFinite(ctx.soh.soh) ? ctx.soh : null;
   // D12 (B3.3): a precision interval that reaches the replace line
   // ('threshold') or sits under it raises soh_replace, beside the point rule.
   const qReplace = sq != null && (sq.soh < SOH_REPLACE_BELOW || sq.band === 'threshold' || sq.band === 'replace');
   const lReplace = legacySoh != null && legacySoh < SOH_REPLACE_BELOW;
+  const cReplace = cq != null && (cq.band === 'threshold' || cq.band === 'replace');
   const qWatch = sq != null && (sq.soh < SOH_WATCH_BELOW || sq.band === 'watch');
   const lWatch = legacySoh != null && legacySoh < SOH_WATCH_BELOW;
-  if (qReplace || lReplace) {
-    out.push(qReplace ? sohReplaceQualified(v, sq!) : sohReplaceLegacy(v, lgFig!.ratingAssumed));
-  } else if (qWatch || lWatch) {
-    out.push(qWatch ? sohWatchQualified(v, sq!) : sohWatchLegacy(v, lgFig!.ratingAssumed, ctx.soh));
+  const cWatch = cq != null && cq.band === 'watch';
+  if (qReplace || lReplace || cReplace) {
+    out.push(qReplace ? sohReplaceQualified(v, sq!) : cReplace ? sohReplaceCeiling(v, cq!) : sohReplaceLegacy(v, lgFig!.ratingAssumed));
+  } else if (qWatch || lWatch || cWatch) {
+    out.push(qWatch ? sohWatchQualified(v, sq!) : cWatch ? sohWatchCeiling(v) : sohWatchLegacy(v, lgFig!.ratingAssumed, ctx.soh));
   }
 
   // ⚠️ THE BOARD'S VERDICT, NOT THE APP'S. The firmware compares each gated

@@ -49,6 +49,35 @@ section Z for the current state.
    rules; needs your decision); (3) let a width-withheld health raise from its
    precision band, as counts do (C1); (4) revisit the formula. Baseline-basis
    figures (no derate term) stay Rough-to-Confirmed.
+   **RESOLVED 2026-11-04 (L-0119), delegated by Chris to the app ("do
+   everything you need to").** Picked **option 3**: a health figure withheld
+   only for width (`q.reason === WIDTH_REASON`) now raises `soh_replace` /
+   `soh_watch` from its OWN precision `band` (`bandFromInterval`, unaffected
+   by the wider combined uncertainty that withholds `q`), never printing a
+   number - `sohReplaceCeiling` / `sohWatchCeiling` in `src/domain/alerts.ts`,
+   the exact C1 precedent `countCeilingPct` already used for a width-withheld
+   charge count. Why not the others: option 1 (accept withheld) would have
+   let the real #73-76 alert disappear outright rather than downgrade - still
+   a D51 loss, a different one; option 2 (loosen the tier bars) is the EXACT
+   replace-to-watch downgrade D51 forbids, by construction; option 4 (revisit
+   the formula) is a materially larger, separate decision, not taken here.
+   Fixed: `src/domain/alerts.ts` (`widthWithheld`, `sohReplaceCeiling`,
+   `sohWatchCeiling`, the `cq`/`cReplace`/`cWatch` dispatch), with the ratchet
+   loosening recorded in `__tests__/fixtures/guardRatchet.lock.json`
+   (`alerts.qualifiedNeverRaiseVectors`, `alerts.qualifiedRaiseVectors`,
+   `probe.inputsDigest`/`probe.inputsDigestE8`, all citing this entry) and new
+   coverage in `__tests__/guardRatchet.test.ts` (`soh-ceiling-replace`,
+   `soh-ceiling-watch`). All 4 of the alertReplay D51 pins, the soh.backtest
+   pin and guardRatchet now pass; 733a's own real replay (#73-76, previously a
+   genuine D51 regression against batch-1/main) is clean. The 4 **perturbation**
+   failures named above are UNCHANGED by this fix (confirmed by running them
+   against this branch's HEAD commit, 7e882c3, before this resolution) - they
+   are a separate, still-open question (does health_pct's SYNTHETIC coverage
+   bar hold under the new formula's wider bands?), not an alert-severity
+   question, and are not resolved by picking an L-0119 option. One more
+   pre-existing, unrelated failure on this branch: `developerMode.test.ts`
+   ("the simulator echoes the calibration opcodes"), also present at 7e882c3,
+   also untouched by this fix.
    Still open:
    (a) firmware req #15 (`tempFactor` removal) is undecided - the app keeps
    `cdrTempFactor`, and a change there needs a follow-up on both sides;
@@ -58,7 +87,18 @@ section Z for the current state.
    SOH and app SOH use different R_new until that is ported; (c) the app
    stores no SOH (it recomputes from cranks), but `device_live.soh_pct` holds
    whatever formula the reporting board runs (ratio before 0.40, linear from
-   it) with no marker, and exports written before this change are ratio.
+   it) with no marker, and exports written before this change are ratio
+   (confirmed still true 2026-11-04: the column's Supabase migration comment
+   names only the SOH_VALID flag, no formula/firmware-version marker);
+   (d) found 2026-11-04 while checking firmware/app consistency for L-0119:
+   firmware PR #45 (0.43.0, merged to firmware main) bumped `kCaptureRev` to
+   5, and its own description flags that `APP_R_SEGMENT` / `BOARD_R_SEGMENT`
+   in `src/domain/firmwareTimeline.ts` need a rev-5 entry - confirmed still
+   missing on both app main and this branch. Until it's added, `appSegment(5)`
+   returns `null` and 0.43.0 cranks fall into the never-pooled `null` segment
+   (the same bug PR #45 itself named). Whether rev 5 joins segment C or gets
+   its own is explicitly left as the app's decision in PR #45's description -
+   not decided here, since it is a different question from L-0119's.
 
 ## E7. Asked for by Chris, 2026-10-26
 

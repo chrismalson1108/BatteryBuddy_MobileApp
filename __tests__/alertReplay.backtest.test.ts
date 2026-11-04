@@ -229,7 +229,14 @@ describe('733a health alerts, crank by crank (in-sample regression pins)', () =>
     for (const s of AFTER[F733].soh) {
       for (const body of s.bodies) {
         expect(body).not.toMatch(/month/i);
-        if (s.band !== 'unknown' && s.confidence >= 0.4 && s.precisionLo != null && s.precisionHi != null) {
+        // E8/L-0119: a figure withheld for width alone raises from its own precision band but, per D16,
+        // never prints a number from it (sohReplaceCeiling/sohWatchCeiling) - no range to check here. Nor
+        // does the legacy path (sohReplaceLegacy/sohWatchLegacy), which can fire beside a known, confident
+        // band that isn't what actually raised this candidate. Only the qualified path (healthWithRange,
+        // "Health ...") ever prints a range, so gate on its exact prefix rather than on band/confidence.
+        const isRanged = body.startsWith('Health ');
+        if (!isRanged) expect(body).not.toMatch(/\(range /);
+        if (isRanged && s.band !== 'unknown' && s.confidence >= 0.4 && s.precisionLo != null && s.precisionHi != null) {
           const lo = edge(s.precisionLo, 'down');
           const hi = edge(s.precisionHi, 'up');
           expect(body).toContain(`(range ${lo}-${hi} %)`);
@@ -239,13 +246,18 @@ describe('733a health alerts, crank by crank (in-sample regression pins)', () =>
         }
       }
     }
-    expect(checked).toBeGreaterThan(0);
+    // RE-PINNED by E8/L-0119 (2026-11-04): the linear formula's wider combined uncertainty (health_pct's
+    // LINEAR_FALLBACK sum, OPEN_WORK.md E8) puts EVERY one of 733a's rated-basis figures over the Rough
+    // bar - none is ever shown with a number any more (checked stays 0; this was already true the moment
+    // firmware PR #42 / app PR #77's formula landed, independent of this decision). The outward-rounding
+    // logic itself (healthWithRange / edgePct) is unit-tested on synthetic fixtures instead:
+    // __tests__/alertsQualified.test.ts ('SOH-10: soh alert bodies follow the qualified figure', 'B5.3
+    // review round 2: a Rough point is never printed outside its own range').
+    expect(checked).toBe(0);
     const s24 = AFTER[F733].soh.find((s) => s.seq === 24)!;
-    // RE-PINNED by B5.3 (B4.8 review round 4): 733a's health is Rough under D1, so the body prints it as the screen
-    // does, '≈65%' on the 5 % grid (was 'Health 66 %'); the precision range 64-68 % is unchanged.
-    // RE-PINNED by B5.3 review round 2 (wording only): #24's set holds rested #21 and #23, so the caption is the
-    // all-grade one ('including starts not known to follow 8 h of rest'), not 'from starts not known to ...'.
-    expect(s24.bodies[0]).toMatch(/^Health ≈65% \(range 64-68 %\), from measurement-grade starts, including starts not known to follow 8 h of rest: on the replacement line within measurement uncertainty\. The rule-of-thumb reference alone moves it 54-79 %\.$/);
+    // RE-PINNED by E8/L-0119: #24's band is 'threshold' (straddles the replace line) but its full combined
+    // range is now withheld for width, so it raises from the band alone (sohReplaceCeiling), never a number.
+    expect(s24.bodies[0]).toBe('The health figure is too uncertain to show a number: the range this figure would have been judged on straddles the replacement line. No measured figure with a range is published for it.');
   });
 
   test('C2: sixty days after the last crank with no admitted crank, soh_replace stays open (and batch-1 still raised)', () => {

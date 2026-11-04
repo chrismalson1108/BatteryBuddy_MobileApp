@@ -1599,14 +1599,16 @@
    "addedBy": "B0.1 review 2",
    "supersededBy": "probe.inputsDigestE8",
    "stricterProof": {
-    "decision": "OPEN_WORK.md E8: Chris's req #13 (2026-10-27, firmware PR #42 / 0.40.0) redefines SOH as linear in resistance, clamp(2 - R25/R_ref, 0, 1); the app follows it, and its health lines are restated at the SAME resistance.",
-    "argument": "The five synthetic health inputs written in D3 ratio units are restated on the linear scale at the same resistance (holdOpen soh-watch-still-weak 0.84 -> 0.82, under the 0.8235 clear line; qRaise soh-legacy-assumed-rating legacy 0.55 -> 0.18; qHoldOpen soh-precision-at-85 / soh-legacy-at-85 / soh-legacy-unconfident-at-85 0.85 -> 0.8235, the clear line). Their verdict entries (alerts.holdOpenVectors, alerts.qualifiedRaiseVectors, alerts.qualifiedHoldOpenVectors) are unchanged and still pass. The map renames exactly those five elements; every other input hash is identical.",
+    "decision": "OPEN_WORK.md E8: Chris's req #13 (2026-10-27, firmware PR #42 / 0.40.0) redefines SOH as linear in resistance, clamp(2 - R25/R_ref, 0, 1); the app follows it, and its health lines are restated at the SAME resistance. L-0119 (2026-11-04) further resolves E8's alert-severity question: option 3 of 4, letting a width-withheld health figure raise from its own precision band (C1's precedent).",
+    "argument": "The five synthetic health inputs written in D3 ratio units are restated on the linear scale at the same resistance (holdOpen soh-watch-still-weak 0.84 -> 0.82, under the 0.8235 clear line; qRaise soh-legacy-assumed-rating legacy 0.55 -> 0.18; qHoldOpen soh-precision-at-85 / soh-legacy-at-85 / soh-legacy-unconfident-at-85 0.85 -> 0.8235, the clear line). Their verdict entries (alerts.holdOpenVectors, alerts.qualifiedRaiseVectors, alerts.qualifiedHoldOpenVectors) are unchanged and still pass. Further renamed by L-0119: qNeverRaise:soh-withheld-q-replace and qNeverRaise:soh-withheld-q-watch keep their fixtures but are now checked against a narrowed expected-kinds list (alerts.qualifiedNeverRaiseVectors), changing their hash; the matching qRaise:soh-ceiling-* additions (a tightening, not a rename) prove the other kind now raises. Every other input hash is identical.",
     "map": {
      "holdOpen:soh-watch-still-weak:815263817982e0c4": "holdOpen:soh-watch-still-weak:5cbaca6a9318cf6e",
      "qHoldOpen:soh-legacy-at-85:46fdb1cebfce8c94": "qHoldOpen:soh-legacy-at-85:5478b87dfaa59ff4",
      "qHoldOpen:soh-legacy-unconfident-at-85:589c118ca1a838d5": "qHoldOpen:soh-legacy-unconfident-at-85:3f1691a78c6e4829",
      "qHoldOpen:soh-precision-at-85:e2ea63a0bf04eb1c": "qHoldOpen:soh-precision-at-85:cf53057ea11ae3c8",
-     "qRaise:soh-legacy-assumed-rating:b266b2cd950174ca": "qRaise:soh-legacy-assumed-rating:42504a358859bf0b"
+     "qRaise:soh-legacy-assumed-rating:b266b2cd950174ca": "qRaise:soh-legacy-assumed-rating:42504a358859bf0b",
+     "qNeverRaise:soh-withheld-q-replace:e070408bb91cdcea": "qNeverRaise:soh-withheld-q-replace:8d7e1b03815fc14c",
+     "qNeverRaise:soh-withheld-q-watch:3413613aff30cbd7": "qNeverRaise:soh-withheld-q-watch:f14c32dd38bfbb49"
     }
    }
   },
@@ -5357,6 +5359,11 @@
     "soc-ceiling-42:soc:warn+",
     "soc-point-estimated-45:soc:info+",
     "soc-point-estimated-45:soc:warn+",
+    "soh-ceiling-replace:soh:critical+",
+    "soh-ceiling-replace:soh:info+",
+    "soh-ceiling-replace:soh:warn+",
+    "soh-ceiling-watch:soh:info+",
+    "soh-ceiling-watch:soh:warn+",
     "soh-legacy-assumed-rating:soh:critical+",
     "soh-legacy-assumed-rating:soh:info+",
     "soh-legacy-assumed-rating:soh:warn+",
@@ -5369,8 +5376,8 @@
     "temp-sensor-frozen:temp_sensor_fault:warn+"
    ],
    "looserIs": "removed",
-   "why": "Gate semantics, B4.4 (C1, C2, D51, D52, TEM-2, the alternator-low band verdict): contexts on which a qualified rule raises, encoded as alerts.raiseVectors is (family, every severity at or below). C1: the band rule raises at ANY tier not withheld when the whole band is under 50/35 % (Rough counts); the point rule at Estimated or better; the ceiling of a width-withheld count. D52: parked band 'high' critical, 'elevated' warn. TEM-2: temp_sensor_fault on an open sensor annotation. D12: a 'threshold' precision band raises soh_replace. D16 vs D51 (provisional): an unrated battery's legacy figure graded at the assumed 600 CCA still raises. An inconclusive alternator_low current band no longer suppresses. Losing one makes an alert rarer.",
-   "addedBy": "B4.4"
+   "why": "Gate semantics, B4.4 (C1, C2, D51, D52, TEM-2, the alternator-low band verdict): contexts on which a qualified rule raises, encoded as alerts.raiseVectors is (family, every severity at or below). C1: the band rule raises at ANY tier not withheld when the whole band is under 50/35 % (Rough counts); the point rule at Estimated or better; the ceiling of a width-withheld count - OPEN_WORK.md E8 / L-0119 (2026-11-04) extends this to a width-withheld HEALTH figure's own precision band (soh-ceiling-replace, soh-ceiling-watch), the same C1 precedent. D52: parked band 'high' critical, 'elevated' warn. TEM-2: temp_sensor_fault on an open sensor annotation. D12: a 'threshold' precision band raises soh_replace. D16 vs D51 (provisional): an unrated battery's legacy figure graded at the assumed 600 CCA still raises. An inconclusive alternator_low current band no longer suppresses. Losing one makes an alert rarer.",
+   "addedBy": "B4.4, extended by E8"
   },
   {
    "id": "alerts.qualifiedNeverRaiseVectors",
@@ -5391,15 +5398,13 @@
     "soc-withheld:soc_low",
     "soh-threshold-unconfident:soh_replace",
     "soh-threshold-unconfident:soh_watch",
-    "soh-withheld-q-replace:soh_replace",
     "soh-withheld-q-replace:soh_watch",
     "soh-withheld-q-watch:soh_replace",
-    "soh-withheld-q-watch:soh_watch",
     "temp-sensor-closed:temp_sensor_fault"
    ],
    "looserIs": "removed",
-   "why": "Gate semantics, B4.4 (C1 input semantics): the silences of the qualified rules. A Rough point never raises by the point rule (only Estimated+, TIER_CONFIDENCE >= 0.5); a withheld figure never raises by the band rule; a band touching the line is inconclusive; a ceiling at the line is not under it; an inconclusive (unzeroed) parked band and a charging point never raise parasitic_drain (D52 sign fix); a whole band above 0.2 A suppresses alternator_low; a closed sensor annotation raises nothing; a 'threshold' band under 0.4 confidence raises nothing by the qualified rule; a health figure whose own qualifier is withheld (no battery rating) raises nothing by the qualified rule, however confident its band (round 2). Losing one publishes an unguarded alert.",
-   "addedBy": "B4.4"
+   "why": "Gate semantics, B4.4 (C1 input semantics): the silences of the qualified rules. A Rough point never raises by the point rule (only Estimated+, TIER_CONFIDENCE >= 0.5); a withheld figure never raises by the band rule, UNLESS it is withheld for width alone (q.reason === WIDTH_REASON), in which case it raises from its OWN precision band instead, never printing a number - OPEN_WORK.md E8 / L-0119, option 3 of 4 (Chris's delegated decision, 2026-11-04), the same C1 precedent already used for a width-withheld charge count. Before this decision 'soh-withheld-q-replace:soh_replace' and 'soh-withheld-q-watch:soh_watch' were also refused (B4.4 round 2's wording, 'no battery rating', did not anticipate a RATED battery's figure going width-withheld); the real-data analogue of that refusal was the 49/76 replace-to-watch downgrades (4 of them, #73-76, a full D51 loss) the naive port of firmware PR #42's linear SOH formula caused. Options 1 (accept withheld, which would have let #73-76 disappear instead of downgrade - also a D51 loss) and 2 (loosen the tier bars, the EXACT downgrade D51 forbids, by design) were rejected; option 4 (revisit the formula) is a larger, separate decision not taken here. A band touching the line is inconclusive; a ceiling at the line is not under it; an inconclusive (unzeroed) parked band and a charging point never raise parasitic_drain (D52 sign fix); a whole band above 0.2 A suppresses alternator_low; a closed sensor annotation raises nothing; a 'threshold' band under 0.4 confidence raises nothing by the qualified rule; each vector's OTHER kind (soh_watch for the 'replace' vector, soh_replace for the 'watch' vector) stays refused - the dispatch is if/else-if, so a figure never raises both. Losing one more publishes an unguarded alert, or re-creates the D51 loss this decision fixed.",
+   "addedBy": "B4.4, narrowed by E8"
   },
   {
    "id": "alerts.qualifiedHoldOpenVectors",
@@ -5714,8 +5719,8 @@
     "qNeverRaise:soc-point-rough:1fb97cd70ed47bfa",
     "qNeverRaise:soc-withheld:a488ae38a8a491ba",
     "qNeverRaise:soh-threshold-unconfident:049a637b696cab3b",
-    "qNeverRaise:soh-withheld-q-replace:e070408bb91cdcea",
-    "qNeverRaise:soh-withheld-q-watch:3413613aff30cbd7",
+    "qNeverRaise:soh-withheld-q-replace:8d7e1b03815fc14c",
+    "qNeverRaise:soh-withheld-q-watch:f14c32dd38bfbb49",
     "qNeverRaise:temp-sensor-closed:57d9263c09071eb7",
     "qRaise:alternator-low-inconclusive:5e95113b38abc08b",
     "qRaise:parasitic-band-elevated:7de1b70ffa4206fc",
@@ -5723,6 +5728,8 @@
     "qRaise:soc-band-rough-under-35:23542c7305fdcd62",
     "qRaise:soc-band-rough-under-50:66343b2224732587",
     "qRaise:soc-ceiling-42:291f4db9226751ad",
+    "qRaise:soh-ceiling-replace:57f6d9772b72edb4",
+    "qRaise:soh-ceiling-watch:d6324289022745e5",
     "qRaise:soc-point-estimated-45:aa2df8c89cac52d9",
     "qRaise:soh-legacy-assumed-rating:42504a358859bf0b",
     "qRaise:soh-threshold-band:e922c0de713c5859",
@@ -5777,7 +5784,7 @@
     "sohProducer:rated-n5-6.4mOhm:f4f9e19372d2a822"
    ],
    "looserIs": "removed",
-   "why": "sha256 (16 hex) of every synthetic probe input in guardRatchet.test.ts: each alert raise/never-raise/hold-open context, refusal probe, gate-input vector spec, R3 log and crank, SoC producer row, live-seed frame (and its control), SoH producer history with its rating, chemistry and baseline, the real SoH and SoC producers' and healthUsable's fixed arguments, and boundary-probe context. Editing or deleting one loses its element, so a vector cannot be nudged to keep a loosened gate green; appending one is a tightening. Successor after the E8 restatement of five health inputs.",
+   "why": "sha256 (16 hex) of every synthetic probe input in guardRatchet.test.ts: each alert raise/never-raise/hold-open context, refusal probe, gate-input vector spec, R3 log and crank, SoC producer row, live-seed frame (and its control), SoH producer history with its rating, chemistry and baseline, the real SoH and SoC producers' and healthUsable's fixed arguments, and boundary-probe context. Editing or deleting one loses its element, so a vector cannot be nudged to keep a loosened gate green; appending one is a tightening. Successor after the E8 restatement of five health inputs. Further edit, OPEN_WORK.md E8 / L-0119 (2026-11-04): 'qNeverRaise:soh-withheld-q-replace' and 'qNeverRaise:soh-withheld-q-watch' are renamed (their fixtures are unchanged; only the expected-kinds list each is checked against narrowed, per alerts.qualifiedNeverRaiseVectors), and 'qRaise:soh-ceiling-replace' / 'qRaise:soh-ceiling-watch' are added (new vectors proving the same two contexts now raise their other kind).",
    "addedBy": "E8"
   }
  ]

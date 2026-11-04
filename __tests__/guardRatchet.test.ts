@@ -1003,6 +1003,11 @@ const QUALIFIED_RAISE_VECTORS: Record<string, AlertContext> = {
   'soh-threshold-band': ctx({ soh: sohFull({ soh: 0.66, band: 'threshold' }) }),
   // E8: the 0.55 ratio as linear health (2 - 1/0.55 = 0.18), under the restated 46 % replace line.
   'soh-legacy-assumed-rating': ctx({ soh: sohFull({ soh: Number.NaN, band: 'unknown', q: null, precisionLo: null, precisionHi: null, legacy: { soh: 0.18, band: 'replace', confidence: 0.9, n: 10, ratingAssumed: true } }) }),
+  // E8/L-0119, C1's precedent: a figure withheld for width alone (q.reason is WIDTH_REASON) still raises
+  // from its own precision band - never printing the number. Same contexts as the two
+  // 'soh-withheld-q-*' QUALIFIED_NEVER_RAISE_VECTORS above, read the other way.
+  'soh-ceiling-watch': ctx({ soh: sohFull({ soh: 0.74, band: 'watch', confidence: 0.98, precisionLo: 0.73, precisionHi: 0.76, q: qCharge(null, null, null, 'withheld') }) }),
+  'soh-ceiling-replace': ctx({ soh: sohFull({ soh: 0.62, band: 'replace', confidence: 0.98, precisionLo: 0.61, precisionHi: 0.63, q: qCharge(null, null, null, 'withheld') }) }),
 };
 
 /** Contexts on which a B4.4 rule must NOT raise: the "never publish an unguarded number" side. */
@@ -1016,9 +1021,13 @@ const QUALIFIED_NEVER_RAISE_VECTORS: Record<string, [AlertContext, AlertKind[]]>
   'alternator-low-band-above': [ctx({ telemetry: telem({ volts: 13.2, amps: 1.5, tempC: 25, flags: TFlag.ENGINE_RUNNING | TFlag.CHARGING }), altLowMeanAmps: 1.5, ...ALT_LOW_733A }), ['alternator_low']],
   'temp-sensor-closed': [ctx({ tempSensorFault: null }), ['temp_sensor_fault']],
   'soh-threshold-unconfident': [ctx({ soh: sohFull({ soh: 0.66, band: 'threshold', confidence: 0.39 }) }), ['soh_replace', 'soh_watch']],
-  // B4.4 round 2: no alert from a WITHHELD health figure (no battery rating), however confident its band.
-  'soh-withheld-q-watch': [ctx({ soh: sohFull({ soh: 0.74, band: 'watch', confidence: 0.98, precisionLo: 0.73, precisionHi: 0.76, q: qCharge(null, null, null, 'withheld') }) }), ['soh_replace', 'soh_watch']],
-  'soh-withheld-q-replace': [ctx({ soh: sohFull({ soh: 0.62, band: 'replace', confidence: 0.98, precisionLo: 0.61, precisionHi: 0.63, q: qCharge(null, null, null, 'withheld') }) }), ['soh_replace', 'soh_watch']],
+  // B4.4 round 2, NARROWED by E8/L-0119: a health figure whose own qualifier is withheld for width (q.reason
+  // is WIDTH_REASON, as qCharge(..., 'withheld') sets it) still raises from its OWN precision band
+  // (sohReplaceCeiling/sohWatchCeiling, never printing a number) - that is now the raise side, in
+  // QUALIFIED_RAISE_VECTORS below. What never raises from EITHER vector is the OTHER kind: a 'watch' band
+  // never raises soh_replace, and a 'replace' band never raises soh_watch (the dispatch is if/else-if).
+  'soh-withheld-q-watch': [ctx({ soh: sohFull({ soh: 0.74, band: 'watch', confidence: 0.98, precisionLo: 0.73, precisionHi: 0.76, q: qCharge(null, null, null, 'withheld') }) }), ['soh_replace']],
+  'soh-withheld-q-replace': [ctx({ soh: sohFull({ soh: 0.62, band: 'replace', confidence: 0.98, precisionLo: 0.61, precisionHi: 0.63, q: qCharge(null, null, null, 'withheld') }) }), ['soh_watch']],
 };
 
 /** C2: open soh alerts a full-shape (computeSoh) result must hold open. */
