@@ -146,6 +146,41 @@ section Z for the current state.
    for Chris; the comments citing that figure are stale. The C13 test fails only
    because 8 pinned misses no longer occur; its own comment says to shrink that
    list, which would remove the need for its marker.
+   **Root cause, found 2026-11-04 (oc-lesson L-0131) while asked to fix these 4
+   for real rather than leave them marked.** All 4 are one mechanism, not four
+   separate bugs. `sohTerms`/`sohRTerm` (bands.ts, sohReference.ts) correctly
+   and intentionally scale health_pct's confidence-interval width by
+   `rho = R25/R_ref` (1-2x wider near low health) under the new linear formula -
+   exact, documented, already verified math, not a leftover bug. But
+   `qualifier.ts`'s `TIER_BARS.points = [3, 6, 15, 30]`, which turns that width
+   into the Confirmed/Good/Estimated/Rough/Withheld tier `barTier` shows for
+   health_pct, was never restated for the new scale - unlike every other
+   formula-linked threshold in this redefinition (`SOH_REPLACE_RATIO`,
+   `SOH_WATCH_RATIO`, L-0119's alert ceilings), which WAS restated at an
+   equivalent resistance ratio so a battery crosses each line exactly where it
+   did before. That asymmetry is why the synthetic Latin-hypercube sweep's
+   answered (non-withheld) health_pct count collapsed from ~248/512 to 36/512
+   (~85 %): the same real resistance uncertainty now produces a wider point
+   figure, and the unchanged bars read it more harshly than before.
+   This is not a stale test snapshot to recalibrate - it is L-0119's own
+   option 4 ("revisit the SOH formula itself... a separate, larger decision,
+   not taken"), now measured. Three ways to actually resolve it, none decided
+   here:
+     (i) scale `TIER_BARS`' point comparison by `rho` for health_pct only (the
+         same kind of restatement already applied to the alert lines) - would
+         raise the answered rate back up, but is functionally the "loosen tier
+         bars" option L-0119 already declined once (for D51 reasons that may
+         or may not reach this separate display-tier path - not verified
+         either way here);
+     (ii) accept the ~85 %-lower answered rate as the new correct behavior and
+         update the test's regression pins (`D1_SPLIT_PINS`, the C13 known-gap
+         list, the `> 150` precondition) to match - extends L-0119's declined
+         option 1 into a context D51's alert-severity rule does not reach, but
+         is still a real, large behavior change to bless;
+     (iii) revisit the formula's `rho` scaling itself (L-0119's option 4 as
+         originally framed).
+   Until Chris picks one, the 4 `it.failing()` markers stay as the honest gate;
+   do not silently pick (i) or (ii) by editing src/domain or the pins.
 
 2. **Addendum 2026-11-04, asked for by Chris alongside L-0119's delegation:
    "it should also alert for sharp changes in Rin - batteries about to fail
