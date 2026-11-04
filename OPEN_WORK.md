@@ -19,7 +19,7 @@ section Z for the current state.
 
 ---
 
-## E8. Asked for by Chris, 2026-10-29
+## E9. Asked for by Chris, 2026-10-29
 
 1. **Developer Mode: one screen, not two.** Calibration + live telemetry
    (/developer) and the console terminal (/developer-terminal) combined into
@@ -37,6 +37,130 @@ section Z for the current state.
 3. **Developer Mode: leaving takes 3-4 back taps.** Repeated connects and the
    old separate terminal screen stacked screen instances; one back tap must
    leave Developer Mode.
+
+## E8. Asked for by Chris, 2026-10-27 (overnight)
+
+1. **App follows firmware 0.40.0's SOH redefinition (req #13).** Firmware
+   PR #42 (branch cc/20261027-231702-4f12, 59f1d1c, NOT merged) changed
+   `est::sohRatioPct` from `100 * clamp(R_new / R25, 0, 1)` to
+   `clamp(100 * (2 - R25 / R_new), 0, 100)`. The app's `sohFromResistance`,
+   `sohVectors.json`, every health term derived from the ratio, and the
+   65 % / 80 % lines (ratio units) follow it on the paired app branch
+   cc/20261027-235747-32a0. The lines are restated at the SAME resistance:
+   replace 2 - 1/0.65 = 46.2 %, watch 2 - 1/0.80 = 75 %, alert clear
+   2 - 1/0.85 = 82.4 %. **Merge both PRs together or neither.**
+   **Decision needed from Chris (found while porting):** every health
+   uncertainty term is a fraction of R25 or R_ref, and on the linear scale a
+   fraction u of R is rho u points of health (rho = R25/R_ref >= 1), where
+   the ratio gave v u. The same evidence is about rho^2 (~2x) as many points.
+   With the tier bars unchanged (TIER_BARS.points 3/6/15/30) the rated-basis
+   derate (0.35-0.50) alone spans ~25-31 points, so EVERY rated-basis health
+   figure under about 65 % is withheld ("range wider than the Rough bar"),
+   none reaches Estimated, 733a's headline and all 14 history points are
+   withheld, and on 733a's real replay 49 updates (#24-76) drop from
+   soh_replace to soh_watch (D51: alerts never rarer). The app branch keeps
+   the honest terms and leaves those D51 pins FAILING on purpose
+   (alertReplay x4, soh.backtest x1, sohRestartGrid x1, guardRatchet
+   alerts.sohProducerVectors, perturbation x4 - the synthetic coverage bar
+   now has ~50 answered figures, not >150). Options: (1) accept - health
+   shows "—" on the rated basis until a battery has a baseline; (2) restate
+   the health tier bars on the linear scale (a loosening by the ratchet's
+   rules; needs your decision); (3) let a width-withheld health raise from its
+   precision band, as counts do (C1); (4) revisit the formula. Baseline-basis
+   figures (no derate term) stay Rough-to-Confirmed.
+   **RESOLVED 2026-11-04 (L-0119), delegated by Chris to the app ("do
+   everything you need to").** Picked **option 3**: a health figure withheld
+   only for width (`q.reason === WIDTH_REASON`) now raises `soh_replace` /
+   `soh_watch` from its OWN precision `band` (`bandFromInterval`, unaffected
+   by the wider combined uncertainty that withholds `q`), never printing a
+   number - `sohReplaceCeiling` / `sohWatchCeiling` in `src/domain/alerts.ts`,
+   the exact C1 precedent `countCeilingPct` already used for a width-withheld
+   charge count. Why not the others: option 1 (accept withheld) would have
+   let the real #73-76 alert disappear outright rather than downgrade - still
+   a D51 loss, a different one; option 2 (loosen the tier bars) is the EXACT
+   replace-to-watch downgrade D51 forbids, by construction; option 4 (revisit
+   the formula) is a materially larger, separate decision, not taken here.
+   Fixed: `src/domain/alerts.ts` (`widthWithheld`, `sohReplaceCeiling`,
+   `sohWatchCeiling`, the `cq`/`cReplace`/`cWatch` dispatch), with the ratchet
+   loosening recorded in `__tests__/fixtures/guardRatchet.lock.json`
+   (`alerts.qualifiedNeverRaiseVectors`, `alerts.qualifiedRaiseVectors`,
+   `probe.inputsDigest`/`probe.inputsDigestE8`, all citing this entry) and new
+   coverage in `__tests__/guardRatchet.test.ts` (`soh-ceiling-replace`,
+   `soh-ceiling-watch`). All 4 of the alertReplay D51 pins, the soh.backtest
+   pin and guardRatchet now pass; 733a's own real replay (#73-76, previously a
+   genuine D51 regression against batch-1/main) is clean. The 4 **perturbation**
+   failures named above are UNCHANGED by this fix (confirmed by running them
+   against this branch's HEAD commit, 7e882c3, before this resolution) - they
+   are a separate, still-open question (does health_pct's SYNTHETIC coverage
+   bar hold under the new formula's wider bands?), not an alert-severity
+   question, and are not resolved by picking an L-0119 option. One more
+   pre-existing, unrelated failure on this branch: `developerMode.test.ts`
+   ("the simulator echoes the calibration opcodes"), also present at 7e882c3,
+   also untouched by this fix.
+   Still open:
+   (a) firmware req #15 (`tempFactor` removal) is undecided - the app keeps
+   `cdrTempFactor`, and a change there needs a follow-up on both sides;
+   (b) firmware 0.40's learned per-battery R_new (`rintrend::rNewOf`, first
+   20 gated cranks after a swap) has no app counterpart - the app's R_ref is
+   its commissioning baseline or 2.268/CCA, so a swapped battery's device
+   SOH and app SOH use different R_new until that is ported; (c) the app
+   stores no SOH (it recomputes from cranks), but `device_live.soh_pct` holds
+   whatever formula the reporting board runs (ratio before 0.40, linear from
+   it) with no marker, and exports written before this change are ratio
+   (confirmed still true 2026-11-04: the column's Supabase migration comment
+   names only the SOH_VALID flag, no formula/firmware-version marker);
+   (d) found 2026-11-04 while checking firmware/app consistency for L-0119:
+   firmware PR #45 (0.43.0, merged to firmware main) bumped `kCaptureRev` to
+   5, and its own description flags that `APP_R_SEGMENT` / `BOARD_R_SEGMENT`
+   in `src/domain/firmwareTimeline.ts` need a rev-5 entry - confirmed still
+   missing on both app main and this branch. Until it's added, `appSegment(5)`
+   returns `null` and 0.43.0 cranks fall into the never-pooled `null` segment
+   (the same bug PR #45 itself named). Whether rev 5 joins segment C or gets
+   its own is explicitly left as the app's decision in PR #45's description -
+   not decided here, since it is a different question from L-0119's.
+
+2. **Addendum 2026-11-04, asked for by Chris alongside L-0119's delegation:
+   "it should also alert for sharp changes in Rin - batteries about to fail
+   have sudden spikes."** Checked whether this exists before building
+   anything. **It already does, since firmware 0.31.0**, and is unrelated to
+   L-0119/E8.1's severity question - a separate, already-working alert kind.
+   `firmware/src/RinTrend.h` (`rintrend::fold`, "audit item 17" header) folds
+   every `est::sohGate`-passed crank's temperature-normalised R25 into a
+   persisted EMA baseline and judges the step BEFORE the smoothing absorbs
+   it: `Verdict::Jump` when the new reading is `kJumpPct` (20 %) or more
+   above the baseline. That bit (RawState byte 2 bit 3, `RawFlag.RIN_JUMP`)
+   reaches the app via `rawState.ts`/`store.ts` (`rinJumpFromFlags`) into
+   `AlertContext.rinJump`, which `alerts.ts` (`kind: 'rin_jump'`, severity
+   `warn`, "sharp internal-resistance rise... check the terminals and
+   clamps") already raises, and `vehicleView.ts`/`diagnosticsView.ts` already
+   show on real screens. Pinned by the guard ratchet (`raise:rin-jump`) and
+   firmware's own `test/rintrend_vectors.cpp`.
+   **Firmware PR #42's "temperature-gated jump verdict" (0.40.0) is an
+   accuracy fix to THIS SAME detector, not a different filter**:
+   `kJumpMaxTempDeltaC` (10 °C) is a GUARD that suspends judging a step only
+   when the two readings are far enough apart in temperature that the CDR
+   normalisation's own error could fake one (RinTrend.h's own comment derives
+   this from the curve's slope) - it does not change what counts as a jump,
+   it only widens the few cases that are left un-judged rather than
+   misjudged. Readings too far apart in temperature still fold into the
+   baseline; they are just not compared.
+   **Verified the 20 % threshold against real data, not just the firmware
+   comment's 3-crank example**: replayed all 106 of 441d644f733a's real
+   cranks through `resistanceAt25C_Cdr` and `isMeasurementGrade` (app code,
+   byte-for-byte tied to firmware's `tempFactor`/`sohGate`). Of 65
+   measurement-grade cranks (93 with a usable R25 at all), consecutive-crank
+   `|deltaPct|` within `kJumpMaxTempDeltaC` of each other: median 1.39 %, p90
+   3.62 %, p99 4.86 %, **max 5.91 %** - 0 of 46 pairs over 20 %. Over EVERY
+   crank (not measurement-grade filtered) the max jumps to 86.8 % (one pair,
+   1 of 61) - exactly the kind of re-crank/loaded-rest noise `sohGate` exists
+   to keep out of this comparison, which is why the detector reads its input
+   downstream of that gate. 20 % sits with more than 3x margin above this
+   real car's natural measurement-grade scatter and is not a loose bar.
+   **Nothing added or changed.** No code touches this; it was already
+   correct, already shipped, already tested, and does not interact with
+   L-0119's fix (independent alert kind, no qualifier/precision-band
+   involvement, no D51 angle - a firmware-latched boolean, not a
+   width-withheld figure).
 
 ## E7. Asked for by Chris, 2026-10-26
 

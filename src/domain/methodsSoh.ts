@@ -18,7 +18,8 @@
 // a curve is how the app's normalisation and the firmware's drift apart.
 import {
   resistanceAt25C as arrheniusR25, resistanceAt25C_Cdr as cdrR25,
-  expectedNewResistance, ccaFromResistance, internalResistance, SOH_REPLACE_BELOW,
+  expectedNewResistance, ccaFromResistance, internalResistance, SOH_REPLACE_BELOW, SOH_REPLACE_RATIO,
+  sohRTerm, sohScaledR,
   type ChangeSinceStart, type SohResult, type SohSubset,
 } from './estimation';
 import { measuredRInt, type Chemistry, type CrankEvent } from '../device/contract';
@@ -93,14 +94,16 @@ function withheldRow(quantity: Qualified['quantity'], reason: string): Qualified
 }
 
 /**
- * ⚠️ B5.4 (D2): ONE CRANK'S HEALTH RATIO, QUALIFIED AS THE HEADLINE IS - FROM ONE START. The rows "resistance
- * ratio vs 2.268/CCA", "vs 2160/CCA" and "cranking amps implied, against the rating" printed bare percentages
- * (the Simulator check: no `qualified`). Each is R_ref / R25 for this crank, so its Qualified is the headline's
+ * ⚠️ B5.4 (D2): ONE CRANK'S HEALTH FIGURE, QUALIFIED AS THE HEADLINE IS - FROM ONE START. The rows "health vs
+ * 2.268/CCA", "vs 2160/CCA" and "cranking amps implied, against the rating" printed bare percentages (the
+ * Simulator check: no `qualified`). Each is a function of R25 / R_ref for this crank - linear, 2 - R25 / R_ref,
+ * since firmware 0.40.0; `form: 'ratio'` for the implied-CCA row, R_ref / R25 - so its Qualified is the headline's
  * own reference terms (bands.sohTerms: the derate on the rated basis, the temperature curve, a catalogue rating;
  * the SOH_BOX caps; single-observation) with the rank interval replaced by this crank's own resistance terms
  * (back-to-back repeatability and crank-to-crank condition, as R's own band on the crank screen) and the
  * cold-curve width below 21 °C (as history.crankCcaShown), plus the unverified-shunt cap R carries. Above 100 %
- * a health figure has no band (qualify refuses it); that is said rather than clamped.
+ * (and, on the linear scale, below 0 %) a health figure has no band (qualify refuses it); that is said rather
+ * than clamped.
  */
 function singleCrankHealthQ(pct: number | null, a: {
   basis: 'rated' | 'baseline'; tempC: number | null; chem: Chemistry | null | undefined; ratedCca: number | null;
@@ -111,27 +114,39 @@ function singleCrankHealthQ(pct: number | null, a: {
    * carries the Arrhenius curve's measured crank-to-crank scatter instead (arrhenius-scatter, 13.7 %).
    */
   curve?: 'cdr' | 'arrhenius';
+  /** 'linear' (default): 100 (2 - R25 / R_ref). 'ratio': 100 R_ref / R25, the implied-CCA row. */
+  form?: 'linear' | 'ratio';
 }): Qualified | undefined {
   if (pct == null || !Number.isFinite(pct)) return undefined;
   if (pct > 100) {
-    return withheldRow('health_pct', 'above 100 % of the reference: a qualified health figure stops at 100 %, and this single-start ratio is not clamped');
+    return withheldRow('health_pct', 'above 100 % of the reference: a qualified health figure stops at 100 %, and this single-start figure is not clamped');
+  }
+  if (pct < 0) {
+    return withheldRow('health_pct', 'below 0 %: the resistance is more than twice the reference, a qualified health figure stops at 0 %, and this single-start figure is not clamped');
   }
   const v = pct / 100;
+  const ratio = a.form === 'ratio';
+  // A fractional error f in R25, in points: f v each side under the ratio, exact on the linear scale (sohRTerm).
+  const rPts = (f: number) => { const e = ratio ? { lo: f * v, hi: f * v } : sohRTerm(v, f); return { lo: e.lo * 100, hi: e.hi * 100 }; };
   const ref = sohTerms({
+    form: ratio ? 'ratio' : 'linear',
     precisionLo: v, precisionHi: v, value: v, basis: a.basis,
     ratedCcaSource: a.i.ratedCcaSource ?? null, groupRange: a.i.groupRange ?? null, chem: a.chem ?? null,
     crankTemps: [a.tempC], ratedCca: a.ratedCca, ratedAh: a.i.ratedAh ?? null, deviceId: a.i.deviceId ?? null,
   });
   const arr = a.curve === 'arrhenius';
   const terms: Term[] = ref.terms.filter((t) => t.id !== 'soh-precision' && !(arr && t.id === 'temp-curve'));
-  terms.push({ id: 'r-repeat', label: 'Back-to-back repeatability', kind: 'sigma', lo: CRANK_R_SIGMA.repeat * pct, hi: CRANK_R_SIGMA.repeat * pct, resolved: true });
+  terms.push({ id: 'r-repeat', label: 'Back-to-back repeatability', kind: 'sigma', ...rPts(CRANK_R_SIGMA.repeat), resolved: true });
   terms.push(arr
-    ? { id: 'arrhenius-scatter', label: 'Arrhenius crank-to-crank scatter (13.7 %)', kind: 'sigma', lo: ARRHENIUS_R_SCATTER * pct, hi: ARRHENIUS_R_SCATTER * pct, resolved: true }
-    : { id: 'r25-condition', label: 'Crank-to-crank condition', kind: 'sigma', lo: CRANK_R_SIGMA.condition * pct, hi: CRANK_R_SIGMA.condition * pct, resolved: true });
+    ? { id: 'arrhenius-scatter', label: 'Arrhenius crank-to-crank scatter (13.7 %)', kind: 'sigma', ...rPts(ARRHENIUS_R_SCATTER), resolved: true }
+    : { id: 'r25-condition', label: 'Crank-to-crank condition', kind: 'sigma', ...rPts(CRANK_R_SIGMA.condition), resolved: true });
   const u = !arr && a.tempC != null ? cdrCurveUncertainty(a.tempC) : 0;
   if (u > 0) {
-    // R25 may be (1 ± u) of the figure, so health R_ref/R25 may be 1/(1 ± u) of it.
-    terms.push({ id: 'cold-curve', label: 'CDR curve below 21 °C', kind: 'bound', lo: pct - pct / (1 + u), hi: u < 1 ? pct / (1 - u) - pct : Infinity, resolved: false });
+    // R25 may be (1 ± u) of the figure: the ratio R_ref/R25 may be 1/(1 ± u) of it; linear health is
+    // 2 - (2 - v)(1 ± u), clamped.
+    terms.push(ratio
+      ? { id: 'cold-curve', label: 'CDR curve below 21 °C', kind: 'bound', lo: pct - pct / (1 + u), hi: u < 1 ? pct / (1 - u) - pct : Infinity, resolved: false }
+      : { id: 'cold-curve', label: 'CDR curve below 21 °C', kind: 'bound', lo: Math.max(0, v - sohScaledR(v, 1 + u)) * 100, hi: Math.max(0, sohScaledR(v, 1 - u) - v) * 100, resolved: false });
   }
   const caps: Cap[] = [...new Set([...ref.caps, 'unverified-shunt' as Cap, ...(a.extraCaps ?? [])])];
   return qualify('health_pct', pct, terms, caps);
@@ -157,20 +172,23 @@ export const R_NEW_CDR_SLIDE = (cca: number) => 2.160 / cca;
 
 /**
  * The CDR's LINEAR form, 100 - (R0 - R_new)/R_new * 100, clamped 0..100.
- * SUPERSEDED by decision D3 (2026-10-01) and kept only as a labelled comparison.
+ * Since firmware 0.40.0 this IS the headline's arithmetic (sohFromResistance,
+ * 100 (2 - R0 / R_new)); what stays superseded (D3) is pairing it with the raw
+ * 5.4/CCA endpoint, the only row that still calls it.
  */
 export function sohCdrLinearPct(r0: number, rNew: number): number {
   return Math.max(0, Math.min(100, 100 - ((r0 - rNew) / rNew) * 100));
 }
 
 /**
+ * The headline formula, 100 (2 - R25 / R_ref) (firmware 0.40.0), UNCLAMPED.
  * ⚠️ NOT CLAMPED, AND THAT IS THE WHOLE POINT ON THIS SCREEN. computeSoh clamps
- * at 100 % for the headline; a comparison that clamped would make a battery
+ * to 0-100 % for the headline; a comparison that clamped would make a battery
  * better than the rule of thumb predicts read exactly 100 % on every row and
  * hide the spread between references.
  */
-function sohRatioPct(r25: number, rRef: number): number {
-  return (rRef / r25) * 100;
+function sohLinearPct(r25: number, rRef: number): number {
+  return (2 - r25 / rRef) * 100;
 }
 
 const ARRHENIUS_REJECTED = 'Arrhenius (beta 1500 K) - rejected by this battery\'s data';
@@ -266,9 +284,9 @@ export function sohMethods(i: SohInputs): MethodResult[] {
       ? `this start falls in a window excluded for crank resistance (${rWhy.replace(/ window$/, '')})`
       : `this start's resistance is not a measurement (${rWhy})`;
   const basis: 'rated' | 'baseline' = i.baselineResistance != null && i.baselineResistance > 0 ? 'baseline' : 'rated';
-  const healthQ = (pct: number | null, b: 'rated' | 'baseline'): Qualified | undefined => (rExcludedWhy && pct != null
+  const healthQ = (pct: number | null, b: 'rated' | 'baseline', form: 'linear' | 'ratio' = 'linear'): Qualified | undefined => (rExcludedWhy && pct != null
     ? withheldRow('health_pct', rExcludedWhy)
-    : singleCrankHealthQ(pct, { basis: b, tempC: tC, chem: i.chemistry, ratedCca: rated, i }));
+    : singleCrankHealthQ(pct, { basis: b, tempC: tC, chem: i.chemistry, ratedCca: rated, i, form }));
   // ⚠️ ARRHENIUS STAYS COMPUTED HERE (D14: "Arrhenius stays visible, labelled 'rejected by this battery's data'
   // ... keeps Chris's 'show both'"; section 1: CDR next to Arrhenius). B5.4 review round 1: the builder had
   // withheld it. Chris, 2026-10-22: the row itself is now hidden from the screen (the case against it is
@@ -278,7 +296,7 @@ export function sohMethods(i: SohInputs): MethodResult[] {
   // 2.36 % - so a curve that scatters 13.7 % read Rough on a range that missed the CDR row's for the same crank.
   // Now: the reference terms (derate, catalogue rating), the repeat, the Arrhenius scatter, the cap
   // 'outside-validated-domain'. Past the Rough bar it would be shown untiered, "not used" (rejectedForComparison).
-  const arrPct = arr != null && rRef != null ? sohRatioPct(arr, rRef) : null;
+  const arrPct = arr != null && rRef != null ? sohLinearPct(arr, rRef) : null;
   const arrShown = (() => {
     if (arrPct == null) return undefined;
     if (rExcludedWhy) return { qualified: withheldRow('health_pct', rExcludedWhy) };
@@ -287,8 +305,8 @@ export function sohMethods(i: SohInputs): MethodResult[] {
     });
     return q ? rejectedForComparison(q) : undefined;
   })();
-  const primaryPct = cdr != null && rRef != null ? sohRatioPct(cdr, rRef) : null;
-  const slidePct = cdr != null && rated != null ? sohRatioPct(cdr, R_NEW_CDR_SLIDE(rated)) : null;
+  const primaryPct = cdr != null && rRef != null ? sohLinearPct(cdr, rRef) : null;
+  const slidePct = cdr != null && rated != null ? sohLinearPct(cdr, R_NEW_CDR_SLIDE(rated)) : null;
   const ccaPct = appCca != null && rated != null ? (appCca / rated) * 100 : null;
   const boardQ: Qualified | undefined = board == null ? undefined
     : rExcludedWhy ? withheldRow('r_mohm', rExcludedWhy)
@@ -296,9 +314,9 @@ export function sohMethods(i: SohInputs): MethodResult[] {
   const rows: MethodResult[] = [
     {
       id: 'r0-endpoint',
-      label: 'Resistance ratio vs 2.268/CCA rule of thumb',
-      basis: `model: resistance ratio; R₀ is the app’s own dV/|I| from the conversion at the voltage minimum, normalised with the CDR temperature curve from board temperature, divided into ${refName}. R_new is a rule of thumb (±30 %). This is the health figure’s own formula, from this crank alone.`,
-      caveat: 'Needs a crank taken with a valid temperature, rested and above 70 % charge. Above 100 % means better than the rule of thumb predicts; the headline clamps there.',
+      label: 'Health vs 2.268/CCA rule of thumb',
+      basis: `model: linear in resistance, 100 × (2 − R₂₅/R_ref) - 100 % at R_ref, 0 % at twice it; R₀ is the app’s own dV/|I| from the conversion at the voltage minimum, normalised with the CDR temperature curve from board temperature, against ${refName}. R_new is a rule of thumb (±30 %). This is the health figure’s own formula (the monitor’s since firmware 0.40), from this crank alone.`,
+      caveat: 'Needs a crank taken with a valid temperature, rested and above 70 % charge. Above 100 % means better than the rule of thumb predicts, below 0 % worse than twice it; the headline clamps to 0-100 %.',
       value: primaryPct,
       unit: '%',
       primary: true,
@@ -306,7 +324,7 @@ export function sohMethods(i: SohInputs): MethodResult[] {
     },
     {
       id: 'r0-endpoint-arrhenius',
-      label: `Same ratio, ${ARRHENIUS_REJECTED}`,
+      label: `Same formula, ${ARRHENIUS_REJECTED}`,
       basis: 'The same reference and mapping, with R₀ normalised by an Arrhenius law (beta 1500 K) instead of the CDR’s four gains.',
       caveat: ARRHENIUS_CAVEAT,
       value: arrPct,
@@ -316,18 +334,18 @@ export function sohMethods(i: SohInputs): MethodResult[] {
     },
     {
       id: 'r0-cdr-slide',
-      label: 'Resistance ratio vs 2160/CCA (CDR slide)',
-      basis: 'The CDR slide’s published constant, read as milliohms, as the reference for the same ratio.',
-      caveat: 'The CDR constant is 4.8 % below the derated reference above, so this row reads about 5 % lower - the two are the same correction arrived at independently, not independent confirmation.',
+      label: 'Health vs 2160/CCA (CDR slide)',
+      basis: 'The CDR slide’s published constant, read as milliohms, as the reference for the same formula.',
+      caveat: 'The CDR constant is 4.8 % below the derated reference above, so R₂₅/R_ref is 5 % higher and this row reads about 5-10 points lower (5 × R₂₅/R_new) - the two are the same correction arrived at independently, not independent confirmation.',
       value: slidePct,
       unit: '%',
       ...(healthQ(slidePct, 'rated') ? { qualified: healthQ(slidePct, 'rated') } : {}),
     },
     {
       id: 'r0-sae-endpoint',
-      label: 'CDR linear form vs 5.4/CCA (superseded)',
-      basis: 'The raw SAE J537 endpoint with no derate, through the CDR’s linear 100 − (R₀ − R_new)/R_new. What firmware before 0.28 published as the device’s own health.',
-      caveat: 'Comparison only, superseded by D3: a 30 s, −18 °C endpoint applied to a millisecond resistance saturates at 100 % until the battery has degraded about 1.7x.',
+      label: 'Health vs 5.4/CCA (superseded reference)',
+      basis: 'The raw SAE J537 endpoint with no derate, through the CDR’s linear 100 − (R₀ − R_new)/R_new - the headline’s own arithmetic since firmware 0.40, against the endpoint firmware before 0.28 published its health on.',
+      caveat: 'Comparison only, the reference superseded by D3: a 30 s, −18 °C endpoint applied to a millisecond resistance saturates at 100 % until the battery has degraded about 1.7x.',
       value: cdr != null && rated != null ? sohCdrLinearPct(cdr, R_NEW_ENDPOINT(rated)) : null,
       unit: '%',
       ...(cdr != null && rated != null ? { qualified: withheldRow('health_pct', 'superseded by decision D3 (a 30 s, -18 °C endpoint applied to a millisecond resistance)') } : {}),
@@ -335,11 +353,11 @@ export function sohMethods(i: SohInputs): MethodResult[] {
     {
       id: 'cca-ratio',
       label: 'Cranking amps implied, against the rating',
-      basis: 'The app’s own CCA estimate from this crank’s resistance (2.268/R₂₅), as a fraction of the rated CCA. The same constant as the primary row, read the other way.',
-      caveat: 'Not an independent measurement - it moves with the rule-of-thumb constant exactly as the primary row does.',
+      basis: 'The app’s own CCA estimate from this crank’s resistance (2.268/R₂₅), as a fraction of the rated CCA: R_new/R₂₅, the ratio health was published as before firmware 0.40. The same constant as the primary row, read the other way.',
+      caveat: `Not an independent measurement - it moves with the rule-of-thumb constant as the primary row does. It is a ratio, not the linear health above: the replace line is ${Math.round(SOH_REPLACE_RATIO * 100)} % here and ${Math.round(SOH_REPLACE_BELOW * 100)} % there, at the same resistance.`,
       value: ccaPct,
       unit: '%',
-      ...(healthQ(ccaPct, 'rated') ? { qualified: healthQ(ccaPct, 'rated') } : {}),
+      ...(healthQ(ccaPct, 'rated', 'ratio') ? { qualified: healthQ(ccaPct, 'rated', 'ratio') } : {}),
     },
     {
       id: 'cca-device',
@@ -431,7 +449,7 @@ export function eolMethods(i: EolInputs): MethodResult[] {
     {
       id: 'wear-trend',
       label: 'Wear trend (overnight starts, day means)',
-      basis: `The slope of ln R25 (CDR curve) over local-day means of the overnight starts of the newest capture segment, extrapolated to the resistance at which health reads ${Math.round(SOH_REPLACE_BELOW * 100)} % (R_ref / ${SOH_REPLACE_BELOW}) - the headline’s own condemn point.`,
+      basis: `The slope of ln R25 (CDR curve) over local-day means of the overnight starts of the newest capture segment, extrapolated to the resistance at which health reads ${Math.round(SOH_REPLACE_BELOW * 100)} % (R_ref / ${SOH_REPLACE_RATIO}) - the headline’s own condemn point.`,
       caveat: w ? w.reason : 'Needs 20 days of overnight starts spread over 90 days, a rising slope, and t of 2 or more.',
       value,
       unit: 'days',

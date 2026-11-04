@@ -8,7 +8,10 @@
  * The "before" file __tests__/fixtures/fastStart_summaries_before.json was written by this test with
  * F1_WRITE_GOLDEN=1 on the code before F1's speed-ups: first at d38b014; re-written at the merge with B5.5
  * (which changes summaries, e.g. lastRest.excluded) on B5.5's head f6c65d4, with only this test, its two
- * helpers and the cache codec added, so it still proves F1 changes no figure. Random row ids are replaced
+ * helpers and the cache codec added, so it still proves F1 changes no figure. Re-written again for OPEN_WORK.md
+ * E8 (firmware 0.40.0's linear SOH): checked field by field against the previous file, only 733a's `soh`
+ * object moved (values, precision edges, terms, tiers - Rough to withheld); every band, legacy band and subset
+ * band is identical, the Falcon's summaries and every non-health field are byte-identical. Random row ids are replaced
  * by placeholders; the clock is held at the fixture's last row + 600 s.
  *
  * ⚠️ LABELS. These are IN-SAMPLE REGRESSION PINS: "the same inputs give the same outputs as before". They

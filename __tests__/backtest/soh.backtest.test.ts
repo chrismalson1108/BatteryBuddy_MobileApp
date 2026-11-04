@@ -147,20 +147,27 @@ describe('headline replay (frozen cranks refused)', () => {
     expect(pts.filter((p) => p.soh.headlineSet === 'all-grade').every((p) => p.soh.caption === 'from measurement-grade starts, including starts not known to follow 8 h of rest')).toBe(true);
     const last = pts[pts.length - 1].soh;
     expect([last.headlineSet, last.band, last.subsets.rested.n]).toEqual(['rested', 'threshold', 10]);
-    expect(last.soh * 100).toBeCloseTo(64.06, 2);
-    expect(last.precisionLo! * 100).toBeCloseTo(63.01, 2);
-    expect(last.precisionHi! * 100).toBeCloseTo(66.14, 2);
+    // ⚠️ RE-PINNED (OPEN_WORK.md E8, firmware 0.40.0): the same medians on the linear scale, L(x) = 2 - 1/x of
+    // the D3 ratio figures 64.06 % [63.01-66.14] - 43.9 % [41.3-48.8]. One ratio hundredth is ~2.4 linear ones
+    // here, so the pins are to 0.05 points.
+    const L = (x: number) => 100 * (2 - 1 / x);
+    expect(last.soh * 100).toBeCloseTo(L(0.6406), 1);
+    expect(last.precisionLo! * 100).toBeCloseTo(L(0.6301), 1);
+    expect(last.precisionHi! * 100).toBeCloseTo(L(0.6614), 1);
     // SOH-7's comparison rows at the same moment (plan: all 64.8 [63.6-66.6], restarts 64.9 [64.1-66.6]; here the
     // newest segment only and #71 refused, so they differ by -0.2 and +0.8 points; recorded, not tuned).
     expect([+(last.subsets.all.soh! * 100).toFixed(2), +(last.subsets.all.precisionLo! * 100).toFixed(2), +(last.subsets.all.precisionHi! * 100).toFixed(2)])
-      .toEqual([64.56, 63.44, 66.57]);
+      .toEqual([45.11, 42.38, 49.78]);   // E8: L(64.56 / 63.44 / 66.57 %)
     expect([+(last.subsets.restarts.soh! * 100).toFixed(2), +(last.subsets.restarts.precisionLo! * 100).toFixed(2), +(last.subsets.restarts.precisionHi! * 100).toFixed(2)])
-      .toEqual([65.69, 64.1, 66.82]);
-    // SOH-8 acceptance: no update labelled 'replace' while its interval reaches 65 %.
-    expect(k.filter((p) => p.soh.band === 'replace' && p.soh.precisionHi! >= 0.65)).toEqual([]);
+      .toEqual([47.76, 43.99, 50.34]);   // E8: L(65.69 / 64.10 / 66.82 %)
+    // SOH-8 acceptance: no update labelled 'replace' while its interval reaches the replace line (46.2 %, E8).
+    // (A literal, not SOH_REPLACE_BELOW: backtests import only what main 5fb267f exports statically, C21.)
+    expect(k.filter((p) => p.soh.band === 'replace' && p.soh.precisionHi! >= 2 - 1 / 0.65)).toEqual([]);
     // The Qualified figure: rated basis (derate + temperature curve + precision), IN-SAMPLE REGRESSION PIN.
     // ⚠️ SUPERSEDES (B4.8, D1): health_pct failed B4.8's synthetic coverage bar at RSS (85.9 % of 248 in-box figures < 93 % over 512 LHS batteries; 90.3 % with the rested-start step drawn within one capture revision, 0.8-1.5 %), so it combines fully linearly (qualifier LINEAR_FALLBACK). The failure is conditional on that step (unmeasured above 1.5 % within one revision) together with the board-above-battery gap and the cold-curve variants: see the LINEAR_FALLBACK doc. SYNTHETIC; reversing it is Chris's call (D1). Was 'estimated' (RSS 12.6 points, under the 15-point bar); summed linearly it is over 15: Rough.
-    expect(last.q!.tier).toBe('rough');
+    // ⚠️ RE-PINNED AGAIN (OPEN_WORK.md E8), the safe direction: on the linear scale the derate alone is -31/+25
+    // points, past the 30-point Rough bar: withheld.
+    expect(last.q!.tier).toBe('withheld');
   });
 
   it(B33 ? 'B3.3 forward check: the next update\'s median R25 lies inside the current rank interval (overlapping windows, in-sample)' : 'forward check (B3.3 only)', () => {

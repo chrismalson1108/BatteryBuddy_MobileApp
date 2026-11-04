@@ -33,9 +33,13 @@ import { RESTART_R_BIAS, SOC_R_EFFECT } from './provenance';
 import { ROLLUP_PARKED_N, type RestClass } from './restClass';
 import {
   CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_CUTOFF_V, SOH_REFERENCE_V, cdrTempFactor,
+  ratioFromSoh, sohFromRatio, sohRTerm, sohScaledR,
 } from './sohReference';
 
-export { CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_CUTOFF_V, SOH_REFERENCE_V, cdrTempFactor };
+export {
+  CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_CUTOFF_V, SOH_REFERENCE_V, cdrTempFactor,
+  ratioFromSoh, sohFromRatio, sohRTerm, sohScaledR,
+};
 export type { RestClass };
 
 /* ------------------------------------------------------------------ *
@@ -206,14 +210,19 @@ export function expectedNewResistance(
 }
 
 /**
- * The one SOH formula: clamp(R_ref / R25, 0, 1). The resistance ratio IS the
- * CCA ratio, which is the unit the 65 % replace threshold is stated in, and
- * the unit in which a per-battery baseline cancels the constant entirely.
- * Identical to est::sohRatioPct in the firmware (which returns percent).
+ * The one SOH formula: clamp(2 - R25 / R_ref, 0, 1) - linear in resistance,
+ * 100 % at R_ref, 0 % at twice it (sohReference.sohFromRatio). Identical to
+ * est::sohRatioPct in the firmware from 0.40.0 (which returns percent).
+ *
+ * ⚠️ UNTIL 0.40.0 BOTH SIDES PUBLISHED THE D3 RATIO clamp(R_ref / R25, 0, 1),
+ * the CCA ratio the industry's 65 % replace line is stated in. The lines below
+ * are restated at the same resistance, so a battery crosses them exactly where
+ * it did; only the number printed beside them moved (Lukesmobile 70.3 % ->
+ * 57.7 % at 5.163 mOhm, 625 CCA). A per-battery baseline still cancels the
+ * derate: R25 / R_ref is the same ratio either way.
  */
 export function sohFromResistance(resistance25: number, rRef: number): number {
-  const ratio = resistance25 / Math.max(1e-6, rRef);
-  return Math.max(0, Math.min(1, 1 / Math.max(1e-6, ratio)));
+  return sohFromRatio(resistance25 / Math.max(1e-6, rRef));
 }
 
 export function sohSensitivity(
@@ -806,9 +815,31 @@ export function crankSegmentKey(c: Pick<CrankMarks, 'captureRev'>): string {
 
 export type SohBand = 'good' | 'watch' | 'threshold' | 'replace' | 'unknown';
 
-/** Industry practice is to condemn a starter battery below ~65-70% of rated CCA. */
-export const SOH_REPLACE_BELOW = 0.65;
-export const SOH_WATCH_BELOW = 0.8;
+/**
+ * Industry practice is to condemn a starter battery below ~65-70 % of rated
+ * CCA - a CCA RATIO, R_ref / R25 = 0.65, i.e. R25 = R_ref / 0.65. Watch at a
+ * ratio of 0.80 (R25 = 1.25 R_ref).
+ *
+ * ⚠️ RESTATED ON THE LINEAR SCALE AT THE SAME RESISTANCE (firmware 0.40.0,
+ * OPEN_WORK.md E8). The health number moved from R_ref / R25 to 2 - R25 / R_ref;
+ * a line left at 0.65 would have condemned at R25 = 1.35 R_ref instead of
+ * 1.54 R_ref - a battery retired a third of the way sooner on no new evidence.
+ * These are the ratio lines' images, 46.2 % and 75 %: every band, alert and
+ * condemn resistance falls exactly where it did. The firmware's
+ * kSohReplaceBelow (Estimate.h) is still the 0.65 RATIO and is not compared
+ * against a percentage on the board.
+ */
+export const SOH_REPLACE_RATIO = 0.65;
+export const SOH_WATCH_RATIO = 0.8;
+/** C2's clear line in the old unit: watch + 0.05 = 0.85 as a ratio. */
+export const SOH_CLEAR_RATIO = SOH_WATCH_RATIO + 0.05;
+export const SOH_REPLACE_BELOW = sohFromRatio(1 / SOH_REPLACE_RATIO);
+export const SOH_WATCH_BELOW = sohFromRatio(1 / SOH_WATCH_RATIO);
+/**
+ * An open soh_watch / soh_replace clears above the ratio 0.85 (watch + 0.05 in
+ * the old unit, C2), restated the same way: 2 - 1/0.85 = 82.4 %.
+ */
+export const SOH_CLEAR_ABOVE = sohFromRatio(1 / SOH_CLEAR_RATIO);
 
 /**
  * A POINT health's band against the two lines, for surfaces that colour a
@@ -821,10 +852,10 @@ export function sohBand(soh: number): 'good' | 'watch' | 'replace' {
 
 /**
  * SOH-8 / D12: the band on the PRECISION interval [lo, hi] (health fractions):
- *   'replace'   hi < 0.65 (the whole interval is under the replace line);
- *   'threshold' lo < 0.65 <= hi (it straddles the replace line);
- *   'watch'     lo < 0.80 otherwise (under, or straddling, the watch line);
- *   'good'      lo >= 0.80;
+ *   'replace'   hi < SOH_REPLACE_BELOW (46.2 %; the whole interval is under the replace line);
+ *   'threshold' lo < SOH_REPLACE_BELOW <= hi (it straddles the replace line);
+ *   'watch'     lo < SOH_WATCH_BELOW (75 %) otherwise (under, or straddling, the watch line);
+ *   'good'      lo >= SOH_WATCH_BELOW;
  *   'unknown'   fewer than MIN_CRANKS_FOR_A_BAND cranks, or no interval.
  * ⚠️ NO SINGLE "replace", "watch" OR "good" WHILE THE INTERVAL SPANS THAT LINE.
  */
@@ -845,12 +876,12 @@ export interface SohSubset {
   seqs: number[];
   /** Median CDR R25, ohms (the upper median for an even n, as computeSoh has always taken it). */
   r25: number | null;
-  /** R_ref / r25 clamped to 1, or null without a reference. */
+  /** sohFromResistance(r25, R_ref) (2 - r25 / R_ref, clamped 0..1), or null without a reference. */
   soh: number | null;
   /** The rank interval of the median R25 (bands.medianInterval, cold-curve widths), ohms. */
   r25Lo: number | null;
   r25Hi: number | null;
-  /** On health: R_ref / r25Hi and R_ref / r25Lo, capped at 1. */
+  /** On health: sohFromResistance of r25Hi and of r25Lo (clamped 0..1). */
   precisionLo: number | null;
   precisionHi: number | null;
   /** The interval's nominal coverage (97.9 % at n = 10; 75 / 87.5 / 93.75 % at n = 3-5). */
@@ -882,8 +913,8 @@ function r25Of(c: CrankEvent): number | null {
  * of a drive reads HIGH (restarts read RESTART_R_BIAS lower R than soaked
  * starts on 733a, in-sample), so it carries this one-sided LOW term, in points.
  */
-export function restartBiasTerm(v: number): Term {
-  return { id: 'restart-r-bias', label: 'Starts within 8 h of a drive read high (soaked starts +4.6 % R)', kind: 'bound', lo: v * (1 - 1 / (1 + RESTART_R_BIAS)) * 100, hi: 0, resolved: false };
+export function restartBiasTerm(v: number, rho?: number): Term {
+  return { id: 'restart-r-bias', label: 'Starts within 8 h of a drive read high (soaked starts +4.6 % R)', kind: 'bound', lo: Math.max(0, v - sohScaledR(v, 1 + RESTART_R_BIAS, rho)) * 100, hi: 0, resolved: false };
 }
 
 /** The median figure over the newest HEADLINE_MEDIAN_N of `cs` (newest first), against `ref`. */
@@ -895,8 +926,8 @@ export function sohSubset(cs: readonly CrankEvent[], ref: number | null, set: So
   const r25 = sorted.length ? sorted[Math.floor(sorted.length / 2)] : null;
   const iv = medianInterval(r25s, us);
   const soh = r25 != null && ref != null ? sohFromResistance(r25, ref) : null;
-  const precisionLo = iv && ref != null ? Math.min(1, ref / iv.hi) : null;
-  const precisionHi = iv && ref != null ? Math.min(1, ref / iv.lo) : null;
+  const precisionLo = iv && ref != null ? sohFromResistance(iv.hi, ref) : null;
+  const precisionHi = iv && ref != null ? sohFromResistance(iv.lo, ref) : null;
   return {
     set, n: recent.length, seqs: recent.map((c) => c.seq), r25, soh,
     r25Lo: iv?.lo ?? null, r25Hi: iv?.hi ?? null, precisionLo, precisionHi, coverage: iv?.coverage ?? null,
@@ -1041,7 +1072,7 @@ export const LEGACY_ASSUMED_RATED_CCA = 600;
 
 export interface SohResult {
   /**
-   * 0..1 overall health, R_ref / R25 with R25 on the CDR temperature curve.
+   * 0..1 overall health, clamp(2 - R25 / R_ref) with R25 on the CDR temperature curve.
    * ⚠️ NaN WHEN band IS 'unknown' (C2): no figure, so nothing reads it as
    * healthy (an alert's "clears above 85 %" included). Read it through
    * displaySoh.
@@ -1221,13 +1252,14 @@ export function computeSoh(input: SohInput): SohResult {
   const withQ = (sub: SohSubset): SohSubset => {
     if (!refInfo || sub.soh == null || sub.precisionLo == null || sub.precisionHi == null || sub.n < MIN_CRANKS_FOR_A_BAND) return { ...sub, q: null };
     const members = sub.seqs.map((sq) => inSeg.find((c) => c.seq === sq));
+    const rho = sub.r25 != null ? sub.r25 / refInfo.ref : undefined;
     const t = sohTerms({
-      precisionLo: sub.precisionLo, precisionHi: sub.precisionHi, value: sub.soh, basis: refInfo.basis,
+      precisionLo: sub.precisionLo, precisionHi: sub.precisionHi, value: sub.soh, basis: refInfo.basis, rho,
       ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
       crankTemps: members.map((c) => c?.tempC ?? null), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
     });
     const terms = members.some((c) => c != null && c.restClass !== undefined && c.restClass !== 'rested')
-      ? [...t.terms, restartBiasTerm(sub.soh)] : t.terms;
+      ? [...t.terms, restartBiasTerm(sub.soh, rho)] : t.terms;
     return { ...sub, q: qualify('health_pct', sub.soh * 100, terms, t.caps) };
   };
   subsets.rested = withQ(subsets.rested);
@@ -1367,13 +1399,14 @@ export function computeSoh(input: SohInput): SohResult {
   }
 
   const confidence = confidenceOf(r25s, resistance25, basis);
+  const rho = resistance25 / ref!;
   const terms = sohTerms({
-    precisionLo: headline.precisionLo!, precisionHi: headline.precisionHi!, value: soh, basis,
+    precisionLo: headline.precisionLo!, precisionHi: headline.precisionHi!, value: soh, basis, rho,
     ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
     crankTemps: recent.map((c) => c.tempC), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
   });
   // A headline taken from restarts ('all-grade') reads high: the one-sided restart term (B3.3 review round 2).
-  const hTerms = classified && recent.some((c) => c.restClass !== 'rested') ? [...terms.terms, restartBiasTerm(soh)] : terms.terms;
+  const hTerms = classified && recent.some((c) => c.restClass !== 'rested') ? [...terms.terms, restartBiasTerm(soh, rho)] : terms.terms;
   const q = qualify('health_pct', soh * 100, hTerms, terms.caps);
 
   return {
@@ -1500,14 +1533,15 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
       // set may straddle a capture step no term sizes. A zero-width range is
       // withheld, never shown as exact.
       const used = s0.seqs.map((q) => members.find((c) => c.seq === q)?.tempC ?? null);
+      const rho0 = s0.r25! / ref;
       const t0 = sohTerms({
-        precisionLo: f0.soh, precisionHi: f0.soh, value: f0.soh, basis: refInfo.basis,
+        precisionLo: f0.soh, precisionHi: f0.soh, value: f0.soh, basis: refInfo.basis, rho: rho0,
         ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
         crankTemps: used, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
       });
       const terms0: Term[] = t0.terms.filter((t) => t.id !== 'soh-precision');
       const notRested = s0.seqs.some((q) => { const rc = members.find((c) => c.seq === q)?.restClass; return rc !== undefined && rc !== 'rested'; });
-      if (notRested) terms0.push(restartBiasTerm(f0.soh));
+      if (notRested) terms0.push(restartBiasTerm(f0.soh, rho0));
       const caps0: Cap[] = [...new Set<Cap>([...t0.caps, 'outside-validated-domain'])];
       let q0 = qualify('health_pct', f0.soh * 100, terms0, caps0);
       if (q0.value != null && !(q0.hi! > q0.lo!)) q0 = qualify('health_pct', null, terms0, caps0);
@@ -1522,18 +1556,19 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
       if (!fr) return null;
       // ⚠️ NO FIGURE WITHOUT ITS TIER (B5.3; B4.1's refusal). With 1-2 starts there is no rank interval, so the
       // spread between starts stands in for it: one start's 1-sigma repeatability and condition scatter (health
-      // moves with R to first order), never divided by the root of n. Plus every reference term the headline
+      // moves with R: sohRTerm, rho x sigma points each side), never divided by the root of n. Plus every reference term the headline
       // carries, and the cap few-starts (Rough at best). A zero-width range is withheld, never shown as exact.
       const usedR = rested.seqs.map((q) => restedMembers.find((c) => c.seq === q)?.tempC ?? null);
+      const rhoR = rested.r25! / ref;
       const tr = sohTerms({
-        precisionLo: fr.soh, precisionHi: fr.soh, value: fr.soh, basis: refInfo.basis,
+        precisionLo: fr.soh, precisionHi: fr.soh, value: fr.soh, basis: refInfo.basis, rho: rhoR,
         ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
         crankTemps: usedR, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
       });
-      const spread: Term[] = crankRTerms(1).terms.map((x) => ({ ...x, lo: x.lo * fr.soh * 100, hi: x.hi * fr.soh * 100 }));
+      const spread: Term[] = crankRTerms(1).terms.map((x) => { const e = sohRTerm(fr.soh, x.lo, rhoR); return { ...x, lo: e.lo * 100, hi: e.hi * 100 }; });
       // B5.3 review round 2: the DEPRECATED unclassified path takes every usable start, restarts included, so its
       // figure carries the one-sided restart term too (only ever widens; fleetHealth always classifies).
-      const termsR: Term[] = [...tr.terms.filter((x) => x.id !== 'soh-precision'), ...spread, ...(classified ? [] : [restartBiasTerm(fr.soh)])];
+      const termsR: Term[] = [...tr.terms.filter((x) => x.id !== 'soh-precision'), ...spread, ...(classified ? [] : [restartBiasTerm(fr.soh, rhoR)])];
       const capsR: Cap[] = [...new Set<Cap>([...tr.caps, 'few-starts'])];
       let qr = qualify('health_pct', fr.soh * 100, termsR, capsR);
       if (qr.value != null && !(qr.hi! > qr.lo!)) qr = qualify('health_pct', null, termsR, capsR);
@@ -1548,17 +1583,18 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
         // Qualified carries the reference terms, the rank interval when there
         // is one, and the one-sided restart term on the low side.
         const used = restarts.seqs.map((q) => restartCranks.find((c) => c.seq === q)?.tempC ?? null);
+        const rhoF = restarts.r25! / ref;
         const t = sohTerms({
-          precisionLo: restarts.precisionLo ?? f.soh, precisionHi: restarts.precisionHi ?? f.soh, value: f.soh, basis: refInfo.basis,
+          precisionLo: restarts.precisionLo ?? f.soh, precisionHi: restarts.precisionHi ?? f.soh, value: f.soh, basis: refInfo.basis, rho: rhoF,
           ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
           crankTemps: used, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
         });
         // B5.5 (OPEN_WORK E4 build-59 item 1, B5.3 review round 3): with 1-2 restarts there is no rank interval,
         // so - as the rested-few path since B5.3 - one start's resistance scatter stands in for it (crankRTerms(1)
-        // scaled by soh x 100, never divided by the root of n). Only ever widens.
+        // on the linear scale, rho x sigma points each side, never divided by the root of n). Only ever widens.
         const spread: Term[] = restarts.n < MIN_CRANKS_FOR_A_BAND
-          ? crankRTerms(1).terms.map((x) => ({ ...x, lo: x.lo * f.soh * 100, hi: x.hi * f.soh * 100 })) : [];
-        return { ...f, q: qualify('health_pct', f.soh * 100, [...t.terms, ...spread, restartBiasTerm(f.soh)], t.caps) };
+          ? crankRTerms(1).terms.map((x) => { const e = sohRTerm(f.soh, x.lo, rhoF); return { ...x, lo: e.lo * 100, hi: e.hi * 100 }; }) : [];
+        return { ...f, q: qualify('health_pct', f.soh * 100, [...t.terms, ...spread, restartBiasTerm(f.soh, rhoF)], t.caps) };
       }
     }
   }
@@ -1572,6 +1608,7 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
   const sameSeg = soft.filter((g) => crankSegmentKey(g.c) === seg);
   const s = sohSubset(sameSeg.map((g) => g.c), ref, 'all');
   if (s.r25 == null || s.soh == null) return null;
+  const rhoS = s.r25 / ref;
   // ⚠️ THE PROVISIONAL RANGE CARRIES EVERY REFERENCE TERM THE BANDED FIGURE
   // CARRIES (B3.3 review). It is computed on the same reference - derate (on
   // the rated basis), temperature curve, catalogue rating - so it takes the
@@ -1607,19 +1644,19 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
     reason = `measured at about ${pct} % charge`
       + (unrested > 0 ? ` (${unrested} of ${sameSeg.length} starts without a full rest)` : '')
       + ' - not a health measurement; charge and re-test';
-    hiTerm = s.soh * SOC_R_EFFECT.gainMax * Math.max(0, SOC_R_EFFECT.kneeSoc - pcts[0] / 100) * 100;
+    hiTerm = Math.max(0, sohScaledR(s.soh, 1 / (1 + SOC_R_EFFECT.gainMax * Math.max(0, SOC_R_EFFECT.kneeSoc - pcts[0] / 100)), rhoS) - s.soh) * 100;
   } else {
     reason = 'the battery had not rested before these starts - not a health measurement';
   }
   const ref0 = sohTerms({
-    precisionLo: s.soh, precisionHi: s.soh, value: s.soh, basis: refInfo.basis,
+    precisionLo: s.soh, precisionHi: s.soh, value: s.soh, basis: refInfo.basis, rho: rhoS,
     ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
     crankTemps: sameSeg.map((g) => g.c.tempC), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
   });
   const terms: Term[] = ref0.terms.filter((t) => t.id !== 'soh-precision');
   if (hiTerm > 0) terms.push({ id: 'soc-r-effect', label: 'Charge below the 70 % gate (reads low)', kind: 'bound', lo: 0, hi: hiTerm, resolved: false });
   // Rest-uncertain starts are restarts in effect (the firmware says R_int is soft): they read high (review round 2).
-  if (unrested > 0) terms.push(restartBiasTerm(s.soh));
+  if (unrested > 0) terms.push(restartBiasTerm(s.soh, rhoS));
   const caps: Cap[] = [...new Set<Cap>([...ref0.caps, 'outside-validated-domain'])];
   let q = qualify('health_pct', s.soh * 100, terms, caps);
   // Belt and braces: a figure whose range has no width is withheld, never shown as exact.

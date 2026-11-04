@@ -42,7 +42,7 @@
 import { Chemistry } from '../device/contract';
 import { isChemistry } from './chemistry';
 import {
-  CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_REPLACE_BELOW, crankSegmentKey, expectedNewResistance, internalResistance,
+  CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_REPLACE_BELOW, crankSegmentKey, ratioFromSoh, expectedNewResistance, internalResistance,
   isMeasurementGrade, resistanceAt25C_Cdr, restedAnchorBefore, type GradedCrank, type RestedAnchor,
 } from './sohEstimation';
 
@@ -148,11 +148,15 @@ export function monthsToCondemn(rNowOhm: number, rCondOhm: number, slopePerYr: n
   return Math.max(0, (12 * Math.log(rCondOhm / rNowOhm)) / slopePerYr);
 }
 
-/** R_cond(d) = (baseline ?? 5.4 d / CCA) / 0.65, ohms. */
+/**
+ * R_cond(d) = (baseline ?? 5.4 d / CCA) / 0.65, ohms: the resistance at which
+ * health reaches SOH_REPLACE_BELOW. On the linear scale (firmware 0.40.0) that
+ * is R_ref (2 - SOH_REPLACE_BELOW), the same R_ref / 0.65 as under the ratio.
+ */
 export function condemnResistance(rRef: number | null | undefined, ratedCca: number | null, chemistry: Chemistry, d: number): number | null {
   const ref = rRef != null && Number.isFinite(rRef) && rRef > 0 ? rRef
     : ratedCca != null && Number.isFinite(ratedCca) && ratedCca > 0 ? expectedNewResistance(ratedCca, chemistry, d) : null;
-  return ref == null ? null : ref / SOH_REPLACE_BELOW;
+  return ref == null ? null : ref * ratioFromSoh(SOH_REPLACE_BELOW);
 }
 
 export function wearTrend(cranks: readonly GradedCrank[], o: WearOpts): WearTrend {

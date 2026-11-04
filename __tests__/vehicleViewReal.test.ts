@@ -11,7 +11,7 @@
  */
 import { loadFixture } from '../test-support/backtest/load';
 import { headlineEntries, replaySohAtEachCrank } from '../test-support/backtest/replay';
-import { measurementRefusal, restedAnchorBefore } from '../src/domain/estimation';
+import { measurementRefusal, restedAnchorBefore, SOH_REPLACE_BELOW, SOH_WATCH_BELOW } from '../src/domain/estimation';
 import {
   HEALTH_STALE_AFTER_S, ccaRangeText, gaugeView, headlineSubset, healthTempCaption, healthTermLines, historyCountAnchors, reanchorEpochs,
   rinJumpCard, staleHealthLine,
@@ -62,20 +62,25 @@ maybe('733a: the health surfaces after the newest crank (IN-SAMPLE REGRESSION PI
   // figures against the 93 % bar, linear 98.0 %) widens the band to 50.8-79.9: Rough (larger half-width 15.8
   // points), shown to the nearest 5 % as "≈65%, 50–80%", and the shown range touches the watch line, so the label
   // is the less definite "Watch or replace - undetermined". The shown range still contains B4.1's 53–77 %.
-  it('"≈65%, range 50-80%, Rough, Watch or replace - undetermined" (was Estimated 53-77% under RSS; plan D1)', () => {
+  // ⚠️ RE-PINNED AGAIN (OPEN_WORK.md E8, firmware 0.40.0), the safe direction: the same median is 43.9 % on the
+  // linear scale, the band (same resistance lines) is still 'threshold', and the rated-basis range is now wider
+  // than the Rough bar (derate -31/+25 points), so the gauge shows "—", withheld, and the label is 'Unknown'.
+  // Whether a withheld headline is acceptable here - or the health bars should be restated - is Chris's call (E8).
+  it('"—", withheld (was "≈65%, 50–80%, Rough" as the D3 ratio; E8), band still threshold', () => {
     const v = gaugeView(last.soh.q);
-    expect([last.soh.band, last.soh.headlineSet, v.label, v.range, v.tier]).toEqual(['threshold', 'rested', '≈65%', '50–80%', 'rough']);
-    expect(healthLabel(last.soh.q)).toBe('Watch or replace - undetermined');
-    expect(last.soh.q!.lo!).toBeLessThanOrEqual(53);
-    expect(last.soh.q!.hi!).toBeGreaterThanOrEqual(77);
+    expect([last.soh.band, last.soh.headlineSet, v.label, v.range, v.tier]).toEqual(['threshold', 'rested', '—', null, 'withheld']);
+    expect(last.soh.soh * 100).toBeCloseTo(43.91, 1);
+    expect(healthLabel(last.soh.q)).toBe('Unknown');
+    expect(last.soh.q!.reason).toBe('the range is wider than the Rough bar');
     expect(ccaRangeText(last.soh.resistance)).toBe('cranks like 340–490 CCA');
   });
 
   it('the "Why" card\'s terms and temperature caption', () => {
+    // E8: the same resistance terms in linear points - rho = 1.56 times wider than v x them under the ratio.
     expect(healthTermLines(last.soh.q, headlineSubset(last.soh))).toEqual([
-      'spread of the newest 10 overnight starts: −1.1/+2.1 points',
-      'CCA rule-of-thumb constant 0.35-0.50: −11/+12 points',
-      'temperature curve: ±1.5 points',
+      'spread of the newest 10 overnight starts: −2.6/+4.9 points',
+      'CCA rule-of-thumb constant 0.35-0.50: −31/+25 points',
+      'temperature curve: ±3.7 points',
     ]);
     const sub = headlineSubset(last.soh)!;
     const temps = sub.seqs.map((s) => last.marked!.find((c) => c.seq === s)!.tempC);
@@ -84,20 +89,22 @@ maybe('733a: the health surfaces after the newest crank (IN-SAMPLE REGRESSION PI
 
   it('across all 95 replay points the label never claims a side its interval spans; every banded point reads "At replace line" or the less definite "Watch or replace - undetermined"', () => {
     const labelled = pts.filter((p) => p.soh.band !== 'unknown' && p.soh.q);
-    for (const p of labelled) {
+    for (const p of labelled.filter((x) => x.soh.q!.tier !== 'withheld')) {
       const lo = p.soh.q!.lo! / 100, hi = p.soh.q!.hi! / 100;
       const label = healthLabel(p.soh.q);
-      if (label === 'Good') expect(lo).toBeGreaterThanOrEqual(0.8);
-      if (label === 'Replace') expect(hi).toBeLessThan(0.65);
+      if (label === 'Good') expect(lo).toBeGreaterThanOrEqual(SOH_WATCH_BELOW);
+      if (label === 'Replace') expect(hi).toBeLessThan(SOH_REPLACE_BELOW);
     }
     // ⚠️ RE-PINNED in the B4.8 merge (B4.8 review round 4), the SAFE direction only: every one of the 70 read
     // "At replace line" under RSS. Under plan D1's linear health band 65 shown ranges reach the watch line and read
     // the less definite "Watch or replace - undetermined"; 5 (Estimated, 50.8-78.8) still read "At replace line".
     // No label is more definite than before.
+    // ⚠️ RE-PINNED AGAIN (OPEN_WORK.md E8): on the linear scale all 70 banded points are withheld on the rated
+    // basis and read 'Unknown' - never a more definite label than before.
     const labels = labelled.map((p) => healthLabel(p.soh.q));
     expect(labelled.length).toBe(70);
-    expect(labels.every((l) => l === 'At replace line' || l === 'Watch or replace - undetermined')).toBe(true);
-    expect([labels.filter((l) => l === 'At replace line').length, labels.filter((l) => l === 'Watch or replace - undetermined').length]).toEqual([5, 65]);
+    expect(labels.every((l) => l === 'At replace line' || l === 'Watch or replace - undetermined' || l === 'Unknown')).toBe(true);
+    expect([labels.filter((l) => l === 'At replace line').length, labels.filter((l) => l === 'Watch or replace - undetermined').length, labels.filter((l) => l === 'Unknown').length]).toEqual([0, 0, 70]);
   });
 
   it('opened 15 days after the newest headline start: 2 newer restarts not used, 18 refused, mostly temperature not a measurement', () => {

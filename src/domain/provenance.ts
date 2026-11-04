@@ -289,7 +289,11 @@ export const CRANK_R_SIGMA = { repeat: 0.0122, condition: 0.0236 } as const;
  */
 export const ARRHENIUS_R_SCATTER = 0.137;
 
-/** Health: the CDR temperature curve's own uncertainty, fraction of the value. */
+/**
+ * Health: the CDR temperature curve's own uncertainty, as a fraction of R25. Under the D3 ratio that was also a
+ * fraction of the health value; on the linear scale (firmware 0.40.0) it is (2 - v) x 0.024 in health
+ * (sohReference.sohRTerm).
+ */
 export const HEALTH_TEMP_CURVE_FRACTION = 0.024;
 /**
  * Below 21 °C (the coldest valid crank was 21.25 °C) the CDR curve is
@@ -513,12 +517,12 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'derate': {
     value: { lo: CCA_DERATE_PLAUSIBLE.lo, hi: CCA_DERATE_PLAUSIBLE.hi, point: CCA_DERATE }, unit: 'CCA derate', kind: 'assumption',
-    citation: 'CCA_DERATE 0.42 with plausible edges CCA_DERATE_PLAUSIBLE 0.35-0.50 (sohEstimation.ts; W2-139: no battery has calibrated it). lo = v(1 - 0.35/0.42), hi = v(0.50/0.42 - 1).',
+    citation: 'CCA_DERATE 0.42 with plausible edges CCA_DERATE_PLAUSIBLE 0.35-0.50 (sohEstimation.ts; W2-139: no battery has calibrated it). On the linear scale (firmware 0.40.0, OPEN_WORK.md E8) R25 / R_ref scales by 0.42 / d: lo = v - clamp(2 - (2 - v) 0.42/0.35), hi = clamp(2 - (2 - v) 0.42/0.50) - v.',
     remedy: 'Record a baseline resistance on a new battery, or test one battery of known CCA.', date: DATE,
   },
   'temp-curve': {
-    value: HEALTH_TEMP_CURVE_FRACTION, unit: 'fraction of health', kind: 'data-fit',
-    citation: 'CDR curve residual: CV 2.48 % on 68 admitted cranks (plan B2.2 gate), 2.42 % on the plan\'s 15 starts after 8 h of rest and 2.48 % on the 14 compliant ones (B2.2); ±2.4 % of the value (plan 4.5). Net of the back-to-back repeat term the CV is the curve-plus-condition residual: sqrt(2.477^2 - 0.988^2) = 2.27 % on the 68, under 2.4 % (B3.3, __tests__/backtest/derivations.backtest.test.ts, soh.tempCurveResidual; in-sample for 733a).',
+    value: HEALTH_TEMP_CURVE_FRACTION, unit: 'fraction of R25', kind: 'data-fit',
+    citation: 'CDR curve residual: CV 2.48 % on 68 admitted cranks (plan B2.2 gate), 2.42 % on the plan\'s 15 starts after 8 h of rest and 2.48 % on the 14 compliant ones (B2.2); ±2.4 % of R25 (plan 4.5), (2 - v) x 2.4 % of health on the linear scale. Net of the back-to-back repeat term the CV is the curve-plus-condition residual: sqrt(2.477^2 - 0.988^2) = 2.27 % on the 68, under 2.4 % (B3.3, __tests__/backtest/derivations.backtest.test.ts, soh.tempCurveResidual; in-sample for 733a).',
     n: 68, fixture: `${DATASET} crank_events.json`, metric: 'soh.tempCurveResidual', validated: SOH_BOX,
     remedy: 'Winter cranks to check the CDR temperature curve.', date: DATE,
   },
@@ -528,8 +532,8 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
     remedy: 'Cranks below 21 °C with a battery-case probe.', date: DATE,
   },
   'catalog-rating': {
-    value: '(ccaMax - ccaMin) / (ccaMax + ccaMin)', unit: 'fraction of health', kind: 'design',
-    citation: 'A rating taken as the group catalogue midpoint (batteryCatalog.ts) can be anywhere in the group\'s CCA range: ±half-range / midpoint of the value.',
+    value: '(ccaMax - ccaMin) / (ccaMax + ccaMin)', unit: 'fraction of R_ref', kind: 'design',
+    citation: 'A rating taken as the group catalogue midpoint (batteryCatalog.ts) can be anywhere in the group\'s CCA range: ±half-range / midpoint of R_ref, (2 - v) times that in health on the linear scale.',
     remedy: 'Enter the CCA printed on the battery label.', date: DATE,
   },
   'r-repeat': {
@@ -555,7 +559,7 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'restart-r-bias': {
     value: RESTART_R_BIAS, unit: 'fraction of R (soaked over warm, minus 1)', kind: 'data-fit',
-    citation: 'Soaked (6 h+ since the engine ran) against warm (< 1 h) starts on 733a: +4.57 % mean raw R, 16 vs 26 scorable cranks with no plan 4.2 time fault (B2.2; the plan\'s +4.8 % sits between the looser +4.72 and +4.86). In-sample, one battery. A health figure read from restarts reads high by up to v x (1 - 1/1.0457): one-sided, on the low side (B3.3 review round 2).',
+    citation: 'Soaked (6 h+ since the engine ran) against warm (< 1 h) starts on 733a: +4.57 % mean raw R, 16 vs 26 scorable cranks with no plan 4.2 time fault (B2.2; the plan\'s +4.8 % sits between the looser +4.72 and +4.86). In-sample, one battery. A health figure read from restarts reads high by up to v - clamp(2 - (2 - v) x 1.0457) on the linear scale (v x (1 - 1/1.0457) under the D3 ratio): one-sided, on the low side (B3.3 review round 2).',
     n: 42, fixture: `${DATASET} crank_events.json`, metric: 'crank.soakedVsWarm', validated: SOH_BOX,
     remedy: 'Let the car sit 8 h or more before the start that is read.', date: DATE,
   },

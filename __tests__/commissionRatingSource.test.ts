@@ -151,7 +151,7 @@ describe('captions say what health does (B4.3 review)', () => {
 });
 
 describe('the consumer: a catalogue rating widens health by the group\'s own spread (bands.ts, B3.3)', () => {
-  // Universality over every group: the widening is (ccaMax - ccaMin)/(ccaMax + ccaMin) of the value,
+  // Universality over every group: the widening is (ccaMax - ccaMin)/(ccaMax + ccaMin) of R_ref (x rho in health),
   // and a label rating gets none. This is what recording the source buys.
   test.each(BCI_GROUPS.map((g) => [g.group, g] as const))('group %s', (_n, g) => {
     const args = {
@@ -162,7 +162,8 @@ describe('the consumer: a catalogue rating widens health by the group\'s own spr
     const cat = sohTerms({ ...args, ratedCcaSource: groupDefaults(g).ratedCcaSource }).terms.find((t) => t.id === 'catalog-rating');
     const lab = sohTerms({ ...args, ratedCcaSource: 'label' }).terms.find((t) => t.id === 'catalog-rating');
     const frac = (g.ccaMax - g.ccaMin) / (g.ccaMax + g.ccaMin);
-    expect(cat?.lo).toBeCloseTo(frac * 0.655 * 100, 9);
+    // E8 (firmware 0.40.0): (2 - v) x frac points of linear health; v x frac under the D3 ratio.
+    expect(cat?.lo).toBeCloseTo(frac * (2 - 0.655) * 100, 9);
     expect(lab).toBeUndefined();
   });
 });

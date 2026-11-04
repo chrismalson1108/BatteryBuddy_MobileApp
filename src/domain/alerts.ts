@@ -37,7 +37,7 @@ import { ALTERNATOR_OK, OVERCHARGE_VOLTAGE, CRANK_FLOOR_V } from './chemistry';
 import {
   PARASITIC_NORMAL_A, parasiticAlertSeverity, fmtMilliamps, type ParkedDraw,
 } from './parasitic';
-import { notAStart, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
+import { notAStart, SOH_CLEAR_ABOVE, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
 import { bandVerdict, currentOffsetBandA, type OffsetCal } from './bands';
 import { CAP_CEILING, LINEAR_FALLBACK, TIER_CONFIDENCE, combine, displayRange, displayText, type Qualified } from './qualifier';
 import { CHARGING_VOLTS, TFlag, CFlag, type WaveformPoint, type CrankEvent, type Telemetry } from '../device/contract';
@@ -551,6 +551,53 @@ function sohWatchLegacy(v: string, ratingAssumed: boolean, s: SohResult | null):
 }
 
 /**
+ * E8 / L-0119, C1's precedent for a width-withheld figure (alerts.ts
+ * chargeCeiling, countCeilingPct): `band` (bandFromInterval) is judged on the
+ * SOH-8 precision interval ALONE, never on the wider combined interval that
+ * decides `q`'s tier (precision + derate + temperature curve + catalogue
+ * rating, health_pct's LINEAR_FALLBACK sum). So a figure can be too wide for
+ * the Rough bar (q withheld, no number may print - D16) while its OWN
+ * precision band still reads 'replace' (the healthiest edge of THAT interval
+ * is still under the line) or 'threshold' (it straddles the line) - exactly
+ * the case the Rin/SOH linear-formula port widened (OPEN_WORK.md E8): the
+ * SAME real resistance now produces a wider health-point interval than the
+ * old ratio formula did, pushing many figures from shown-and-'replace' to
+ * withheld-but-still-'replace'-banded. Letting `band` alone raise here (never
+ * printing the number `q` refuses to show) keeps those alerts exactly as
+ * severe as before the port, instead of silently falling through to the
+ * legacy rule's different ten-start window (which may not agree) or to no
+ * alert at all (D51; the four #73-76 updates that failed it outright).
+ * `cReplace`/`cWatch` in evaluateAlerts gate this on q.reason === WIDTH_REASON
+ * specifically: a figure withheld for 'no battery rating' or another cap
+ * carries no precision band worth trusting this way (band is already
+ * 'unknown' in that case, so the caller's own gate excludes it in practice -
+ * this is the same belt-and-braces check countCeilingPct makes for charge).
+ */
+function widthWithheld(s: SohResult): boolean {
+  return s.q != null && s.q.tier === 'withheld' && s.q.reason === WIDTH_REASON;
+}
+
+function sohReplaceCeiling(v: string, s: SohResult): Candidate {
+  const line = s.band === 'threshold'
+    ? ': the range this figure would have been judged on straddles the replacement line.'
+    : ': even the healthiest edge of the range this figure would have been judged on is at or under the replacement line.';
+  return {
+    kind: 'soh_replace', severity: 'critical',
+    title: `${v}: replace the battery`,
+    body: `The health figure is too uncertain to show a number${line} No measured figure with a range is published for it.`,
+  };
+}
+
+function sohWatchCeiling(v: string): Candidate {
+  return {
+    kind: 'soh_watch', severity: 'warn',
+    title: `${v}: battery is weakening`,
+    body: 'The health figure is too uncertain to show a number, but the range it would have been judged on sits below the watch line. '
+      + 'No measured figure with a range is published for it. Still starting reliably, but plan a replacement.',
+  };
+}
+
+/**
  * The health figure's own qualifier publishes it: q not withheld. `q === undefined` is only the
  * pre-B3.3 hand-built shape (computeSoh always sets q, null when it has no figure).
  */
@@ -738,16 +785,23 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   const sq = ctx.soh && healthShown(ctx.soh) && ctx.soh.band !== 'unknown' && ctx.soh.confidence >= 0.4 && Number.isFinite(ctx.soh.soh) ? ctx.soh : null;
   const lgFig = legacyFigure(ctx.soh);
   const legacySoh = lgFig?.soh ?? null;
+  // E8 / L-0119, C1's precedent (widthWithheld above): a figure withheld only
+  // because its full combined range is wider than the Rough bar may still
+  // raise from its OWN (narrower) precision band, never printing the number.
+  // Mutually exclusive with sq: healthShown(sq) is required there, refused here.
+  const cq = ctx.soh && widthWithheld(ctx.soh) && ctx.soh.band !== 'unknown' && ctx.soh.confidence >= 0.4 && Number.isFinite(ctx.soh.soh) ? ctx.soh : null;
   // D12 (B3.3): a precision interval that reaches the replace line
   // ('threshold') or sits under it raises soh_replace, beside the point rule.
   const qReplace = sq != null && (sq.soh < SOH_REPLACE_BELOW || sq.band === 'threshold' || sq.band === 'replace');
   const lReplace = legacySoh != null && legacySoh < SOH_REPLACE_BELOW;
+  const cReplace = cq != null && (cq.band === 'threshold' || cq.band === 'replace');
   const qWatch = sq != null && (sq.soh < SOH_WATCH_BELOW || sq.band === 'watch');
   const lWatch = legacySoh != null && legacySoh < SOH_WATCH_BELOW;
-  if (qReplace || lReplace) {
-    out.push(qReplace ? sohReplaceQualified(v, sq!) : sohReplaceLegacy(v, lgFig!.ratingAssumed));
-  } else if (qWatch || lWatch) {
-    out.push(qWatch ? sohWatchQualified(v, sq!) : sohWatchLegacy(v, lgFig!.ratingAssumed, ctx.soh));
+  const cWatch = cq != null && cq.band === 'watch';
+  if (qReplace || lReplace || cReplace) {
+    out.push(qReplace ? sohReplaceQualified(v, sq!) : cReplace ? sohReplaceCeiling(v, cq!) : sohReplaceLegacy(v, lgFig!.ratingAssumed));
+  } else if (qWatch || lWatch || cWatch) {
+    out.push(qWatch ? sohWatchQualified(v, sq!) : cWatch ? sohWatchCeiling(v) : sohWatchLegacy(v, lgFig!.ratingAssumed, ctx.soh));
   }
 
   // ⚠️ THE BOARD'S VERDICT, NOT THE APP'S. The firmware compares each gated
@@ -1162,8 +1216,9 @@ const SUPERSEDED_BY: Partial<Record<AlertKind, AlertKind>> = { soh_watch: 'soh_r
  * ...keepOpen].
  *
  * ⚠️ A HELD DEEPER KIND SWALLOWS THE SHALLOWER CANDIDATE (SOH-10). With
- * soh_replace open and held (its clear point is 85 %), a later update whose
- * point reads 'watch' (66 %, interval 65.2-67) must not raise soh_watch beside
+ * soh_replace open and held (its clear point is SOH_CLEAR_ABOVE), a later update whose
+ * point reads 'watch' (48.5 %, interval 46.6-50.7 - 66 % / 65.2-67 as the D3
+ * ratio) must not raise soh_watch beside
  * it: 0 passes with both open. The same for soc_critical over soc_low. The
  * deeper alert stays open, so nothing is quieter.
  */
@@ -1183,9 +1238,9 @@ export function alertPassPlan(
 /**
  * C2: when an open soh_watch / soh_replace may clear. Only a figure that IS a
  * figure clears it: band known, a qualifier that is not withheld, and the
- * PRECISION interval's lower edge above SOH_WATCH_BELOW + 0.05 (85 %); and
+ * PRECISION interval's lower edge above SOH_CLEAR_ABOVE (82.4 %: the old 85 % ratio line, watch + 0.05 in that unit, restated at the same resistance); and
  * today's rule (`legacy`), whenever its band is known and whatever its
- * confidence, above 85 % too, so nothing clears sooner than today (D51). An unknown or withheld figure never clears:
+ * confidence, above that line too, so nothing clears sooner than today (D51). An unknown or withheld figure never clears:
  * computeSoh's 'unknown' used to be soh 1, which cleared an open soh_replace
  * once the last good rested start left the 45-day window.
  *
@@ -1197,14 +1252,14 @@ export function alertPassPlan(
 function sohCleared(s: SohResult | null): boolean {
   if (!s || s.band === 'unknown' || !Number.isFinite(s.soh)) return false;
   // Today's rule (`legacy`) at ANY confidence: batch-1's clear compared its
-  // point with 85 % whatever the confidence (round-2 review), so a legacy
-  // point at or under 85 % holds the alert even when its confidence is under
+  // point with the clear line whatever the confidence (round-2 review), so a legacy
+  // point at or under it holds the alert even when its confidence is under
   // the 0.4 raise gate. Band 'unknown' (n < 3) is batch-1's soh 1, which
   // never held.
   const lg = s.legacy;
-  if (lg && lg.band !== 'unknown' && lg.soh != null && Number.isFinite(lg.soh) && !(lg.soh > SOH_WATCH_BELOW + 0.05)) return false;
+  if (lg && lg.band !== 'unknown' && lg.soh != null && Number.isFinite(lg.soh) && !(lg.soh > SOH_CLEAR_ABOVE)) return false;
   const shaped = s as Partial<SohResult>;
-  if (shaped.precisionLo === undefined && shaped.q === undefined) return s.soh > SOH_WATCH_BELOW + 0.05;
+  if (shaped.precisionLo === undefined && shaped.q === undefined) return s.soh > SOH_CLEAR_ABOVE;
   if (!s.q || s.q.tier === 'withheld' || s.precisionLo == null || !Number.isFinite(s.precisionLo)) return false;
-  return s.precisionLo > SOH_WATCH_BELOW + 0.05;
+  return s.precisionLo > SOH_CLEAR_ABOVE;
 }

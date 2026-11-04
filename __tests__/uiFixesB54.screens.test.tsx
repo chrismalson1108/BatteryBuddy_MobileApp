@@ -563,7 +563,11 @@ describe('review round 1: the methods panels refuse the resistance the crank car
     const Vs = V();
     const text = await render(<Vs />);
     expect(text).toMatch(/Board’s dV\/dI \(subtracts the pre-crank current\) · Estimated 5\.25 mΩ/);
-    expect(text).toMatch(/Resistance ratio vs 2\.268\/CCA rule of thumb · Rough/);
+    // RE-PINNED (OPEN_WORK.md E8, firmware 0.40.0): the primary row is now linear health ("Health vs 2.268/CCA");
+    // on this rated-basis start (83 % as the ratio, 51 % linear) its range is wider than the Rough bar, so it is
+    // withheld with that reason, while the implied-CCA ratio row keeps its Rough figure. Chris to decide (E8).
+    expect(text).toMatch(/Health vs 2\.268\/CCA rule of thumb Not shown: the range is wider than the Rough bar\./);
+    expect(text).toMatch(/Cranking amps implied, against the rating · Rough/);
     expect(text).toMatch(/CDR piecewise gains · Estimated/);
     // Chris, 2026-10-22: the case against Arrhenius is one-sided, so neither panel shows its row any more -
     // vehicle/[id].tsx filters it out of sohMethods/tempMethods before MethodComparison renders (the row
