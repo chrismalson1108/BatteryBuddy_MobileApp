@@ -2232,7 +2232,7 @@ function readme(
     '                    dq_flags is the entering crank\'s, window_dq_flags the',
     '                    union over every crank of the window it was computed from.',
     '                    segment (health, eol): the capture segment pooled - A, B,',
-    '                    C; ota-ambiguity = the newest starts lie in an OTA',
+    '                    C, D; ota-ambiguity = the newest starts lie in an OTA',
     '                    ambiguity window (never pooled with a known segment);',
     '                    undetermined = no capture revision was determined',
     '  eol/*.csv         the wear trend and the months to the condemn line;',

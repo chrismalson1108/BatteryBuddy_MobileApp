@@ -19,6 +19,67 @@ section Z for the current state.
 
 ---
 
+## E10. Capture rev 5 is its own app-R segment D, 2026-11-04
+
+- **Decision: rev 5 -> segment D, r5. Not pooled with C.** `APP_R_SEGMENT` and
+  `BOARD_R_SEGMENT` in `src/domain/firmwareTimeline.ts`. Firmware PR #45
+  (baf6f52; written as 0.40.0, merged as 0.43.0) moved the ADS131M02 to OSR 512
+  (128 us, was 256 us) and bumped `kCaptureRev` 4 -> 5.
+- **Why not C.** The sampling change moves `v_min`, `i_at_vmin`, `i_peak` and
+  `t_*` (PR #45). Rev 4 was a different kind of step (the board's `r_int`
+  subtracting pre-crank current). Nothing has measured rev 5 R25 against C, and
+  PR #45's bench checks were skipped on Chris's instruction.
+- **Pool later, same shape as C17.** Rev 5 joins C, and the cap below comes off,
+  only by a later code change citing a passing check: the median R25 of the first
+  10 rested 0.43.0 starts inside segment C's rank interval. Not run: no such starts
+  exist yet.
+- **What this changes on screen.** Before this, `appSegment(5)` was null, the
+  bucket for an ambiguity window, so a rev 5 newest crank gave no band. Under D,
+  rev 5 starts get a band from segment D alone, behind the same gates as every
+  known segment (`MIN_CRANKS_FOR_A_BAND`, the grade and rest rules). The wear
+  trend restarts in D.
+- **Segment D is capped until the check passes (Chris, 2026-11-04).** Its own
+  segment stops pooling, but `sohTerms` has no term for an unmeasured capture step.
+  `UNCHECKED_APP_SEGMENTS` caps D health and end-of-life figures at
+  `outside-validated-domain` (Rough at best): headline, the three subsets, the
+  rested-few and restarts provisional figures, `eolMethods` and the wear card's "at
+  the replacement threshold" claim. Single-crank method rows were already Rough
+  (`single-observation`). Alerts still raise, the same as on rev 4: a cap limits the
+  claim, it does not silence the warning. Pinned by `soh.uncheckedSegmentCaps`. C has
+  no such cap.
+- **What the cap does not fix.** A rev 5 offset can still move the number and band;
+  they just read Rough:
+  - a band compares R25 with the rated or commissioning reference, and a baseline
+    written from C is compared with D readings;
+  - the `legacy` alert rule pools any segment (D51), so it mixes revs 4 and 5.
+- **Still shown without the cap (open).**
+  - `estimatedCca`, `headlineCcaRange` and the "cranking like N CCA" alert text come
+    from the same D R25 with no tier beside them.
+  - A rev 5 crank's own R (`r_mohm`) reads Estimated on the crank screen.
+  - `rin_jump`: the firmware's `RinTrend.h` baseline has no capture revision, so the
+    first rev 5 start is judged against a rev 4 baseline and could latch "more than
+    20 % above baseline" with no firmware caveat. Read from the header only, not traced
+    through `SocStore`.
+- **Needs Chris: may a battery fitted on 0.43.0 write its baseline from D?**
+  `baselineFromCranks` accepts five D starts, so unverified captures can become a
+  permanent "when new" reference, and it stays after the cap comes off. Refusing D
+  is one line, but the caller's 60-day `NEW_ENOUGH_S` rule means a battery still in D
+  after 60 days would then never get a baseline. Left as is.
+- **Cap wording.** `outside-validated-domain`'s remedy says "Data from this battery,
+  vehicle or temperature range", which does not lift this cap; only the check does.
+  The "Firmware change" factor on `computeSoh` says the real reason. A dedicated cap
+  id would fix the words and separate it in exports. Not built: Chris named this cap.
+- **Ratchet.** `soh.appRSegment` (any-change) is kept at its old value and
+  superseded by `soh.appRSegmentMappings` (removed, a probe of `rev:segment`
+  strings). A same-looserIs successor cannot pass: any-change reports every
+  difference as looser. `removed` alone would let a later `6: 'C'` through, so
+  `soh.appRSegmentExact` (any-change, new entry) pins the whole table too.
+- Revs 1-4 unchanged. `revForVersion` unchanged: 0.34.0+ stamps the record.
+- **Still open.** Comments that say one stored point per conversion or 3906 SPS:
+  `src/device/contract.ts` (`bucketMs`), `src/device/codec.ts`, `src/lib/export.ts`,
+  `src/db/schema.ts`, `src/db/index.ts`. The app change reaches phones only with
+  an OTA (needs Chris).
+
 ## E9. Asked for by Chris, 2026-10-29
 
 1. **Developer Mode: one screen, not two.** Calibration + live telemetry

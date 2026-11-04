@@ -28,6 +28,7 @@ import {
   SETTLING_KNOTS, SETTLING_MIN_H, SETTLING_RATE_MV_PER_H, SETTLING_UNKNOWN_STOP_MV, SOH_BOX, V_GAIN,
   inOffsetFit, type ProvenanceId,
 } from './provenance';
+import { isUncheckedSegment } from './firmwareTimeline';
 import { CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_CUTOFF_V, SOH_REFERENCE_V, cdrTempFactor, ratioFromSoh, sohFromRatio, sohRTerm, termRho } from './sohReference';
 import { combine, domainCaps, outsideBox, type Band, type Cap, type DomainContext, type Term } from './qualifier';
 
@@ -561,6 +562,8 @@ export interface SohTermArgs {
    * collapsing to an exact 0 % or 100 %.
    */
   rho?: number;
+  /** The figure's capture segment (crankSegmentKey). One nothing has checked is outside the validated domain (E10). */
+  segment?: string | null;
 }
 
 /**
@@ -569,7 +572,7 @@ export interface SohTermArgs {
  * basis; `no-rating`; `outside-validated-domain` for a non-flooded battery
  * (D17), for a rating, chemistry or device outside SOH_BOX (C11: 640 CCA,
  * 50 Ah, flooded, 733a; unknown counts as outside), for any crank outside
- * 21-67 °C (C11); `temperature-invalid` for a
+ * 21-67 °C (C11), for a capture segment nothing has checked (E10); `temperature-invalid` for a
  * crank without a valid temperature; `single-observation` for one crank.
  */
 export function sohTerms(x: SohTermArgs): Band {
@@ -610,6 +613,7 @@ export function sohTerms(x: SohTermArgs): Band {
     terms.push(term('catalog-rating', 'Rating taken from the size group, not the label', cr.lo * 100, cr.hi * 100));
   }
   if (x.chem !== Chemistry.Flooded) caps.push('outside-validated-domain');
+  if (isUncheckedSegment(x.segment)) caps.push('outside-validated-domain');
   // C11: the rest of SOH_BOX (its temperature is checked per crank below).
   if (outsideBox({ ...SOH_BOX, tempC: undefined }, {
     cca: x.ratedCca ?? null, ah: x.ratedAh ?? null, chem: x.chem, device: x.deviceId ?? null,

@@ -30,6 +30,7 @@ import {
 } from './sohEstimation';
 import { WEAR_MIN_SPAN_DAYS, type WearTrend } from './wearTrend';
 import { eolMethods } from './methodsSoh';
+import { isUncheckedSegment } from './firmwareTimeline';
 import type { ParkedDraw } from './parasitic';
 import { fmtMilliamps } from './parasitic';
 
@@ -504,8 +505,10 @@ export function wearCard(w: WearTrend | null | undefined, band: SohBand | null |
   if (w.status === 'published' && atLine) {
     return {
       heading: 'May already be at the replacement threshold - no date can be given yet',
-      caption: 'The measured wear trend puts this battery at or near the resistance at which a starter battery is normally condemned.',
-      tier: null,
+      caption: 'The measured wear trend puts this battery at or near the resistance at which a starter battery is normally condemned.'
+        + (isUncheckedSegment(w.segment) ? ' Firmware 0.43.0 changed how starts are captured and nothing has checked these starts against earlier ones.' : ''),
+      // E10: this claim takes no months through eolMethods, so the capture segment's cap is applied here.
+      tier: isUncheckedSegment(w.segment) ? 'rough' : null,
     };
   }
   if (w.status === 'published') {

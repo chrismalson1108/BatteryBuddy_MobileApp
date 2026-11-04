@@ -1070,8 +1070,54 @@ describe('SOH-7 / C2 / C17: which starts the headline is over', () => {
     const c4 = series(1.0, 2, 'rested', 4, 20);
     const s = computeSoh({ cranks: [...c4, ...b], ratedCca: RATED, chemistry: CHEM });
     expect([s.segment, s.subsets.rested.n, s.band]).toEqual(['C', 2, 'unknown']);
-    expect([crankSegmentKey({ captureRev: 1 }), crankSegmentKey({ captureRev: 2 }), crankSegmentKey({ captureRev: 3 }), crankSegmentKey({ captureRev: 4 }), crankSegmentKey({ captureRev: null }), crankSegmentKey({})])
-      .toEqual(['A', 'B', 'B', 'C', 'null', '*']);
+    expect([crankSegmentKey({ captureRev: 1 }), crankSegmentKey({ captureRev: 2 }), crankSegmentKey({ captureRev: 3 }), crankSegmentKey({ captureRev: 4 }), crankSegmentKey({ captureRev: 5 }), crankSegmentKey({ captureRev: null }), crankSegmentKey({})])
+      .toEqual(['A', 'B', 'B', 'C', 'D', 'null', '*']);
+  });
+
+  it('E10: rev 5 never pools with C; a band needs MIN_CRANKS_FOR_A_BAND of its own starts', () => {
+    const c = series(2.0, 8, 'rested', 4);
+    const two = computeSoh({ cranks: [...series(1.0, 2, 'rested', 5, 20), ...c], ratedCca: RATED, chemistry: CHEM });
+    expect([two.segment, two.subsets.rested.n, two.band]).toEqual(['D', 2, 'unknown']);
+    const three = computeSoh({ cranks: [...series(1.0, 3, 'rested', 5, 20), ...c], ratedCca: RATED, chemistry: CHEM });
+    expect([three.segment, three.subsets.rested.n]).toEqual(['D', 3]);
+    expect(three.band).not.toBe('unknown');
+  });
+
+  describe('E10: segment D is capped until the check passes', () => {
+    // Inside SOH_BOX at 25 °C, so outside-validated-domain can come only from the segment.
+    const inBox = { ratedCca: 640, ratedAh: 50, chemistry: CHEM, deviceId: '441d644f733a' };
+    const at = (rev: number, mult = 1.0) => computeSoh({ cranks: mark(cranksAt(mult, 25, 640, 5), 'rested', rev).map((c, i) => ({ ...c, seq: i + 1, epochS: 1_790_000_000 - i * 3600 })), ...inBox });
+
+    it('rev 5 reads Rough at best and says why; the same starts on rev 4 do not', () => {
+      const d = at(5);
+      expect(d.segment).toBe('D');
+      expect(d.q!.caps).toContain('outside-validated-domain');
+      expect(['rough', 'withheld']).toContain(d.q!.tier);
+      expect(d.subsets.rested.q!.caps).toContain('outside-validated-domain');
+      expect(d.factors.map((f) => f.value).join(' ')).toMatch(/firmware 0\.43\.0 changed how starts are captured/);
+      const c = at(4);
+      expect(c.segment).toBe('C');
+      expect(c.q!.caps).not.toContain('outside-validated-domain');
+      expect(c.factors.map((f) => f.value).join(' ')).not.toMatch(/firmware 0\.43\.0/);
+    });
+
+    it('the cap limits the claim, not the warning: a worn rev 5 battery still raises its alert', () => {
+      const worn = at(5, 2.0);
+      expect(worn.band).toBe('replace');
+      expect(worn.q!.caps).toContain('outside-validated-domain');
+      const alerts = (soh: ReturnType<typeof computeSoh>) => evaluateAlerts({
+        vehicleName: 'Car', telemetry: null, socState: null, soh, recentCranks: [], installedAt: null, lastSeenAt: null,
+      } as AlertContext).map((a) => [a.kind, a.severity]);
+      expect(alerts(worn)).toContainEqual(['soh_replace', 'critical']);
+      expect(alerts(worn)).toEqual(alerts(at(4, 2.0)));
+      for (const mult of [1.0, 1.3, 1.45, 1.6]) expect([mult, alerts(at(5, mult))]).toEqual([mult, alerts(at(4, mult))]);
+    });
+
+    it('the first starts after a flash say why too: 2 rested rev 5 starts, no band yet', () => {
+      const s = computeSoh({ cranks: mark(cranksAt(1.0, 25, 640, 2), 'rested', 5).map((c, i) => ({ ...c, seq: i + 1, epochS: 1_790_000_000 - i * 3600 })), ...inBox });
+      expect(s.band).toBe('unknown');
+      expect(s.factors.map((f) => f.value).join(' ')).toMatch(/firmware 0\.43\.0 changed how starts are captured/);
+    });
   });
 
   it('D51 for B4.4: `legacy` is today\'s rule - newest 10 measurement-grade, any rest, any segment, point band', () => {

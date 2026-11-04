@@ -7,7 +7,10 @@
  * r_int subtract the pre-crank current (rev 3). A health median or a wear
  * slope that pools across one of those steps reads the step as wear. From
  * 0.34.0 the board stamps CAPTURE_REV in crank flags bits 8-11 (rev 4); every
- * older record takes its revision from the firmware timeline here.
+ * older record takes its revision from the firmware timeline here. Rev 5
+ * (0.40.0 source, first shipped as 0.43.0) runs the ADC at OSR 512, 128 us
+ * instead of 256 us, which moves the crank scalars (v_min, i_at_vmin, i_peak,
+ * t_*). It is stamped in the record, so revForVersion does not derive it.
  *
  * ⚠️ AN AMBIGUITY WINDOW GIVES null, NEVER A GUESS. Between the last time the
  * phone saw version A and the first time it saw version B the board could be
@@ -42,19 +45,44 @@ export interface FirmwareSpan {
 /**
  * Plan 4.3 with C17: the app-resistance segment of a capture revision. Rev 1
  * is segment A; revs 2 and 3 are segment B (the app's own dV/|I| did not move
- * at 0.31: +0.07 % CDR median, B2.2); rev 4 is its OWN segment C.
+ * at 0.31: +0.07 % CDR median, B2.2); rev 4 is its OWN segment C; rev 5 is its
+ * OWN segment D (OPEN_WORK.md E10).
  *
  * ⚠️ REV 4 JOINS B ONLY BY A LATER CODE CHANGE THAT CITES A PASSING CHECK
  * (C17): the median R25 of the first 10 rested starts on 0.34 inside the rev-3
  * rank interval. Pooling it before that check would feed unverified data into
- * the headline and the wear trend. Ratchet-pinned (soh.appRSegment).
+ * the headline and the wear trend.
+ *
+ * ⚠️ REV 5 JOINS C THE SAME WAY (E10): only by a later code change that cites a
+ * passing check, the median R25 of the first 10 rested starts on 0.43.0 inside
+ * segment C's rank interval. Rev 5 changed the ADC's sampling rate, a different
+ * kind of step from rev 4's, and nothing has measured what it does to R.
+ * Ratchet-pinned (soh.appRSegmentExact, the whole table; soh.appRSegmentMappings).
+ *
+ * Its own segment stops rev 5 pooling across the step. It does not stop a rev 5
+ * offset reading as wear against a reference from before the step, so segment D
+ * is also capped (UNCHECKED_APP_SEGMENTS).
  */
-export const APP_R_SEGMENT: Readonly<Record<number, 'A' | 'B' | 'C'>> = Object.freeze({ 1: 'A', 2: 'B', 3: 'B', 4: 'C' });
+export const APP_R_SEGMENT: Readonly<Record<number, 'A' | 'B' | 'C' | 'D'>> = Object.freeze({ 1: 'A', 2: 'B', 3: 'B', 4: 'C', 5: 'D' });
 /** The board's r_int: every revision is its own segment (rev 3 subtracts the pre-crank current). */
-export const BOARD_R_SEGMENT: Readonly<Record<number, string>> = Object.freeze({ 1: 'r1', 2: 'r2', 3: 'r3', 4: 'r4' });
+export const BOARD_R_SEGMENT: Readonly<Record<number, string>> = Object.freeze({ 1: 'r1', 2: 'r2', 3: 'r3', 4: 'r4', 5: 'r5' });
+
+/**
+ * ⚠️ SEGMENTS WHOSE CAPTURE NOTHING HAS CHECKED (OPEN_WORK.md E10). A health or
+ * end-of-life figure from one is capped outside-validated-domain, Rough at best.
+ * PR #45's bench checks were skipped, so nothing sizes the OSR 512 step and no
+ * term can stand in for it. D leaves this list only by the same later code change
+ * that cites the passing check. Ratchet-pinned (soh.uncheckedSegmentCaps).
+ */
+export const UNCHECKED_APP_SEGMENTS: readonly string[] = Object.freeze(['D']);
+
+/** Whether a figure from this capture segment (crankSegmentKey) carries the cap above. */
+export function isUncheckedSegment(segment: string | null | undefined): boolean {
+  return segment != null && UNCHECKED_APP_SEGMENTS.includes(segment);
+}
 
 /** The app-R segment of a revision; null for an unknown revision or an ambiguity window (never pooled). */
-export function appSegment(rev: number | null | undefined): 'A' | 'B' | 'C' | null {
+export function appSegment(rev: number | null | undefined): 'A' | 'B' | 'C' | 'D' | null {
   return rev == null ? null : APP_R_SEGMENT[rev] ?? null;
 }
 

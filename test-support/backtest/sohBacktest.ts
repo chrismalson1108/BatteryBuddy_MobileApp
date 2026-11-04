@@ -161,11 +161,11 @@ export function flipSplit(points: readonly BandPoint[], splitS = C35_SPLIT_S): F
 
 /* ------------------------------------------------------------ capture revisions (C17) */
 
-/** Plan 4.3 with C17: the app-resistance segment of a capture revision. Rev 4 is its own segment C. */
-export const APP_R_SEGMENT_DEFAULT: Readonly<Record<number, 'A' | 'B' | 'C'>> = { 1: 'A', 2: 'B', 3: 'B', 4: 'C' };
+/** Plan 4.3 with C17: the app-resistance segment of a capture revision. Revs 4 and 5 are each their own segment (C, D; E10). */
+export const APP_R_SEGMENT_DEFAULT: Readonly<Record<number, 'A' | 'B' | 'C' | 'D'>> = { 1: 'A', 2: 'B', 3: 'B', 4: 'C', 5: 'D' };
 
 /** The segment of a revision; null (an OTA ambiguity window) is never pooled with a known one. */
-export function appSegment(rev: number | null): 'A' | 'B' | 'C' | null {
+export function appSegment(rev: number | null): 'A' | 'B' | 'C' | 'D' | null {
   return rev == null ? null : APP_R_SEGMENT_DEFAULT[rev] ?? null;
 }
 

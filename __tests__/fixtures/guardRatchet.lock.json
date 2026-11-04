@@ -4459,7 +4459,12 @@
    },
    "looserIs": "any-change",
    "why": "C17: rev 1 is segment A, revs 2-3 segment B, rev 4 its OWN segment C until a later code change cites a passing post-flash check (median R25 of the first 10 rested 0.34 starts inside the rev-3 rank interval).",
-   "addedBy": "B3.3"
+   "addedBy": "B3.3",
+   "supersededBy": "soh.appRSegmentMappings",
+   "stricterProof": {
+    "decision": "OPEN_WORK.md E10: capture rev 5 (firmware PR #45, OSR 512) is its own app-R segment D, not pooled with C until a later code change cites a passing check.",
+    "argument": "No segment pools with a crank it did not pool with before: revs 1-4 keep their segments and rev 5 pools only with rev 5, so no headline median, wear slope or commissioning baseline mixes captures across the OSR step. The legacy alert rule pools any segment by design (D51), with or without this change. This is not stricter for rev 5 itself: appSegment(5) was null, which refused a band and a baseline, and D allows both from rev 5's own starts behind the same gates as every known segment. A band still compares R25 with its rated or commissioning reference across the step, as C does; no term sizes that, so every D figure is capped outside-validated-domain, Rough at best (soh.uncheckedSegmentCaps), until the check passes. Null is the bucket for an unknown revision and rev 5 is stamped in the record; the alternative that pools, joining C, stays refused. The value here cannot be compared mechanically (any-change calls every difference looser), so the successor is 'removed', which alone would admit a new mapping; soh.appRSegmentExact keeps the any-change pin on the whole table."
+   }
   },
   {
    "id": "rest.rest8hS",
@@ -5728,9 +5733,9 @@
     "qRaise:soc-band-rough-under-35:23542c7305fdcd62",
     "qRaise:soc-band-rough-under-50:66343b2224732587",
     "qRaise:soc-ceiling-42:291f4db9226751ad",
+    "qRaise:soc-point-estimated-45:aa2df8c89cac52d9",
     "qRaise:soh-ceiling-replace:57f6d9772b72edb4",
     "qRaise:soh-ceiling-watch:d6324289022745e5",
-    "qRaise:soc-point-estimated-45:aa2df8c89cac52d9",
     "qRaise:soh-legacy-assumed-rating:42504a358859bf0b",
     "qRaise:soh-threshold-band:e922c0de713c5859",
     "qRaise:temp-sensor-absent:8f41b7676ea3f311",
@@ -5781,11 +5786,62 @@
     "sohProducer:baseline-n4-4.7mOhm:ad20d910783bbd2c",
     "sohProducer:baseline-n4-6.4mOhm:496b437e95115254",
     "sohProducer:rated-n5-4.7mOhm:3e53f79caaba8c35",
-    "sohProducer:rated-n5-6.4mOhm:f4f9e19372d2a822"
+    "sohProducer:rated-n5-6.4mOhm:f4f9e19372d2a822",
+    "uncheckedSegment:__input__:eb8572167fa859eb"
    ],
    "looserIs": "removed",
    "why": "sha256 (16 hex) of every synthetic probe input in guardRatchet.test.ts: each alert raise/never-raise/hold-open context, refusal probe, gate-input vector spec, R3 log and crank, SoC producer row, live-seed frame (and its control), SoH producer history with its rating, chemistry and baseline, the real SoH and SoC producers' and healthUsable's fixed arguments, and boundary-probe context. Editing or deleting one loses its element, so a vector cannot be nudged to keep a loosened gate green; appending one is a tightening. Successor after the E8 restatement of five health inputs. Further edit, OPEN_WORK.md E8 / L-0119 (2026-11-04): 'qNeverRaise:soh-withheld-q-replace' and 'qNeverRaise:soh-withheld-q-watch' are renamed (their fixtures are unchanged; only the expected-kinds list each is checked against narrowed, per alerts.qualifiedNeverRaiseVectors), and 'qRaise:soh-ceiling-replace' / 'qRaise:soh-ceiling-watch' are added (new vectors proving the same two contexts now raise their other kind).",
    "addedBy": "E8"
+  },
+  {
+   "id": "soh.appRSegmentMappings",
+   "module": "src/domain/firmwareTimeline",
+   "export": "APP_R_SEGMENT",
+   "probe": "soh.appRSegmentMappings",
+   "value": [
+    "1:A",
+    "2:B",
+    "3:B",
+    "4:C",
+    "5:D"
+   ],
+   "looserIs": "removed",
+   "why": "C17, E10: no capture revision loses its segment. Rewriting 5:D to 5:C (pooling rev 5 with rev 4 before a passing check) loses 5:D and fails; so does rewriting any older mapping.",
+   "addedBy": "E10"
+  },
+  {
+   "id": "soh.appRSegmentExact",
+   "module": "src/domain/firmwareTimeline",
+   "export": "APP_R_SEGMENT",
+   "value": {
+    "1": "A",
+    "2": "B",
+    "3": "B",
+    "4": "C",
+    "5": "D"
+   },
+   "looserIs": "any-change",
+   "why": "C17, E10: the whole table, as soh.appRSegment pinned it. revs 4 and 5 are each their own segment (C, D) until a later code change cites a passing post-flash check (median R25 of the first 10 rested starts inside the older segment's rank interval). Any-change, so a new revision added to an existing segment (6:C) fails here where soh.appRSegmentMappings would pass it.",
+   "addedBy": "E10"
+  },
+  {
+   "id": "soh.uncheckedSegmentCaps",
+   "module": "src/domain/firmwareTimeline",
+   "export": "UNCHECKED_APP_SEGMENTS",
+   "probe": "soh.uncheckedSegmentCaps",
+   "value": [
+    "eol",
+    "headline",
+    "provisional-restarts",
+    "provisional-rested-few",
+    "subset-all",
+    "subset-restarts",
+    "subset-rested",
+    "wear-card-at-line"
+   ],
+   "looserIs": "removed",
+   "why": "E10: the figures from segment D that carry outside-validated-domain, Rough at best, measured on a battery inside SOH_BOX so that nothing else caps them. PR #45's bench checks were skipped and no term sizes the OSR 512 step. D leaves UNCHECKED_APP_SEGMENTS only by a later code change that cites the passing check.",
+   "addedBy": "E10"
   }
  ]
 }
