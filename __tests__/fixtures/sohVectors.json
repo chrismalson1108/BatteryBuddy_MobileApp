@@ -1,16 +1,33 @@
 {
   "_comment": [
-    "SOH golden vectors, decision D3 2026-10-01. ONE formula on both sides:",
-    "R_new(cca) = (12.6 - 7.2) * 0.42 / cca = 2.268/cca ohm;  SOH = clamp(R_new / R25, 0, 1).",
-    "rNew rows: [cca, R_new in mOhm]. soh rows: [r25 mOhm, cca, pct]. cdrComparison rows: [r0 mOhm, rNew mOhm, pct] for the",
-    "CDR's linear form 100 - (r0 - rNew)/rNew*100, clamped - kept ONLY as a labelled comparison; the (5.0, 9.0) -> 100 row is",
-    "the documented saturation defect. The identical numbers are hard-coded in the firmware's test/soh_vectors.cpp; assert to 0.1 %."
+    "SOH golden vectors. R_new: decision D3 2026-10-01; formula: firmware 0.40.0 (Chris, req #13, 2026-10-27; firmware PR #42).",
+    "R_new(cca) = (12.6 - 7.2) * 0.42 / cca = 2.268/cca ohm;  SOH = clamp(100 * (2 - R25 / R_new), 0, 100)  - linear in resistance,",
+    "100 % at R25 == R_new, 50 % at 1.5 R_new, 0 % at 2 R_new and beyond. Until 0.40.0 both sides used the D3 ratio clamp(R_new / R25, 0, 1);",
+    "sohRatioD3 keeps those rows, so the change is visible and the app's implied-CCA ratio row is still pinned.",
+    "rNew rows: [cca, R_new in mOhm]. soh rows: [r25 mOhm, cca, pct] - copied verbatim from the firmware's test/soh_vectors.cpp",
+    "('the golden rows, linear form', 59f1d1c), which asserts them to 0.05 points; assert to 0.1 % here.",
+    "cdrComparison rows: [r0 mOhm, rNew mOhm, pct] for the CDR's linear form 100 - (r0 - rNew)/rNew*100, clamped - the same arithmetic",
+    "as the headline since 0.40.0; the (5.0, 9.0) -> 100 row is the 5.4/CCA endpoint's saturation, which is why that REFERENCE stays superseded."
   ],
   "rNew": [
-    [600, 3.780],
+    [600, 3.78],
     [625, 3.6288]
   ],
   "soh": [
+    [3.78, 600, 100.0],
+    [3.6288, 625, 100.0],
+    [5.67, 600, 50.0],
+    [5.4432, 625, 50.0],
+    [7.56, 600, 0.0],
+    [7.2576, 625, 0.0],
+    [5.0, 600, 67.72],
+    [5.163, 625, 57.72],
+    [4.9, 625, 64.97],
+    [10, 500, 0.0],
+    [30, 600, 0.0],
+    [2.0, 600, 100.0]
+  ],
+  "sohRatioD3": [
     [3.78, 600, 100.0],
     [5.0, 600, 75.6],
     [7.56, 600, 50.0],
@@ -26,7 +43,7 @@
     [18.0, 9.0, 0.0]
   ],
   "rNewCdrSlide": [
-    [600, 3.600],
+    [600, 3.6],
     [625, 3.456]
   ]
 }

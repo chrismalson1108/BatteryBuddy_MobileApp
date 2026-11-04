@@ -30,6 +30,8 @@ jest.mock('react-native-ble-plx', () => {
     constructor(id: any) { this.id = id; }
     async requestMTU() { return this; }
     async discoverAllServicesAndCharacteristics() {
+      const gate = (global as any).__discoverGate as Promise<void> | undefined;
+      if (gate) await gate;
       const fail = (global as any).__discoverFails;
       if (fail) throw fail;
       return this;
@@ -55,12 +57,25 @@ jest.mock('react-native-ble-plx', () => {
   }
   const devices = new Map();
   const cancelled: any[] = [];
+  const calls: string[] = [];
+  /** Peripherals the "OS" still holds a link to. */
+  const held = new Set<any>();
   class BleManager {
-    async connectToDevice(id: any) { const d = new FakeDevice(id); devices.set(id, d); return d; }
-    cancelDeviceConnection(id: any) { cancelled.push(id); return Promise.resolve(); }
+    async connectToDevice(id: any) {
+      calls.push(`connect ${id}`);
+      if (held.has(id) && (global as any).__connectFailsWhileHeld) throw new Error('Device is already connected');
+      const d = new FakeDevice(id); devices.set(id, d); held.add(id); return d;
+    }
+    cancelDeviceConnection(id: any) {
+      calls.push(`cancel ${id}`);
+      cancelled.push(id);
+      const gate = (global as any).__cancelGate as Promise<void> | undefined;
+      return (gate ?? Promise.resolve()).then(() => { held.delete(id); });
+    }
+    async isDeviceConnected(id: any) { return held.has(id); }
     async state() { return 'PoweredOn'; }
   }
-  return { BleManager, __devices: devices, __cancelled: cancelled };
+  return { BleManager, __devices: devices, __cancelled: cancelled, __calls: calls, __held: held };
 });
 
 import FW from './fixtures/firmware_vectors.json';
@@ -161,5 +176,115 @@ describe('connectInner: a failure after the link is up releases it BEFORE the er
     const { atError } = await failingConnect('ci-2');
     expect(atError).toHaveLength(1);
     expect(atError[0]).toMatchObject({ cancelled: true, device: null });
+  });
+});
+
+/*
+ * Chris, 2026-10-29: he often had to tap Connect several times before a
+ * connection held. Two ways the transport made the NEXT attempt race the last
+ * one: a link the OS still held (a timed-out attempt, a cancel not yet landed)
+ * was connected over, and the failure path's cancel was fire-and-forget, so a
+ * retry tapped the moment the error showed started before it landed.
+ */
+describe('connect: every attempt starts on a released link', () => {
+  beforeEach(() => { mock().__held.clear(); mock().__calls.length = 0; });
+  afterEach(() => {
+    delete (global as any).__connectFailsWhileHeld; delete (global as any).__cancelGate;
+    delete (global as any).__monitorFails;
+    mock().__held.clear(); mock().__calls.length = 0;
+  });
+
+  it('a link the OS still holds is cancelled before the new connect, and the connect then holds', async () => {
+    (global as any).__connectFailsWhileHeld = true;
+    mock().__held.add('st-1');
+    const t = new BleTransport('st-1');
+    await t.connect();
+    expect(t.state.phase).toBe('ready');
+    expect(mock().__calls.slice(0, 2)).toEqual(['cancel st-1', 'connect st-1']);
+  });
+
+  it('no stale link: no cancel before the connect', async () => {
+    const t = new BleTransport('st-2');
+    await t.connect();
+    expect(mock().__calls[0]).toBe('connect st-2');
+  });
+
+  it('a failed attempt reports its error only after its cancel has landed, so an immediate retry holds', async () => {
+    (global as any).__monitorFails = new Error('monitor refused');
+    let open!: () => void;
+    (global as any).__cancelGate = new Promise<void>((r) => { open = r; });
+    const t = new BleTransport('st-3');
+    const phases: string[] = [];
+    t.onConnectionChange((s) => phases.push(s.phase));
+    const p = t.connect();
+    await tick(20);
+    expect(phases).not.toContain('error');           // still waiting on the cancel
+    open();
+    await expect(p).rejects.toThrow('monitor refused');
+    expect(phases.at(-1)).toBe('error');
+    expect(mock().__held.has('st-3')).toBe(false);
+
+    // The retry the user taps next starts clean and holds.
+    delete (global as any).__monitorFails; delete (global as any).__cancelGate;
+    (global as any).__connectFailsWhileHeld = true;
+    await t.connect();
+    expect(t.state.phase).toBe('ready');
+  });
+
+  it('a cancel that never settles does not hang the failure: it is bounded', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      (global as any).__monitorFails = new Error('monitor refused');
+      (global as any).__cancelGate = new Promise<void>(() => {});
+      const t = new BleTransport('st-4');
+      const p = t.connect();
+      const settled = expect(p).rejects.toThrow('monitor refused');
+      await tick(20);
+      await jest.advanceTimersByTimeAsync(2_100);
+      await settled;
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('a cancel that has not landed is not connected over: the attempt fails, saying to try again', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      mock().__held.add('st-5');
+      (global as any).__cancelGate = new Promise<void>(() => {});
+      const t = new BleTransport('st-5');
+      const settled = expect(t.connect()).rejects.toThrow(/still closing - try again/);
+      await tick(20);
+      await jest.advanceTimersByTimeAsync(2_100);     // the stale link's cancel: bounded
+      await tick(20);
+      await jest.advanceTimersByTimeAsync(2_100);     // the failure path's own cancel: bounded
+      await settled;
+      expect(mock().__calls.filter((c: string) => c === 'connect st-5')).toHaveLength(0);
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('an older attempt that fails after a newer one connected does not cancel the newer link', async () => {
+    let releaseOld!: () => void;
+    (global as any).__discoverGate = new Promise<void>((r) => { releaseOld = r; });
+    (global as any).__discoverFails = new Error('old discovery failed');
+    const old = new BleTransport('st-6');
+    const oldPhases: string[] = [];
+    old.onConnectionChange((s) => oldPhases.push(s.phase));
+    const oldP = old.connect();
+    await tick(20);                                   // the old attempt is parked in discovery
+
+    // The user's retry: a new transport for the same board, which connects.
+    delete (global as any).__discoverGate; delete (global as any).__discoverFails;
+    const fresh = new BleTransport('st-6');
+    await fresh.connect();
+    expect(fresh.state.phase).toBe('ready');
+    const cancelsBefore = mock().__calls.filter((c: string) => c === 'cancel st-6').length;
+
+    (global as any).__discoverFails = new Error('old discovery failed');
+    releaseOld();
+    await expect(oldP).rejects.toThrow();
+    delete (global as any).__discoverFails;
+    expect(mock().__calls.filter((c: string) => c === 'cancel st-6')).toHaveLength(cancelsBefore);
+    expect(mock().__held.has('st-6')).toBe(true);
+    expect(fresh.state.phase).toBe('ready');
+    expect(oldPhases).not.toContain('error');          // a superseded attempt says nothing
   });
 });

@@ -29,6 +29,7 @@ import {
 } from './contract';
 import { crankDemandFactor, ocvFromSoc, socFromOcv } from '../domain/chemistry';
 import { expectedNewResistance } from '../domain/estimation';
+import { SimWifi } from './simWifi';
 
 /**
  * The simulator's CHARGING flag for a terminal voltage: strictly above the
@@ -96,6 +97,13 @@ export interface SimOptions {
    * that has ever been released and made the flow unreachable in the sim.
    */
   firmware?: string;
+  /**
+   * Simulate a 16 MB module running the wifi16 build: GATT.WIFI and
+   * GATT.WIFI_SCAN exist (SimWifi) and DeviceInfo reports 16 MB. Off by
+   * default - every simulated board is a 4 MB build unless asked, as every
+   * board in the field is, and a 4 MB board ignores the WiFi opcodes.
+   */
+  wifi16?: boolean;
 }
 
 const DEFAULT_CONFIG: DeviceConfig = {
@@ -137,6 +145,14 @@ export class SimEngine {
   private mode: Mode = 'parked';
   private soc: number;
   private tempC: number;
+  /**
+   * The CalTemp sensor offset: added to every temperature the board REPORTS
+   * (telemetry, the slow log, cranks), never to the physics, which runs on the
+   * true temperature. Not on the wire, as on the board.
+   */
+  tempOffsetC = 0;
+  /** The sensor's own reading before the offset - what `cal temp` subtracts from. */
+  rawTempC(): number { return this.tempC; }
   private simClock: number;          // epoch seconds, simulated
   private bootAt: number;
   private netAh = 0;
@@ -161,6 +177,9 @@ export class SimEngine {
 
   timeScale: number;
 
+  /** The wifi16 build's uplink, or null for a simulated 4 MB build (no GATT.WIFI). */
+  readonly wifi: SimWifi | null;
+
   constructor(opts: SimOptions = {}) {
     const scenario = opts.scenario ?? 'healthy';
     this.profile = { scenario, ...SCENARIOS[scenario] };
@@ -178,15 +197,18 @@ export class SimEngine {
       hardware: 'V1',
       sampleRateHz: 4000,
       crankCapacity: 200,
-      flashMb: 4,
+      flashMb: opts.wifi16 ? 16 : 4,
       // The simulator models a pre-0.29 board here: no crash report, exactly
       // what bytes 16-29 of zeros decode to.
       lastReset: null,
     };
+    // ⚠️ STATUS'S WiFi BYTES STAY ZERO, wifi16 OR NOT - as on the real board
+    // (plan 3.4). The uplink's state is GATT.WIFI, which SimWifi answers.
     this.status = {
       wifi: WifiState.Disabled, ssid: null, rssi: null, ip: null,
       lastErrorCode: 0, uptimeMs: 0, freeHeap: 210_000,
     };
+    this.wifi = opts.wifi16 ? new SimWifi() : null;
 
     if (opts.seedHistory !== false) this.seedHistory();
   }
@@ -274,7 +296,7 @@ export class SimEngine {
     // Slow log, once a simulated minute.
     if (this.simClock - this.lastLogAt >= 60) {
       this.lastLogAt = this.simClock;
-      this.log.push({ epochS: Math.floor(this.simClock), volts, amps, tempC: this.tempC, soc: this.soc });
+      this.log.push({ epochS: Math.floor(this.simClock), volts, amps, tempC: this.tempC + this.tempOffsetC, soc: this.soc });
       if (this.log.length > 20_000) this.log.splice(0, 5000);
     }
 
@@ -286,7 +308,7 @@ export class SimEngine {
 
     return {
       uptimeMs: this.status.uptimeMs,
-      volts, amps, tempC: this.tempC,
+      volts, amps, tempC: this.tempC + this.tempOffsetC,
       soc: this.soc,
       soh: null, // the app computes SoH from crank history; device leaves it null
       netAh: this.netAh,
@@ -375,7 +397,7 @@ export class SimEngine {
       durationMs: Math.round(this.crankDuration * 1000),
       rInt: rMeasured,
       ccaEst: 0,
-      tempC: this.tempC,
+      tempC: this.tempC + this.tempOffsetC,
       sampleCount: decimated.length,
       // The simulator reports the same fixed axis the old firmware did, so the
       // fallback path in decodeWaveform stays exercised by the demo fleet.
@@ -479,12 +501,10 @@ export class SimEngine {
   setConfig(c: DeviceConfig) { this.config = { ...c }; }
   zeroCoulomb(socPermille: number) { this.netAh = 0; this.soc = socPermille / 1000; }
   clearCranks() { this.cranks = []; this.waveforms.clear(); }
-  setWifi(ssid: string) {
-    this.status = { ...this.status, wifi: WifiState.Connected, ssid, rssi: -52, ip: '192.168.1.87' };
-  }
-  forgetWifi() {
-    this.status = { ...this.status, wifi: WifiState.Disabled, ssid: null, rssi: null, ip: null };
-  }
+  // setWifi / forgetWifi (which flipped STATUS to "Connected" with a LAN
+  // address - the abandoned LAN design) are gone: no firmware ever did that.
+  // A 4 MB sim board ignores the WiFi opcodes as the real one does, and a
+  // wifi16 one routes them to `wifi` (SimTransport.sendCommand).
   setScenario(scenario: SimScenario) {
     this.profile = { scenario, ...SCENARIOS[scenario] };
     this.soc = this.profile.startSoc;

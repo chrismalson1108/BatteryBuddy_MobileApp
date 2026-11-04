@@ -5,3 +5,14 @@ project_id = "batterybuddy"
 
 [db]
 major_version = 17
+
+# The WiFi uplink (docs/SUPABASE.md, "The WiFi uplink"). A wifi16 board holds no
+# Supabase session: it sends its own revocable per-device token, which
+# device-ingest checks against device_uplink_tokens, so the gateway's JWT check
+# is off for that function alone.
+[functions.device-ingest]
+verify_jwt = false
+
+# Mints that token for the signed-in app. The caller's JWT is required.
+[functions.device-uplink-token]
+verify_jwt = true

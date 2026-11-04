@@ -507,7 +507,7 @@ describe('alerts empty state, and the fleet card\'s charge reason', () => {
 
 /* ------------------------------------------------------------------ B5.4 review round 1 */
 
-describe('review round 1: the methods panels refuse the resistance the crank card refuses; Arrhenius visible (D14)', () => {
+describe('review round 1: the methods panels refuse the resistance the crank card refuses; Arrhenius hidden (D14, reversed 2026-10-22)', () => {
   const V = () => require('../src/app/vehicle/[id]').default;
   /** The SoH panel through the end of the temperature panel. */
   const panels = (text: string) => {
@@ -554,7 +554,7 @@ describe('review round 1: the methods panels refuse the resistance the crank car
     expect(p).not.toMatch(/Board’s dV\/dI \(subtracts the pre-crank current\) · Estimated/);
   });
 
-  it('control and D14: a sound newest crank keeps its tiers, and Arrhenius is shown untiered and "not used" in both panels', async () => {
+  it('control (Chris, 2026-10-22, reverses D14\'s "show both"): a sound newest crank keeps its tiers, and Arrhenius is hidden from both panels', async () => {
     const dev = 'b54meth00003';
     const { vid, summary } = await addVehicle(dev);
     await DB.insertCranks(dev, { id: `bat-${dev}`, startEpoch: null }, [crankAt(1, NOW - 3 * H, { tempC: 30 })] as any);
@@ -563,14 +563,19 @@ describe('review round 1: the methods panels refuse the resistance the crank car
     const Vs = V();
     const text = await render(<Vs />);
     expect(text).toMatch(/Board’s dV\/dI \(subtracts the pre-crank current\) · Estimated 5\.25 mΩ/);
-    // RE-PINNED (B5.4 review round 2): round 1 pinned "· Rough" on both rows, a tier on the CDR curve's error terms.
-    // On Arrhenius's own 13.7 % scatter neither row has a tier: the number, "not used" and why (D14 keeps it visible).
-    expect(text).toMatch(/Same ratio, Arrhenius \(beta 1500 K\) - rejected by this battery's data \d+% not used Shown for comparison, not used: rejected by this battery's data \(D14\); with its own crank-to-crank scatter \(13\.7 %\) the range is wider than the Rough bar, so it has no tier\./);
-    expect(text).toMatch(/Arrhenius \(beta 1500 K\) - rejected by this battery's data \d+\.\d{2} mΩ not used Shown for comparison, not used: /);
-    expect(text).not.toMatch(/rejected by this battery's data · (Confirmed|Good|Estimated|Rough)/);
-    expect(text).not.toMatch(/Not shown: rejected by this battery's data/);
+    // RE-PINNED (OPEN_WORK.md E8, firmware 0.40.0): the primary row is now linear health ("Health vs 2.268/CCA");
+    // on this rated-basis start (83 % as the ratio, 51 % linear) its range is wider than the Rough bar, so it is
+    // withheld with that reason, while the implied-CCA ratio row keeps its Rough figure. Chris to decide (E8).
+    expect(text).toMatch(/Health vs 2\.268\/CCA rule of thumb Not shown: the range is wider than the Rough bar\./);
+    expect(text).toMatch(/Cranking amps implied, against the rating · Rough/);
+    expect(text).toMatch(/CDR piecewise gains · Estimated/);
+    // Chris, 2026-10-22: the case against Arrhenius is one-sided, so neither panel shows its row any more -
+    // vehicle/[id].tsx filters it out of sohMethods/tempMethods before MethodComparison renders (the row
+    // itself is still built: methodsSoh.test.ts and tempMethods.test.ts pin that it stays computed).
+    expect(text).not.toContain('Arrhenius');
+    expect(text).not.toMatch(/rejected by this battery's data/);
     expect(text).not.toContain('the temperature panel sets the two curves side by side');
-    expect(text).toContain('The further from 25 °C, the more the two curves disagree.');
+    expect(text).toContain('Measured at 30 °C.');
   });
 });
 

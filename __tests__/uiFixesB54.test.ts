@@ -183,7 +183,10 @@ describe('D2: every number in the SoH methods panel carries its Qualified, or is
     for (const id of ['cca-ratio', 'r0-endpoint', 'r0-cdr-slide']) {
       const r = by(rs, id);
       expect([id, r.qualified!.quantity]).toEqual([id, 'health_pct']);
-      expect(r.qualified!.value).toBeCloseTo(r.value!, 9);
+      // E8 (firmware 0.40.0): on this 83 %-ratio crank the linear primary (50.8 %) and slide rows are now past
+      // the Rough bar on the rated basis and withheld (value null); the implied-CCA ratio row stays Rough.
+      if (r.qualified!.tier === 'withheld') expect(r.qualified!.value).toBeNull();
+      else expect(r.qualified!.value).toBeCloseTo(r.value!, 9);
       expect(r.qualified!.caps).toEqual(expect.arrayContaining(['rated-basis', 'single-observation', 'unverified-shunt']));
       expect(r.qualified!.terms.map((t) => t.id)).toEqual(expect.arrayContaining(['derate', 'temp-curve', 'r-repeat', 'r25-condition']));
       expect(r.qualified!.terms.map((t) => t.id)).not.toContain('soh-precision');
@@ -209,7 +212,10 @@ describe('D2: every number in the SoH methods panel carries its Qualified, or is
     expect(ids).toEqual(expect.arrayContaining(['arrhenius-scatter', 'r-repeat', 'derate']));
     for (const cdrOnly of ['temp-curve', 'r25-condition', 'cold-curve']) expect([cdrOnly, ids.includes(cdrOnly as never)]).toEqual([cdrOnly, false]);
     const sc = a.qualified!.terms.find((t) => t.id === 'arrhenius-scatter')!;
-    expect([sc.kind, sc.lo, sc.hi]).toEqual(['sigma', 0.137 * a.value!, 0.137 * a.value!]);
+    // E8: rho x 13.7 % points on the linear scale, rho = 2 - v (0.137 x v under the D3 ratio).
+    expect(sc.kind).toBe('sigma');
+    expect(sc.lo).toBeCloseTo(0.137 * (2 - a.value! / 100) * 100, 9);
+    expect(sc.hi).toBeCloseTo(sc.lo, 9);
     // On this 5.25 mΩ, 30 °C crank (about 83 % health) its own band is past the Rough bar: untiered, not used.
     expect([a.qualified!.tier, a.qualified!.value]).toEqual(['withheld', null]);
     expect(a.qualified!.reason).toMatch(/^rejected by this battery's data \(D14\), shown for comparison and not used: with its own crank-to-crank scatter \(13\.7 %\)/);
@@ -219,7 +225,7 @@ describe('D2: every number in the SoH methods panel carries its Qualified, or is
     // Never better than Rough, cold or warm; a Rough one always overlaps the CDR row's range; withheld (not
     // clamped) above 100 %, and then never shown for comparison.
     for (const health of [0.4, 0.5, 0.64, 0.8, 0.95]) for (const tC of [-20, 0, 21, 40, 60]) {
-      const r = (expectedNewResistance(640) / health) * cdrTempFactor(tC);
+      const r = (expectedNewResistance(640) * (2 - health)) * cdrTempFactor(tC);   // E8: linear health
       const c = { vRest: 12.6, vMin: 12.6 - 600 * r, iPeak: -650, iAtVmin: -600, rInt: r, tempC: tC };
       const rows = sohMethods({ crank: c, ...base });
       const q = by(rows, 'r0-endpoint-arrhenius').qualified;
@@ -231,9 +237,12 @@ describe('D2: every number in the SoH methods panel carries its Qualified, or is
       if (/above 100 %/.test(q.reason)) expect(by(rows, 'r0-endpoint-arrhenius').comparisonOnly).toBeUndefined();
     }
   });
-  it('review round 2: a low-health Arrhenius ratio inside the Rough bar on its own terms is Rough, its reason led by D14', () => {
-    const r = (expectedNewResistance(640) / 0.4) * cdrTempFactor(25);
-    const a = by(sohMethods({ crank: { vRest: 12.6, vMin: 12.6 - 600 * r, iPeak: -650, iAtVmin: -600, rInt: r, tempC: 25 }, ...base }), 'r0-endpoint-arrhenius');
+  // RE-PINNED (OPEN_WORK.md E8): was a rated-basis ratio of 0.4. On the linear scale its own 13.7 % scatter is
+  // rho x 13.7 points (22 at 60 %), so with the derate no rated-basis Arrhenius figure is inside the Rough bar;
+  // on its own commissioning baseline at as-new resistance (rho 1, 25 °C, no derate) it still is.
+  it('review round 2: an Arrhenius figure inside the Rough bar on its own terms is Rough, its reason led by D14', () => {
+    const r = expectedNewResistance(640) * cdrTempFactor(25);
+    const a = by(sohMethods({ crank: { vRest: 12.6, vMin: 12.6 - 600 * r, iPeak: -650, iAtVmin: -600, rInt: r, tempC: 25 }, ...base, baselineResistance: expectedNewResistance(640) }), 'r0-endpoint-arrhenius');
     expect(a.qualified!.tier).toBe('rough');
     expect(a.comparisonOnly).toBeUndefined();
     expect(a.qualified!.reason).toMatch(/^rejected by this battery's data \(D14\), shown for comparison; /);

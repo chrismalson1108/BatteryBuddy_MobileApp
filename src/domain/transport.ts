@@ -44,6 +44,18 @@ export function isAuthExpiredFailure(message: string): boolean {
   return /jwt expired|pgrst301/i.test(message);
 }
 
+/**
+ * A PostgREST / Postgres error that means "this table does not exist here" -
+ * a migration written but not yet pushed. Moved here from lib/sync.ts (which
+ * re-exports it) so a module that only reads one table need not import the
+ * whole sync, and with it the store.
+ */
+export function isMissingRelation(e: { message?: string | null; code?: string | null } | null | undefined): boolean {
+  if (!e) return false;
+  return e.code === 'PGRST205' || e.code === '42P01'
+    || /could not find the table|does not exist/i.test(e.message ?? '');
+}
+
 /* ------------------------------------------------------------------ *
  * Device identity: the 12-hex id versus the 4-hex advert suffix.
  *

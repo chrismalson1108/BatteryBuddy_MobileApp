@@ -585,7 +585,8 @@ describe('replaySohAtEachCrank mirrors fleetHealth.ts', () => {
     if (b33) {
       expect([known.length, assertMetric(m)]).toEqual([70, 0]);
       expect(known.every((p) => p.soh.band === 'threshold')).toBe(true);
-      expect(displaySoh(pts[pts.length - 1].soh)).toBeCloseTo(0.6406, 4);
+      // E8 (firmware 0.40.0): the same median on the linear scale, 2 - 1/0.6406 (was 0.6406 as the D3 ratio).
+      expect(displaySoh(pts[pts.length - 1].soh)).toBeCloseTo(2 - 1 / 0.6406, 3);
     } else {
       expect([known.length, assertMetric(m)]).toEqual([91, 5]);
       expect(known.filter((p) => p.soh.band === 'replace').length).toBe(26);

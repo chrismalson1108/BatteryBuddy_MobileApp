@@ -24,14 +24,15 @@
 import {
   OtaState, Command, OcvMethod, SIZE, BulkFrameType,
   type RawEstimatorState, type CrankEvent, type DeviceConfig, type DeviceInfo, type DeviceStatus,
-  type LogSample, type Telemetry, type WaveformPoint,
+  type LogSample, type Telemetry, type WaveformPoint, type WifiLink, type WifiScan,
 } from './contract';
 import {
   decodeBulkFrame, decodeCrankEvent, decodeDeviceInfo, decodeLogSamples, decodeRawState, decodeStatus,
   decodeWaveform, encodeBulkFrame, encodeCrankEvent, encodeDeviceInfo, encodeLogSamples, encodeRawState,
-  encodeStatus, encodeWaveform,
+  encodeStatus, encodeWaveform, decodeWifiLink, decodeWifiScan, encodeWifiLink, encodeWifiScan, parseCalArg,
 } from './codec';
 import { BulkAssembler } from './bulkAssembler';
+import { ConsoleAssembler, consoleLineProblem, splitConsoleReply, type ConsoleReplyFlags } from './consoleOut';
 import { SimEngine, type SimOptions, type SimScenario } from './simEngine';
 import { sendFirmware, type OtaLink, type SendOptions } from '../domain/otaTransfer';
 import { StateEmitter, type ConnectionState, type Scanner, type DiscoveredDevice, type Transport, type TransportProgress, type WaveformAxis } from './transport';
@@ -133,6 +134,82 @@ export class SimTransport implements Transport {
     return () => { this.listeners.delete(onSample); };
   }
 
+  /* ---- remote console (ConsoleLine -> CONSOLE_OUT) ---- *
+   * ⚠️ A CANNED STAND-IN, NOT Console.cpp. No real command runs here; a few
+   * lines give fixed answers so the screen's send / one-at-a-time / reassembly
+   * path can be walked: `help` (multi-frame), the board's denylist (REFUSED,
+   * same text as RemoteConsole.h), `sim truncate` (TRUNCATED on every frame),
+   * `sim silent` (one empty LAST frame), `sim shuffle` (frames out of order),
+   * `sim drop` (seq 1 lost), `sim slow` (frames 1.2 s apart, so the
+   * one-at-a-time lock can be seen). Anything else is echoed. A line sent while a
+   * reply is still going out is answered busy, as the board's third line is.
+   */
+  private consoleListeners = new Set<(text: string, flags: ConsoleReplyFlags) => void>();
+  private consoleAsm = new ConsoleAssembler((text, flags) => { for (const l of this.consoleListeners) l(text, flags); });
+  private consoleSending = false;
+  private readonly consoleEpoch = Date.now();
+  private consoleFreeAt = 0;
+
+  subscribeConsoleOutput(onReply: (text: string, flags: ConsoleReplyFlags) => void): () => void {
+    this.consoleListeners.add(onReply);
+    return () => { this.consoleListeners.delete(onReply); };
+  }
+
+  private runConsoleLine(arg: Uint8Array) {
+    const line = String.fromCharCode(...arg);
+    // The board's LOG prefix, "[   millis] " since boot; the sim counts from this transport's creation.
+    const stamp = () => `[${String(Date.now() - this.consoleEpoch).padStart(8)}] `;
+    let frames: Uint8Array[];
+    let order: number[] | null = null;
+    let gapMs = 25;
+    const words = line.trim().toLowerCase().split(/[ \t]+/);
+    const starts = (e: string) => e.split(' ').every((w, i) => words[i] === w);
+    if (this.consoleSending) {
+      // Not queued: answered out of band, as the board answers a line it cannot hold.
+      frames = splitConsoleReply('refused: busy - a line arrived while another was still queued; it was NOT run. '
+        + 'Wait for the LAST frame before sending the next line.\r\n', { refused: true });
+    } else if (['crash erase', 'zero force'].some(starts)) {
+      frames = splitConsoleReply('refused: not available over the remote console (console-only by design, see Console.cpp)\r\n', { refused: true });
+    } else if (['log csv', 'crank csv', 'crank dump'].some(starts)) {
+      frames = splitConsoleReply('refused: bulk export - use serial for log csv / crank csv / crank dump\r\n', { refused: true });
+    } else if (starts('help')) {
+      const cmds = ['status', 'read', 'cal', 'cal volts <V>', 'cal shunt <ohm> [--ref]', 'cal self <mA> [--bypass]',
+        'cal itc <n>', 'cal reset', 'zero', 'zero force', 'zero measure [n]', 'window', 'crash', 'log csv', 'crank csv'];
+      frames = splitConsoleReply(stamp() + 'SIMULATED BOARD - canned help, not Console.cpp\r\n'
+        + cmds.map((c) => `${stamp()}  ${c.padEnd(26)} (simulated)\r\n`).join(''));
+    } else if (starts('sim truncate')) {
+      frames = splitConsoleReply(Array.from({ length: 40 }, (_, i) => `${stamp()}line ${i} of a long export\r\n`).join('')
+        + '...[output truncated -- use serial for bulk exports]\r\n', { truncated: true });
+    } else if (starts('sim silent')) {
+      frames = splitConsoleReply('');
+    } else if (starts('sim slow')) {
+      frames = splitConsoleReply(Array.from({ length: 40 }, (_, i) => `${stamp()}slow reply line ${i}\r\n`).join(''));
+      gapMs = 1200;
+    } else if (starts('sim shuffle') || starts('sim drop')) {
+      frames = splitConsoleReply(Array.from({ length: 20 }, (_, i) => `${stamp()}frame-test line ${i}\r\n`).join(''));
+      const last = frames.length - 1;
+      // shuffle: seq 0 still opens the reply and LAST still closes it; the middle arrives reversed.
+      // drop: seq 1 never arrives.
+      order = starts('sim shuffle')
+        ? [0, ...frames.map((_, i) => i).slice(1, last).reverse(), last]
+        : frames.map((_, i) => i).filter((i) => i !== 1);
+    } else {
+      frames = splitConsoleReply(`${stamp()}sim: '${line}' - simulated board, no Console.cpp to run it\r\n`);
+    }
+    // Replies never interleave: each one goes out after the last has finished,
+    // as the board's single pump sends them.
+    const seq = (order ?? frames.map((_, i) => i)).map((i) => frames[i]);
+    const start = Math.max(Date.now(), this.consoleFreeAt) + 40;
+    const end = start + seq.length * gapMs;
+    this.consoleFreeAt = end;
+    this.consoleSending = true;
+    seq.forEach((f, i) => setTimeout(() => {
+      this.consoleAsm.push(f);
+      // Free once the LAST reply queued has gone out (a later one moves consoleFreeAt on).
+      if (i === seq.length - 1 && this.consoleFreeAt === end) this.consoleSending = false;
+    }, start - Date.now() + i * gapMs));
+  }
+
   /* ------------------------- simple characteristics -------------------- */
 
   async readInfo(): Promise<DeviceInfo> {
@@ -230,6 +307,26 @@ export class SimTransport implements Transport {
    */
   async supportsOta(): Promise<boolean> { return true; }
 
+  /**
+   * null for a simulated 4 MB build, as discovery answers on a real one; a
+   * wifi16 sim board goes through the 84-byte frame, so the offsets the
+   * setup screen reads are the codec's, not a shortcut's.
+   */
+  async readWifiLink(): Promise<WifiLink | null> {
+    const w = this.engine.wifi;
+    if (!w) return null;
+    await sleep(this.latency);
+    return decodeWifiLink(encodeWifiLink(w.link(Date.now())));
+  }
+
+  async readWifiScan(): Promise<WifiScan | null> {
+    const w = this.engine.wifi;
+    if (!w) return null;
+    await sleep(this.latency);
+    const s = w.scan(Date.now());
+    return decodeWifiScan(encodeWifiScan(s.state, s.networks, s.seen));
+  }
+
   /** The simulated board reports plausible accumulators so the storage and
    *  export paths can be exercised without hardware - through the 124-byte
    *  packet, so the offsets are exercised too. */
@@ -315,22 +412,76 @@ export class SimTransport implements Transport {
     switch (cmd) {
       case Command.ZeroCoulomb: this.engine.zeroCoulomb(dv?.getUint16(0, true) ?? 1000); break;
       case Command.ClearCranks: this.engine.clearCranks(); break;
-      case Command.ForgetWifi: this.engine.forgetWifi(); break;
+      case Command.ConsoleLine: if (arg && consoleLineProblem(String.fromCharCode(...arg)) == null) this.runConsoleLine(arg); break;
       // The simulated board has no real amplifier offset, so zeroing always
       // succeeds - which is what lets the success path be exercised without a car.
+      // An unforced zero clears ZERO_FORCED (calpol::onZeroStored). The
+      // simulated board always has a usable temperature, so the no-temperature
+      // zero (0x1a) stamps and is unforced exactly like 0x10, as on the board.
       case Command.ZeroCurrent:
-        this.engine.setConfig({ ...this.engine.config, zeroed: true, zeroTempC: 25 });
+      case Command.ZeroCurrentNoTemp:
+        this.engine.setConfig({ ...this.engine.config, zeroed: true, zeroTempC: 25, zeroForced: false });
         break;
-      case Command.SetWifi: {
-        if (arg) {
-          const ssidLen = arg[0];
-          let ssid = '';
-          for (let i = 0; i < ssidLen; i++) ssid += String.fromCharCode(arg[1 + i]);
-          await sleep(900); // provisioning takes a moment on real hardware
-          this.engine.setWifi(ssid);
+      // The bench override (0x1b) stamps when it can and is ALWAYS forced; there
+      // is no band or 2 A ceiling here to waive.
+      case Command.ZeroCurrentBenchOverride:
+        this.engine.setConfig({ ...this.engine.config, zeroed: true, zeroTempC: 25, zeroForced: true });
+        break;
+      // ZeroCurrentForce (0x18) falls through to nothing: the forced zero is
+      // serial-console only (2026-10-25) and the board drops its handler.
+      // ⚠️ THE CALIBRATION OPCODES (0x13-0x17, 0x1c) ARE A STAND-IN, NOT THE BOARD'S
+      // LOGIC. They refuse what calcmd::parse refuses and move the Config
+      // fields the real ones move, so the Developer Mode screen's
+      // poll-and-diff can be walked; the values are not AdcSense/Calib's
+      // (there is no ADC: cal volts assumes the board read 12.60 V, and none
+      // of Calib's range checks are applied).
+      case Command.CalVolts:
+      case Command.CalShunt:
+      case Command.CalSelf:
+      case Command.CalItc:
+      case Command.CalTemp:
+      case Command.CalReset: {
+        const req = parseCalArg(cmd, arg);
+        if (!req) break;
+        const c = this.engine.config;
+        const now = Math.floor(Date.now() / 1000);
+        // The 0.34 provenance fields, which the default sim config does not state.
+        const prov = { itcCountsPerC: c.itcCountsPerC ?? 0, shuntVerified: c.shuntVerified ?? false,
+          zeroForced: c.zeroForced ?? false, selfCurrentSet: c.selfCurrentSet ?? false };
+        let next: DeviceConfig = { ...c, ...prov };
+        if (cmd === Command.CalVolts) {
+          next = { ...next, vGainPpm: Math.round((req.value / 12.6 - 1) * 1e6), voltsCalibrated: true, calibratedAt: now };
+        } else if (cmd === Command.CalShunt) {
+          next = { ...next, shuntMicroOhm: Math.round(req.value * 1e6), shuntVerified: req.flag };
+        } else if (cmd === Command.CalSelf) {
+          next = { ...next, selfCurrentSet: req.value !== 0 && req.flag };
+        } else if (cmd === Command.CalItc) {
+          next = { ...next, itcCountsPerC: Math.round(req.value * 10) / 10 };
+        } else if (cmd === Command.CalTemp) {
+          // offset = applied - raw, as the board computes it; only the date is on the wire.
+          // Refused as TempSense::calibrateTemp / Calib::setTempOffsetC refuse: -45..85, |offset| <= 10.
+          const offset = req.value - this.engine.rawTempC();
+          if (req.value < -45 || req.value > 85 || Math.abs(offset) > 10) break;
+          this.engine.tempOffsetC = offset;
+          next = { ...next, calibratedAt: now };
+        } else {
+          this.engine.tempOffsetC = 0;   // `cal reset` clears it too (Calib::reset)
+          next = { ...next, shuntMicroOhm: 100, vGainPpm: 0, vOffsetUv: 0, voltsCalibrated: false, zeroed: false,
+            calibrationComplete: false, zeroCounts: 0, zeroTempC: null, calibratedAt: 0,
+            itcCountsPerC: 0, shuntVerified: false, zeroForced: false, selfCurrentSet: false };
         }
+        next.calibrationComplete = next.voltsCalibrated && next.zeroed;
+        this.engine.setConfig(next);
         break;
       }
+      // ⚠️ THE FIVE WiFi OPCODES REACH ONLY A wifi16 SIM BOARD. A 4 MB build
+      // has no case for them (it logs "unhandled command"), so `engine.wifi`
+      // is null there and they fall through to nothing, as on the board.
+      case Command.StartWifiProv: this.engine.wifi?.startScan(Date.now()); break;
+      case Command.SetWifi: if (arg) this.engine.wifi?.setCredentials(arg, Date.now()); break;
+      case Command.SetUplinkToken: if (arg) this.engine.wifi?.setToken(arg, Date.now()); break;
+      case Command.WifiTestNow: this.engine.wifi?.testNow(Date.now()); break;
+      case Command.ForgetWifi: this.engine.wifi?.forget(Date.now()); break;
       // ⚠️ THE REAL BOARD LOGS FactoryReset AND DOES NOTHING (lead amendment
       // A09); the simulator treats it like Reboot, which is "sim reboots, real
       // board ignores" - a known divergence, recorded in contract.ts.
@@ -362,10 +513,16 @@ export class SimScanner implements Scanner {
   readonly kind = 'sim' as const;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
-  static readonly FLEET: { deviceId: string; name: string; scenario: SimScenario }[] = [
+  /**
+   * `wifi16`: the board runs the wifi16 build on a 16 MB module (SimOptions.wifi16),
+   * so the WiFi setup screen can be walked without hardware. The other three are
+   * 4 MB builds, like every board in the field today.
+   */
+  static readonly FLEET: { deviceId: string; name: string; scenario: SimScenario; wifi16?: boolean }[] = [
     { deviceId: 'aabbcc010203', name: 'BBUD-0203', scenario: 'healthy' },
     { deviceId: 'aabbcc040506', name: 'BBUD-0506', scenario: 'aging' },
     { deviceId: 'aabbcc070809', name: 'BBUD-0809', scenario: 'failing' },
+    { deviceId: 'aabbcc0a0b0c', name: 'BBUD-0B0C', scenario: 'healthy', wifi16: true },
   ];
 
   async start(onFound: (d: DiscoveredDevice) => void): Promise<void> {

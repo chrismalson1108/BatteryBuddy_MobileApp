@@ -17,6 +17,9 @@ import { awaitScan, cancelScan } from '../lib/scanBus';
 import { lookupBarcode } from '../lib/barcodeLookup';
 import { factsSummary, listingCcaSource } from '../domain/productLookup';
 import { commissionInstalledAt } from '../domain/configWriteBack';
+import { commissionOfferPath, wifiSetupOffer } from '../domain/wifiUplink';
+import { dismissWifiPrompt, rememberBoardWifi } from '../state/boardWifi';
+import type { WifiLink } from '../device/contract';
 import { Body, Button, Caption, Card, Divider, Heading, Pill, Row, Screen, SectionHeader, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 
@@ -57,6 +60,9 @@ export default function CommissionScreen() {
 
   const [step, setStep] = useState<Step>(existing ? 'battery' : 'vehicle');
   const [saving, setSaving] = useState(false);
+  // Set once the save has landed and the connected board can take WiFi: the
+  // optional last step (domain/wifiUplink.wifiSetupOffer). null = no offer.
+  const [wifiOffer, setWifiOffer] = useState<{ vehicleId: string; deviceId: string; configured: boolean; ssid: string } | null>(null);
   // ⚠️ OPEN BY DEFAULT WHEN THERE IS SOMETHING TO SEE. Collapsing a section that
   // already holds the user's own typed values hides them behind a control they
   // have no reason to press, and "the app lost my brand" is the report that
@@ -365,11 +371,75 @@ export default function CommissionScreen() {
       }
 
       await refreshFleet();
+
+      /* ---- the optional WiFi step (wifi16 boards only) --------------------- *
+       * ⚠️ ASKED OF THE CONNECTED BOARD, AND ONLY WHEN IT IS THE ONE JUST
+       * COMMISSIONED. A battery swap or an edit never asks (the monitor did not
+       * change), a 4 MB board has no GATT.WIFI and nothing changes for it, and
+       * a failed read offers nothing rather than guess. The vehicle screen's
+       * prompt card is the second chance. */
+      let link: WifiLink | null | undefined;
+      if (deviceId && transport && activeDeviceId === deviceId) {
+        try {
+          link = await transport.readWifiLink();
+          rememberBoardWifi(deviceId, link);
+        } catch { link = undefined; }
+      }
+      const offer = wifiSetupOffer({
+        path: commissionOfferPath({ existingVehicle: !!existing, hadBattery: !!existing?.battery, replacingBattery: isReplacing }),
+        link,
+      });
+      if (offer.offer && deviceId) {
+        setWifiOffer({ vehicleId, deviceId, configured: offer.configured, ssid: offer.ssid });
+        return;
+      }
       router.replace(`/vehicle/${vehicleId}`);
     } catch (e: any) {
       Alert.alert('Could not save', e?.message ?? String(e));
     } finally { setSaving(false); }
   };
+
+  /**
+   * "Set up WiFi": the vehicle screen REPLACES this one and the setup screen
+   * goes on top of it, so finishing or backing out of setup lands on the
+   * vehicle - never back on a form that has already saved.
+   */
+  const wifiNow = () => {
+    if (!wifiOffer) return;
+    router.replace(`/vehicle/${wifiOffer.vehicleId}`);
+    router.push({ pathname: '/wifi', params: { deviceId: wifiOffer.deviceId } });
+  };
+  const wifiLater = async () => {
+    if (!wifiOffer) return;
+    // Declined here: the vehicle screen's card would only ask again a second
+    // later. Written BEFORE navigating, so that screen reads it.
+    await dismissWifiPrompt(wifiOffer.deviceId).catch(() => {});
+    router.replace(`/vehicle/${wifiOffer.vehicleId}`);
+  };
+
+  if (wifiOffer) {
+    return (
+      <Screen>
+        <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 80 }}>
+          <Title>Saved</Title>
+          <Card>
+            <Heading>{wifiOffer.configured ? 'This monitor already reports over WiFi' : 'Report over WiFi too?'}</Heading>
+            <Body dim style={{ marginTop: space.sm }}>
+              {wifiOffer.configured
+                ? `It is set up for ${wifiOffer.ssid || 'a network'}. Check it now, so its readings reach your account when your phone isn't near the car?`
+                : "This monitor can report over WiFi when your phone isn't near the car - set it up now?"}
+            </Body>
+            <Caption style={{ marginTop: space.sm }}>
+              Optional, and you can do it later from the vehicle page. It needs a WiFi network the monitor can hear from
+              where the car is parked.
+            </Caption>
+          </Card>
+          <Button label="Set up WiFi" onPress={wifiNow} />
+          <Button label="Not now" variant="ghost" onPress={() => void wifiLater()} />
+        </ScrollView>
+      </Screen>
+    );
+  }
 
   return (
     <Screen>

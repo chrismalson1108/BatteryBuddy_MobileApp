@@ -98,7 +98,56 @@ export const GATT = {
    * has nothing to say here.
    */
   RAW_STATE: B('000b'),
+  /**
+   * READ | NOTIFY — the WiFi uplink's state. SIZE.WIFI_LINK bytes, see
+   * WifiLink / decodeWifiLink. Firmware 0.35.0, wifi16 build only.
+   *
+   * ⚠️ ITS PRESENCE IS THE CAPABILITY CHECK, LIKE OTA_DATA. The 4 MB build
+   * (`batterybuddy`, BB_WIFI 0) does not create it - WiFi + TLS does not fit
+   * its 1.5 MiB slot - so a board without it has no radio code at all, and the
+   * WiFi opcodes would only be logged as "unhandled command". The app sends
+   * StartWifiProv / SetWifi / ForgetWifi / SetUplinkToken / WifiTestNow ONLY to
+   * a board that publishes this characteristic.
+   *
+   * The password and the uplink token are never on it, or on any other read:
+   * a BLE central can set them, not read them back.
+   */
+  WIFI: B('000c'),
+  /**
+   * READ — the networks the BOARD heard on its last scan (StartWifiProv).
+   * SIZE.WIFI_SCAN bytes, see WifiScan / decodeWifiScan. Firmware 0.35.0,
+   * wifi16 build only. 184 bytes is one ATT read at iOS's MTU of 185.
+   */
+  WIFI_SCAN: B('000d'),
+  /**
+   * NOTIFY — the remote console's reply to Command.ConsoleLine. Firmware
+   * 0.36.0, both builds. Frames are [seq u8][flags u8][text, 0..128 B]; see
+   * ConsoleFlag and device/consoleOut.ts, which reassembles them.
+   *
+   * ⚠️ ABSENT BEFORE 0.36.0. Monitoring it on an older board fails, and that
+   * failure must not fail the connection (bleTransport.startConsoleOut).
+   */
+  CONSOLE_OUT: B('000e'),
 } as const;
+
+/**
+ * CHR_CONSOLE_OUT byte 1 (firmware Ble.cpp pumpConsoleOut). One reply per
+ * ConsoleLine, as frames numbered from seq 0; a command that prints nothing
+ * still gets exactly one empty LAST frame. TRUNCATED and REFUSED are set on
+ * EVERY frame of their reply, not only the last.
+ */
+export const ConsoleFlag = {
+  /** The final frame of this reply. */
+  LAST: 0x01,
+  /** The output passed the board's 4 KB capture and was cut. */
+  TRUNCATED: 0x02,
+  /** The board refused the line and never ran it (denylist, malformed, busy). */
+  REFUSED: 0x04,
+} as const;
+/** The most text one CHR_CONSOLE_OUT frame carries. */
+export const CONSOLE_OUT_TEXT_MAX = 128;
+/** The longest line ConsoleLine sends (RemoteConsole.h kMaxLine); longer is refused, never cut. */
+export const CONSOLE_LINE_MAX = 127;
 
 /**
  * The inputs the device's estimates were computed FROM, rather than the
@@ -772,9 +821,24 @@ export enum Command {
    * to it is a product decision recorded in OPEN_WORK, not a bug.
    */
   FactoryReset = 0x05,
-  /** App-side WiFi opcode. No firmware case; the board ignores it. */
+  /**
+   * No argument: the board scans and publishes what it heard on
+   * GATT.WIFI_SCAN. Handled by the firmware's wifi16 build from 0.35.0; a 4 MB
+   * build still logs it as an unhandled command. The app sends it only when
+   * the WIFI characteristic exists.
+   */
   StartWifiProv = 0x06,
-  /** u8 ssidLen, ssid[], u8 pskLen, psk[]. App-side WiFi opcode; no firmware case. */
+  /**
+   * u8 ssidLen, ssid[], u8 pskLen, psk[] - codec.argSetWifi builds it and
+   * refuses what the board would refuse (wifipol::parseSetWifi). Stores the
+   * SSID and password, resets the failure count, and tests in 2 s. Handled by
+   * the wifi16 build from 0.35.0; still unhandled by 4 MB builds. Sent only
+   * when the WIFI characteristic exists.
+   *
+   * ⚠️ THE PASSWORD TRAVELS IN CLEAR. The GATT server is unauthenticated
+   * (CLAUDE.md, D2), so a passive sniffer in range at the moment of setup can
+   * read it. The setup screen says so.
+   */
   SetWifi = 0x07,
   ClearCranks = 0x08,
   SetStreamRate = 0x09,  // u16 ms  (0 = stop streaming); codec.argStreamRate builds the argument
@@ -821,8 +885,9 @@ export enum Command {
    * its size and CRC. Nothing sent it, so it never fired - but the whole point
    * of an enum is that you cannot make that mistake. Moved to a free opcode.
    *
-   * Still unimplemented in firmware, which now ignores it instead of
-   * misreading it.
+   * No argument: erase the SSID, the password and the uplink token; radio
+   * off. Handled by the wifi16 build from 0.35.0; a 4 MB build still logs it
+   * as unhandled. Sent only when the WIFI characteristic exists.
    */
   ForgetWifi = 0x0f,
   /**
@@ -842,6 +907,118 @@ export enum Command {
    * watching.
    */
   ZeroCurrent = 0x10,
+  /**
+   * 32 raw bytes (codec.argUplinkToken): the bearer token the board presents
+   * to the device-ingest edge function. Minted by the device-uplink-token edge
+   * function for (owner, device); only its SHA-256 is kept server side, and
+   * minting a new one REVOKES the old. Clears AuthRejected and tests in 2 s.
+   * wifi16 build from 0.35.0 only; sent only when the WIFI characteristic exists.
+   */
+  SetUplinkToken = 0x11,
+  /**
+   * No argument: one uplink attempt now, even with a phone connected (the
+   * setup screen's "Test again"). It still waits for an OTA, a bulk transfer
+   * or a crank, and completes with LowMemory rather than waiting on heap.
+   * wifi16 build from 0.35.0 only; sent only when the WIFI characteristic exists.
+   */
+  WifiTestNow = 0x12,
+  /*
+   * ---- calibration over BLE, firmware 0.36.0+, both builds ----------------
+   * The serial console's `cal ...` and `zero force`, for the Developer Mode
+   * screen (bench bring-up with no serial cable). Mirrors the firmware's
+   * lib/Ble/src/Opcodes.h CMD_CAL_* exactly. Floats are IEEE-754 binary32
+   * little-endian, flags one byte 0 or 1, argLen exact - the board refuses
+   * anything else (calcmd::parse, CalCmd.h). codec.argCal* build the args.
+   *
+   * ⚠️ FIRE-AND-FORGET LIKE EVERY OTHER COMMAND. The board's range checks
+   * (Calib / AdcSense) refuse silently over BLE; the only way to know whether
+   * one took is to re-read Config and compare (developer.tsx). An older board
+   * logs these as unhandled and changes nothing.
+   */
+  /** f32 applied volts (`cal volts <V>`). Trims vGainPpm; sets VOLTS_CALIBRATED. */
+  CalVolts = 0x13,
+  /** f32 ohms, u8 ref (`cal shunt <ohm> [--ref]`). ref = 1 sets SHUNT_VERIFIED. */
+  CalShunt = 0x14,
+  /** f32 milliamps, u8 bypass (`cal self <mA> [--bypass]`). Only SELF_CURRENT_SET is read back; 0 clears. */
+  CalSelf = 0x15,
+  /** f32 counts/degC (`cal itc <n>`), may be negative. Read back as itcCountsPerC (0.1 count resolution). */
+  CalItc = 0x16,
+  /** No argument (`cal reset`): every calibration back to defaults, in NVS. */
+  CalReset = 0x17,
+  /**
+   * No argument (`zero force`). ⚠️ REVERSES A DELIBERATE CONSOLE-ONLY RULE:
+   * until firmware 0.36.0 the forced zero was console-only on purpose (an
+   * operator at a serial cable can see the bench; a phone in a car park
+   * cannot - Console.cpp). It stores an offset outside the normal band, up to
+   * the 2 A / 14000-count ceiling, and sets CalFlag.ZERO_FORCED. ZeroCurrent
+   * (0x10) keeps the strict band. Sent only from the hidden Developer Mode.
+   */
+  ZeroCurrentForce = 0x18,
+  /**
+   * One console line as typed at the serial prompt: 1-127 printable ASCII
+   * bytes (0x20-0x7E), no CR/LF/NUL/tab; argLen is its length. Firmware 0.36.0.
+   * The board runs it through Console's own dispatch and replies on
+   * GATT.CONSOLE_OUT. codec.argConsoleLine builds it and refuses what the
+   * board would refuse - never truncating, because a cut line could be a
+   * different command.
+   *
+   * ⚠️ THE BOARD, NOT THE APP, IS THE SAFETY BOUNDARY. `crash erase`,
+   * `zero force` and the bulk exports (`log csv`, `crank csv`, `crank dump`)
+   * are refused there (RemoteConsole.h) and come back REFUSED. ONE AT A TIME:
+   * a line sent while a reply is in flight can be answered "busy" and not run.
+   */
+  ConsoleLine = 0x19,
+  /**
+   * No argument. Firmware 0.37.0, both builds (CMD_ZERO_CURRENT_NO_TEMP):
+   * ZeroCurrent (0x10) with ONE refusal waived - the missing board
+   * temperature - for a board whose sensor is absent or not answering. With
+   * no usable temperature the zero is stored unstamped (zeroTempC null) with
+   * ZERO_FORCED set, as `zero force` does for that case; WITH one it stamps
+   * exactly as 0x10 and is not forced. ⚠️ THE OFFSET BAND IS NOT WAIVED: an
+   * offset outside it is refused exactly as by 0x10 (calpol::ZeroMode::AllowNoTemp).
+   */
+  ZeroCurrentNoTemp = 0x1a,
+  /**
+   * No argument. Firmware 0.38.0, both builds (CMD_ZERO_CURRENT_BENCH_OVERRIDE):
+   * stores whatever the current channel reads as the zero with BOTH the offset
+   * band AND `zero force`'s 2 A / 14000-count ceiling waived - no plausibility
+   * check at all; refused only with the ADC offline. ALWAYS sets ZERO_FORCED;
+   * stamps the board temperature when there is one, unstamped otherwise.
+   *
+   * ⚠️ A NEW OPCODE, NOT 0x18 REVIVED. 0x18 stays retired and refused. On
+   * 2026-10-25 Chris kept `zero force` console-only (an operator at a serial
+   * cable can see the bench; a phone cannot, and an app UI gate does not stop
+   * any other central in range). On 2026-10-26 he reversed that, knowingly,
+   * for ONE case: a bench board with no shunt fitted on H1/H2, whose floating
+   * input reads near the rail (-1147 A apparent on 0.37.0) where no check is
+   * meaningful. The zero it stores is bogus once a shunt is fitted. Config
+   * carries zeroCounts as i16 (BleWire.h clamps), so such a zero reads back as
+   * -32768 or 32767. Sent only from the hidden Developer Mode.
+   *
+   * ⚠️ ZEROS COALESCE ON THE BOARD: a 0x10, 0x1a and 0x1b written before one
+   * loop pass run ONCE, as the widest asked for (Ble.cpp) - so a plain zero
+   * from anywhere that lands with a bench override is a bench override.
+   */
+  ZeroCurrentBenchOverride = 0x1b,
+  /**
+   * f32 applied degC (`cal temp <degC>`), firmware 0.39.0 (CMD_CAL_TEMP,
+   * firmware branch cc/20261026-104810-58a9-cal-temp; an older board logs it as
+   * unhandled). Corrects the BOARD TEMPERATURE SENSOR's own reading - not the
+   * current channel's drift slope, which is CalItc (`cal itc`). A plain
+   * additive offset, no gain: the board stores offset = applied - its own
+   * un-offset median reading and adds it to every later reading, live
+   * telemetry included. It REFUSES (silently, over BLE) an applied value
+   * outside -45..85 degC, a stuck or offline sensor, a fresh read off the
+   * median, or an offset over 10 degC (TempSense::calibrateTemp,
+   * Calib::setTempOffsetC). The stored zero's T0 is rebased with the offset,
+   * so the current zero does not move. `cal reset` clears it.
+   *
+   * ⚠️ NO CONFIG FIELD CARRIES THE OFFSET (a firmware scope decision, to keep
+   * the wire format unchanged). Only calibratedAt moves, which says something
+   * was stored and nothing about the value; the correction itself shows in
+   * Telemetry.tempC. Fire-and-forget like every calibration opcode.
+   */
+  CalTemp = 0x1c,
 }
 
 export enum BulkOp {
@@ -871,12 +1048,193 @@ export enum BulkFrameType {
   Error = 0xff,
 }
 
+/**
+ * Status byte 1. ⚠️ NOT THE WiFi UPLINK'S STATE. Every firmware sends 0 here,
+ * the wifi16 build included (plan 3.4): its radio is duty-cycled, "off" most
+ * of the time, and this old Disabled/Connected enum would describe it wrongly.
+ * The uplink's state is WifiLinkState, on GATT.WIFI.
+ */
 export enum WifiState {
   Disabled = 0,
   Provisioning = 1,
   Connecting = 2,
   Connected = 3,
   Failed = 4,
+}
+
+/* ------------------------------------------------------------------ *
+ * WiFi uplink (firmware 0.35.0, wifi16 build only) - GATT.WIFI and
+ * GATT.WIFI_SCAN. Every value below is pinned by the firmware's
+ * src/WifiPolicy.h (wifipol::State / Result / Hold) and
+ * lib/Ble/src/BleWire.h (WLF_*, kVariantWifi16, kScan*), and by the
+ * firmware-emitted goldens wifiLinkOk / wifiLinkUnconfigured / wifiScan3
+ * in __tests__/fixtures/firmware_vectors.json.
+ * ------------------------------------------------------------------ */
+
+/** CHR_WIFI byte 0. decodeWifiLink refuses any other version rather than guess its layout. */
+export const WIFI_LINK_VERSION = 1;
+/** CHR_WIFI_SCAN byte 0. */
+export const WIFI_SCAN_VERSION = 1;
+
+/** CHR_WIFI byte 1: which image the board runs. Only wifi16 exists; a 4 MB build has no CHR_WIFI at all. */
+export const WifiVariant = {
+  /** `batterybuddy_wifi16`: 16 MB module, 2 x 3 MiB app slots, publishes to `<channel>-wifi16`. */
+  WIFI16: 1,
+} as const;
+
+/** CHR_WIFI byte 2 (wifipol::State). */
+export enum WifiLinkState {
+  /** No SSID, or no uplink token: the app's setup screen has not run (or ForgetWifi did). */
+  Unconfigured = 0,
+  /** Configured; radio off; the next attempt is scheduled (nextAttemptInS). */
+  Idle = 1,
+  /** A scan the app asked for (StartWifiProv). */
+  Scanning = 2,
+  /** Associating / DHCP. */
+  Connecting = 3,
+  /** DNS, TLS, HTTP. */
+  Uploading = 4,
+  /** An attempt is due but something holds it - `hold` says what. */
+  Held = 5,
+  /** The server refused the stored token: run setup in the app again. */
+  AuthRejected = 6,
+}
+
+/** CHR_WIFI byte 3 (wifipol::Result): how the LAST attempt this boot ended. */
+export enum UplinkResult {
+  None = 0,
+  Ok = 1,
+  NoSsid = 2,
+  AuthFail = 3,
+  ConnectTimeout = 4,
+  DnsFail = 5,
+  TlsFail = 6,
+  /** A non-2xx answer other than 401/403; lastHttp carries it. */
+  HttpError = 7,
+  Timeout = 8,
+  /** Refused before the radio went on: not enough free heap. */
+  LowMemory = 9,
+  /** 401/403: the token is unknown or revoked. */
+  TokenRejected = 10,
+  /** A phone connected, a crank started, or an OTA began mid-attempt. Not counted as a failure for backoff. */
+  Aborted = 11,
+}
+
+/** CHR_WIFI byte 46 (wifipol::Hold), in the order the firmware checks them. */
+export enum UplinkHold {
+  None = 0,
+  Ble = 1,
+  Ota = 2,
+  Crank = 3,
+  LowBattery = 4,
+  LowMemory = 5,
+  Bulk = 6,
+}
+
+/** CHR_WIFI byte 4 (BleWire.h WLF_*). */
+export const WifiLinkFlag = {
+  SSID_SET: 1 << 0,
+  TOKEN_SET: 1 << 1,
+  /** The app asked for an attempt (SetWifi, SetUplinkToken, WifiTestNow) and it has not finished. */
+  TEST_PENDING: 1 << 2,
+  /** GATT.WIFI_SCAN holds a finished scan. */
+  SCAN_READY: 1 << 3,
+  /** The radio is associated right now. */
+  ASSOCIATED: 1 << 4,
+  /** Always set: this image carries the uplink. */
+  UPLINK_BUILD: 1 << 5,
+} as const;
+
+/** CHR_WIFI_SCAN byte 1. */
+export enum WifiScanState {
+  Never = 0,
+  Scanning = 1,
+  Done = 2,
+  Failed = 3,
+}
+
+/**
+ * ESP-IDF's wifi_auth_mode_t, verbatim, as CHR_WIFI_SCAN carries it. 0 is an
+ * open network; everything else needs a password (or, for WPA2-Enterprise,
+ * a login this board cannot do).
+ */
+export const WIFI_AUTH_LABEL: Record<number, string> = {
+  0: 'open',
+  1: 'WEP',
+  2: 'WPA',
+  3: 'WPA2',
+  4: 'WPA/WPA2',
+  5: 'WPA2-Enterprise',
+  6: 'WPA3',
+  7: 'WPA2/WPA3',
+  8: 'WAPI',
+};
+/** wifi_auth_mode_t WIFI_AUTH_WPA2_ENTERPRISE: needs a username, which SetWifi cannot carry. */
+export const WIFI_AUTH_ENTERPRISE = 5;
+
+/** CHR_WIFI, decoded. Ages and the next attempt are null when the board says "not this boot" / "none". */
+export interface WifiLink {
+  version: number;
+  /** WifiVariant; 1 = wifi16. */
+  variant: number;
+  state: WifiLinkState;
+  result: UplinkResult;
+  /** Byte 4 as sent; the booleans below are its bits (WifiLinkFlag). */
+  flags: number;
+  ssidSet: boolean;
+  tokenSet: boolean;
+  testPending: boolean;
+  scanReady: boolean;
+  associated: boolean;
+  uplinkBuild: boolean;
+  /** dBm of the last association; null when the board sent 0 (none this boot). */
+  rssi: number | null;
+  /** The last HTTP status the server answered; null when 0 (no answer this boot). */
+  lastHttp: number | null;
+  /** Seconds since the last attempt / last success; null at 0xFFFFFFFF ("not this boot"). */
+  lastAttemptAgeS: number | null;
+  lastSuccessAgeS: number | null;
+  /** Attempts that succeeded / failed THIS BOOT - a reboot zeroes both. */
+  okCount: number;
+  failCount: number;
+  consecutiveFails: number;
+  /** Seconds to the next scheduled attempt; 0 = due now; null at 0xFFFF (none scheduled). */
+  nextAttemptInS: number | null;
+  /** IPv4 of the last association, dotted; null when 0. */
+  ip: string | null;
+  /**
+   * Bytes in the RUNNING app slot - the largest OTA image this board can take
+   * (3 MiB on wifi16). 0 = not reported: no size limit is applied on it.
+   */
+  appSlotBytes: number;
+  /** Free heap when the last attempt started, and the lowest seen during it; null at 0 (no attempt this boot). */
+  heapBefore: number | null;
+  heapMin: number | null;
+  /** Radio-on time of the last attempt, deciseconds. */
+  lastDurationDs: number;
+  hold: UplinkHold;
+  /** The stored SSID, UTF-8 decoded; '' when none. */
+  ssid: string;
+}
+
+/** One network the board heard. */
+export interface WifiScanEntry {
+  rssi: number;
+  /** wifi_auth_mode_t (WIFI_AUTH_LABEL). */
+  auth: number;
+  ssid: string;
+}
+
+/** CHR_WIFI_SCAN, decoded. */
+export interface WifiScan {
+  version: number;
+  state: WifiScanState;
+  /** Entries packed in the frame (networks.length when the frame is well formed). */
+  count: number;
+  /** Named networks the board saw after de-duplication; may exceed count when 184 bytes could not hold them all. */
+  seen: number;
+  /** Strongest first, one per SSID, hidden networks left out (the board's order). */
+  networks: WifiScanEntry[];
 }
 
 /* ------------------------------------------------------------------ *
@@ -903,6 +1261,10 @@ export const SIZE = {
    * see __tests__/rawStateFrameGrowth.test.ts.
    */
   RAW_STATE: 124,
+  /** CHR_WIFI, wifi16 builds (0.35.0+). CRC at 82-83. */
+  WIFI_LINK: 84,
+  /** CHR_WIFI_SCAN, wifi16 builds (0.35.0+). Entries end by byte 181; CRC at 182-183. */
+  WIFI_SCAN: 184,
 } as const;
 
 /**
@@ -960,6 +1322,11 @@ export interface DeviceInfo {
    * (U3 is an ESP32-DEVKITC-32D on two 19-pin headers), so this can change
    * without touching the PCB - which makes it worth reporting rather than
    * assuming.
+   *
+   * ⚠️ 16 MB MEANS THE MODULE COULD CARRY WiFi, NOT THAT THIS FIRMWARE DOES.
+   * Only the `batterybuddy_wifi16` build (0.35.0+, flashed over USB once)
+   * has the radio code, and it says so by publishing GATT.WIFI. The 4 MB
+   * build runs on a 16 MB module too, with no WiFi at all.
    */
   flashMb: number;
   /**
@@ -1262,10 +1629,11 @@ export interface LogSample {
 }
 
 /* ------------------------------------------------------------------ *
- * WiFi (LAN) API — a design sketch, not a shipped surface. No firmware has
- * WiFi (it does not fit a 4 MB module, OPEN_WORK section G) and nothing in
- * the app reads these routes. MDNS_SERVICE and HTTP_PORT were deleted as dead
- * exports (appB:APP-DEAD); the route table stays as the record of the plan.
+ * WiFi (LAN) API — a design sketch, not a shipped surface, and NOT what the
+ * wifi16 build does: that board posts snapshots OUT to Supabase (GATT.WIFI,
+ * device_live) and serves nothing on the LAN. Nothing in the app reads these
+ * routes. MDNS_SERVICE and HTTP_PORT were deleted as dead exports
+ * (appB:APP-DEAD); the route table stays as the record of the old plan.
  * ------------------------------------------------------------------ */
 
 export const HTTP = {

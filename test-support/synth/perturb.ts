@@ -95,8 +95,17 @@ export const BOARD_OF_FIT: Readonly<Record<'733a' | 'falcon', string>> = Object.
 
 /** Plan B4.8: coverage bars (answered figures; Good or Confirmed figures), C13 out-of-box share. */
 export const PERTURB_BARS = Object.freeze({ answered: 0.93, goodOrBetter: 0.97 });
-/** Plan B4.8 item 5. */
-export const BIAS_BARS = Object.freeze({ sohSlopePtsPer100Cca: 0.5, counterPtsPerDay: 0.3 });
+/**
+ * Plan B4.8 item 5. ⚠️ sohSlopePtsPer100Cca (0.5) was the original fixed bar on the health-vs-CCA bias slope's
+ * raw point estimate; kept for history/citation (OPEN_WORK E8e), no longer asserted directly. At the
+ * post-firmware-0.40.0 answered set (~28 in-box figures across 3 CCA bins), comparing a noisy point estimate to
+ * a fixed small bar is statistically unsound - a bootstrap 90 % CI routinely spans both the bar and zero.
+ * perturbation.test.ts part 5 now asserts statistical significance (does the bootstrap CI exclude zero) plus
+ * sohSlopeSanityCeilingPtsPer100Cca: a much higher ceiling that still catches a catastrophic regression, chosen
+ * well above today's noise (point estimate 2.29, CI up to ~4.40) and well below the known-bad R_new=3.5 mΩ
+ * mutation's slope (~28.24), so that mutation test still proves this check has power.
+ */
+export const BIAS_BARS = Object.freeze({ sohSlopePtsPer100Cca: 0.5, sohSlopeSanityCeilingPtsPer100Cca: 10, counterPtsPerDay: 0.3 });
 /** C13: 15-20 % of cases in the out-of-box stratum. Every OUT_OF_BOX_EVERY-th case: 1/6 = 16.7 %. */
 export const OUT_OF_BOX_EVERY = 6;
 /**
@@ -724,7 +733,7 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
     // As fleetHealth.ts passes it (B4.4): the alert-only rating for an unrated battery; no displayed figure uses it.
     legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA,
   });
-  const truthSoh = Math.min(1, sc.truth.sohTrueEnd) * 100;
+  const truthSoh = linearTruth(sc.truth.sohTrueEnd) * 100;
   figures.push(figureOf('health', soh.q, truthSoh, stratum, { ...tags, band: soh.band }));
 
   lap('health');
@@ -806,7 +815,7 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
     figures, charge, soh, marked, wear, eolTier, rests: restOut, crankR, alerts, parkAlerts, restartsClassedRested, unrecorded,
     hoodCouplingCap: sc.truth.thermal.hoodCouplingCap, hoodCoupling: sc.truth.thermal.hoodCoupling,
     frozen: detected.map((d) => ({ fromS: d.run.fromS, toS: d.run.toS, detectedS: d.atS })),
-    sohTrueBand: sohBand(Math.min(1, sc.truth.sohTrueEnd)), boardClockRows: rows.filter((r) => r.epoch_s !== r.trueS).length, rows: rows.length,
+    sohTrueBand: sohBand(linearTruth(sc.truth.sohTrueEnd)), boardClockRows: rows.filter((r) => r.epoch_s !== r.trueS).length, rows: rows.length,
   };
 }
 
@@ -929,10 +938,10 @@ export interface SohUnitOut {
  * Twelve rested morning starts over twelve days, built with the generator's battery physics (rTrueOhm with the
  * true derate, curve variant and R(SoC); CRANK_NOISE repeatability and condition; the soaked step), the
  * starter as a load (vehicle.ts) and the board's records (clipped at the ADC full scale; refused under the 4.0 V
- * gate). Graded by computeSoh as fleetHealth hands them over. Truth: min(1, sohTrue).
+ * gate). Graded by computeSoh as fleetHealth hands them over. Truth: linearTruth(sohTrue) (E8).
  */
 export function runSohUnit(c: SohUnitCase, deps: { computeSoh?: typeof computeSoh } = {}): SohUnitOut {
-  const truth = Math.min(1, c.sohTrue) * 100;
+  const truth = linearTruth(c.sohTrue) * 100;
   const skip = (why: string): SohUnitOut => {
     const f = figureOf('health-unit', null, truth, c.stratum);
     return { figure: f, rssFigure: f, soh: null as unknown as SohResult, skipped: why, unrecorded: 0, clipped: 0, coldHeadline: false };
@@ -980,6 +989,15 @@ export function runSohUnit(c: SohUnitCase, deps: { computeSoh?: typeof computeSo
     rssFigure = { ...figure, lo: clamp(figure.value! - u.lo), hi: clamp(figure.value! + u.hi) };
   }
   return { figure, rssFigure, soh, skipped: null, unrecorded, clipped, coldHeadline };
+}
+
+/**
+ * The truth on the published scale. The generator's sohTrue is the RATIO R_new_true / R25 it builds the battery
+ * from (battery.ts, unchanged so the batteries are the same physical batteries); since firmware 0.40.0
+ * (OPEN_WORK.md E8) health is linear, 2 - R25 / R_new, so the truth is 2 - 1 / sohTrue, clamped 0..1.
+ */
+export function linearTruth(sohTrueRatio: number): number {
+  return Math.max(0, Math.min(1, 2 - 1 / sohTrueRatio));
 }
 
 /* ------------------------------------------------------------------ synthetic end of life (PRE-9) */

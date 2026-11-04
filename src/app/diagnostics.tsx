@@ -10,8 +10,10 @@ import { SCENARIOS, type SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import {
   CAR_STATE_LABEL, CarState, Chemistry, Command, DEVICE_WAVEFORM_SLOTS, OcvMethod, TFlag, WifiState,
-  type DeviceInfo, type DeviceStatus, type DeviceConfig, type RawEstimatorState,
+  UplinkResult, type DeviceInfo, type DeviceStatus, type DeviceConfig, type RawEstimatorState, type WifiLink,
 } from '../device/contract';
+import { rememberBoardWifi } from '../state/boardWifi';
+import { agoText, signalText, uplinkHoldText, uplinkResultName, uplinkResultText, wifiStateName } from '../domain/wifiUplink';
 import { ContractError } from '../device/codec';
 import { firmwareAtLeast, resetReasonLabel } from '../domain/resetReason';
 import { describeLastReset } from '../domain/crashReport';
@@ -82,8 +84,22 @@ const FLAG_NAMES: [number, string][] = [
   [TFlag.CONFIG_VALID, 'CONFIG_VALID'],
 ];
 
+/**
+ * The SPI flash row: what the module could hold AND what this firmware carries.
+ * `wifiLink` undefined = GATT.WIFI not read yet; null = the board has none.
+ */
+export function flashRowText(flashMb: number, wifiLink: WifiLink | null | undefined, wifiError: string | null = null): string {
+  const size = flashMb > 0 ? `${flashMb} MB` : 'not reported (firmware < 0.19.0)';
+  if (wifiLink) return `${size} — WiFi build (wifi16), WiFi uplink present`;
+  if (wifiError) return `${size} — could not read the WiFi characteristic (${wifiError})`;
+  if (wifiLink === undefined) return flashMb > 0 ? `${size} — checking for WiFi…` : size;
+  if (flashMb >= 8) return `${size} — room for WiFi, but this firmware has none (the wifi16 build goes on over USB once)`;
+  return flashMb > 0 ? `${size} — too small for WiFi` : size;
+}
+
 export default function DiagnosticsScreen() {
   const t = useTheme();
+  const router = useRouter();
   const { width } = useWindowDimensions();
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09). The bare hook subscribes to
   // the whole store, so this screen re-rendered on every unrelated write as
@@ -119,6 +135,11 @@ export default function DiagnosticsScreen() {
   // null = not judged yet: not valid. sinceS dates the zero hold (TEM-7).
   const [gate, setGate] = useState<LiveTempGate | null>(null);
   const logTempValid = gate ? gate.valid : null;
+  // GATT.WIFI (firmware 0.35.0 wifi16 builds): undefined = not read yet, null =
+  // the board has no WiFi characteristic (a 4 MB build). wifiError is a read
+  // that failed or would not decode - a different fact from "no WiFi".
+  const [wifiLink, setWifiLink] = useState<WifiLink | null | undefined>(undefined);
+  const [wifiError, setWifiError] = useState<string | null>(null);
   // Every annotation of the device INCLUDING retracted ones: the setup-change
   // list, and the id check (an id is taken for ever). null = not loaded.
   const [allAnnotations, setAllAnnotations] = useState<DqAnnotation[] | null>(null);
@@ -144,6 +165,8 @@ export default function DiagnosticsScreen() {
 
   useEffect(() => {
     if (!transport) return;
+    // Another board's WiFi answer must not describe this one.
+    setWifiLink(undefined); setWifiError(null);
     void transport.readInfo().then(setInfo).catch(() => {});
     void transport.readStatus().then(setStatus).catch(() => {});
     void transport.readConfig().then(setCfg).catch(() => {});
@@ -170,6 +193,15 @@ export default function DiagnosticsScreen() {
           if (e instanceof ContractError) setRawProblem({ kind: 'decode', message: e.message });
         });
       void transport.readStatus().then(setStatus).catch(() => {});
+      // GATT.WIFI rides the timer too: the heap before / lowest during the last
+      // attempt are what the bench test (plan B3) reads off this screen.
+      void transport.readWifiLink()
+        .then((l) => {
+          setWifiLink(l); setWifiError(null);
+          const dev = useApp.getState().activeDeviceId;
+          if (dev) rememberBoardWifi(dev, l);
+        })
+        .catch((e) => setWifiError(e?.message ?? String(e)));
     };
     pullRaw();
     const rawTimer = setInterval(pullRaw, 5000);
@@ -259,6 +291,11 @@ export default function DiagnosticsScreen() {
   // the app used the BCI table, so a gap between the two was partly METHOD.
   // null = firmware not read yet: say nothing version-specific.
   const sameCurve = firmwareAtLeast(firmware, '0.28.0');
+  // ⚠️ AND THE HEALTH FORMULA CHANGED IN 0.40 (firmware PR #42, OPEN_WORK.md
+  // E8): 0.28-0.39 publish the D3 ratio R_new / R25, 0.40+ the linear
+  // 2 - R25 / R_new the app now uses. A 0.39 board reads higher than the app
+  // for the same battery (Lukesmobile 70.3 % against 57.7 %).
+  const sameSoh = firmwareAtLeast(firmware, '0.40.0');
   // Live Config first; the stored flag when Config has not been read. Unknown
   // is treated as unzeroed, the direction that does not accuse the car.
   // B3.4: every offset figure is generated from bands.ts currentOffsetBandA at
@@ -518,25 +555,39 @@ export default function DiagnosticsScreen() {
                   formula behind a gate that failed open - a reboot re-graded
                   the last stored crank whatever its temperature or charge
                   (cross:X-02, W2-003).
-                  ⚠️ ONLY A VERSION KNOWN TO BE 0.28+ EARNS 'ratio model'.
-                  sameCurve is null before readInfo and the device row answer,
+                  ⚠️ ONLY A VERSION KNOWN TO BE 0.40+ EARNS 'linear model', the
+                  app's own formula; 0.28-0.39 is 'ratio model'. sameCurve /
+                  sameSoh are null before readInfo and the device row answer,
                   for good if both fail, and for an unparseable version - and
                   any of those may be a 0.25.0 board. Unknown is treated like
-                  pre-0.28: neutral label, comparison-only caveat. */}
+                  pre-0.28: neutral label, comparison-only caveat.
+                  A 0.40+ board that learned a new battery's own R_new
+                  (rintrend::rNewOf) still divides by a different R_new than
+                  the app's 2.268/CCA or commissioning baseline (E8). */}
               <KeyValue
-                k={sameCurve === true
-                  ? 'Device SOH (rated basis, ratio model)'
-                  : sameCurve === false
-                    ? 'Device SOH (rated basis, CDR formula)'
-                    : 'Device SOH (rated basis, board formula unknown)'}
+                k={sameSoh === true
+                  ? 'Device SOH (rated basis, linear model)'
+                  : sameCurve === true
+                    ? 'Device SOH (rated basis, ratio model)'
+                    : sameCurve === false
+                      ? 'Device SOH (rated basis, CDR formula)'
+                      : 'Device SOH (rated basis, board formula unknown)'}
                 v={telemetry.soh != null ? `${(telemetry.soh * 100).toFixed(1)} %` : 'not published'} />
-              {sameCurve !== true && telemetry.soh != null ? (
+              {sameSoh !== true && telemetry.soh != null ? (
                 <Caption>
-                  Shown for comparison only: {sameCurve === false
-                    ? 'firmware before 0.28'
-                    : 'this board\'s firmware version is not known, and firmware before 0.28'} grades a crank with
-                  the CDR formula and can re-grade an old one after a reboot. The health on the vehicle screen is
+                  Shown for comparison only: {sameCurve === true
+                    ? 'firmware 0.28-0.39 publishes health as the ratio R_new/R25, which reads higher than the app\'s linear 2 − R25/R_new for the same battery (firmware 0.40 adopts the linear form).'
+                    : <>{sameCurve === false
+                      ? 'firmware before 0.28'
+                      : 'this board\'s firmware version is not known, and firmware before 0.28'} grades a crank with
+                    the CDR formula and can re-grade an old one after a reboot.</>} The health on the vehicle screen is
                   the app&apos;s, from cranks it admitted.
+                </Caption>
+              ) : sameSoh === true && telemetry.soh != null ? (
+                <Caption>
+                  Same formula as the app. After a battery swap this firmware learns the new battery&apos;s own
+                  resistance from its first 20 starts and grades against that; the app grades against the rating
+                  (or its commissioning baseline), so the two can differ until that is ported.
                 </Caption>
               ) : null}
               {/* ⚠️ AN IMPOSSIBLE READING SHOULD SAY SO, because this screen
@@ -810,18 +861,18 @@ export default function DiagnosticsScreen() {
                   So a 4 MB module cannot carry it and an 8/16 MB one can -
                   and U3 is a socketed ESP32-DEVKITC-32D, so swapping the
                   module needs no PCB change. */}
-              {info.flashMb > 0 ? (
-                <KeyValue
-                  k="SPI flash"
-                  v={
-                    info.flashMb >= 8
-                      ? `${info.flashMb} MB — room for WiFi`
-                      : `${info.flashMb} MB — too small for WiFi`
-                  }
-                />
-              ) : (
-                <KeyValue k="SPI flash" v="not reported (firmware < 0.19.0)" />
-              )}
+              {/* ⚠️ ROOM FOR WiFi IS NOT WiFi. From 0.35.0 only the wifi16
+                  build carries the radio code, and it says so by publishing
+                  GATT.WIFI; a 16 MB module running the 4 MB build has none.
+                  So the row says what the FIRMWARE carries, not only what the
+                  module could hold. */}
+              <KeyValue k="SPI flash" v={flashRowText(info.flashMb, wifiLink, wifiError)} />
+              {wifiLink ? (
+                <Pressable onPress={() => router.push({ pathname: '/wifi', params: { deviceId: info.deviceId } })}
+                  accessibilityRole="button" accessibilityLabel="Open WiFi setup">
+                  <KeyValue k="WiFi setup" v="open  ›" />
+                </Pressable>
+              ) : null}
               <KeyValue k="Contract version" v={String(info.contractVersion)} />
               <KeyValue k="Sample rate" v={`${info.sampleRateHz} Hz`} />
               {/* ⚠️ "Crank buffer" WAS THE RAM SUMMARY RING (8), which read as
@@ -877,10 +928,36 @@ export default function DiagnosticsScreen() {
           {status ? (
             <>
               <Divider />
-              <KeyValue k="WiFi" v={WifiState[status.wifi] ?? String(status.wifi)} />
-              {status.ssid ? <KeyValue k="Network" v={`${status.ssid}${status.rssi ? ` (${status.rssi} dBm)` : ''}`} /> : null}
-              {status.ip ? <KeyValue k="Address" v={status.ip} /> : null}
+              {/* ⚠️ STATUS'S WiFi BYTE IS 0 ON EVERY FIRMWARE, the wifi16 build
+                  included (plan 3.4), so "Disabled" there says nothing about
+                  the uplink. A board with GATT.WIFI is described by that. */}
+              {wifiLink ? null : <KeyValue k="WiFi" v={WifiState[status.wifi] ?? String(status.wifi)} />}
+              {!wifiLink && status.ssid ? <KeyValue k="Network" v={`${status.ssid}${status.rssi ? ` (${status.rssi} dBm)` : ''}`} /> : null}
+              {!wifiLink && status.ip ? <KeyValue k="Address" v={status.ip} /> : null}
               <KeyValue k="Free heap" v={`${(status.freeHeap / 1024).toFixed(0)} KB`} />
+            </>
+          ) : null}
+          {wifiLink ? (
+            <>
+              <Divider />
+              <Caption>WiFi uplink (GATT.WIFI)</Caption>
+              <KeyValue k="State" v={wifiStateName(wifiLink.state)} />
+              <KeyValue k="Network" v={wifiLink.ssid ? `${wifiLink.ssid} · signal ${signalText(wifiLink.rssi)}` : 'not set'} />
+              <KeyValue k="Token" v={wifiLink.tokenSet ? 'set' : 'not set'} />
+              <KeyValue k="Last result" v={uplinkResultName(wifiLink.result)} />
+              {wifiLink.result !== UplinkResult.None ? <Caption>{uplinkResultText(wifiLink.result, wifiLink.lastHttp)}</Caption> : null}
+              {uplinkHoldText(wifiLink.hold) ? <KeyValue k="Held" v={uplinkHoldText(wifiLink.hold)!} /> : null}
+              <KeyValue k="Last attempt" v={wifiLink.lastAttemptAgeS == null ? 'none this boot' : agoText(wifiLink.lastAttemptAgeS)} />
+              <KeyValue k="Last success" v={wifiLink.lastSuccessAgeS == null ? 'none this boot' : agoText(wifiLink.lastSuccessAgeS)} />
+              <KeyValue k="This boot" v={`${wifiLink.okCount} ok · ${wifiLink.failCount} failed · ${wifiLink.consecutiveFails} in a row`} />
+              <KeyValue k="Next attempt" v={wifiLink.nextAttemptInS == null ? 'none scheduled' : `in ${wifiLink.nextAttemptInS} s`} />
+              {/* The bench numbers (plan B3): they replace the provisional 72 KB / 20 KB heap thresholds. */}
+              <KeyValue k="Heap before last attempt" v={wifiLink.heapBefore == null ? 'no attempt this boot' : `${wifiLink.heapBefore} B`} />
+              <KeyValue k="Lowest heap during it" v={wifiLink.heapMin == null ? 'no attempt this boot' : `${wifiLink.heapMin} B`} />
+              <KeyValue k="Radio on for" v={`${(wifiLink.lastDurationDs / 10).toFixed(1)} s`} />
+              {wifiLink.lastHttp != null ? <KeyValue k="Last HTTP status" v={String(wifiLink.lastHttp)} /> : null}
+              {wifiLink.ip ? <KeyValue k="Address" v={wifiLink.ip} /> : null}
+              <KeyValue k="App slot" v={`${wifiLink.appSlotBytes} B`} />
             </>
           ) : null}
         </Card>

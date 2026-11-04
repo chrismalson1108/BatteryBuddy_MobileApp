@@ -244,7 +244,10 @@ Snapshot 2026-10-01:
 - The OTA runtime is `ae8ceabefd239839664673f23d97da2f8b94ed4a`.
 - U3 is a **socketed** `ESP32-DEVKITC-32D` in two 19-pin `PPTC191LFBN-RC`
   headers, so the module swaps without a PCB revision.
-- WiFi is blocked on flash. The app slot is 1.5 MiB (1,572,864 B).
+- WiFi is blocked on flash ON A 4 MB MODULE. The app slot is 1.5 MiB (1,572,864 B).
+  From firmware 0.35.0 a 16 MB DevKit runs the separate `batterybuddy_wifi16`
+  build (3 MiB slots, 1,999,933 B) - live snapshots to `device_live` through the
+  `device-ingest` function; OPEN_WORK E5 item 7, firmware `docs/PLAN_WIFI_UPLINK.md`.
   - Firmware 0.19.0 measured 1,321,717 B (84.0 %).
   - With WiFi, 1,718,637 B (109.3 %).
   - With WiFi + TLS + HTTPClient, 1,887,965 B (120.0 %).

@@ -121,7 +121,7 @@ import {
   type CrankEvent, type RawEstimatorState, type Telemetry, type WaveformPoint,
 } from '../src/device/contract';
 import {
-  computeSoh, HEADLINE_CRANK_WINDOW, isMeasurementGrade, measurementRefusal, notAStart, qualifiedRestedAnchors,
+  computeSoh, HEADLINE_CRANK_WINDOW, ratioFromSoh, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, isMeasurementGrade, measurementRefusal, notAStart, qualifiedRestedAnchors,
   restedAnchorBefore, seedSocFromLiveEstimator, seedSocFromOcv, type RestedAnchor, type SocState, type SohResult,
 } from '../src/domain/estimation';
 import { crc16, decodeRawState } from '../src/device/codec';
@@ -499,7 +499,9 @@ const NEVER_RAISE_VECTORS: Record<string, [AlertContext, AlertKind[]]> = {
 
 /** Open alerts that must stay open: clearing must not get easier. */
 const HOLD_OPEN_VECTORS: Record<string, [AlertKind, AlertContext]> = {
-  'soh-watch-still-weak': ['soh_watch', ctx({ soh: soh({ soh: 0.84, band: 'watch' }) })],
+  // OPEN_WORK.md E8 (firmware 0.40.0): health is linear; 0.82 sits under the restated clear line (2 - 1/0.85 =
+  // 0.8235), as 0.84 sat under 0.85 in the D3 ratio.
+  'soh-watch-still-weak': ['soh_watch', ctx({ soh: soh({ soh: 0.82, band: 'watch' }) })],
   'soh-replace-still-weak': ['soh_replace', ctx({ soh: soh({ soh: 0.70, band: 'watch' }) })],
   'soh-no-result': ['soh_watch', ctx({ soh: null })],
   // C2 (B4.4): computeSoh's old "insufficient data" result (soh 1, band
@@ -999,7 +1001,13 @@ const QUALIFIED_RAISE_VECTORS: Record<string, AlertContext> = {
   // 0.3 A against 733a's unzeroed band at a measured 25 C (375 mA): inconclusive no longer suppresses.
   'alternator-low-inconclusive': ctx({ telemetry: telem({ volts: 13.2, amps: 0.3, tempC: 25, flags: TFlag.ENGINE_RUNNING | TFlag.CHARGING }), altLowMeanAmps: 0.3, ...ALT_LOW_733A }),
   'soh-threshold-band': ctx({ soh: sohFull({ soh: 0.66, band: 'threshold' }) }),
-  'soh-legacy-assumed-rating': ctx({ soh: sohFull({ soh: Number.NaN, band: 'unknown', q: null, precisionLo: null, precisionHi: null, legacy: { soh: 0.55, band: 'replace', confidence: 0.9, n: 10, ratingAssumed: true } }) }),
+  // E8: the 0.55 ratio as linear health (2 - 1/0.55 = 0.18), under the restated 46 % replace line.
+  'soh-legacy-assumed-rating': ctx({ soh: sohFull({ soh: Number.NaN, band: 'unknown', q: null, precisionLo: null, precisionHi: null, legacy: { soh: 0.18, band: 'replace', confidence: 0.9, n: 10, ratingAssumed: true } }) }),
+  // E8/L-0119, C1's precedent: a figure withheld for width alone (q.reason is WIDTH_REASON) still raises
+  // from its own precision band - never printing the number. Same contexts as the two
+  // 'soh-withheld-q-*' QUALIFIED_NEVER_RAISE_VECTORS above, read the other way.
+  'soh-ceiling-watch': ctx({ soh: sohFull({ soh: 0.74, band: 'watch', confidence: 0.98, precisionLo: 0.73, precisionHi: 0.76, q: qCharge(null, null, null, 'withheld') }) }),
+  'soh-ceiling-replace': ctx({ soh: sohFull({ soh: 0.62, band: 'replace', confidence: 0.98, precisionLo: 0.61, precisionHi: 0.63, q: qCharge(null, null, null, 'withheld') }) }),
 };
 
 /** Contexts on which a B4.4 rule must NOT raise: the "never publish an unguarded number" side. */
@@ -1013,19 +1021,25 @@ const QUALIFIED_NEVER_RAISE_VECTORS: Record<string, [AlertContext, AlertKind[]]>
   'alternator-low-band-above': [ctx({ telemetry: telem({ volts: 13.2, amps: 1.5, tempC: 25, flags: TFlag.ENGINE_RUNNING | TFlag.CHARGING }), altLowMeanAmps: 1.5, ...ALT_LOW_733A }), ['alternator_low']],
   'temp-sensor-closed': [ctx({ tempSensorFault: null }), ['temp_sensor_fault']],
   'soh-threshold-unconfident': [ctx({ soh: sohFull({ soh: 0.66, band: 'threshold', confidence: 0.39 }) }), ['soh_replace', 'soh_watch']],
-  // B4.4 round 2: no alert from a WITHHELD health figure (no battery rating), however confident its band.
-  'soh-withheld-q-watch': [ctx({ soh: sohFull({ soh: 0.74, band: 'watch', confidence: 0.98, precisionLo: 0.73, precisionHi: 0.76, q: qCharge(null, null, null, 'withheld') }) }), ['soh_replace', 'soh_watch']],
-  'soh-withheld-q-replace': [ctx({ soh: sohFull({ soh: 0.62, band: 'replace', confidence: 0.98, precisionLo: 0.61, precisionHi: 0.63, q: qCharge(null, null, null, 'withheld') }) }), ['soh_replace', 'soh_watch']],
+  // B4.4 round 2, NARROWED by E8/L-0119: a health figure whose own qualifier is withheld for width (q.reason
+  // is WIDTH_REASON, as qCharge(..., 'withheld') sets it) still raises from its OWN precision band
+  // (sohReplaceCeiling/sohWatchCeiling, never printing a number) - that is now the raise side, in
+  // QUALIFIED_RAISE_VECTORS below. What never raises from EITHER vector is the OTHER kind: a 'watch' band
+  // never raises soh_replace, and a 'replace' band never raises soh_watch (the dispatch is if/else-if).
+  'soh-withheld-q-watch': [ctx({ soh: sohFull({ soh: 0.74, band: 'watch', confidence: 0.98, precisionLo: 0.73, precisionHi: 0.76, q: qCharge(null, null, null, 'withheld') }) }), ['soh_replace']],
+  'soh-withheld-q-replace': [ctx({ soh: sohFull({ soh: 0.62, band: 'replace', confidence: 0.98, precisionLo: 0.61, precisionHi: 0.63, q: qCharge(null, null, null, 'withheld') }) }), ['soh_watch']],
 };
 
 /** C2: open soh alerts a full-shape (computeSoh) result must hold open. */
 const QUALIFIED_HOLD_OPEN_VECTORS: Record<string, [AlertKind, AlertContext]> = {
   'soh-unknown-full-shape': ['soh_replace', ctx({ soh: sohFull({ soh: Number.NaN, band: 'unknown', q: null, precisionLo: null, precisionHi: null }) })],
   'soh-withheld-q': ['soh_replace', ctx({ soh: sohFull({ soh: 0.95, band: 'good', precisionLo: 0.9, precisionHi: 0.99, q: qCharge(null, null, null, 'withheld') }) })],
-  'soh-precision-at-85': ['soh_watch', ctx({ soh: sohFull({ soh: 0.9, band: 'good', precisionLo: 0.85, precisionHi: 0.95 }) })],
-  'soh-legacy-at-85': ['soh_watch', ctx({ soh: sohFull({ soh: 0.95, band: 'good', precisionLo: 0.9, precisionHi: 0.99, legacy: { soh: 0.85, band: 'good', confidence: 0.9, n: 10 } }) })],
+  // E8: '-at-85' is the clear line itself - the 0.85 ratio, 0.8235 linear (a literal just under 2 - 1/0.85, so the
+  // input does not move with the code).
+  'soh-precision-at-85': ['soh_watch', ctx({ soh: sohFull({ soh: 0.9, band: 'good', precisionLo: 0.8235, precisionHi: 0.95 }) })],
+  'soh-legacy-at-85': ['soh_watch', ctx({ soh: sohFull({ soh: 0.95, band: 'good', precisionLo: 0.9, precisionHi: 0.99, legacy: { soh: 0.8235, band: 'good', confidence: 0.9, n: 10 } }) })],
   // B4.4 round 2: batch-1 compared its point with 85 % at any confidence, so an unconfident legacy point holds too.
-  'soh-legacy-unconfident-at-85': ['soh_watch', ctx({ soh: sohFull({ soh: 0.95, band: 'good', precisionLo: 0.9, precisionHi: 0.99, legacy: { soh: 0.85, band: 'good', confidence: 0.2, n: 4 } }) })],
+  'soh-legacy-unconfident-at-85': ['soh_watch', ctx({ soh: sohFull({ soh: 0.95, band: 'good', precisionLo: 0.9, precisionHi: 0.99, legacy: { soh: 0.8235, band: 'good', confidence: 0.2, n: 4 } }) })],
   'soc-band-raised-figure-at-62': ['soc_low', ctx({ socState: soc({ soc: 0.7 }), charge: qCharge(62, 50, 70, 'rough') })],
   'parasitic-band-still-high': ['parasitic_drain', ctx({ telemetry: telem({ amps: -0.01 }), parked: parked('high', 0.2, 0.062) })],
 };
@@ -1098,6 +1112,13 @@ const PROBES: Record<string, () => unknown> = {
   'alerts.sohWatchBelow': () => round6(boundary((s) => !raises(sohAt(s), 'soh_replace') && !raises(sohAt(s), 'soh_watch'), 0, 1.5)),
   'alerts.sohClearAbove': () => round6(boundary((s) => shouldClear('soh_watch', sohWatchBandAt(s)), 0, 1.5)),
   'alerts.sohReplaceClearAbove': () => round6(boundary((s) => shouldClear('soh_replace', sohAt(s)), 0, 1.5)),
+  // OPEN_WORK.md E8 (firmware 0.40.0): the health lines restated on the linear scale, pinned as what does not move -
+  // the resistance multiple R25 / R_ref at each line (1/0.65, 1/0.80, 1/0.85). A higher multiple is a line a
+  // more worn battery still clears (looser).
+  'soh.replaceRatioR': () => round6(ratioFromSoh(SOH_REPLACE_BELOW)),
+  'soh.watchRatioR': () => round6(ratioFromSoh(SOH_WATCH_BELOW)),
+  'alerts.sohClearRatioR': () => { const b = boundary((s) => shouldClear('soh_watch', sohWatchBandAt(s)), 0, 1.5); return b == null ? null : round6(ratioFromSoh(b)); },
+  'alerts.sohReplaceClearRatioR': () => { const b = boundary((s) => shouldClear('soh_replace', sohAt(s)), 0, 1.5); return b == null ? null : round6(ratioFromSoh(b)); },
   'alerts.socClearAbove': () => round6(boundary((s) => shouldClear('soc_low', socAt(s)), 0, 1)),
   'alerts.socCriticalClearAbove': () => round6(boundary((s) => shouldClear('soc_critical', socAt(s)), 0, 1)),
   'alerts.parasiticClearBelowA': () => round6(boundary((a) => !shouldClear('parasitic_drain', drawAt(a)), 0, 1)),

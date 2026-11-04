@@ -30,6 +30,16 @@ describe('Command opcodes are unique', () => {
     expect(Command.OtaBegin).toBe(0x0a);
     expect(Command.SetDurableSeq).toBe(0x0e);
     expect(Command.ZeroCurrent).toBe(0x10);
+    expect(Command.CalVolts).toBe(0x13);
+    expect(Command.CalShunt).toBe(0x14);
+    expect(Command.CalSelf).toBe(0x15);
+    expect(Command.CalItc).toBe(0x16);
+    expect(Command.CalReset).toBe(0x17);
+    expect(Command.ZeroCurrentForce).toBe(0x18);
+    expect(Command.ConsoleLine).toBe(0x19);
+    expect(Command.ZeroCurrentNoTemp).toBe(0x1a);
+    expect(Command.ZeroCurrentBenchOverride).toBe(0x1b);
+    expect(Command.CalTemp).toBe(0x1c);
   });
 
   it('BulkOp values are unique too', () => {
@@ -49,16 +59,41 @@ describe('Command opcodes are unique', () => {
  * Cross-checked value by value against the firmware on 2026-10-01
  * (LukeVoelker/Senior-Design-2336-BatteryBuddy e6835d2, lib/Ble/src/Ble.cpp):
  *   CMD_* enum at :110-122, BULK_* at :207-208, FRAME_* at :209-210.
- * 0x06 StartWifiProv, 0x07 SetWifi and 0x0F ForgetWifi have NO firmware case -
- * they are app-side WiFi opcodes the board deliberately ignores (Ble.cpp:121).
  * 0x05 FactoryReset is declared on both sides and logged-not-implemented on the
  * board (lead amendment A09).
+ *
+ * The five WiFi opcodes (firmware 0.35.0, docs/PLAN_WIFI_UPLINK.md 3.4) are
+ * re-checked against the firmware's lib/Ble/src/Opcodes.h, whose
+ * test/opcodes_vectors.cpp pins the same five: 0x06 StartWifiProv, 0x07 SetWifi
+ * and 0x0F ForgetWifi keep the values they always had here, and 0x11
+ * SetUplinkToken and 0x12 WifiTestNow are new. All five are HANDLED ONLY BY THE
+ * wifi16 BUILD; a 4 MB build still logs them as unhandled, and the app sends
+ * them only to a board that publishes GATT.WIFI.
+ *
+ * The six calibration opcodes 0x13-0x18 (firmware 0.36.0, PR #37 on
+ * chrismalson1108's firmware remote, commit 1976199) are mirrored from the
+ * firmware's lib/Ble/src/Opcodes.h CMD_CAL_* / CMD_ZERO_CURRENT_FORCE, which
+ * test/opcodes_vectors.cpp pins with the same values AND the same whole frames
+ * contractVectors.test.ts asserts here. 0x19 ConsoleLine (the remote console,
+ * PR #37 commit 2f713ff) is pinned the same way, with its "help" frame.
+ *
+ * 0x1a ZeroCurrentNoTemp (firmware 0.37.0, CMD_ZERO_CURRENT_NO_TEMP) was
+ * re-checked against the firmware's main on 2026-10-26: Opcodes.h and
+ * test/opcodes_vectors.cpp (frame 1a00b7f1). 0x1b ZeroCurrentBenchOverride
+ * (0.38.0, CMD_ZERO_CURRENT_BENCH_OVERRIDE) is added by a parallel firmware PR
+ * with the same value; it is NOT 0x18, which stays retired.
+ *
+ * 0x1c CalTemp (`cal temp <degC>`, the board temperature sensor's offset,
+ * firmware 0.39.0) was checked on 2026-10-26 against CMD_CAL_TEMP = 0x1C in
+ * Opcodes.h on firmware branch cc/20261026-104810-58a9-cal-temp, whose
+ * opcodes_vectors.cpp pins it. 0x1a/0x1b are the zero opcodes of app PR #74 /
+ * firmware 0.37-0.38, which this value must not reuse.
  */
 const numeric = (e: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(e).filter(([, v]) => typeof v === 'number'));
 
 describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
-  it('Command: all sixteen', () => {
+  it('Command: all twenty-eight', () => {
     expect(numeric(Command)).toEqual({
       SetTime: 0x01,
       ZeroCoulomb: 0x02,
@@ -76,6 +111,18 @@ describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
       SetDurableSeq: 0x0e,
       ForgetWifi: 0x0f,
       ZeroCurrent: 0x10,
+      SetUplinkToken: 0x11,
+      WifiTestNow: 0x12,
+      CalVolts: 0x13,
+      CalShunt: 0x14,
+      CalSelf: 0x15,
+      CalItc: 0x16,
+      CalReset: 0x17,
+      ZeroCurrentForce: 0x18,
+      ConsoleLine: 0x19,
+      ZeroCurrentNoTemp: 0x1a,
+      ZeroCurrentBenchOverride: 0x1b,
+      CalTemp: 0x1c,
     });
   });
 
@@ -96,6 +143,59 @@ describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
       End: 0x03,
       Error: 0xff,
     });
+  });
+
+  it('the WiFi opcodes, one per line, and none of them near an OTA opcode', () => {
+    // Kept as individual lines on purpose, like the OTA pair below: a failure names the opcode.
+    expect(Command.StartWifiProv).toBe(0x06);
+    expect(Command.SetWifi).toBe(0x07);
+    expect(Command.ForgetWifi).toBe(0x0f);
+    expect(Command.SetUplinkToken).toBe(0x11);
+    expect(Command.WifiTestNow).toBe(0x12);
+    const ota = [Command.OtaBegin, Command.OtaFinish, Command.OtaAbort] as number[];
+    for (const w of [Command.StartWifiProv, Command.SetWifi, Command.ForgetWifi, Command.SetUplinkToken, Command.WifiTestNow]) {
+      expect(ota).not.toContain(w);
+    }
+  });
+
+  it('the calibration opcodes, one per line, and the forced zero is not the plain one', () => {
+    expect(Command.CalVolts).toBe(0x13);
+    expect(Command.CalShunt).toBe(0x14);
+    expect(Command.CalSelf).toBe(0x15);
+    expect(Command.CalItc).toBe(0x16);
+    expect(Command.CalReset).toBe(0x17);
+    expect(Command.ZeroCurrentForce).toBe(0x18);
+    // ZeroCurrent (0x10) keeps the strict band; only 0x18 forces. A swap would
+    // turn the diagnostics screen's ordinary zero into a forced one.
+    expect(Command.ZeroCurrentForce).not.toBe(Command.ZeroCurrent);
+    const ota = [Command.OtaBegin, Command.OtaFinish, Command.OtaAbort] as number[];
+    for (const c of [Command.CalVolts, Command.CalShunt, Command.CalSelf, Command.CalItc, Command.CalReset, Command.ZeroCurrentForce]) {
+      expect(ota).not.toContain(c);
+    }
+  });
+
+  it('the three zeros are distinct, none is the retired 0x18, and none is near an OTA opcode', () => {
+    expect(Command.ZeroCurrent).toBe(0x10);
+    expect(Command.ZeroCurrentNoTemp).toBe(0x1a);
+    expect(Command.ZeroCurrentBenchOverride).toBe(0x1b);
+    const zeros = [Command.ZeroCurrent, Command.ZeroCurrentNoTemp, Command.ZeroCurrentBenchOverride] as number[];
+    expect(new Set(zeros).size).toBe(3);
+    // A swap with 0x10 would turn the ordinary zero into the unchecked one.
+    expect(zeros).not.toContain(Command.ZeroCurrentForce);
+    const ota = [Command.OtaBegin, Command.OtaFinish, Command.OtaAbort] as number[];
+    for (const z of zeros) expect(ota).not.toContain(z);
+  });
+
+  it('CalTemp is 0x1c: not CalItc (the current drift slope), not a zero opcode, and on no OTA opcode', () => {
+    expect(Command.CalTemp).toBe(0x1c);
+    expect(Command.CalTemp).not.toBe(Command.CalItc);
+    expect([0x10, 0x18, 0x1a, 0x1b]).not.toContain(Command.CalTemp);
+    expect([Command.OtaBegin, Command.OtaFinish, Command.OtaAbort] as number[]).not.toContain(Command.CalTemp);
+  });
+
+  it('ConsoleLine is 0x19, after the calibration block and on no OTA opcode', () => {
+    expect(Command.ConsoleLine).toBe(0x19);
+    expect([Command.OtaBegin, Command.OtaFinish, Command.OtaAbort] as number[]).not.toContain(Command.ConsoleLine);
   });
 
   it('the two OTA opcodes adjacent to OtaBegin are the ones a swap would hide', () => {

@@ -148,9 +148,12 @@ describe('sohMethods carries both normalisations', () => {
     });
     const c = rows.find((r) => r.id === 'r0-endpoint')!.value!;
     const a = rows.find((r) => r.id === 'r0-endpoint-arrhenius')!.value!;
-    expect(c).toBeCloseTo(59.84, 1);
-    expect(a).toBeCloseTo(49.41, 1);
-    expect(c - a).toBeCloseTo(10.4, 0);
+    // RE-PINNED (OPEN_WORK.md E8, firmware 0.40.0): on the linear scale the same two resistances read 32.88 %
+    // (CDR) against -2.39 % (Arrhenius: past twice R_new, unclamped on this screen), a 35.3-point gap - the
+    // linear scale stretches the same R25 difference (1/0.4941 - 1/0.5984 of R_new) into more points.
+    expect(c).toBeCloseTo(32.88, 1);
+    expect(a).toBeCloseTo(-2.39, 1);
+    expect(c - a).toBeCloseTo(100 * (resistanceAt25C(0.0062, 38) - resistanceAt25C_Cdr(0.0062, 38)) / (2.268 / 600), 6);
   });
 
   test('the Arrhenius row is absent-safe when the caller does not pass the CDR value', () => {
@@ -158,7 +161,8 @@ describe('sohMethods carries both normalisations', () => {
     // gets a null primary (never NaN) and still gets the Arrhenius row.
     const rows = sohMethods({ r0At25: 0.006, ratedCca: 600, measuredCca: null });
     expect(rows.find((r) => r.id === 'r0-endpoint')!.value).toBeNull();
-    expect(rows.find((r) => r.id === 'r0-endpoint-arrhenius')!.value).toBeCloseTo(63, 0);
+    // E8: 100 (2 - 6.0/3.78) = 41.3 % (63 % as the D3 ratio).
+    expect(rows.find((r) => r.id === 'r0-endpoint-arrhenius')!.value).toBeCloseTo(41.3, 0);
   });
 });
 

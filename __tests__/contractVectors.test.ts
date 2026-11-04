@@ -35,6 +35,7 @@
  *   cd firmware/test && cc -I../main -o gen_vectors gen_vectors.c ../main/bb_crc.c && ./gen_vectors)
  */
 
+import { argConsoleLine } from '../src/device/consoleOut';
 import {
   BulkFrameType,
   BulkOp,
@@ -73,6 +74,12 @@ import {
   encodeBulkFrame,
   encodeBulkRequest,
   encodeCommand,
+  argCalVolts,
+  argCalTemp,
+  argCalShunt,
+  argCalSelf,
+  argCalItc,
+  parseCalArg,
   encodeConfig,
   encodeCrankEvent,
   encodeDeviceInfo,
@@ -226,6 +233,59 @@ describe('encoders produce the firmware’s exact bytes', () => {
 
   it('command frame', () => {
     expect(hex(encodeCommand(Command.SetTime, argU32(1660000000)))).toBe(VECTORS.cmdSetTime);
+  });
+
+  /*
+   * The calibration frames (firmware 0.36.0, PR #37, commit 1976199): whole
+   * frames [op][argLen][f32 LE (+u8 flag)][crc16 LE] exactly as the firmware's
+   * test/opcodes_vectors.cpp asserts them, so a change on either side breaks a
+   * test on that side. Unlike the vectors above these come from a tree that
+   * exists, and were checked against it, not merely against this encoder.
+   */
+  it.each([
+    ['CalVolts(12.6)', () => encodeCommand(Command.CalVolts, argCalVolts(12.6)), '13049a9949415ff4'],
+    ['CalShunt(0.0001, ref)', () => encodeCommand(Command.CalShunt, argCalShunt(0.0001, true)), '140517b7d13801b949'],
+    ['CalSelf(45.5, bypass)', () => encodeCommand(Command.CalSelf, argCalSelf(45.5, true)), '1505000036420199f0'],
+    ['CalItc(-70)', () => encodeCommand(Command.CalItc, argCalItc(-70)), '160400008cc288b7'],
+    ['CalReset', () => encodeCommand(Command.CalReset), '1700eb87'],
+    ['ZeroCurrentForce', () => encodeCommand(Command.ZeroCurrentForce), '1800d597'],
+    // 0x1a: also the frame firmware test/opcodes_vectors.cpp asserts (0.37.0).
+    ['ZeroCurrentNoTemp', () => encodeCommand(Command.ZeroCurrentNoTemp), '1a00b7f1'],
+    // 0x1b (0.38.0): the same frame firmware test/opcodes_vectors.cpp asserts on
+    // branch cc/20261026-104810-58a9 ("1b00 86c2", f09b07d).
+    ['ZeroCurrentBenchOverride', () => encodeCommand(Command.ZeroCurrentBenchOverride), '1b0086c2'],
+    // 0x1c CalTemp (0.39.0): the same frame firmware test/opcodes_vectors.cpp asserts on
+    // branch cc/20261026-104810-58a9-cal-temp ("1c049a99d941 b729").
+    ['CalTemp(27.2)', () => encodeCommand(Command.CalTemp, argCalTemp(27.2)), '1c049a99d941b729'],
+  ])('calibration command frame %s', (_name, build, want) => {
+    expect(hex(build())).toBe(want);
+  });
+
+  // The remote console (PR #37, 2f713ff): the line IS the arg, argLen its
+  // length. The same frame firmware test/opcodes_vectors.cpp asserts.
+  it('console line frame "help"', () => {
+    expect(hex(encodeCommand(Command.ConsoleLine, argConsoleLine('help')))).toBe('190468656c702a49');
+  });
+
+  it('calibration args: refused as the board refuses, and read back as the board reads', () => {
+    expect(() => argCalVolts(NaN)).toThrow(RangeError);
+    expect(() => argCalItc(Infinity)).toThrow(RangeError);
+    expect(hex(argCalShunt(0.0001, false))).toBe('17b7d13800');
+    expect(hex(argCalTemp(27.2))).toBe('9a99d941');
+    expect(() => argCalTemp(NaN)).toThrow(RangeError);
+    expect(parseCalArg(Command.CalTemp, argCalTemp(27.2))).toEqual({ value: Math.fround(27.2), flag: false });
+    expect(parseCalArg(Command.CalTemp, argCalShunt(27.2, true))).toBeNull();
+    expect(parseCalArg(Command.CalShunt, argCalShunt(0.0001, true))).toEqual({ value: Math.fround(0.0001), flag: true });
+    expect(parseCalArg(Command.CalItc, argCalItc(-70))).toEqual({ value: -70, flag: false });
+    expect(parseCalArg(Command.CalReset, undefined)).toEqual({ value: 0, flag: false });
+    // calcmd::parse: wrong length, a flag byte other than 0/1, NaN.
+    expect(parseCalArg(Command.CalVolts, argCalShunt(12.6, true))).toBeNull();
+    expect(parseCalArg(Command.CalShunt, unhex('17b7d13802'))).toBeNull();
+    expect(parseCalArg(Command.CalVolts, unhex('0000c07f'))).toBeNull();
+    expect(parseCalArg(Command.ZeroCurrentForce, unhex('00'))).toBeNull();
+    expect(parseCalArg(Command.ZeroCurrent, undefined)).toBeNull();
+    expect(parseCalArg(Command.ZeroCurrentNoTemp, undefined)).toBeNull();
+    expect(parseCalArg(Command.ZeroCurrentBenchOverride, undefined)).toBeNull();
   });
 
   it('bulk request', () => {

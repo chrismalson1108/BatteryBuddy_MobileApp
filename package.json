@@ -73,7 +73,8 @@
     "testPathIgnorePatterns": [
       "/node_modules/",
       "/ios/",
-      "/android/"
+      "/android/",
+      "/supabase/functions/"
     ]
   }
 }

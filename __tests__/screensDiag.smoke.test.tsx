@@ -135,7 +135,7 @@ const frozen = {
   params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0,
 };
 
-const ROUTES = ['../src/app/diagnostics', '../src/app/commission'];
+const ROUTES = ['../src/app/diagnostics', '../src/app/commission', '../src/app/developer'];
 
 beforeAll(async () => {
   for (const m of ROUTES) require(m);
@@ -752,6 +752,162 @@ describe('Commissioning (B4.3, SOH-9)', () => {
     expect(b?.rated_cca).toBe(640);
     expect(b?.rated_cca_source).toBe('label');
     expect(b?.rating_standard).toBeNull();
+  });
+});
+
+/*
+ * Developer Mode's zero controls (/developer): the plain Zero keeps its
+ * shunt-must-be-idle confirmation; the no-temperature zero (0x1a) and the
+ * bench override (0x1b, Chris 2026-10-26, a board with no shunt) each confirm
+ * first, send their own opcode, and show the poll-and-diff under the button.
+ */
+describe('Developer Mode: the zero controls', () => {
+  const Dev = () => require('../src/app/developer').default;
+
+  /** Confirm the last alert's button `label`, let the screen's settle elapse, and wait for the re-read. */
+  async function confirm(label: string) {
+    const buttons = alertSpy.mock.calls.at(-1)![2] as { text: string; style?: string; onPress?: () => void }[];
+    const go = buttons.find((b) => b.text === label)!;
+    await act(async () => { go.onPress!(); });
+    await settle();
+    await act(async () => { jest.advanceTimersByTime(1600); });
+    await settle();
+    return go;
+  }
+
+  test('the bench override warns with no shunt invariant, sends 0x1b, and shows the zero it stored', async () => {
+    const tr = fixtureTransport({ firmware: '0.38.0' });
+    tr.config = { ...tr.config!, zeroed: false, zeroForced: false, zeroCounts: 0, zeroTempC: null };   // a 0.34+ Config
+    fixtureStore.setState({ transport: tr });
+    (fixtureStore.getState().sendCommand as jest.Mock).mockImplementation(async (cmd: Command) => {
+      if (cmd === Command.ZeroCurrentBenchOverride) tr.config = { ...tr.config!, zeroed: true, zeroForced: true, zeroTempC: null, zeroCounts: -32768 };
+    });
+    const { tree, text } = await render(React.createElement(Dev()));
+    expect(text()).toContain('No shunt fitted only');
+    expect(text()).toContain('`zero force` (the band override up to 2 A) is still serial-console only');
+    expect(control(tree, 'Bench override: zero with no shunt').props.variant).toBe('danger');
+
+    await press(tree, 'Bench override: zero with no shunt');
+    expect(alertSpy.mock.calls.at(-1)![0]).toBe('Store a zero with no check at all?');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('no plausibility check at all');
+    expect(alertSpy.mock.calls.at(-1)![1]).not.toContain('Nothing may be flowing through the shunt');
+    expect(fixtureStore.getState().sendCommand).not.toHaveBeenCalled();
+
+    const go = await confirm('Store anyway');
+    expect(go.style).toBe('destructive');
+    expect(fixtureStore.getState().sendCommand).toHaveBeenCalledWith(Command.ZeroCurrentBenchOverride, undefined);
+    expect(fixtureStore.getState().sendCommand).not.toHaveBeenCalledWith(Command.ZeroCurrentForce, expect.anything());
+    const t = text();
+    expect(t).toContain('zeroed: no -> yes');
+    expect(t).toContain('zeroForced: no -> yes');
+    expect(t).toContain('zeroCounts: 0 counts -> -32768 counts (wire limit - the stored zero may be larger)');
+    expect(t).toContain('Now: zeroed yes · zeroCounts -32768 counts (wire limit - the stored zero may be larger) · zeroTempC not reported · zeroForced yes');
+  });
+
+  test('cancelling the bench override sends nothing', async () => {
+    fixtureStore.setState({ transport: fixtureTransport({ firmware: '0.38.0' }) });
+    const { tree } = await render(React.createElement(Dev()));
+    await press(tree, 'Bench override: zero with no shunt');
+    const buttons = alertSpy.mock.calls.at(-1)![2] as { text: string; style?: string; onPress?: () => void }[];
+    expect(buttons.find((b) => b.text === 'Cancel')!.onPress).toBeUndefined();
+    expect(fixtureStore.getState().sendCommand).not.toHaveBeenCalled();
+  });
+
+  test('on a board known to be too old, the new zeros are refused before anything is sent', async () => {
+    fixtureStore.setState({ transport: fixtureTransport({ firmware: '0.37.0' }) });
+    let r = await render(React.createElement(Dev()));
+    await press(r.tree, 'Bench override: zero with no shunt');
+    expect(alertSpy.mock.calls.at(-1)![0]).toBe('Firmware too old');
+    expect(alertSpy.mock.calls.at(-1)![1]).toBe('This board runs 0.37.0; the bench override needs 0.38.0 or later. Nothing was sent.');
+    expect(alertSpy.mock.calls.at(-1)![2]).toBeUndefined();
+
+    resetFixture();
+    fixtureStore.setState({ transport: fixtureTransport({ firmware: '0.36.0' }) });
+    r = await render(React.createElement(Dev()));
+    await press(r.tree, 'Zero (no temperature needed)');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('needs 0.37.0 or later');
+    expect(fixtureStore.getState().sendCommand).not.toHaveBeenCalled();
+  });
+
+  test('the no-temperature zero keeps the shunt rule and sends 0x1a; the plain Zero is unchanged', async () => {
+    fixtureStore.setState({ transport: fixtureTransport({ firmware: '0.37.0' }) });
+    const { tree, text } = await render(React.createElement(Dev()));
+    await press(tree, 'Zero (no temperature needed)');
+    expect(alertSpy.mock.calls.at(-1)![0]).toBe('Zero without a board temperature?');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('Nothing may be flowing through the shunt');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('with one it is stored exactly as the plain Zero');
+    await confirm('Zero');
+    expect(fixtureStore.getState().sendCommand).toHaveBeenCalledWith(Command.ZeroCurrentNoTemp, undefined);
+    expect(text()).toContain('refused: still outside the normal offset band');
+
+    await press(tree, 'Zero');
+    expect(alertSpy.mock.calls.at(-1)![0]).toBe('Zero the current channel?');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('Nothing may be flowing through the shunt');
+  });
+});
+
+/*
+ * Developer Mode's board-temperature calibration (/developer, `cal temp`,
+ * opcode 0x1c). No Config field carries the offset, so the diff can show only
+ * calibratedAt; the card says to watch the Live °C instead, and that is where
+ * the applied value appears.
+ */
+describe('Developer Mode: board temperature calibration', () => {
+  const Dev = () => require('../src/app/developer').default;
+  const applyTemp = (tree: ReactTestRenderer) => tree.root.findAll((n) => n.props?.testID === 'dev-temp-apply'
+    && typeof n.props?.onPress === 'function')[0];
+
+  test('sends cal temp with the typed value, diffs only calibratedAt, and the Live card reads the applied value', async () => {
+    const tr = fixtureTransport({ firmware: '0.39.0' });
+    fixtureStore.setState({ transport: tr });
+    (fixtureStore.getState().sendCommand as jest.Mock).mockImplementation(async (cmd: Command) => {
+      if (cmd !== Command.CalTemp) return;
+      tr.config = { ...tr.config!, calibratedAt: 1_792_000_000 };
+      fixtureStore.setState({ telemetry: { ...fixtureStore.getState().telemetry, tempC: 27.2 } });
+    });
+    const { tree, text } = await render(React.createElement(Dev()));
+    expect(text()).toContain('Board temperature calibration');
+    expect(text()).toContain('not the dashboard or cabin ambient');
+    expect(text()).toContain('Watch the live °C at the top of the screen');
+    expect(text()).toContain('Now: only the calibration date is reported');
+    expect(text()).toContain('19.5');
+
+    await type(tree, 'dev-temp', '27,2');
+    await act(async () => { applyTemp(tree).props.onPress(); });
+    // Nothing on the wire shows the offset, so it confirms against the board's reading first.
+    expect(alertSpy.mock.calls.at(-1)![0]).toBe('Set the board temperature to 27.2 °C?');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('The board reads 19.5 °C now.');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('refuses an offset over 10 °C');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('The current zero is kept');
+    expect(fixtureStore.getState().sendCommand).not.toHaveBeenCalled();
+    const go = (alertSpy.mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[]).find((b) => b.text === 'Apply')!;
+    await act(async () => { go.onPress!(); });
+    await settle();
+    await act(async () => { jest.advanceTimersByTime(1600); });
+    await settle();
+
+    expect(fixtureStore.getState().sendCommand).toHaveBeenCalledTimes(1);
+    const [cmd, arg] = (fixtureStore.getState().sendCommand as jest.Mock).mock.calls[0];
+    expect(cmd).toBe(Command.CalTemp);
+    expect(Array.from(arg as Uint8Array, (x: number) => x.toString(16).padStart(2, '0')).join('')).toBe('9a99d941');
+    const t = text();
+    expect(t).toContain('calibratedAt: never -> 2026-10-14T17:46:40Z');
+    expect(t).toContain('27.2 °C');
+    expect(t).not.toContain('19.5');
+  });
+
+  test('a value that is not a number, or outside the board\'s -45..85 °C (a typo like 272), is refused before anything is sent', async () => {
+    const { tree } = await render(React.createElement(Dev()));
+    await type(tree, 'dev-temp', '27.2C');
+    await act(async () => { applyTemp(tree).props.onPress(); });
+    expect(alertSpy.mock.calls.at(-1)![0]).toBe('Not a number');
+    expect(alertSpy.mock.calls.at(-1)![1]).toBe('Enter the applied temperature in °C as a number.');
+    for (const bad of ['272', '-45.1', '85.1']) {
+      await type(tree, 'dev-temp', bad);
+      await act(async () => { applyTemp(tree).props.onPress(); });
+      expect(alertSpy.mock.calls.at(-1)![0]).toBe('Out of range');
+    }
+    expect(fixtureStore.getState().sendCommand).not.toHaveBeenCalled();
   });
 });
 
