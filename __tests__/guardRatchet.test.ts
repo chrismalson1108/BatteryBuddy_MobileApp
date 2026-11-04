@@ -139,6 +139,7 @@ import { frozenRunAround, type TempRow } from '../src/domain/frozenTemp';
 import { APP_R_SEGMENT } from '../src/domain/firmwareTimeline';
 import { crankSegmentKey, provisionalSoh, type GradedCrank } from '../src/domain/sohEstimation';
 import { eolMethods } from '../src/domain/methodsSoh';
+import { wearCard } from '../src/domain/vehicleView';
 import type { WearTrend } from '../src/domain/wearTrend';
 import { ocvFromSoc } from '../src/domain/chemistry';
 import { preCrankLogAnchors } from '../src/lib/crankAnchors';
@@ -875,7 +876,9 @@ function uncheckedSegmentCapped(rev: number): string[] {
     'provisional-restarts': provisionalSoh(input(hist(2, 'restart')), null)?.q,
     eol: eolMethods({ wear: { ...wear, segment: crankSegmentKey({ captureRev: rev }) } as unknown as WearTrend })[0].qualified,
   };
-  return Object.entries(qs).filter(([, q]) => q?.caps.includes('outside-validated-domain')).map(([id]) => id).sort();
+  const atLine = wearCard({ ...wear, monthsLo: -1, segment: crankSegmentKey({ captureRev: rev }) } as unknown as WearTrend, 'replace');
+  return [...Object.entries(qs).filter(([, q]) => q?.caps.includes('outside-validated-domain')).map(([id]) => id),
+    ...(atLine?.tier === 'rough' ? ['wear-card-at-line'] : [])].sort();
 }
 
 /** Results of the async (log-reading) probes, filled before resolveCurrent runs. */
@@ -1368,7 +1371,7 @@ describe('the guard ratchet (B0.1)', () => {
   test('the segment D probe measures the cap, not the battery (construction check, not a pin)', () => {
     // Same inputs on the checked segment: nothing caps it, and every figure exists.
     expect(uncheckedSegmentCapped(4)).toEqual([]);
-    expect(uncheckedSegmentCapped(5)).toHaveLength(7);
+    expect(uncheckedSegmentCapped(5)).toHaveLength(8);
   });
 
   test('every real crank id and stretch id is unique', () => {

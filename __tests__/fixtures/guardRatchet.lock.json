@@ -5836,7 +5836,8 @@
     "provisional-rested-few",
     "subset-all",
     "subset-restarts",
-    "subset-rested"
+    "subset-rested",
+    "wear-card-at-line"
    ],
    "looserIs": "removed",
    "why": "E10: the figures from segment D that carry outside-validated-domain, Rough at best, measured on a battery inside SOH_BOX so that nothing else caps them. PR #45's bench checks were skipped and no term sizes the OSR 512 step. D leaves UNCHECKED_APP_SEGMENTS only by a later code change that cites the passing check.",

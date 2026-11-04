@@ -1110,6 +1110,13 @@ describe('SOH-7 / C2 / C17: which starts the headline is over', () => {
       } as AlertContext).map((a) => [a.kind, a.severity]);
       expect(alerts(worn)).toContainEqual(['soh_replace', 'critical']);
       expect(alerts(worn)).toEqual(alerts(at(4, 2.0)));
+      for (const mult of [1.0, 1.3, 1.45, 1.6]) expect([mult, alerts(at(5, mult))]).toEqual([mult, alerts(at(4, mult))]);
+    });
+
+    it('the first starts after a flash say why too: 2 rested rev 5 starts, no band yet', () => {
+      const s = computeSoh({ cranks: mark(cranksAt(1.0, 25, 640, 2), 'rested', 5).map((c, i) => ({ ...c, seq: i + 1, epochS: 1_790_000_000 - i * 3600 })), ...inBox });
+      expect(s.band).toBe('unknown');
+      expect(s.factors.map((f) => f.value).join(' ')).toMatch(/firmware 0\.43\.0 changed how starts are captured/);
     });
   });
 

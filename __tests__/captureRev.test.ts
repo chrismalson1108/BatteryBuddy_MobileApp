@@ -7,7 +7,7 @@
 import { CFlag } from '../src/device/contract';
 import { stampCrankFlags } from '../src/device/codec';
 import {
-  APP_R_SEGMENT, BOARD_R_SEGMENT, KNOWN_FIRMWARE_ASOF_S, appSegment, captureRevFor, firmwareObservations, firmwareTimeline,
+  APP_R_SEGMENT, BOARD_R_SEGMENT, KNOWN_FIRMWARE_ASOF_S, appSegment, isUncheckedSegment, captureRevFor, firmwareObservations, firmwareTimeline,
   revForVersion, type FirmwareAppEvent,
 } from '../src/domain/firmwareTimeline';
 import { detectCapture } from '../src/lib/dq/detectCapture';
@@ -29,6 +29,13 @@ describe('revForVersion (plan 4.3)', () => {
       [null, null], ['junk', null],
     ];
     for (const [v, rev] of cases) expect([v, revForVersion(v)]).toEqual([v, rev]);
+  });
+
+  it('E10: a new segment is capped until someone says otherwise: every segment but the checked three is unchecked', () => {
+    // A rev 6 segment added to APP_R_SEGMENT fails here until it is in UNCHECKED_APP_SEGMENTS.
+    const uncapped = [...new Set(Object.values(APP_R_SEGMENT))].filter((s) => !isUncheckedSegment(s)).sort();
+    expect(uncapped).toEqual(['A', 'B', 'C']);
+    expect([isUncheckedSegment('D'), isUncheckedSegment('null'), isUncheckedSegment('*'), isUncheckedSegment(null)]).toEqual([true, false, false, false]);
   });
 
   it('C17, E10: revs 4 and 5 are each their own app segment; the board\'s r_int gives every revision its own', () => {

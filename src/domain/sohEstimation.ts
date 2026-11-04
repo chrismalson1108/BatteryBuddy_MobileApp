@@ -1241,6 +1241,10 @@ export function computeSoh(input: SohInput): SohResult {
   // ambiguity-window crank pools only with others of its kind.
   const segment = usable.length ? crankSegmentKey(usable[0]) : null;
   const inSeg = usable.filter((c) => crankSegmentKey(c) === segment);
+  // Before the early returns: the first starts after a flash show a figure with no band.
+  if (isUncheckedSegment(segment)) {
+    factors.push({ label: 'Firmware change', value: 'firmware 0.43.0 changed how starts are captured and nothing has checked these starts against earlier ones, so this reads Rough at best', impact: 0, state: 'warn' });
+  }
   const classified = cranks.some((c) => c.restClass !== undefined);
   const subsets = {
     rested: sohSubset(inSeg.filter((c) => c.restClass === 'rested'), ref, 'rested'),
@@ -1378,10 +1382,6 @@ export function computeSoh(input: SohInput): SohResult {
   }
   if (basis === 'rated' && input.ratingStandard != null && input.ratingStandard !== 'SAE') {
     factors.push({ label: 'Rating', value: `rated in ${input.ratingStandard}, compared as if SAE CCA (no conversion is made)`, impact: 0, state: 'warn' });
-  }
-
-  if (isUncheckedSegment(segment)) {
-    factors.push({ label: 'Firmware change', value: 'firmware 0.43.0 changed how starts are captured and nothing has checked these starts against earlier ones, so this reads Rough at best', impact: 0, state: 'warn' });
   }
 
   // Minimum crank voltage and calendar age are reported as CONTEXT, not as
