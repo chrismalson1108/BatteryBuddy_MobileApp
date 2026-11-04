@@ -1105,7 +1105,11 @@ describe('SOH-7 / C2 / C17: which starts the headline is over', () => {
       const worn = at(5, 2.0);
       expect(worn.band).toBe('replace');
       expect(worn.q!.caps).toContain('outside-validated-domain');
-      expect(evaluateAlerts({ soh: worn } as unknown as AlertContext).map((a) => a.kind)).toContain('soh_replace');
+      const alerts = (soh: ReturnType<typeof computeSoh>) => evaluateAlerts({
+        vehicleName: 'Car', telemetry: null, socState: null, soh, recentCranks: [], installedAt: null, lastSeenAt: null,
+      } as AlertContext).map((a) => [a.kind, a.severity]);
+      expect(alerts(worn)).toContainEqual(['soh_replace', 'critical']);
+      expect(alerts(worn)).toEqual(alerts(at(4, 2.0)));
     });
   });
 
