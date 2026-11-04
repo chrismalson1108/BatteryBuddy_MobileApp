@@ -76,6 +76,7 @@ jest.mock('expo-sharing', () => ({}));
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 
 import { Alert } from 'react-native';
+import { openVehicleDisclosures, vehicleToggle } from '../test-utils/vehicleDisclosures';
 import * as DB from '../src/db';
 import { CFlag, TFlag } from '../src/device/contract';
 import {
@@ -119,13 +120,14 @@ async function unmountAll() {
  * overwritten - by the next test, and one failure became ten. Anything left
  * from an earlier test is unmounted before this one mounts.
  */
-async function render(el: React.ReactElement): Promise<{ tree: ReactTestRenderer; text: string }> {
+async function render(el: React.ReactElement, { collapsed = false } = {}): Promise<{ tree: ReactTestRenderer; text: string }> {
   await unmountAll();
   let tree: ReactTestRenderer | null = null;
   await act(async () => { tree = TestRenderer.create(el); });
   const r = tree as ReactTestRenderer | null;
   if (r) mounted.add(r);
   await settle();
+  if (r && !collapsed) { await openVehicleDisclosures(r); await settle(); }
   const json = r ? r.toJSON() : null;
   expect(json).not.toBeNull();
   return { tree: r!, text: textOf(json) };
@@ -869,6 +871,23 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     lastOcvVolts: 12.62, lastOcvTempC: 25, lastOcvTempStuck: false, capacityAh: 60, statusBitsKnown: true,
     ocvUnanchored: false, currentRefused: false, anchorVoltsCalibrated: true,
     window: { fromS: nowS - 2 * 3600 - 60, toS: nowS - 60, intervals: [{ dtS: 2 * 3600, tC: 25 }], chargeAh: 0, dischargeAh: 0.1, faultInWindow: false },
+  });
+
+  it('the qualifier stays with the number while collapsed: tier pill and range, the sentence in Details', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    fixtureStore.setState({
+      liveSoc: { ...(fixtureStore.getState().liveSoc as object), anchored: false, soc: 0.5 } as any,
+      telemetry: { ...(fixtureStore.getState().telemetry as object), volts: 12.61, amps: -0.097, tempC: 21 } as any,
+    });
+    withSummary({ tempValid: true, chargeInputs: { stop: { stopS: nowS - 14 * 3600, asOfS: nowS - 60 }, board: null, cal: null } as any });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const { text, tree } = await render(<Vs />, { collapsed: true });
+    const flat = flatOf(text);
+    expect(flat).toMatch(/≈\d+% Charge/);
+    expect(flat).toMatch(/Range \d+–\d+%/);
+    expect(tree.root.findAll((n) => n.props?.label === 'Rough' && n.props?.color != null).length).toBeGreaterThan(0);
+    expect(flat).not.toContain('An indication only');
   });
 
   it('charge: the board count names its anchor kind and age (firmware 0.34.0)', async () => {
@@ -1994,6 +2013,67 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
     expect(flat).toContain('Sharp internal-resistance rise');
     expect(flat).toContain('more than 20% above this battery\'s own baseline');
+  });
+
+  /*
+   * Chris, 2026-11-04: the two gauges are the default view; the rest is opt-in and none of it is lost. A warning
+   * is not an explanation: the sharp-rise and stuck-sensor cards stay on the default view.
+   */
+  const press = async (tree: ReactTestRenderer, id: string) => {
+    const toggle = vehicleToggle(tree, id);
+    await act(async () => { toggle.props.onPress(); });
+    await settle();
+    return textOf(tree.toJSON()).replace(/\s+/g, ' ');
+  };
+  const DEFINITION = 'is how full the battery is right now';
+
+  it('by default: both gauges and their tier pills, no definition box, jump check or methods panels', async () => {
+    await withFlags(0x03);
+    patchFixtureDevice({ firmware: '0.31.0' });
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    const { tree, text } = await render(<V />, { collapsed: true });
+    const flat = text.replace(/\s+/g, ' ');
+    expect(tree.root.findAll((n) => n.props?.sublabel === 'Charge' && n.props?.value !== undefined).length).toBeGreaterThan(0);
+    expect(tree.root.findAll((n) => n.props?.sublabel === 'Health' && n.props?.value !== undefined).length).toBeGreaterThan(0);
+    expect(flat).toContain('Details');
+    expect(flat).toContain('How this is calculated');
+    expect(flat).not.toContain(DEFINITION);
+    expect(flat).not.toContain('Resistance-jump check');
+    expect(tree.root.findAll((n) => n.props?.title === 'State of charge' && Array.isArray(n.props?.methods))).toHaveLength(0);
+  });
+
+  it('Details opens the explanations, the definition box and the jump check, and closes again', async () => {
+    await withFlags(0x03);
+    patchFixtureDevice({ firmware: '0.31.0' });
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    const { tree } = await render(<V />, { collapsed: true });
+    const open = await press(tree, 'vehicle-gauge-details-toggle');
+    expect(open).toContain(DEFINITION);
+    expect(open).toContain('Resistance-jump check');
+    expect(await press(tree, 'vehicle-gauge-details-toggle')).not.toContain(DEFINITION);
+  });
+
+  // Temperature normalisation and Open-circuit voltage need a measurable crank or a rest curve; uiFixesB54 and
+  // the resting-voltage tests above pin those through this same toggle.
+  it('How this is calculated opens the methods panels', async () => {
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    const { tree } = await render(<V />, { collapsed: true });
+    await press(tree, 'vehicle-how-calculated-toggle');
+    for (const title of ['State of charge', 'State of health', 'End of life']) {
+      expect(tree.root.findAll((n) => n.props?.title === title && Array.isArray(n.props?.methods)).length).toBeGreaterThan(0);
+    }
+  });
+
+  it('a sharp rise and a stuck sensor are warnings: both stay on the default view', async () => {
+    await withFlags(0x1b);   // ESTIMATORS_RAN | PARK_REST_IS_NET | RIN_JUMP | TEMP_STUCK
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    const flat = (await render(<V />, { collapsed: true })).text.replace(/\s+/g, ' ');
+    expect(flat).toContain('Sharp internal-resistance rise');
+    expect(flat).toContain('Temperature sensor stuck');
   });
 
   it('firmware 0.33.0: the board\'s stuck-temperature bit shows the fault card', async () => {

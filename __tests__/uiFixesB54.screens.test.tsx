@@ -62,6 +62,7 @@ jest.mock('expo-file-system', () => ({}));
 jest.mock('expo-sharing', () => ({}));
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 
+import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 import * as DB from '../src/db';
 import { CFlag, Chemistry } from '../src/device/contract';
 import { computeSoh, cdrTempFactor, expectedNewResistance } from '../src/domain/sohEstimation';
@@ -97,6 +98,7 @@ async function render(el: React.ReactElement): Promise<string> {
   const r = tree as ReactTestRenderer | null;
   if (r) mounted.add(r);
   await settle();
+  if (r) { await openVehicleDisclosures(r); await settle(); }
   const json = r ? r.toJSON() : null;
   expect(json).not.toBeNull();
   return textOf(json).replace(/\s+/g, ' ');
