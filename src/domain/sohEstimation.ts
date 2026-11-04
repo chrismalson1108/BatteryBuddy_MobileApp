@@ -804,7 +804,7 @@ export function headlineWindow<T extends Pick<CrankEvent, 'epochS' | 'seq'>>(cra
 
 /**
  * The capture segment a crank's median may pool with (plan 4.3, C17):
- * 'A' / 'B' / 'C' from its revision; 'null' for an ambiguity window (never
+ * 'A' / 'B' / 'C' / 'D' from its revision; 'null' for an ambiguity window (never
  * pooled with a known one); '*' when no revision was determined at all (a
  * caller that does not mark revisions - every crank pools, as before).
  */

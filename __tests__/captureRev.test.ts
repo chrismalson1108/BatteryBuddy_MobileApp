@@ -31,10 +31,10 @@ describe('revForVersion (plan 4.3)', () => {
     for (const [v, rev] of cases) expect([v, revForVersion(v)]).toEqual([v, rev]);
   });
 
-  it('C17: rev 4 is its own app segment; the board\'s r_int gives every revision its own', () => {
-    expect(APP_R_SEGMENT).toEqual({ 1: 'A', 2: 'B', 3: 'B', 4: 'C' });
-    expect([appSegment(1), appSegment(2), appSegment(3), appSegment(4), appSegment(null), appSegment(9)]).toEqual(['A', 'B', 'B', 'C', null, null]);
-    expect(BOARD_R_SEGMENT).toEqual({ 1: 'r1', 2: 'r2', 3: 'r3', 4: 'r4' });
+  it('C17, E10: revs 4 and 5 are each their own app segment; the board\'s r_int gives every revision its own', () => {
+    expect(APP_R_SEGMENT).toEqual({ 1: 'A', 2: 'B', 3: 'B', 4: 'C', 5: 'D' });
+    expect([appSegment(1), appSegment(2), appSegment(3), appSegment(4), appSegment(5), appSegment(null), appSegment(9)]).toEqual(['A', 'B', 'B', 'C', 'D', null, null]);
+    expect(BOARD_R_SEGMENT).toEqual({ 1: 'r1', 2: 'r2', 3: 'r3', 4: 'r4', 5: 'r5' });
   });
 });
 

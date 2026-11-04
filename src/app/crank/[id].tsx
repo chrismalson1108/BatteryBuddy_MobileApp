@@ -384,7 +384,7 @@ export default function CrankDetailScreen() {
               />
               <Divider />
               <KeyValue k="Total recorded" v={`${event.durationMs} ms`} />
-              <KeyValue k="Raw samples" v={`${event.sampleCount} at 3906 SPS`} />
+              <KeyValue k="Raw samples" v={`${event.sampleCount}`} />
               {event.bucketMs != null ? (
                 <KeyValue
                   k="Trace resolution"

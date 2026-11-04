@@ -99,7 +99,7 @@ export interface SohHistoryPoint {
   /** The full interval, 0..1 (q's range) - what the displayed range and tier are (D12). */
   lo?: number | null;
   hi?: number | null;
-  /** The capture segment the median is from (crankSegmentKey: 'A', 'B', 'C', 'null', or '*' when unmarked). */
+  /** The capture segment the median is from (crankSegmentKey: 'A', 'B', 'C', 'D', 'null', or '*' when unmarked). */
   segment?: string | null;
   /** The segment differs from the previous point's: a chart must break the line here (plan 4.3). */
   breakBefore?: boolean;

@@ -19,6 +19,37 @@ section Z for the current state.
 
 ---
 
+## E10. Capture rev 5 is its own app-R segment D, 2026-11-04
+
+- **Decision: rev 5 -> segment D, r5. Not pooled with C.** `APP_R_SEGMENT` and
+  `BOARD_R_SEGMENT` in `src/domain/firmwareTimeline.ts`. Firmware PR #45
+  (baf6f52; written as 0.40.0, merged as 0.43.0) moved the ADS131M02 to OSR 512
+  (128 us, was 256 us) and bumped `kCaptureRev` 4 -> 5.
+- **Why not C.** The sampling change moves `v_min`, `i_at_vmin`, `i_peak` and
+  `t_*` (PR #45). Rev 4 was a different kind of step (the board's `r_int`
+  subtracting pre-crank current). Nothing has measured rev 5 R25 against C, and
+  PR #45's bench checks were skipped on Chris's instruction.
+- **Pool later, same shape as C17.** Rev 5 joins C only by a later code change
+  citing a passing check: the median R25 of the first 10 rested 0.43.0 starts
+  inside segment C's rank interval. Not run: no such starts exist yet.
+- **What this changes on screen.** Before this, `appSegment(5)` was null, the
+  bucket for an ambiguity window, so a rev 5 newest crank gave no band. Under D,
+  rev 5 starts get a band from segment D alone, behind the same gates as every
+  known segment (`MIN_CRANKS_FOR_A_BAND`, the grade and rest rules). The band still compares R25 with the rated or commissioning
+  reference, which C17 does not rescale for a capture step, so a rev 5 offset
+  would show in the band until the check above is run. The wear trend restarts
+  in D.
+- **Ratchet.** `soh.appRSegment` (any-change) is kept at its old value and
+  superseded by `soh.appRSegmentMappings` (removed, a probe of `rev:segment`
+  strings). A same-looserIs successor cannot pass: any-change reports every
+  difference as looser. `removed` alone would let a later `6: 'C'` through, so
+  `soh.appRSegmentExact` (any-change, new entry) pins the whole table too.
+- Revs 1-4 unchanged. `revForVersion` unchanged: 0.34.0+ stamps the record.
+- **Still open.** Comments that say one stored point per conversion or 3906 SPS:
+  `src/device/contract.ts` (`bucketMs`), `src/device/codec.ts`, `src/lib/export.ts`,
+  `src/db/schema.ts`, `src/db/index.ts`. The app change reaches phones only with
+  an OTA (needs Chris).
+
 ## E9. Asked for by Chris, 2026-10-29
 
 1. **Developer Mode: one screen, not two.** Calibration + live telemetry

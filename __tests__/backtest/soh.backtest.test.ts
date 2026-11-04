@@ -56,8 +56,8 @@ describe('the acceptance bars batch-3 SoH PRs are held to (plan B2.2, C35 harmon
     expect([flipBar(0), flipBar(12 * DAY), flipBar(30 * DAY), flipBar(31 * DAY), flipBar(61 * DAY), flipBar(400 * DAY)]).toEqual([1, 1, 1, 2, 3, 3]);
     expect(new Date(FREEZE_START_S * 1000).toISOString()).toBe('2026-10-18T11:12:37.000Z');
     expect(new Date(C35_SPLIT_S * 1000).toISOString()).toBe('2026-10-08T00:00:00.000Z');
-    // C17: rev 4 is its own segment C until a later change cites a passing post-flash check.
-    expect(APP_R_SEGMENT_DEFAULT).toEqual({ 1: 'A', 2: 'B', 3: 'B', 4: 'C' });
+    // C17, E10: revs 4 and 5 are each their own segment until a later change cites a passing post-flash check.
+    expect(APP_R_SEGMENT_DEFAULT).toEqual({ 1: 'A', 2: 'B', 3: 'B', 4: 'C', 5: 'D' });
   });
 });
 
