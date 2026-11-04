@@ -160,15 +160,17 @@ describe('Developer Mode: the simulator echoes the calibration opcodes', () => {
     // cal temp: offset = applied - raw, on every REPORTED temperature; only calibratedAt on the wire.
     const preTemp = await s.readConfig();
     s.engine.tick(0.001);   // a settled reading, as on a running board
-    await s.sendCommand(Command.CalTemp, argCalTemp(27.2));
+    // Relative to raw: raw follows the UTC hour (16-28 °C), and a fixed value is refused whenever it is over 10 °C away.
+    const appliedC = s.engine.rawTempC() + 5;
+    await s.sendCommand(Command.CalTemp, argCalTemp(appliedC));
     const postTemp = await s.readConfig();
     expect(postTemp.calibratedAt).toBeGreaterThan(0);
     expect({ ...postTemp, calibratedAt: preTemp.calibratedAt }).toEqual(preTemp);
     const eng = s.engine;
-    expect(eng.tempOffsetC).toBeCloseTo(Math.fround(27.2) - eng.rawTempC(), 5);
+    expect(eng.tempOffsetC).toBeCloseTo(Math.fround(appliedC) - eng.rawTempC(), 5);
     // The next telemetry reads the applied value (within one tick's drift and noise); the physics does not move.
     const tel = eng.tick(0.001);
-    expect(tel.tempC).toBeCloseTo(27.2, 0);
+    expect(tel.tempC).toBeCloseTo(appliedC, 0);
     expect(eng.rawTempC()).not.toBeCloseTo(tel.tempC!, 3);
     // Refused as the board refuses: an offset over 10 °C from its own reading moves nothing.
     const offBefore = eng.tempOffsetC;

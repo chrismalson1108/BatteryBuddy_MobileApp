@@ -97,6 +97,21 @@ section Z for the current state.
    pre-existing, unrelated failure on this branch: `developerMode.test.ts`
    ("the simulator echoes the calibration opcodes"), also present at 7e882c3,
    also untouched by this fix.
+   **Addendum 2026-11-03 local (2026-11-04 UTC, L-0128, L-0130):** the 4
+   perturbation tests are now `it.failing()` so the full-suite gate is honest
+   again: any of them that starts passing fails the suite until its marker comes
+   off. The limit: a marked test stays green on ANY throw, so while marked these
+   4 cannot catch a new, different break inside themselves, and assertions after
+   the failing line do not run. This is the gate mechanism only, NOT a
+   resolution: the perturbation question remains open, as (e) below. L-0128 and
+   L-0130 are in the shared `oc-lesson` ledger, not in this repo.
+   **Correction: the `developerMode.test.ts` failure above was NOT a stable
+   pre-existing failure.** It depended on the UTC hour and failed only about
+   00:32-05:28 UTC. The sim's raw temperature follows the UTC hour
+   (22 ± 6 °C on `healthy`), and the test's fixed CalTemp 27.2 is refused when
+   more than 10 °C from raw (the rule from 543f4f9), so below 17.2 °C raw. Fixed
+   in the test, not marked: `it.failing()` would have gone red for the other
+   ~80 % of the day. The test now applies raw + 5 °C. No src/ change.
    Still open:
    (a) firmware req #15 (`tempFactor` removal) is undecided - the app keeps
    `cdrTempFactor`, and a change there needs a follow-up on both sides;
@@ -117,7 +132,20 @@ section Z for the current state.
    returns `null` and 0.43.0 cranks fall into the never-pooled `null` segment
    (the same bug PR #45 itself named). Whether rev 5 joins segment C or gets
    its own is explicitly left as the app's decision in PR #45's description -
-   not decided here, since it is a different question from L-0119's.
+   not decided here, since it is a different question from L-0119's;
+   (e) the 4 `it.failing()` perturbation tests (added 2026-11-03 local), wider
+   than the "coverage" framing above. Measured: 36 answered in-box figures
+   against the > 150 precondition, not the ~50 stated above, so the 93 % bar
+   after it never runs (36 of 36 covered today). The bias test reads 2.29 points
+   per 100 CCA against a bar of 0.5, on 28 figures in 3 bins with a bootstrap
+   90 % range of -0.55 to 4.40, which includes values under the bar, so a real
+   bias is not established. The marker stays green at any slope, and the
+   constant-R_new mutation (28.24) proves nothing while the baseline is already
+   over its 0.5 assertion. The D1 split now reads RSS at 100 % of a smaller set,
+   so this suite no longer reproduces the 85.9 % behind D1, a decision reserved
+   for Chris; the comments citing that figure are stale. The C13 test fails only
+   because 8 pinned misses no longer occur; its own comment says to shrink that
+   list, which would remove the need for its marker.
 
 2. **Addendum 2026-11-04, asked for by Chris alongside L-0119's delegation:
    "it should also alert for sharp changes in Rin - batteries about to fail
