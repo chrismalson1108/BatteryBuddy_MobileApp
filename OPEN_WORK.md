@@ -100,6 +100,49 @@ section Z for the current state.
    its own is explicitly left as the app's decision in PR #45's description -
    not decided here, since it is a different question from L-0119's.
 
+2. **Addendum 2026-11-04, asked for by Chris alongside L-0119's delegation:
+   "it should also alert for sharp changes in Rin - batteries about to fail
+   have sudden spikes."** Checked whether this exists before building
+   anything. **It already does, since firmware 0.31.0**, and is unrelated to
+   L-0119/E8.1's severity question - a separate, already-working alert kind.
+   `firmware/src/RinTrend.h` (`rintrend::fold`, "audit item 17" header) folds
+   every `est::sohGate`-passed crank's temperature-normalised R25 into a
+   persisted EMA baseline and judges the step BEFORE the smoothing absorbs
+   it: `Verdict::Jump` when the new reading is `kJumpPct` (20 %) or more
+   above the baseline. That bit (RawState byte 2 bit 3, `RawFlag.RIN_JUMP`)
+   reaches the app via `rawState.ts`/`store.ts` (`rinJumpFromFlags`) into
+   `AlertContext.rinJump`, which `alerts.ts` (`kind: 'rin_jump'`, severity
+   `warn`, "sharp internal-resistance rise... check the terminals and
+   clamps") already raises, and `vehicleView.ts`/`diagnosticsView.ts` already
+   show on real screens. Pinned by the guard ratchet (`raise:rin-jump`) and
+   firmware's own `test/rintrend_vectors.cpp`.
+   **Firmware PR #42's "temperature-gated jump verdict" (0.40.0) is an
+   accuracy fix to THIS SAME detector, not a different filter**:
+   `kJumpMaxTempDeltaC` (10 °C) is a GUARD that suspends judging a step only
+   when the two readings are far enough apart in temperature that the CDR
+   normalisation's own error could fake one (RinTrend.h's own comment derives
+   this from the curve's slope) - it does not change what counts as a jump,
+   it only widens the few cases that are left un-judged rather than
+   misjudged. Readings too far apart in temperature still fold into the
+   baseline; they are just not compared.
+   **Verified the 20 % threshold against real data, not just the firmware
+   comment's 3-crank example**: replayed all 106 of 441d644f733a's real
+   cranks through `resistanceAt25C_Cdr` and `isMeasurementGrade` (app code,
+   byte-for-byte tied to firmware's `tempFactor`/`sohGate`). Of 65
+   measurement-grade cranks (93 with a usable R25 at all), consecutive-crank
+   `|deltaPct|` within `kJumpMaxTempDeltaC` of each other: median 1.39 %, p90
+   3.62 %, p99 4.86 %, **max 5.91 %** - 0 of 46 pairs over 20 %. Over EVERY
+   crank (not measurement-grade filtered) the max jumps to 86.8 % (one pair,
+   1 of 61) - exactly the kind of re-crank/loaded-rest noise `sohGate` exists
+   to keep out of this comparison, which is why the detector reads its input
+   downstream of that gate. 20 % sits with more than 3x margin above this
+   real car's natural measurement-grade scatter and is not a loose bar.
+   **Nothing added or changed.** No code touches this; it was already
+   correct, already shipped, already tested, and does not interact with
+   L-0119's fix (independent alert kind, no qualifier/precision-band
+   involvement, no D51 angle - a firmware-latched boolean, not a
+   width-withheld figure).
+
 ## E7. Asked for by Chris, 2026-10-26
 
 1. **Developer Mode: zero a board with no shunt fitted.** Bench board with
