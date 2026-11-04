@@ -9,7 +9,7 @@ It connects to an ESP32-based sensing board over BLE, commissions it against a s
 
 ## What the hardware measures
 
-Written against the real **BatteryBuddy V1** board, traced from the KiCad netlist:
+Written against the real BatteryBuddy board (the **V2.8** PCB going forward; V1 is deprecated), traced from the KiCad netlist:
 
 | Part | Role |
 |---|---|
