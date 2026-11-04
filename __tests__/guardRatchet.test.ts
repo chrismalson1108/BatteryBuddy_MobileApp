@@ -136,6 +136,7 @@ import {
   boardVerdict, buildRests, preCrankRestReading, type BoardOcv, type BoardRead, type RestLogRow, type StoredOcv,
 } from '../src/domain/restReadings';
 import { frozenRunAround, type TempRow } from '../src/domain/frozenTemp';
+import { APP_R_SEGMENT } from '../src/domain/firmwareTimeline';
 import { ocvFromSoc } from '../src/domain/chemistry';
 import { preCrankLogAnchors } from '../src/lib/crankAnchors';
 import { markFrozenTemps } from '../src/lib/tempHealth';
@@ -1168,6 +1169,8 @@ const PROBES: Record<string, () => unknown> = {
     .filter(([, [kind, c]]) => kindsToKeepOpen([kind], [], c).includes(kind)).map(([id, [kind]]) => `${id}:${kind}`).sort(),
   'alerts.socCeilingInputVectors': () => refusedIds(Object.entries(CEILING_INPUT_VECTORS)
     .map(([id, [v, q]]) => ({ id, accepted: countCeilingPct(v, q) != null }))),
+  // E10: the rev -> segment table as a list, so a mapping can be pinned against loss.
+  'soh.appRSegmentMappings': () => Object.entries(APP_R_SEGMENT).map(([rev, seg]) => `${rev}:${seg}`).sort(),
   'verdict.frozen.markFrozenTemps': () => (Array.isArray(ASYNC.frozenLive) ? ASYNC.frozenLive : undefined),
   'verdict.frozen.fixture': () => {
     const f = FROZEN_FIX as unknown as { cranks: { seq: number; epoch_s: number; temp_c: number }[]; log: LogTuple[] };
