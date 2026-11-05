@@ -12,8 +12,9 @@ import { CFlag, Chemistry, type CrankEvent } from '../../device/contract';
 import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank } from '../../domain/estimation';
 import { crankDqExcludedBy, crankRExcludedBy, dqWindowWords, resistanceChartSeries } from '../../domain/history';
 import { crankShown, crankTierHint } from '../../domain/crankShown';
+import { recordIsNotAStart } from '../../domain/looseStarts';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
-import { Caption, Card, EmptyState, MoreText, Pill, Row, Screen, SectionHeader } from '../../ui/components';
+import { Caption, Card, DetailsToggle, EmptyState, MoreText, Pill, Row, Screen, SectionHeader } from '../../ui/components';
 import { ResistanceChart } from '../../ui/ResistanceChart';
 import { space, type as T, useTheme } from '../../ui/theme';
 
@@ -32,9 +33,10 @@ export const HISTORY_LIMIT = 300;
  * "300 recorded starts" for any vehicle with 300 or more, because 300 is the
  * query's limit (appB:APP-DEAD).
  */
-export function historyCountLabel(n: number, limit: number = HISTORY_LIMIT): string {
-  if (n >= limit) return `Latest ${limit} starts`;
-  return `${n} recorded start${n === 1 ? '' : 's'}`;
+export function historyCountLabel(n: number, limit: number = HISTORY_LIMIT, notStarts = 0): string {
+  if (n >= limit) return `Latest ${limit - notStarts} starts`;
+  const starts = n - notStarts;
+  return `${starts} recorded start${starts === 1 ? '' : 's'}`;
 }
 
 /** The history list's sentence when the data-quality marks could not be read (fail closed, review round 5). */
@@ -160,6 +162,14 @@ export default function HistoryScreen() {
     return { chart, trend, refusedN, noRN, restedN: trend.filter((p) => p.rested).length };
   }, [cranks, marksFailed, chem, crankAnchors]);
 
+  // ⚠️ HIDDEN, NOT DELETED (Chris, 2026-11-05). A record that was never a start (733a #79-84) stays in the database
+  // and one tap away; it just does not sit in the list of starts or inflate its count.
+  const [showNotStarts, setShowNotStarts] = useState(false);
+  const notStartN = useMemo(() => cranks.filter(recordIsNotAStart).length, [cranks]);
+  const listed = useMemo(
+    () => (showNotStarts ? cranks : cranks.filter((c) => !recordIsNotAStart(c))),
+    [cranks, showNotStarts]);
+
   if (!cranks.length) {
     if (!loaded) {
       return <Screen><View style={{ padding: space.xxl, alignItems: 'center', gap: space.sm }}><ActivityIndicator /><Caption>Loading starts…</Caption></View></Screen>;
@@ -195,11 +205,27 @@ export default function HistoryScreen() {
   const trendIsWear = trendSpanDays >= WEAR_TREND_MIN_DAYS;
 
   const chartW = width - space.lg * 4;
+  const listHeading = (
+    <View>
+      <SectionHeader title={historyCountLabel(cranks.length, HISTORY_LIMIT, notStartN)} />
+      {notStartN > 0 ? (
+        <View style={{ marginBottom: space.sm }}>
+          <DetailsToggle
+            testID="history-not-starts-toggle"
+            title={`${notStartN} record${notStartN === 1 ? ' that was' : 's that were'} not a start`}
+            open={showNotStarts}
+            onPress={() => setShowNotStarts((o) => !o)}
+          />
+          {showNotStarts ? <Caption style={{ marginTop: space.xs }}>No resistance or health figure uses these.</Caption> : null}
+        </View>
+      ) : null}
+    </View>
+  );
 
   return (
     <Screen>
       <FlatList
-        data={cranks}
+        data={listed}
         keyExtractor={(c) => String(c.seq)}
         contentContainerStyle={{ padding: space.lg, gap: space.sm, paddingBottom: 60 }}
         ListHeaderComponent={
@@ -236,7 +262,7 @@ export default function HistoryScreen() {
                 </Caption>
                 </MoreText>
               </Card>
-              <SectionHeader title={historyCountLabel(cranks.length)} />
+              {listHeading}
             </View>
           ) : (
             <View>
@@ -245,7 +271,7 @@ export default function HistoryScreen() {
                   <Caption style={{ color: t.watch }}>{HISTORY_MARKS_FAILED_TEXT}</Caption>
                 </Card>
               ) : null}
-              <SectionHeader title={historyCountLabel(cranks.length)} />
+              {listHeading}
             </View>
           )
         }

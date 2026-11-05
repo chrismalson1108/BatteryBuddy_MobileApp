@@ -19,6 +19,24 @@ section Z for the current state.
 
 ---
 
+## E17. Asked for by Chris, 2026-11-05: are the V1 starts actually clean?
+
+"Don't count missing samples against a crank. If there was just no crank and it messed up the internal resistance, get rid of it."
+Board 441d644f733a holds 106 records, read waveform by waveform and through the app's real gate on the production rows:
+
+- **6 were not starts (#79-84):** the 10-18 ground test. Current at the +1200 A rail, about 11.8 V, no motoring. They never reached
+  a resistance, the chart, health or the trend (`internalResistance` returns null). They sat in the start list and inflated its count,
+  so the list now hides them behind a toggle. Nothing is deleted.
+- **70 of Lukesmobile's 105 are used.** Every one is a real start: 66 by trace, 4 (#13, 14, 15, 18) by their record fields because no
+  trace exists. No load before the start on any trace, R25 5.00-5.74 mOhm, median 5.40. 60 of them carry SAMPLES_LOST, which is not a gate.
+  Six sit over 3 robust sigma from their neighbours, at most +6.8 % (#60); removing them moves the median 0.002 mOhm.
+- **29 are real starts the gate refuses, correctly:** frozen temperature #85-101 (17), unreliable rest #2, 6, 16, 39, 41, 43, 52, 67, 76
+  (9), and one each for #4 (temperature invalid), #17 (boot burst), #71 (below the charge gate). The frozen ones' raw R is in family,
+  including the ground-test #85-94, but corrected at the stuck 19.625 C they read about 5.12 mOhm, which would flatter health by about 8 points.
+- **#106** is a real start attributed to N16's battery, so it is not in Lukesmobile's 105.
+
+"72 clean" was a quick filter of mine, not the gate. The real figure is 70, and it is what the chart says.
+
 ## E15. Asked for by Chris, 2026-11-05: no approximate sign on My Vehicles or the vehicle screen
 
 "Remove the roughly-estimated equal sign. It's obviously rough. Just say 95 % or 50 %." His call, and it reverses E13's "the

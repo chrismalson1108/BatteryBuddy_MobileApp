@@ -100,4 +100,8 @@ describe('history count label', () => {
     expect(historyCountLabel(12)).toBe('12 recorded starts');
     expect(historyCountLabel(1)).toBe('1 recorded start');
   });
+  it('does not count a record that was never a start', () => {
+    expect(historyCountLabel(105, HISTORY_LIMIT, 6)).toBe('99 recorded starts');
+    expect(historyCountLabel(300, HISTORY_LIMIT, 6)).toBe('Latest 294 starts');
+  });
 });
