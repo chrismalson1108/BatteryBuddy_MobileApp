@@ -343,6 +343,15 @@ describe('SOH-3 Phase A: "No sharp rise" only when the board\'s own gate ran', (
     expect(rinJumpCard({ firmware: '0.33.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(95, 14), partial: false })!.text)
       .toContain('(every start since #14 carries SAMPLES_LOST)');
   });
+  it('from 0.44.0 the flag is not named: the board admits those starts, and the check has only not run yet', () => {
+    const c = rinJumpCard({ firmware: '0.44.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(95, 14), partial: false })!;
+    expect(c.state).toBe('not-evaluated');
+    expect(c.text).toBe('Not evaluated yet: the board checks at its next start.');
+    expect(c.text).not.toContain('SAMPLES_LOST');
+    // 0.43 still refuses them, so there the run is still the reason.
+    expect(rinJumpCard({ firmware: '0.43.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(95, 14), partial: false })!.text)
+      .toContain('(every start since #14 carries SAMPLES_LOST)');
+  });
   it('not connected: not evaluated here; older firmware or no crank: no card', () => {
     expect(rinJumpCard({ firmware: '0.31.0', rawFlags: 0x03, liveFlags: null, cranks: cranks(3, 99) })!.text).toMatch(/^Not evaluated on this screen/);
     expect(rinJumpCard({ firmware: '0.30.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(3, 99) })).toBeNull();

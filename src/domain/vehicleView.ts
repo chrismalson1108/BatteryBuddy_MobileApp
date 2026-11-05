@@ -23,6 +23,7 @@ import {
 } from './qualifier';
 import { SOH_BOX } from './provenance';
 import { accuracyRawFields, rawStateMeaning } from './rawState';
+import { firmwareAtLeast } from './resetReason';
 import { voltsCalibratedAt, withheldCharge, type BoardCountInput, type ChargeCal } from './socCharge';
 import type { Rest } from './restReadings';
 import { dqWindowWords, type SocAnchor } from './history';
@@ -581,6 +582,9 @@ export function wearCard(w: WearTrend | null | undefined, band: SohBand | null |
 
 export type RinJumpState = 'rise' | 'none-reported' | 'not-evaluated';
 
+/** From this version est::sohGate stops refusing SAMPLES_LOST (firmware PR #48, OPEN_WORK E13). */
+const GATE_ADMITS_LOST_FIRMWARE = '0.44.0';
+
 /**
  * What the rin_jump card says. 'rise': the board latched RIN_JUMP. "No sharp
  * rise reported" ONLY when the live frame carries TFlag.SOH_VALID (the board's
@@ -613,6 +617,11 @@ export function rinJumpCard(a: {
   }
   if (a.liveFlags == null) {
     return { state: 'not-evaluated', text: 'Not evaluated on this screen: whether the board\'s own health gate has admitted a start since it restarted is read only while it is connected.' };
+  }
+  // ⚠️ THE FLAG IS THE REASON ONLY UP TO 0.43. From 0.44.0 the board's gate admits a SAMPLES_LOST start (E13), so on a
+  // board just updated, with no start since, naming the run would blame the flag for a check that has simply not run yet.
+  if (firmwareAtLeast(a.firmware, GATE_ADMITS_LOST_FIRMWARE) === true) {
+    return { state: 'not-evaluated', text: 'Not evaluated yet: the board checks at its next start.' };
   }
   let run = 0;
   while (run < a.cranks.length && (a.cranks[run].flags & CFlag.SAMPLES_LOST) !== 0) run++;
