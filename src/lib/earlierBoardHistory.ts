@@ -1,35 +1,26 @@
 /**
- * The vehicle screen's history charts for an earlier monitor (OPEN_WORK E18): the series that screen builds for its
- * live board, read through the same functions with THIS board's log, calibration, annotations, anchors and battery.
- * A board's points never mix with another's: the screen joins the finished series with a break between them.
+ * The charge and voltage series of an earlier monitor (OPEN_WORK E18, E20): the two charts built from a board's own log,
+ * count and calibration, so they are built per board with the live board's functions and joined on screen. Starts need
+ * no such step: fleetHealth.earlierBoardsMarked grades them with the live board's.
  *
  * A failed read throws. The screen then says the earlier history could not be read, rather than drawing part of it.
  */
 import * as DB from '../db';
 import { CHARGING_VOLTS, type Chemistry, type CrankEvent } from '../device/contract';
-import { findGroup } from '../domain/batteryCatalog';
-import { boardResistancePoints, rebootSpansFrom, socAnchorsFrom, socHistory, socHistoryHours, sohHistory, sohTempGaps, type SocHistory, type SohHistoryPoint, type SohTempGap } from '../domain/history';
+import { rebootSpansFrom, socAnchorsFrom, socHistory, socHistoryHours, type SocHistory } from '../domain/history';
 import { excludedAt } from '../domain/dataQuality';
 import { chargeCalFromSnapshots, voltsCalibratedAt } from '../domain/socCharge';
-import { isMeasurementGrade, LEGACY_ASSUMED_RATED_CCA, restedAnchorBefore, type GradedCrank, type RestedAnchor, type ResistanceTrendPoint } from '../domain/sohEstimation';
+import type { RestedAnchor } from '../domain/sohEstimation';
 import { terminalTrend } from '../domain/terminalTrend';
 import { historyCountAnchors, reanchorEpochs, restClockFromLog } from '../domain/vehicleView';
-import { deviceTimeline } from '../state/fleetHealth';
 import { historyAnchors } from './crankAnchors';
-import { markCrankContext, markFrozenAnchors, markFrozenTemps, tempInvalidAtFor } from './tempHealth';
+import { markFrozenAnchors, markFrozenTemps, tempInvalidAtFor } from './tempHealth';
 import { offsetCalFrom } from './tripParkData';
 
 export interface EarlierHistory {
   deviceId: string;
   soc: SocHistory;
-  soh: SohHistoryPoint[];
   terminal: { t: number; v: number; lo?: number; hi?: number }[];
-  resistance: ResistanceTrendPoint[];
-  gaps: readonly SohTempGap[];
-  frozenLeftOut: number;
-  /** Distinct days with a rested, measurement-grade start, and the span they cover: the wear card's context. */
-  restedDays: number;
-  restedSpanDays: number;
 }
 
 /** Up to every crank a board can hold. */
@@ -67,18 +58,7 @@ export async function loadEarlierHistory(board: DB.EarlierBoard, nowS: number): 
     .map((h) => ({ t: h.t, v: h.v, lo: h.lo, hi: h.hi }));
 
   const frozen = await markFrozenTemps(id, listed);
-  const timeline = await deviceTimeline(id, nowS);
-  const deviceCranks = (await DB.listCranks(id, CRANK_LIMIT)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
-  const cranks: GradedCrank[] = await markCrankContext(id, frozen, { timeline, deviceCranks });
   const anchors: RestedAnchor[] = await markFrozenAnchors(id, (await historyAnchors(id, frozen, chem, null)).filter((a) => within(a.epochS)));
-
-  const group = battery?.group_size ? findGroup(battery.group_size) : null;
-  const soh = battery ? sohHistory({
-    cranks, ratedCca: battery.rated_cca, chemistry: chem, baselineResistance: battery.baseline_resistance,
-    installedAt: battery.installed_at, restedOcv: anchors, ratedCcaSource: battery.rated_cca_source ?? null,
-    groupRange: group ? { ccaMin: group.ccaMin, ccaMax: group.ccaMax } : null, ratedAh: battery.rated_ah, deviceId: id,
-    ratingStandard: battery.rating_standard ?? null, legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA,
-  }) : [];
 
   const reads = (await DB.listEstimatorState(id, 0, CRANK_LIMIT)).filter((r) => untilS == null || r.read_at <= untilS + 600).map((r) => ({
     read_at: r.read_at, last_ocv_epoch: r.last_ocv_epoch, anchor_byte: r.anchor_byte ?? null, flags: r.flags ?? null, firmware: r.firmware ?? null,
@@ -96,17 +76,7 @@ export async function loadEarlierHistory(board: DB.EarlierBoard, nowS: number): 
     zeroed, cal, deviceId: id, voltsCalibratedAt: (e) => voltsCalibratedAt(chargeCal, e), annotations,
   });
 
-  const restedAt = cranks
-    .filter((c) => c.restClass === 'rested' && c.epochS != null && isMeasurementGrade(c, chem, restedAnchorBefore(anchors, c.epochS)))
-    .map((c) => c.epochS!);
-  const out: EarlierHistory = {
-    deviceId: id, soc, soh, terminal,
-    resistance: boardResistancePoints(id, cranks, chem, anchors),
-    gaps: sohTempGaps(cranks, chem, anchors),
-    frozenLeftOut: cranks.filter((c) => c.tempFrozen).length,
-    restedDays: new Set(restedAt.map((e) => Math.floor(e / 86400))).size,
-    restedSpanDays: restedAt.length ? Math.round((Math.max(...restedAt) - Math.min(...restedAt)) / 86400) : 0,
-  };
+  const out: EarlierHistory = { deviceId: id, soc, terminal };
   built.set(key, out);
   return out;
 }

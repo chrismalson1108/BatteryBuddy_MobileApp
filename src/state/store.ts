@@ -29,6 +29,7 @@ import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import { PHONE_LIVE_SOC_METHOD, capacityFor, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, pickSocSeed, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ChangeSinceStart, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
 import type { WearTrend } from '../domain/wearTrend';
+import type { PreliminaryEol } from '../domain/eolPreliminary';
 import { gapShowsActivity, type ChargeInputs } from '../domain/socCharge';
 import { noteLiveEngine, resetLiveEngine } from './liveEngine';
 import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
@@ -63,6 +64,8 @@ export interface VehicleSummary {
    * to it or raises alerts from it under this vehicle; the screens read its history from here. Absent otherwise.
    */
   movedBoard?: { deviceId: string; movedToName: string | null; lastCrankS: number; zeroed: number | null };
+  /** E19: the preliminary end-of-life card. Absent with no headline resistance or no rating. */
+  eol?: PreliminaryEol;
   /** Boards that recorded the vehicles merged into this one (DB.earlierBoardsForVehicle). Absent when there are none. */
   earlierBoards?: DB.EarlierBoard[];
   soh: SohResult | null;
@@ -2419,13 +2422,14 @@ async function refreshFleetOnce(): Promise<void> {
       let chargeInputs: ChargeInputs | null = null;
       let wear: WearTrend | null = null;
       let changeSinceStart: ChangeSinceStart | null = null;
+      let eol: PreliminaryEol | null = null;
       let legacySeed: SocState | null = null;
 
       if (device) {
         // The health block, then the charge-and-seed block, in the order they
         // always ran (fleetHealth.ts, fleetCharge.ts; B0.2 SEAMS).
         const health = await vehicleHealth({ vehicle, battery, device });
-        ({ soh, sohProvisional, crankAnchors, wear, changeSinceStart } = health);
+        ({ soh, sohProvisional, crankAnchors, wear, eol, changeSinceStart } = health);
         let seed: SocState | null | undefined;
         ({ socState, lastRest, lastSample, chargeInputs, legacySeed: seed } = await vehicleCharge({ device, chem: health.chem, ocv: health.ocv, nowS: health.nowS }));
         legacySeed = seed ?? null;
@@ -2461,7 +2465,7 @@ async function refreshFleetOnce(): Promise<void> {
         } catch { /* a caption, never worth failing the fleet over */ }
       }
 
-      summaries.push({ ...(earlierBoards.length ? { earlierBoards } : {}), ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS, zeroed: moved.device.zeroed ?? null } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
+      summaries.push({ ...(eol ? { eol } : {}), ...(earlierBoards.length ? { earlierBoards } : {}), ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS, zeroed: moved.device.zeroed ?? null } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
     }
 
     sortFleet(summaries);

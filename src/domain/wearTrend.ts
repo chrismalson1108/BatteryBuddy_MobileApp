@@ -101,7 +101,7 @@ export interface WearOpts {
 
 const DAY_S = 86400;
 
-function localDay(epochS: number, tz: number | undefined): number {
+export function localDay(epochS: number, tz: number | undefined): number {
   const off = tz ?? -new Date(epochS * 1000).getTimezoneOffset() * 60;
   return Math.floor((epochS + off) / DAY_S);
 }

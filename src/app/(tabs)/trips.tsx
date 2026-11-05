@@ -88,8 +88,6 @@ export default function TripsScreen() {
   // figure where the board is known). The precision (APP-CURRENT) follows the drive's own band.
   const [bandsBy, setBandsBy] = useState<Record<string, TripBands>>({});
   const [caveatBy, setCaveatBy] = useState<Record<string, string[]>>({});
-  // Two boards can carry one vehicle's name; the caveat lines say which is which.
-  const [earlierDevs, setEarlierDevs] = useState<Set<string>>(new Set());
 
   const load = useCallback(async (byUser: boolean) => {
     const mine = ++generation.current;
@@ -101,12 +99,11 @@ export default function TripsScreen() {
       const bandBy: Record<string, TripBands> = {};
       const cavBy: Record<string, string[]> = {};
       const seenBoards = new Set<string>();
-      const earlier = new Set<string>();
       for (const { f, deviceId: dev, untilS: madeUntil, zeroed, ratedAh: boardAh } of fleetRef.current.flatMap((f) => boardsOf(f).map((b) => ({ f, ...b })))) {
         // A board that moved on still has this vehicle's drives; where its new vehicle is listed too, that one reads them.
         if (seenBoards.has(dev) || (f.device?.device_id !== dev && fleetRef.current.some((o) => o.device?.device_id === dev))) continue;
         seenBoards.add(dev);
-        if (f.device?.device_id !== dev && f.movedBoard?.deviceId !== dev) earlier.add(dev);
+        const earlierBoard = f.device?.device_id !== dev && f.movedBoard?.deviceId !== dev;
         nameBy[dev] = f.vehicle.name;
         // From 0 on purpose: rollupAndPrune keeps raw samples for 14 days (longer
         // only while the cloud mirror has not seen them), so this is bounded.
@@ -149,7 +146,7 @@ export default function TripsScreen() {
           const g = groups.get(text);
           groups.set(text, g ? { from: Math.min(g.from, tr.startedAt), to: Math.max(g.to, tr.startedAt) } : { from: tr.startedAt, to: tr.startedAt });
         }
-        cavBy[dev] = [...groups.entries()].sort((a, b) => a[1].from - b[1].from).map(([text, g]) => (groups.size > 1
+        cavBy[dev] = [...groups.entries()].sort((a, b) => a[1].from - b[1].from).map(([text, g]) => (groups.size > 1 || earlierBoard
           ? `Drives ${g.from === g.to ? `on ${whenLabel(g.from)}` : `from ${whenLabel(g.from)} to ${whenLabel(g.to)}`}: ${text}`
           : text));
         all.push(...ts);
@@ -166,7 +163,6 @@ export default function TripsScreen() {
       setNames(nameBy);
       setBandsBy(bandBy);
       setCaveatBy(cavBy);
-      setEarlierDevs(earlier);
     } finally {
       // A superseded pull still stops its spinner; the newer load's result follows.
       if (byUser) setPulling(false);
@@ -220,7 +216,7 @@ export default function TripsScreen() {
           // One caveat per board with drives listed, each from that board's own band.
           const devs = [...new Set(trips.map((tr) => tr.deviceId))].filter((d) => caveatBy[d]?.length);
           if (!devs.length) return null;
-          const lines = devs.flatMap((d) => caveatBy[d].map((text, k) => ({ key: `${d}:${k}`, text: `${devs.length > 1 ? `${names[d] ?? d}${earlierDevs.has(d) ? ' (earlier monitor)' : ''}: ` : ''}${text}` })));
+          const lines = devs.flatMap((d) => caveatBy[d].map((text, k) => ({ key: `${d}:${k}`, text: `${devs.length > 1 ? `${names[d] ?? d}: ` : ''}${text}` })));
           return (
             <Card style={{ paddingVertical: space.md }}>
               {/* Named in a line, said in full on a tap (E13): it is the same sentence above every list, every time. */}

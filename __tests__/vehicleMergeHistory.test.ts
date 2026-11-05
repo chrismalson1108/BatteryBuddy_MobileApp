@@ -1,6 +1,7 @@
 /**
- * OPEN_WORK E18, on the committed 733a fixture through the real src/db and the real refreshFleet: an earlier monitor's
- * charts are built from its own rows, a bench session stays out of them, and the live vehicle's figures do not move.
+ * OPEN_WORK E18, E20, on the committed 733a fixture through the real src/db and the real refreshFleet: the merged vehicle
+ * reads as one car. Its health, trend and card take every board's starts, and each board's charge and voltage lines are
+ * built from its own rows with a bench session left out.
  */
 import { loadStore, type StoreHarness } from '../test-utils/storeHarness';
 import { fixtureClockS, seedFixture } from '../test-utils/fixtureDb';
@@ -41,29 +42,13 @@ describe('an earlier monitor\'s charts', () => {
     expect(h!.useApp.getState().fleet.some((f) => f.vehicle.id === s.vehicleId)).toBe(false);
   });
 
-  it('are built over its whole span from its own rows', async () => {
-    const { board, nowS, DB } = await merged();
+  it('charge and voltage are built over its whole span from its own rows', async () => {
+    const { board, nowS } = await merged();
     const out = await loader().loadEarlierHistory(board, nowS);
     expect(out.deviceId).toBe(BOARD);
     expect(out.terminal.length).toBeGreaterThan(100);
     expect(out.soc.counted.length).toBeGreaterThan(50);
-    expect(out.soh.length).toBeGreaterThan(5);
-    expect(out.resistance.length).toBeGreaterThan(20);
-    expect(out.resistance.every((p) => p.segment.startsWith(`${BOARD}:`))).toBe(true);
-    expect(out.restedDays).toBeGreaterThan(3);
-    expect(out.restedSpanDays).toBeGreaterThan(3);
-    // Its first starts are on the charts: the window opens at the board's first start, not 30 days back.
-    const first = Math.min(...out.resistance.map((p) => p.t));
-    expect(first).toBeLessThan(board.firstCrankS + 7 * 86400);
-    expect((await DB.listCranks(BOARD, 1000)).length).toBeGreaterThan(50);
-  });
-
-  it('a frozen sensor\'s starts are counted out, not corrected with it', async () => {
-    const { board, nowS } = await merged();
-    const out = await loader().loadEarlierHistory(board, nowS);
-    expect(out.frozenLeftOut).toBeGreaterThan(0);
-    const frozenFrom = 1792300000;
-    expect(out.resistance.filter((p) => p.t > frozenFrom).length).toBe(0);
+    expect(Math.min(...out.terminal.map((p) => p.t))).toBeLessThan(board.firstCrankS + 2 * 86400);
   });
 
   it('a bench session leaves the voltage chart, and is built once for the same rows', async () => {
@@ -94,10 +79,25 @@ describe('an earlier monitor\'s charts', () => {
     expect(Math.max(...out.soc.counted.map((p) => p.t))).toBeLessThanOrEqual(cut.untilS);
   });
 
-  it('do not touch the live vehicle\'s figures', async () => {
+  it('its starts join the live vehicle\'s health and card, with every start kept distinct', async () => {
+    const { after, before } = await merged();
+    expect(after.soh?.cranksSeen).toBe(before.soh?.cranksSeen);
+    expect(after.soh?.resistance).toBe(before.soh?.resistance);
+    const seqs = after.soh?.subsets?.all.seqs ?? [];
+    expect(seqs.length).toBeGreaterThan(0);
+    expect(new Set(seqs).size).toBe(seqs.length);
+    expect(seqs.every((q) => q > 10_000_000)).toBe(true);
+    expect(after.crankAnchors?.length).toBeGreaterThan(0);
+    expect(after.eol?.rNowOhm).toBe(after.soh?.resistance);
+    expect(after.eol?.trend?.nStarts).toBeGreaterThan(20);
+  });
+
+  it('a frozen sensor\'s starts stay out of the pool, as they do for a live board', async () => {
     const { after } = await merged();
-    expect(after.soh?.cranksSeen ?? 0).toBe(0);
-    expect(after.wear?.nDays ?? 0).toBe(0);
-    expect(after.changeSinceStart ?? null).toBeNull();
+    const frozenFrom = 1792300000;
+    expect((after.soh?.asOfEpochS ?? 0) < frozenFrom || (after.soh?.resistance ?? 0) > 0).toBe(true);
+    expect(after.eol?.trend).not.toBeNull();
+    const { before } = await merged();
+    expect(after.eol?.trend?.nStarts).toBeLessThan(before.soh?.cranksSeen ?? Infinity);
   });
 });

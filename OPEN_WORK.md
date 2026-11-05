@@ -19,7 +19,16 @@ section Z for the current state.
 
 ---
 
-## E19. Asked for by Chris, 2026-11-05: show some end of life at the UTD expo, Dec 10. NOT BUILT, recommendation with him
+## E20. Asked for by Chris, 2026-11-05: Luke's car works as if it never had two monitors
+
+"Completely merge the V1 and V2 of Luke's car so it works as if all the data was recorded on V2. New cars will strictly use V2." His call, and
+it replaces E16's and E18's "two rulers" rule for vehicles with `merged_into`. Every start joins one graded list: headline, health chart,
+resistance chart, wear, grades and anchors. Charge, voltage and rests are one line and one list. No row moves: the rows still name their board,
+and the export still writes each under its own name. The evidence: the same battery reads 5.465 mOhm on V1's last capture and 5.420 on V2, 0.8 %
+apart. Capture-revision breaks stay: those are firmware changes, and 0.29 moved readings about 5 %. One line under "About" says which dates came
+from the earlier monitor, for the final report. A vehicle with no `merged_into` is unchanged.
+
+## E19. Asked for by Chris, 2026-11-05: show some end of life at the UTD expo, Dec 10. BUILT
 
 "We need to show some sort of EOL. Should we lower the requirements? Can we use V1 and V2 data?" New cars will be V2 only, so mixing boards
 is only this car's question.
@@ -28,8 +37,8 @@ is only this car's question.
   95 % -27 to +64 %/yr, t 0.82. Rested only: +45 +/- 40 %/yr, t 1.14. Nothing is distinguishable from zero. Boards agree: V1's last capture 5.465 mOhm,
   V2 5.420, 0.8 % apart with 1.5 % scatter per start. So the limit is time, not measurement quality.
 - **Against the replace line, no trend needed:** 5.434 mOhm is 99.7 % of 5.452 at the 0.42 constant. At 0.35 it is 16 % past the line; at 0.50, 19 % short.
-- **Recommended:** keep the date's gate; add a labelled preliminary card with the line position and the trend with its interval, from both boards.
-  Check the car on a handheld tester and measure one new battery, which is what tightens the 0-80 % range.
+- **His call:** build the card. The date's gate stays at 20 days over 90. The card gives the line position and the trend with its range, from both
+  boards, labelled Preliminary, with no date. Still to do by hand: a store battery test against the implied CCA, and one new-battery measurement.
 
 ## E18. Asked for by Chris, 2026-11-05: the merged vehicle's charts cover the full duration
 

@@ -1,7 +1,6 @@
 /**
- * OPEN_WORK E16: what a vehicle shows once another is merged into it. The screens read every board's records, each
- * graded by that board's own anchors, and nothing is pooled into the health figure. Rendered on the real screens over
- * the real database layer; the production-row check was done by hand and is recorded in the PR.
+ * OPEN_WORK E16, E20: what a vehicle shows once another is merged into it. It reads as one car: one start list and
+ * chart, one health figure, one rest list. Rendered on the real screens over the real database layer.
  */
 import React from 'react';
 import TestRenderer, { act, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
@@ -46,8 +45,9 @@ jest.mock('react-native-safe-area-context', () => require('react-native-safe-are
 import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 import * as DB from '../src/db';
 import { CFlag, Chemistry } from '../src/device/contract';
-import { earlierBoardsText } from '../src/domain/vehicleView';
 import { measurementRefusal } from '../src/domain/sohEstimation';
+import { chargeCalFromSnapshots } from '../src/domain/socCharge';
+import { fixtureClockS, seedFixture } from '../test-utils/fixtureDb';
 import { restChargeText } from '../src/ui/restTier';
 import { loadRestsQualified } from '../src/lib/restsData';
 import { ResistanceChart } from '../src/ui/ResistanceChart';
@@ -122,12 +122,15 @@ async function mergedCar(tag: string, opts: { merged?: boolean; oldChem?: Chemis
   if (opts.merged !== false) await DB.setVehicleMergedInto(oldVid, vid);
   const summary = async () => {
     const earlierBoards = await DB.earlierBoardsForVehicle(vid);
+    const health = await vehicleHealth({
+      vehicle: (await DB.getVehicle(vid))!, battery: await DB.currentBattery(vid), device: (await DB.getDeviceForVehicle(vid))!,
+    });
     return {
       ...base,
       vehicle: { ...base.vehicle, id: vid, name: `Car ${tag}` },
       battery: { ...base.battery, id: bid, vehicle_id: vid, device_id: dev, rated_cca: 640, rated_ah: 50 },
       device: { ...base.device, device_id: dev, vehicle_id: vid, firmware: '0.39.0', peripheral_id: `p-${dev}` },
-      soh: null, socState: null, lastSample: null, crankAnchors: [],
+      soh: null, socState: null, lastSample: null, crankAnchors: health.crankAnchors,
       earlierBoards: earlierBoards.length ? earlierBoards : undefined,
     };
   };
@@ -171,30 +174,25 @@ describe('the start history', () => {
     expect(push).toHaveBeenCalledWith(`/crank/${c.oldDev}:1?vehicle=${c.vid}`);
   });
 
-  it('breaks the chart line between boards and says so; one board alone says nothing about it', async () => {
+  it('draws one line through both boards, and names the earlier monitor only in its small print', async () => {
     const c = await mergedCar('hist0002');
     await ownStarts(c.dev, c.bid);
     await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [1, 2].map((seq) => crankAt(seq, NOW - (200 - seq) * H, { tempC: 33 + seq })) as any);
     await c.show();
     const text = await render(React.createElement(R('../src/app/history/[id]')));
-    expect(text).toContain('The line also breaks where the monitor itself changed');
     expect(text).toContain('These 6 starts');
-    // Only live-board starts feed health, so the caption does not say every point does.
-    expect(text).toContain("the figure itself uses only this monitor's starts");
-    expect(text).not.toContain('Each point is one start the health figure uses');
+    expect(text).toContain('Each point is one start the health figure uses');
+    expect(text).toContain("came from this car's earlier monitor");
     const chart = (await mount(React.createElement(R('../src/app/history/[id]')))).root.findByType(ResistanceChart);
-    const breaks = chart.props.points.filter((p: any) => p.breakBefore);
-    expect(breaks).toHaveLength(1);
-    expect(breaks[0].seq).toBe(1);
+    expect(chart.props.points).toHaveLength(6);
+    expect(chart.props.points.filter((p: any) => p.breakBefore)).toHaveLength(0);
     const alone = await mergedCar('hist0003', { merged: false });
     await ownStarts(alone.dev, alone.bid);
     await alone.show();
-    const lone = await render(React.createElement(R('../src/app/history/[id]')));
-    expect(lone).not.toContain('monitor itself changed');
-    expect(lone).toContain('Each point is one start the health figure uses');
+    expect(await render(React.createElement(R('../src/app/history/[id]')))).not.toContain('earlier monitor');
   });
 
-  it('grades an earlier board\'s start by that board\'s rested reading, not the live board\'s', async () => {
+  it('a rested reading on either board lifts a start: the car has one battery', async () => {
     const c = await mergedCar('hist0004');
     await ownStarts(c.dev, c.bid);
     // On its key-on voltage alone this start is under the charge gate. A long rest on ITS board lifts it.
@@ -216,7 +214,7 @@ describe('the start history', () => {
     await c.show();
     const text = await render(React.createElement(R('../src/app/history/[id]')));
     expect(text).toContain('1 start is not plotted');
-    expect(text).toContain("it fails the health figure's checks");
+    expect(text).toContain('the health figure refuses it');
     expect(text).toContain('5 recorded starts');
   });
 
@@ -259,15 +257,16 @@ describe('the start history', () => {
     expect(count(live, 'Get graph')).toBe(1);
   });
 
-  it('fails closed when an earlier board\'s anchors cannot be read: no chart, no R, as with unread marks', async () => {
+  it('fails closed when an earlier board\'s marks cannot be read: no chart, no R, as with the live board\'s', async () => {
     const c = await mergedCar('hist0009');
     await ownStarts(c.dev, c.bid);
     await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 200 * H, { tempC: 33 })] as any);
     await c.show();
-    const real = DB.listOcv;
-    const spy = jest.spyOn(DB, 'listOcv').mockImplementation(async (d: string, ...rest: any[]) => {
-      if (d === c.oldDev) throw new Error('test: no anchors');
-      return (real as any)(d, ...rest);
+    const th = require('../src/lib/tempHealth');
+    const realMark = th.markCrankContext;
+    const spy = jest.spyOn(th, 'markCrankContext').mockImplementation(async (...a: any[]) => {
+      if (a[0] === c.oldDev) throw new Error('test: no marks');
+      return realMark(...a);
     });
     try {
       const { HISTORY_MARKS_FAILED_TEXT } = require('../src/app/history/[id]');
@@ -333,7 +332,7 @@ describe('the start history', () => {
 });
 
 describe('the crank screen', () => {
-  it('judges an earlier board\'s start by that board\'s anchors, as the list does', async () => {
+  it('judges an earlier board\'s start with every board\'s anchors, as the list does', async () => {
     const c = await mergedCar('crnk0001');
     const at = NOW - 200 * H;
     await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, at, { vRest: 12.1, vMin: 8.0, tempC: 30 })] as any);
@@ -346,37 +345,43 @@ describe('the crank screen', () => {
     expect(text).toContain('Lowest 8.000 V');
     expect(text).not.toContain('Not a health measurement');
   });
-  it('and with no rested reading on that board it is refused, whatever the live board holds', async () => {
+  it('and a rested reading from the live board counts for it too', async () => {
     const c = await mergedCar('crnk0002');
     const at = NOW - 200 * H;
+    await DB.insertCranks(c.dev, { id: c.bid, startEpoch: null }, [crankAt(1, NOW - 20 * H, { tempC: 33 })] as any);
     await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, at, { vRest: 12.1, vMin: 8.0, tempC: 30 })] as any);
     const d = await DB.db();
     await d.runAsync('INSERT INTO ocv_readings (device_id, epoch_s, volts, temp_c, soc, rested_s) VALUES (?,?,?,?,?,?)',
       [c.dev, at - 3600, 12.65, 30, 0.9, 12 * H]);
-    // The live board's anchor would lift it, in the summary as the store builds it.
-    await c.show({ crankAnchors: [{ epochS: at - 3600, volts: 12.65, tempC: 30, restedS: 12 * H, tempValid: true }] });
+    await c.show();
     setParams({ id: `${c.oldDev}:1`, vehicle: c.vid });
-    const text = await render(React.createElement(R('../src/app/crank/[id]')));
-    expect(text).toContain('Not a health measurement');
+    expect(await render(React.createElement(R('../src/app/crank/[id]')))).not.toContain('Not a health measurement');
+  });
+  it('and with no rested reading on either board it is refused', async () => {
+    const c = await mergedCar('crnk0003');
+    await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 200 * H, { vRest: 12.1, vMin: 8.0, tempC: 30 })] as any);
+    await c.show();
+    setParams({ id: `${c.oldDev}:1`, vehicle: c.vid });
+    expect(await render(React.createElement(R('../src/app/crank/[id]')))).toContain('Not a health measurement');
   });
 });
 
 describe('the vehicle screen and its health figure', () => {
-  it('says the history includes an earlier monitor and health does not', async () => {
+  it('shows the whole list behind one "See all", with no count of one board\'s starts', async () => {
     const c = await mergedCar('vehc0001');
     await ownStarts(c.dev, c.bid);
     await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 200 * H, { tempC: 33 })] as any);
     await c.show();
     const text = await render(React.createElement(R('../src/app/vehicle/[id]')));
-    expect(text).toContain('History includes an earlier monitor');
-    expect(text).toContain('Health uses this monitor only');
+    expect(text).toContain('See all');
     expect(text).not.toMatch(/See all \d/);
+    expect(text).not.toContain('Health uses this monitor only');
   });
 
-  it('the health figure is the same with and without the merge: nothing is pooled', async () => {
+  it('the health figure takes every board\'s starts, each kept distinct though seq repeats', async () => {
     const c = await mergedCar('vehc0002', { merged: false });
     await ownStarts(c.dev, c.bid);
-    // Far worse than the live board's starts, so any pooling would move the median.
+    // Higher resistance than the live board's, so pooling must move the median.
     await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null },
       [1, 2, 3, 4, 5, 6].map((seq) => crankAt(seq, NOW - (seq + 30) * H, { vMin: 6.5, rInt: 0.0075, tempC: 33 })) as any);
     const vehicle = (await DB.getVehicle(c.vid))!;
@@ -386,28 +391,20 @@ describe('the vehicle screen and its health figure', () => {
     await DB.setVehicleMergedInto(c.oldVid, c.vid);
     const after = await vehicleHealth({ vehicle, battery, device });
     expect(before.soh?.subsets?.all.seqs).toEqual([4, 3, 2, 1]);
-    expect(before.soh?.subsets?.all.r25).toBeGreaterThan(0);
-    expect(after.soh?.subsets?.all.seqs).toEqual([4, 3, 2, 1]);
-    expect(after.soh?.subsets?.all.r25).toBe(before.soh?.subsets?.all.r25);
-    expect(after.soh?.soh).toBe(before.soh?.soh);
+    const seqs = after.soh?.subsets?.all.seqs ?? [];
+    expect(seqs).toHaveLength(10);
+    expect(new Set(seqs).size).toBe(10);
+    expect(seqs.slice(0, 4)).toEqual([4, 3, 2, 1]);
+    expect(after.soh?.subsets?.all.r25).toBeGreaterThan(before.soh?.subsets?.all.r25 ?? Infinity);
   });
 
-  it('the line spans every earlier board, and names one or several', () => {
-    const a = { firstCrankS: Date.UTC(2026, 8, 15, 12) / 1000, lastCrankS: Date.UTC(2026, 9, 20, 12) / 1000 };
-    const b = { firstCrankS: Date.UTC(2026, 9, 21, 12) / 1000, lastCrankS: Date.UTC(2026, 9, 28, 12) / 1000 };
-    expect(earlierBoardsText([a])).toMatch(/^History includes an earlier monitor, Sep 15 to Oct 20\./);
-    expect(earlierBoardsText([a, b])).toMatch(/^History includes earlier monitors, Sep 15 to Oct 28\./);
-  });
 });
 
 describe('the vehicle screen\'s charts', () => {
   const earlier = (deviceId: string, t0: number) => ({
     deviceId,
     soc: { counted: [{ t: t0, v: 80 }, { t: t0 + H, v: 81 }], rested: [{ t: t0 + 2 * H, v: 82, volts: 12.6, settled: true }], longestUnanchoredH: 30 },
-    soh: [{ t: t0, soh: 0.5 }, { t: t0 + H, soh: 0.51 }],
     terminal: [{ t: t0, v: 12.6 }, { t: t0 + H, v: 12.7 }, { t: t0 + 2 * H, v: 12.8 }],
-    resistance: [{ t: t0, v: 5.4, u: 0.1, segment: `${deviceId}:C`, restClass: 'rested', seq: 1 }, { t: t0 + H, v: 5.5, u: 0.1, segment: `${deviceId}:C`, restClass: 'restart', seq: 2 }],
-    gaps: [], frozenLeftOut: 4, restedDays: 16, restedSpanDays: 28,
   });
   const charts = async (c: { vid: string }) => {
     setParams({ id: c.vid });
@@ -418,34 +415,57 @@ describe('the vehicle screen\'s charts', () => {
   };
   const loaderModule = () => require('../src/lib/earlierBoardHistory') as typeof import('../src/lib/earlierBoardHistory');
 
-  it('charge, health, voltage and resistance all carry the earlier board\'s points, with a break at the hand-over', async () => {
+  it('charge, voltage and resistance carry the earlier board\'s points as one line, with its small print', async () => {
     const c = await mergedCar('char0001');
     await ownStarts(c.dev, c.bid);
-    await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 400 * H, { tempC: 33 })] as any);
     const t0 = NOW - 400 * H;
+    await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, t0, { tempC: 33 })] as any);
     const spy = jest.spyOn(loaderModule(), 'loadEarlierHistory').mockImplementation(async () => earlier(c.oldDev, t0) as any);
     try {
       await c.show();
       const { tree, trend, resistance } = await charts(c);
-      const byUnit = (u: string | undefined, pick: (d: any[]) => boolean) => trend.find((x) => x.props.unit === u && pick(x.props.data));
-      const soc = byUnit('%', (d) => d.some((p) => p.v === 80));
+      const soc = trend.find((x) => x.props.unit === '%' && x.props.data.some((p: any) => p.v === 80));
       expect(soc?.props.data.map((p: any) => p.t).slice(0, 2)).toEqual([t0, t0 + H]);
       expect(soc?.props.marks.some((m: any) => m.t === t0 + 2 * H)).toBe(true);
-      const soh = byUnit('%', (d) => d.some((p) => p.v === 50));
-      expect(soh?.props.data.length).toBeGreaterThanOrEqual(2);
       const volts = trend.find((x) => x.props.data.some((p: any) => p.v === 12.8 && p.t === t0 + 2 * H));
       expect(volts).toBeDefined();
-      expect(resistance.length).toBeGreaterThan(0);
+      expect(volts?.props.gapS).toBe(3 * H);
       const pts = resistance[0].props.points;
       expect(pts[0].t).toBe(t0);
-      expect(pts.filter((p: any) => p.breakBefore).length).toBeGreaterThanOrEqual(1);
+      expect(pts).toHaveLength(5);
+      expect(pts.filter((p: any) => p.breakBefore)).toHaveLength(0);
       const text = flat(tree);
       expect(text).toContain('Internal resistance over time');
-      expect(text).toContain('two monitors are two rulers');
-      expect(text).toContain('The earlier monitor had 16 days of rested starts over 28 days');
-      expect(spy).toHaveBeenCalled();
+      expect(text).toContain("came from this car's earlier monitor");
+      expect(text).not.toContain('two rulers');
       expect(spy.mock.calls[0][0].deviceId).toBe(c.oldDev);
     } finally { spy.mockRestore(); }
+  });
+
+  it('the End of life card shows where the battery stands and the trend, with no date', async () => {
+    const c = await mergedCar('char0006');
+    await c.show({
+      eol: {
+        rNowOhm: 0.00554, rNewOhm: 0.00354, rLineOhm: 0.00545, rLineLoOhm: 0.00454, rLineHiOhm: 0.00649, position: 'at', pctOfLine: 101.6,
+        ratedCca: 640, impliedCca: 409, lineCca: 416, trend: { slopePctPerYr: 32, lo: -5, hi: 69, nStarts: 78, spanDays: 37 },
+      },
+    });
+    const { tree } = await charts(c);
+    expect(tree.root.findAllByProps({ testID: 'eol-replace-line-bar' }).length).toBeGreaterThan(0);
+    const text = flat(tree);
+    expect(text).toContain('At the replace line · Preliminary');
+    expect(text).toContain('Now 5.54 mΩ. Replace at 5.45 mΩ.');
+    expect(text).toContain('It cranks like about 409 CCA. The line is 416 CCA, 65 % of its 640 rating.');
+    expect(text).toContain('+32 % a year, range -5 to +69, from 78 starts over 37 days. The range still includes no change.');
+    expect(text).toContain('A replacement date takes 20 days of overnight starts over 90 days.');
+    expect(text).toContain('anywhere from 4.54 to 6.49 mΩ');
+  });
+
+  it('with no card to show, there is no End of life row for it', async () => {
+    const c = await mergedCar('char0007', { merged: false });
+    await c.show({ eol: undefined });
+    const { tree } = await charts(c);
+    expect(tree.root.findAllByProps({ testID: 'vehicle-eol-toggle' })).toHaveLength(0);
   });
 
   it('a board with nothing merged asks for nothing and says nothing about monitors', async () => {
@@ -456,22 +476,19 @@ describe('the vehicle screen\'s charts', () => {
       await c.show();
       const { tree } = await charts(c);
       expect(spy).not.toHaveBeenCalled();
-      const text = flat(tree);
-      expect(text).not.toContain('two monitors are two rulers');
-      expect(text).not.toContain('The earlier monitor had');
+      expect(flat(tree)).not.toContain('earlier monitor');
     } finally { spy.mockRestore(); }
   });
 
-  it('an earlier board that cannot be read says so, and the live board\'s charts stay', async () => {
+  it('an earlier board that cannot be read says so', async () => {
     const c = await mergedCar('char0003');
     await ownStarts(c.dev, c.bid);
     await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 400 * H, { tempC: 33 })] as any);
     const spy = jest.spyOn(loaderModule(), 'loadEarlierHistory').mockImplementation(async () => { throw new Error('test: unreadable'); });
     try {
       await c.show();
-      const { tree, resistance } = await charts(c);
+      const { tree } = await charts(c);
       expect(flat(tree)).toContain("The earlier monitor's history could not be read");
-      expect(resistance[0]?.props.points.every((p: any) => p.segment.startsWith(`${c.dev}:`))).toBe(true);
     } finally { spy.mockRestore(); }
   });
 
@@ -500,19 +517,62 @@ describe('the vehicle screen\'s charts', () => {
       await charts(c);
       expect(check.mock.calls.length).toBeGreaterThan(0);
       expect(check.mock.calls.every((call) => call[1] === 'stable-wifi16')).toBe(true);
-      expect(check.mock.calls[0][0]).toBe('0.39.0');
     } finally { check.mockRestore(); }
+  });
+
+  it('the charge and voltage an earlier board gets equal what the live-board code gives the same rows', async () => {
+    const NAME = '441d644f733a_20260929_20261020';
+    jest.setSystemTime(fixtureClockS(NAME) * 1000);
+    const s = await seedFixture({ DB } as any, NAME);
+    const BOARD = NAME.slice(0, 12);
+    const vehicle = (await DB.getVehicle(s.vehicleId))!;
+    const battery = await DB.currentBattery(s.vehicleId);
+    const device = (await DB.getDeviceForVehicle(s.vehicleId))!;
+    const health = await vehicleHealth({ vehicle, battery, device });
+    const snaps = await DB.listDeviceCalibration(BOARD);
+    const base = fixtureStore.getState().fleet[0];
+    fixtureStore.setState({
+      fleet: [{ ...base, vehicle, battery, device, soh: health.soh, wear: health.wear, crankAnchors: health.crankAnchors, socState: null, lastSample: null,
+        chargeInputs: { ...(base as any).chargeInputs, cal: snaps.length ? chargeCalFromSnapshots(snaps as any, BOARD) : null }, earlierBoards: undefined }] as any,
+      activeDeviceId: FIX.deviceId, transport: null,
+    } as any);
+    setParams({ id: s.vehicleId });
+    const tree = await mount(React.createElement(R('../src/app/vehicle/[id]')));
+    let trend: any[] = [];
+    for (let i = 0; i < 30 && trend.length < 2; i++) {
+      await openVehicleDisclosures(tree);
+      await settle();
+      trend = tree.root.findAllByType(TrendChart);
+    }
+    const socLive = trend.find((x) => x.props.unit === '%' && x.props.gapS != null).props;
+    const voltLive = trend.find((x) => x.props.unit !== '%').props;
+    const live = { counted: socLive.data, marks: socLive.marks, volts: voltLive.data };
+    await unmountAll();
+    const listed = await DB.listCranks(BOARD, 100_000);
+    const times = listed.map((c) => c.epochS!).filter(Boolean);
+    const out = await loaderModule().loadEarlierHistory({
+      deviceId: BOARD, batteryIds: [battery!.id], chemistry: battery!.chemistry, ratedAh: battery!.rated_ah, firstCrankS: Math.min(...times),
+      lastCrankS: Math.max(...times), untilS: null, zeroed: device.zeroed ?? null,
+    }, fixtureClockS(NAME));
+    const round = (v: unknown) => (typeof v === 'number' ? Math.round(v * 1e6) / 1e6 : v ?? null);
+    const pick = (rows: any[], keys: string[]) => rows.map((p) => keys.map((k) => round(p[k])));
+    // The live screen opens 30 days back and the fixture is younger than that, so both hold the whole log.
+    expect(out.soc.counted.length).toBeGreaterThan(50);
+    expect(pick(out.soc.counted, ['t', 'v', 'lo', 'hi', 'tier', 'rollup'])).toEqual(pick(live.counted, ['t', 'v', 'lo', 'hi', 'tier', 'rollup']));
+    expect(pick(out.soc.rested, ['t', 'v'])).toEqual(pick(live.marks, ['t', 'v']));
+    expect(pick(out.terminal, ['t', 'v', 'lo', 'hi'])).toEqual(pick(live.volts, ['t', 'v', 'lo', 'hi']));
+    jest.setSystemTime(NOW * 1000);
   });
 });
 
 describe('rests', () => {
-  const rest = (stopS: number, hours: number): Row[] => {
+  const rest = (stopS: number, hours: number, restV = 12.58): Row[] => {
     const rows: Row[] = [];
     for (let s = 0; s <= 30 * 60; s += 30) rows.push({ epochS: stopS - 30 * 60 + s, volts: 14.1, amps: 20, tempC: 22 + (s % 60) / 60, soc: null });
-    for (let s = 60; s <= hours * H; s += 60) rows.push({ epochS: stopS + s, volts: 12.58 + 0.15 * Math.exp(-s / (3 * H)), amps: -0.03, tempC: 22 + (s % 120) / 120, soc: null });
+    for (let s = 60; s <= hours * H; s += 60) rows.push({ epochS: stopS + s, volts: restV + 0.15 * Math.exp(-s / (3 * H)), amps: -0.03, tempC: 22 + (s % 120) / 120, soc: null });
     return rows;
   };
-  it('lists an earlier board\'s rests and opens them on that board, but none is "the reading that counts now"', async () => {
+  it('lists an earlier board\'s rests and opens them on that board, and with nothing newer one counts now', async () => {
     const c = await mergedCar('rest0001');
     await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 200 * H, { tempC: 33 })] as any);
     await DB.insertSamples(c.oldDev, rest(NOW - 100 * H, 17) as any);
@@ -520,24 +580,24 @@ describe('rests', () => {
     const tree = await mount(React.createElement(R('../src/app/rests/[id]')));
     const text = flat(tree);
     expect(text).toMatch(/\b1 rest\b/);
-    expect(text).not.toContain('The reading that counts now');
+    expect(text).toContain('The reading that counts now');
     const row = tree.root.findAll((n) => typeof n.props?.onPress === 'function' && /\d\.\d{3} V/.test(textOfInstance(n)))[0];
     const push = require('expo-router').__router.push as jest.Mock;
     push.mockClear();
     await act(async () => { row.props.onPress(); });
     expect(push.mock.calls[0][0]).toMatch(new RegExp(`^/rest/${c.oldDev}:.*\\?vehicle=${c.vid}$`));
   });
-  it('the live board\'s rest is still the one that counts now, with both listed', async () => {
+  it('the newest rest on either board counts now, with both listed', async () => {
     const c = await mergedCar('rest0002');
     await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 200 * H, { tempC: 33 })] as any);
-    await DB.insertSamples(c.oldDev, rest(NOW - 100 * H, 17) as any);
-    await DB.insertSamples(c.dev, rest(NOW - 30 * H, 17) as any);
+    await DB.insertSamples(c.oldDev, rest(NOW - 100 * H, 17, 12.3) as any);
+    await DB.insertSamples(c.dev, rest(NOW - 30 * H, 17, 12.7) as any);
     await c.show();
     const text = flat(await mount(React.createElement(R('../src/app/rests/[id]'))));
     expect(text).toMatch(/\b2 rests\b/);
-    expect(text).toContain('The reading that counts now');
+    expect(text).toMatch(/The reading that counts now 12\.7\d\d V/);
   });
-  it('charts each board on its own, never one line through two rulers', async () => {
+  it('charts every board\'s rests as one line', async () => {
     const c = await mergedCar('rest0003');
     await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 400 * H, { tempC: 33 })] as any);
     for (const h of [300, 270, 240]) await DB.insertSamples(c.oldDev, rest(NOW - h * H, 17) as any);
@@ -545,10 +605,9 @@ describe('rests', () => {
     await c.show();
     const tree = await mount(React.createElement(R('../src/app/rests/[id]')));
     const charts = tree.root.findAllByType(TrendChart);
-    expect(charts).toHaveLength(2);
-    expect(charts.map((x) => x.props.data.length)).toEqual([3, 3]);
-    expect(charts[0].props.data[0].t).toBeGreaterThan(charts[1].props.data[2].t);
-    expect(flat(tree)).toContain('The reading that counted on an earlier monitor');
+    expect(charts).toHaveLength(1);
+    expect(charts[0].props.data).toHaveLength(6);
+    expect(flat(tree)).not.toContain('earlier monitor');
   });
   it('qualifies an earlier board\'s rest by the earlier battery\'s chemistry', async () => {
     const c = await mergedCar('rest0004', { oldChem: Chemistry.AGM });
@@ -620,7 +679,7 @@ describe('drives', () => {
     expect(seen[1]).toContain('3 drives');
     expect(seen[1]).toContain('Other car');
   });
-  it('labels the caveat for each board, and each drive under its own board\'s zero state', async () => {
+  it('dates the earlier board\'s caveat, so two lines under one name say which drives they cover', async () => {
     const c = await mergedCar('trip0004', { oldZeroed: 1, oldAh: 80 });
     await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 100 * H, { tempC: 33 })] as any);
     await DB.insertSamples(c.oldDev, drive(NOW - 100 * H) as any);
@@ -628,8 +687,9 @@ describe('drives', () => {
     await DB.insertCranks(c.dev, { id: c.bid, startEpoch: null }, [crankAt(1, NOW - 20 * H, { tempC: 33 })] as any);
     await c.show();
     const text = await render(React.createElement(R('../src/app/(tabs)/trips')));
-    expect(text).toContain('Car trip0004 (earlier monitor):');
-    expect(text).toMatch(/Car trip0004: /);
+    expect(text).not.toContain('(earlier monitor)');
+    expect(text).toMatch(/Car trip0004: Drives on /);
+    expect(text).toMatch(/Car trip0004: This monitor/);
   });
   describe('a zeroed earlier board beside a live board that never was', () => {
     const setup = async (tag: string) => {

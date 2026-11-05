@@ -65,7 +65,7 @@ import { coveringAnnotations, DQ_POLICY, isDqKind, type DqAnnotation, type DqKin
 import {
   anchorTempValid, computeSoh, CRANK_R_UNCERTAINTY, headlineWindow, HEADLINE_CRANK_WINDOW, internalResistance,
   isMeasurementGrade, measurementRefusal, restedAnchorBefore, WEAR_TREND_MIN_DAYS,
-  resistanceTrendPoints, type GradedCrank, type ResistanceTrendPoint, type RestedAnchor, type SohInput, type SohResult,
+  type GradedCrank, type ResistanceTrendPoint, type RestedAnchor, type SohInput, type SohResult,
 } from './estimation';
 import { isImplausibleCurrentSample } from './plausibility';
 import { CRANK_R_SIGMA } from './provenance';
@@ -225,23 +225,11 @@ export function resistanceChartSeries(pts: readonly ResistanceTrendPoint[]): { p
 }
 
 /**
- * One board's points for a chart that also draws another board's: resistanceTrendPoints with the board in the segment,
- * so resistanceChartSeries breaks the line where the monitor changed, as it does at a capture change.
+ * Each board's finished points as one chart series in time order (Chris, 2026-11-05: Luke's car reads as one vehicle,
+ * OPEN_WORK E20). A chart's gapS is what breaks the line, at hours nobody logged.
  */
-export function boardResistancePoints(
-  deviceId: string, cranks: GradedCrank[], chemistry: Chemistry, anchors: readonly RestedAnchor[],
-): ResistanceTrendPoint[] {
-  return resistanceTrendPoints(cranks, { chemistry, anchors }).map((p) => ({ ...p, segment: `${deviceId}:${p.segment}` }));
-}
-
-/**
- * Each board's finished points as one chart series in time order, with a break wherever the next point is another
- * board's. Two boards are two rulers, so no line runs from one to the next, even where their logs overlap.
- */
-export function joinBoardPoints<T extends { t: number; breakBefore?: boolean }>(boards: readonly (readonly T[])[]): T[] {
-  const tagged = boards.flatMap((points, board) => points.map((p) => ({ p, board })));
-  tagged.sort((a, b) => a.p.t - b.p.t || a.board - b.board);
-  return tagged.map(({ p, board }, i) => (i > 0 && tagged[i - 1].board !== board ? { ...p, breakBefore: true } : p));
+export function joinBoardPoints<T extends { t: number }>(boards: readonly (readonly T[])[]): T[] {
+  return boards.flat().sort((a, b) => a.t - b.t);
 }
 
 /** Earlier boards' charge series and the live board's as one: the live board's caveats, every board's points. */
@@ -255,6 +243,12 @@ export function joinSocHistory(earlier: readonly SocHistory[], own: SocHistory):
     notPlotted: all.reduce((n, h) => n + (h.notPlotted ?? 0), 0),
     withheld: all.reduce((n, h) => n + (h.withheld ?? 0), 0),
     excludedOcv: all.reduce((n, h) => n + (h.excludedOcv ?? 0), 0),
+    breaks: {
+      noAnchor: all.reduce((n, h) => n + (h.breaks?.noAnchor ?? 0), 0),
+      fault: all.reduce((n, h) => n + (h.breaks?.fault ?? 0), 0),
+      reboot: all.reduce((n, h) => n + (h.breaks?.reboot ?? 0), 0),
+      withheld: all.reduce((n, h) => n + (h.breaks?.withheld ?? 0), 0),
+    },
     longestUnanchoredH: longest.length ? Math.max(...longest) : null,
   };
 }
@@ -317,7 +311,7 @@ export interface SocHistory {
    * breaks; `tier` the band's tier; `rollup` when the hour comes from the
    * phone's hourly rollups (the raw samples were pruned).
    */
-  counted: { t: number; v: number; lo?: number; hi?: number; tier?: Tier; rollup?: boolean; breakBefore?: boolean }[];
+  counted: { t: number; v: number; lo?: number; hi?: number; tier?: Tier; rollup?: boolean }[];
   /**
    * Resting readings with a charge figure, percent on the chemistry curve.
    * `settled` = filled = tier Good or better; Estimated and Rough are hollow.

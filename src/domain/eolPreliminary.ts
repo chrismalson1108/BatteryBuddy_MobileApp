@@ -1,0 +1,140 @@
+/**
+ * The preliminary end-of-life card (OPEN_WORK E19): where the battery stands against the replace line now, and the
+ * resistance trend so far with its range. It never gives a date. A date still needs wearTrend's 20 days of rested
+ * starts over 90 days, because weeks of wear are smaller than the scatter between starts.
+ *
+ * Pure.
+ */
+import type { Chemistry } from '../device/contract';
+import { crankSegmentKey, internalResistance, isMeasurementGrade, resistanceAt25C_Cdr, restedAnchorBefore, SOH_REPLACE_RATIO, CRANK_R_UNCERTAINTY, type GradedCrank, type RestedAnchor } from './estimation';
+import { CCA_DERATE, CCA_DERATE_PLAUSIBLE } from './sohReference';
+import { condemnResistance, localDay, olsFit, WEAR_MIN_DAYS, WEAR_MIN_SPAN_DAYS } from './wearTrend';
+
+/** Fewer than this says nothing about a slope, even with its range beside it. */
+export const PRELIM_TREND_MIN_DAYS = 8;
+export const PRELIM_TREND_MIN_SPAN_DAYS = 14;
+
+export interface PrelimTrend {
+  /** Percent a year, with its 2-standard-error range. */
+  slopePctPerYr: number; lo: number; hi: number;
+  nStarts: number; spanDays: number;
+}
+
+export interface PreliminaryEol {
+  rNowOhm: number;
+  /** What a new battery should read: the measured baseline, or the rule of thumb. */
+  rNewOhm: number;
+  rLineOhm: number;
+  /** Where the rule of thumb's range puts the line. Absent with a measured baseline. */
+  rLineLoOhm: number | null; rLineHiOhm: number | null;
+  /** Inside the measurement's own uncertainty of the line, it is at the line. */
+  position: 'past' | 'at' | 'below';
+  /** rNow as a percent of the line. */
+  pctOfLine: number;
+  ratedCca: number | null;
+  impliedCca: number | null;
+  lineCca: number | null;
+  trend: PrelimTrend | null;
+}
+
+export function preliminaryEol(i: {
+  rNowOhm: number | null | undefined; rRef: number | null | undefined; ratedCca: number | null | undefined; chemistry: Chemistry;
+  cranks: readonly GradedCrank[]; anchors: readonly RestedAnchor[]; tzOffsetS?: number;
+}): PreliminaryEol | null {
+  const rNow = i.rNowOhm;
+  if (rNow == null || !Number.isFinite(rNow) || rNow <= 0) return null;
+  const rated = i.ratedCca != null && Number.isFinite(i.ratedCca) && i.ratedCca > 0 ? i.ratedCca : null;
+  const baseline = i.rRef != null && Number.isFinite(i.rRef) && i.rRef > 0 ? i.rRef : null;
+  const rLine = condemnResistance(baseline, rated, i.chemistry, CCA_DERATE);
+  if (rLine == null) return null;
+  const rNew = rLine * SOH_REPLACE_RATIO;
+  const ratio = rNow / rLine;
+  return {
+    rNowOhm: rNow, rNewOhm: rNew, rLineOhm: rLine,
+    rLineLoOhm: baseline ? null : condemnResistance(null, rated, i.chemistry, CCA_DERATE_PLAUSIBLE.lo),
+    rLineHiOhm: baseline ? null : condemnResistance(null, rated, i.chemistry, CCA_DERATE_PLAUSIBLE.hi),
+    position: ratio > 1 + CRANK_R_UNCERTAINTY ? 'past' : ratio < 1 - CRANK_R_UNCERTAINTY ? 'below' : 'at',
+    pctOfLine: ratio * 100,
+    ratedCca: rated,
+    impliedCca: rated != null ? rated * (rNew / rNow) : null,
+    lineCca: rated != null ? rated * SOH_REPLACE_RATIO : null,
+    trend: resistanceTrendSoFar(i.cranks, i.chemistry, i.anchors, i.tzOffsetS),
+  };
+}
+
+/**
+ * ln R25 per year over day means, so same-day starts do not count as independent. One offset per capture revision,
+ * because a capture change steps the reading and is not wear; a term for rested starts, which read higher than
+ * restarts; and one for temperature.
+ */
+export function resistanceTrendSoFar(
+  cranks: readonly GradedCrank[], chemistry: Chemistry, anchors: readonly RestedAnchor[], tzOffsetS?: number,
+): PrelimTrend | null {
+  const groups = new Map<string, { day: number; seg: string; rested: boolean; lnR: number[]; T: number[] }>();
+  let nStarts = 0;
+  for (const c of cranks) {
+    if (c.epochS == null || c.tempC == null || !isMeasurementGrade(c, chemistry, restedAnchorBefore(anchors, c.epochS))) continue;
+    const r = internalResistance(c);
+    if (r == null || !(r > 0)) continue;
+    nStarts += 1;
+    const day = localDay(c.epochS, tzOffsetS);
+    const seg = crankSegmentKey(c);
+    const rested = c.restClass === 'rested';
+    const key = `${day}|${seg}|${rested}`;
+    const g = groups.get(key) ?? { day, seg, rested, lnR: [], T: [] };
+    g.lnR.push(Math.log(resistanceAt25C_Cdr(r, c.tempC)));
+    g.T.push(c.tempC);
+    groups.set(key, g);
+  }
+  const mean = (xs: number[]) => xs.reduce((s, x) => s + x, 0) / xs.length;
+  const pts = [...groups.values()].map((g) => ({ ...g, y: mean(g.lnR), t: mean(g.T) }));
+  const days = new Set(pts.map((p) => p.day));
+  if (days.size < PRELIM_TREND_MIN_DAYS) return null;
+  const d0 = Math.min(...days);
+  const spanDays = Math.max(...days) - d0;
+  if (spanDays < PRELIM_TREND_MIN_SPAN_DAYS) return null;
+  const segs = [...new Set(pts.map((p) => p.seg))].slice(1);
+  const bothClasses = pts.some((p) => p.rested) && pts.some((p) => !p.rested);
+  // A temperature term needs temperatures that differ, or it cannot be told from the intercept.
+  const temps = pts.map((p) => p.t);
+  const useTemp = Math.max(...temps) - Math.min(...temps) >= 3;
+  // olsFit reads the slope and its standard error from column 1.
+  const X = pts.map((p) => [1, (p.day - d0) / 365, ...segs.map((s) => (p.seg === s ? 1 : 0)), ...(bothClasses ? [p.rested ? 1 : 0] : []), ...(useTemp ? [p.t - 30] : [])]);
+  if (X.length - X[0].length < 3) return null;
+  const fit = olsFit(X, pts.map((p) => p.y));
+  if (!fit || !Number.isFinite(fit.seSlope)) return null;
+  const s = fit.b[1] * 100;
+  const se = fit.seSlope * 100;
+  return { slopePctPerYr: s, lo: s - 2 * se, hi: s + 2 * se, nStarts, spanDays };
+}
+
+const mOhm = (r: number) => (r * 1000).toFixed(2);
+const signed = (x: number) => `${x > 0 ? '+' : ''}${Math.round(x)}`;
+
+/** The card's heading, and the closed row's summary. */
+export function eolHeading(e: PreliminaryEol): string {
+  if (e.position === 'past') return 'Past the replace line';
+  if (e.position === 'at') return 'At the replace line';
+  return `${Math.round(100 - e.pctOfLine)} % below the replace line`;
+}
+
+export function eolStrengthText(e: PreliminaryEol): string {
+  const now = `Now ${mOhm(e.rNowOhm)} mΩ. Replace at ${mOhm(e.rLineOhm)} mΩ.`;
+  if (e.impliedCca == null || e.lineCca == null || e.ratedCca == null) return now;
+  return `${now} It cranks like about ${Math.round(e.impliedCca)} CCA. The line is ${Math.round(e.lineCca)} CCA, ${Math.round(SOH_REPLACE_RATIO * 100)} % of its ${Math.round(e.ratedCca)} rating.`;
+}
+
+export function eolTrendText(t: PrelimTrend | null, datePublished = false): string {
+  const dateNote = datePublished ? '' : ` A replacement date takes ${WEAR_MIN_DAYS} days of overnight starts over ${WEAR_MIN_SPAN_DAYS} days.`;
+  if (!t) return `Not enough starts for a trend yet.${dateNote}`;
+  const so = `Resistance trend so far: ${signed(t.slopePctPerYr)} % a year, range ${signed(t.lo)} to ${signed(t.hi)}, from ${t.nStarts} starts over ${t.spanDays} days.`;
+  const clear = t.lo > 0 ? ' It is rising.' : t.hi < 0 ? ' It is falling.' : ' The range still includes no change.';
+  return `${so}${clear}${dateNote}`;
+}
+
+export function eolAboutText(e: PreliminaryEol): string {
+  const pct = Math.round(SOH_REPLACE_RATIO * 100);
+  const line = `The replace line is the resistance at which a battery can deliver only ${pct} % of its rated cranking amps, about ${(1 / SOH_REPLACE_RATIO).toFixed(2)} times what a new one reads.`;
+  if (e.rLineLoOhm == null || e.rLineHiOhm == null) return `${line} This battery's own measured baseline sets it.`;
+  return `${line} A new battery's reading has not been measured on this hardware, so it comes from a rule of thumb. That rule could put the line anywhere from ${mOhm(e.rLineLoOhm)} to ${mOhm(e.rLineHiOhm)} mΩ, the shaded band.`;
+}
