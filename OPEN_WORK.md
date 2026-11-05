@@ -19,6 +19,51 @@ section Z for the current state.
 
 ---
 
+## E16. Asked for by Chris, 2026-11-05: one vehicle for Luke's car, and bad data out of the way. BUILDING
+
+- **Asked:** Lukesmobile (V1 PCB) and Luke v2.2 (V2 PCB) are one car. Merge them so the data is not redundant, keep nothing out by
+  deleting it, and take incorrect data (tests, bad cranks) out of the merged view.
+- **His answers, 2026-11-05:** Luke v2.2 is the merged vehicle. V2 PCB CAMRY was a one-day test and stays out. "Feel free to continue
+  merging everything." He asked whether the way to do it is visual or in the database, "so it's not coded in the app".
+- **Why not the database alone:** phones keep their own copy and it wins. Moving `batteries.vehicle_id` makes `createBattery` hit its own
+  primary key, which throws out of `pullEverything` and stops the pull on every phone. Moving `crank_events.battery_id` never lands,
+  because the pull is `INSERT OR IGNORE`. Moving `devices.vehicle_id` is pushed back by the next sync, because the guard lets pairing
+  decisions through. And the screens read one board per vehicle, so the rows would be correct and still not show.
+- **Why not rewriting `device_id`:** seq collides (1-106 and 1-10), and it would claim one board measured what another did. Two boards are
+  two rulers.
+- **What is being built:** the merge is data, one nullable column, `vehicles.merged_into`, which no phone writes. The app gets a general
+  "earlier monitors" feature with no vehicle or board named in the code. Original rows are not edited, and clearing the column undoes it.
+  Health stays on the live board only.
+- **Bad data, by `data_annotations`, which already reach phones with no release:** BENCH on 733a 10-29 17:42 to 17:51 and on cfae from its
+  first row to 11-03 18:15; both step 5, 6, 7 up to 16 V in even increments at about 0 A, which is a bench supply, so that question is
+  answered by the data. INSTALL_CHANGE on cfae 11-03 18:15 to 20:39: repeated reboots, +1200 A rail rows and six calibration changes around
+  starts #1-4, and #2 and #4 read 8-9 % high. The health figure does not move: 5.434 mOhm and 46.7 % either way, from 6 starts instead of 9.
+- **LukesmobileN16 is merged too:** it holds start #106 and the 10-22 and 10-28 drives on 733a, and one real start on board 1cc3.
+- **Release order:** the migration, then the OTA, then the merge rows. Doing them out of order is safe: the pull reads `merged_into` in
+  its own query and survives the column being absent, and old JS ignores it. Archiving Lukesmobile before the OTA would hide its data
+  until the OTA lands, so the rows go last.
+- **Measured on the production rows, real screens, before and after:** health 46.7 % both ways. Starts 10 to 111, plus 6 hidden non-starts.
+  With every raw sample: chart 78 points, 94 drives, 63 rests. On a phone, which holds raw samples for 14 days, the Simulator showed 70
+  points, 14 drives and 19 rests: 8 older starts lose the log reading that lifts them over the charge gate and are refused, the safe way.
+- **Open for Chris:** the model year (Lukesmobile says 2015, Luke v2.2 says 2016; the merged vehicle keeps 2016).
+## E17. Asked for by Chris, 2026-11-05: are the V1 starts actually clean?
+
+"Don't count missing samples against a crank. If there was just no crank and it messed up the internal resistance, get rid of it."
+Board 441d644f733a holds 106 records, read waveform by waveform and through the app's real gate on the production rows:
+
+- **6 were not starts (#79-84):** the 10-18 ground test. Current at the +1200 A rail, about 11.8 V, no motoring. They never reached
+  a resistance, the chart, health or the trend (`internalResistance` returns null). They sat in the start list and inflated its count,
+  so the list now hides them behind a toggle. Nothing is deleted.
+- **70 of Lukesmobile's 105 are used.** Every one is a real start: 66 by trace, 4 (#13, 14, 15, 18) by their record fields because no
+  trace exists. No load before the start on any trace, R25 5.00-5.74 mOhm, median 5.40. 60 of them carry SAMPLES_LOST, which is not a gate.
+  Six sit over 3 robust sigma from their neighbours, at most +6.8 % (#60); removing them moves the median 0.002 mOhm.
+- **29 are real starts the gate refuses, correctly:** frozen temperature #85-101 (17), unreliable rest #2, 6, 16, 39, 41, 43, 52, 67, 76
+  (9), and one each for #4 (temperature invalid), #17 (boot burst), #71 (below the charge gate). The frozen ones' raw R is in family,
+  including the ground-test #85-94, but corrected at the stuck 19.625 C they read about 5.12 mOhm, which would flatter health by about 8 points.
+- **#106** is a real start attributed to N16's battery, so it is not in Lukesmobile's 105.
+
+"72 clean" was a quick filter of mine, not the gate. The real figure is 70, and it is what the chart says.
+
 ## E15. Asked for by Chris, 2026-11-05: no approximate sign on My Vehicles or the vehicle screen
 
 "Remove the roughly-estimated equal sign. It's obviously rough. Just say 95 % or 50 %." His call, and it reverses E13's "the

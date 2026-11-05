@@ -63,6 +63,8 @@ export interface VehicleSummary {
    * to it or raises alerts from it under this vehicle; the screens read its history from here. Absent otherwise.
    */
   movedBoard?: { deviceId: string; movedToName: string | null; lastCrankS: number; zeroed: number | null };
+  /** Boards that recorded the vehicles merged into this one (DB.earlierBoardsForVehicle). Absent when there are none. */
+  earlierBoards?: DB.EarlierBoard[];
   soh: SohResult | null;
   /**
    * A health figure to SHOW when `soh` has no band (domain provisionalSoh,
@@ -2406,6 +2408,7 @@ async function refreshFleetOnce(): Promise<void> {
       const battery = await DB.currentBattery(vehicle.id);
       const device = await DB.getDeviceForVehicle(vehicle.id);
       const moved = device ? null : await DB.movedBoardForVehicle(vehicle.id).catch(() => null);
+      const earlierBoards = await DB.earlierBoardsForVehicle(vehicle.id).catch(() => []);
       let soh: SohResult | null = null;
       let sohProvisional: ProvisionalSoh | null = null;
       let socState: SocState | null = null;
@@ -2458,7 +2461,7 @@ async function refreshFleetOnce(): Promise<void> {
         } catch { /* a caption, never worth failing the fleet over */ }
       }
 
-      summaries.push({ ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS, zeroed: moved.device.zeroed ?? null } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
+      summaries.push({ ...(earlierBoards.length ? { earlierBoards } : {}), ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS, zeroed: moved.device.zeroed ?? null } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
     }
 
     sortFleet(summaries);

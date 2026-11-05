@@ -878,4 +878,11 @@ export const MIGRATIONS: string[] = [
     body           TEXT NOT NULL
   );
   `,
+
+  /* v24 - one car recorded as several vehicles (OPEN_WORK E16). merged_into names the vehicle this one's records now
+   * show under. The cloud's to set: no phone writes it and the push does not send it, so it cannot be rolled back
+   * by a stale copy. Rows are not moved; clearing it undoes the merge. */
+  `
+  ALTER TABLE vehicles ADD COLUMN merged_into TEXT;
+  `,
 ];

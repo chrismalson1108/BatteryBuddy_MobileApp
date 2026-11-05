@@ -33,6 +33,11 @@ export function noBatteryWhy(vMin: number): string {
   return `not a start - the voltage fell to ${vMin.toFixed(2)} V, which no battery does: the board had no battery behind it, or the capture failed`;
 }
 
+/** A record that was never an engine start: a monitor fault, or a capture with no battery behind the board. */
+export function recordIsNotAStart(c: Pick<CrankEvent, 'vMin' | 'iPeak' | 'iAtVmin' | 'flags'>): boolean {
+  return notAStart(c) || (Number.isFinite(c.vMin) && c.vMin < NO_BATTERY_BELOW_V);
+}
+
 /**
  * One crank outside a trip. `anns` are the board's live annotations (dqKindsAt, as markCrankContext marks a
  * crank); `marksFailed` when they could not be read, which refuses a measurement (crankRRefusal).

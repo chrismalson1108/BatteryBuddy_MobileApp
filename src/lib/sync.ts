@@ -412,6 +412,14 @@ async function pullEverything(
     }
   }
 
+  // ⚠️ merged_into IS THE CLOUD'S TO SET (OPEN_WORK E16): no phone writes it and the vehicle push does not send it,
+  // so it needs no updated_at and a stale copy cannot roll it back. In its own query, so a project without the
+  // column still syncs; a failed read leaves what this phone knew until the next pull.
+  try {
+    const { data: merges, error } = await sb.from('vehicles').select('id,merged_into').is('deleted_at', null);
+    if (!error) for (const m of merges ?? []) if (await DB.setVehicleMergedInto(m.id, m.merged_into ?? null)) out.vehicles++;
+  } catch { /* retried on the next pull */ }
+
   // Batteries, so a restored vehicle has a nameplate and - critically - its
   // baseline_resistance. Without that the health of every restored vehicle
   // falls back to the rated-CCA basis and reads differently from the phone it

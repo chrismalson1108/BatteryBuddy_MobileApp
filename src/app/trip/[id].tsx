@@ -6,7 +6,7 @@ import Svg, { Path, Rect, Line, Text as SvgText } from 'react-native-svg';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
-import { summaryForBoard } from '../../state/fleetSort';
+import { boardsOf, summaryForBoard } from '../../state/fleetSort';
 import { deriveTrips, meanValidChargingTempC, type Trip, type LogPoint } from '../../domain/trips';
 import type { CrankEvent } from '../../device/contract';
 import { humanDuration, whenLabel } from '../(tabs)/trips';
@@ -178,10 +178,10 @@ export default function TripScreen() {
     const all = await DB.listCranks(deviceId, 500, null);
     // The board's park reads, calibration, annotations and temperature verdicts (B3.4 hand-off): the
     // parked draw comes from its park accumulator through parkedDraw, and every amp figure carries its band.
-    const ratedAh = summaryForBoard(fleet, deviceId)?.battery?.rated_ah ?? null;
-    const board = await tripBoardContext(deviceId, ratedAh, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
     const boardOwner = summaryForBoard(fleet, deviceId);
-    const deviceZeroed = boardOwner?.device?.zeroed ?? boardOwner?.movedBoard?.zeroed ?? null;
+    const ratedAh = boardsOf(boardOwner).find((b) => b.deviceId === deviceId)?.ratedAh ?? boardOwner?.battery?.rated_ah ?? null;
+    const board = await tripBoardContext(deviceId, ratedAh, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
+    const deviceZeroed = boardsOf(boardOwner).find((b) => b.deviceId === deviceId)?.zeroed ?? null;
     const trips = deriveTrips(deviceId, log, all, { shuntMicroOhm: board.cal.shuntMicroOhm ?? null });   // newest first
     const idx = trips.findIndex((x) => x.startedAt === startedAt);
     const found = idx >= 0 ? trips[idx] : null;
@@ -275,7 +275,8 @@ export default function TripScreen() {
   // in the fleet, or a drive not banded yet, is unknown, which reads as unzeroed.
   const caveatCal: OffsetCal = cal ?? { deviceId: trip.deviceId, zeroed: false };
   const zeroed = caveatCal.zeroed === true;
-  const ratedAh = summaryForBoard(fleet, trip.deviceId)?.battery?.rated_ah ?? null;
+  const tripOwner = summaryForBoard(fleet, trip.deviceId);
+  const ratedAh = boardsOf(tripOwner).find((b) => b.deviceId === trip.deviceId)?.ratedAh ?? tripOwner?.battery?.rated_ah ?? null;
   // B3.4 acceptance: the caption gets the device, its shunt and a VALID board temperature; a drive measured
   // after the zero gets the drift caveat instead.
   const caveat = currentCaveat(zeroed, { cal: caveatCal, tempC: tempNow, ratedAh }) ?? zeroDriftCaveat(caveatCal, tempNow);

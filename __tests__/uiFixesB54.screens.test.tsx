@@ -322,6 +322,49 @@ describe('D6: the vehicle crank card follows the crank screen\'s rules; D10: no 
     expect(list).not.toContain('shunt value has not been checked');
   });
 
+  it('a record that was never a start stays out of the start list and its count until asked for; nothing is deleted', async () => {
+    const dev = 'b54crnk00099';
+    const { vid, summary } = await addVehicle(dev);
+    await DB.insertCranks(dev, { id: `bat-${dev}`, startEpoch: null }, [
+      crankAt(1, NOW - 6 * H),
+      crankAt(2, NOW - 5 * H),
+      crankAt(3, NOW - 4 * H, { vMin: 11.8, iPeak: 1200, iAtVmin: 1200, flags: CFlag.TEMP_VALID | CFlag.NO_START | CFlag.CURRENT_CLIPPED }),
+      crankAt(4, NOW - 3 * H, { vMin: 0, iPeak: -40, iAtVmin: -40 }),
+    ] as any);
+    only(summary);
+    setParams({ id: vid });
+    const Hs = require('../src/app/history/[id]').default;
+    await unmountAll();
+    let tree: ReactTestRenderer | null = null;
+    await act(async () => { tree = TestRenderer.create(<Hs />); });
+    mounted.add(tree as unknown as ReactTestRenderer);
+    await settle();
+    const closed = textOf((tree as unknown as ReactTestRenderer).toJSON()).replace(/\s+/g, ' ');
+    expect(closed).toContain('2 recorded starts');
+    expect(closed).toContain('2 records that were not a start');
+    expect(closed).not.toContain('Not a start - a monitor fault');
+    expect(closed).not.toContain('dipped to 0.00 V');
+
+    const opened = await render(<Hs />);
+    expect(opened).toContain('2 recorded starts');
+    expect(opened).toContain('Not a start - a monitor fault');
+    expect(opened).toContain('dipped to 0.00 V');
+    expect(opened).toContain('No resistance or health figure uses these.');
+    expect((await DB.listCranks(dev, 100)).map((c) => c.seq).sort()).toEqual([1, 2, 3, 4]);
+  });
+
+  it('a start list with no fault in it has no toggle for one', async () => {
+    const dev = 'b54crnk00098';
+    const { vid, summary } = await addVehicle(dev);
+    await DB.insertCranks(dev, { id: `bat-${dev}`, startEpoch: null }, [crankAt(1, NOW - 6 * H)] as any);
+    only(summary);
+    setParams({ id: vid });
+    const Hs = require('../src/app/history/[id]').default;
+    const text = await render(<Hs />);
+    expect(text).toContain('1 recorded start');
+    expect(text).not.toContain('not a start');
+  });
+
   it('D10: a "Not a start" fault with NO_START set: no "the starter turned but the engine did not catch"', async () => {
     const dev = 'b54crnk00003';
     const { summary } = await addVehicle(dev);
