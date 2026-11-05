@@ -168,7 +168,7 @@ describe('gaugeView: the number is its text, band, range and tier; withheld is "
     expect(v.tier).toBe('withheld');
     expect(v.tierWord).toBe('Withheld');
     expect(v.tierSentence).toBe(
-      "Shown anyway, at Chris's instruction: the range is wider than the Rough bar; treat it as Rough or worse.",
+      "Shown anyway: the range is wider than the Rough bar; treat it as Rough or worse.",
     );
     expect(v.reason).toBe('the range is wider than the Rough bar');
     expect(v.unlocks).toEqual(['More starts after 8 h or more of rest.']);
@@ -341,6 +341,15 @@ describe('SOH-3 Phase A: "No sharp rise" only when the board\'s own gate ran', (
       .toContain('(every one of the newest 1 start held here carries SAMPLES_LOST)');
     // The full list (not partial) names the start: #14.
     expect(rinJumpCard({ firmware: '0.33.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(95, 14), partial: false })!.text)
+      .toContain('(every start since #14 carries SAMPLES_LOST)');
+  });
+  it('from 0.44.0 the flag is not named: the board admits those starts, and the check has only not run yet', () => {
+    const c = rinJumpCard({ firmware: '0.44.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(95, 14), partial: false })!;
+    expect(c.state).toBe('not-evaluated');
+    expect(c.text).toBe('Not evaluated yet: the board checks at its next start.');
+    expect(c.text).not.toContain('SAMPLES_LOST');
+    // 0.43 still refuses them, so there the run is still the reason.
+    expect(rinJumpCard({ firmware: '0.43.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(95, 14), partial: false })!.text)
       .toContain('(every start since #14 carries SAMPLES_LOST)');
   });
   it('not connected: not evaluated here; older firmware or no crank: no card', () => {
@@ -833,5 +842,22 @@ describe('B4.1 review round 3: the estimator read and what judges its park land 
       expect(at).toBeGreaterThan(0);
       expect(at).toBeLessThan(from);
     }
+  });
+});
+
+describe('the closed view', () => {
+  const { chargeEmptyHint, wideFigureRange } = require('../src/domain/vehicleView');
+  it('chargeEmptyHint says what is true of each empty charge', () => {
+    expect(chargeEmptyHint('not measured')).toBe('no reading yet');
+    expect(chargeEmptyHint('no battery connected')).toBe('no battery connected');
+    expect(chargeEmptyHint('temperature not measured')).toBe('withheld');
+    expect(chargeEmptyHint('estimate, reads high · 1.3h after engine off')).toBe('withheld');
+    expect(chargeEmptyHint(null)).toBe('withheld');
+  });
+  it('wideFigureRange keeps the range only beside a number that failed the Rough bar (E12)', () => {
+    expect(wideFigureRange({ tier: 'withheld', value01: 0.5, range: '15–80%' })).toBe('15–80%');
+    expect(wideFigureRange({ tier: 'rough', value01: 0.5, range: '40–60%' })).toBeNull();
+    expect(wideFigureRange({ tier: 'withheld', value01: null, range: null })).toBeNull();
+    expect(wideFigureRange(null)).toBeNull();
   });
 });

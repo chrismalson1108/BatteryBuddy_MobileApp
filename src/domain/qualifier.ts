@@ -271,7 +271,7 @@ export const TIER_TEXT: Readonly<Record<Tier, string>> = {
  */
 export function tierText(q: Pick<Qualified, 'tier' | 'reason'> & { wideRangeFigure?: Qualified['wideRangeFigure'] }): string {
   if (q.tier === 'withheld' && q.wideRangeFigure) {
-    return `Shown anyway, at Chris's instruction: ${q.reason || 'the range is wide'}; treat it as Rough or worse.`;
+    return `Shown anyway: ${q.reason || 'the range is wide'}; treat it as Rough or worse.`;
   }
   return TIER_TEXT[q.tier].replace('<reason>', q.reason || 'no value');
 }

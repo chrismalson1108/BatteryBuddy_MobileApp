@@ -73,7 +73,7 @@ describe('QualifiedFigure', () => {
     expect(t).not.toMatch(/^—$/m);
     expect(t).toMatch(/≈60%/);
     expect(t).toMatch(/Range 25–65%/);
-    expect(t).toMatch(/Shown anyway, at Chris's instruction/);
+    expect(t).toMatch(/Shown anyway/);
     // Still pilled "Withheld": the tier itself did not change, only the number's visibility.
     expect(t).toMatch(/Withheld/);
     act(() => tree!.unmount());
@@ -82,6 +82,24 @@ describe('QualifiedFigure', () => {
   test('term sizes in the figure\'s units (a sigma shown at 2 sigma)', () => {
     expect(termText({ quantity: 'rest_volts' }, { id: 'relax-beyond-12h', label: 'x', kind: 'bound', lo: 0.162, hi: 0, resolved: false })).toBe('−162 mV / +0 mV');
     expect(termText({ quantity: 'r_mohm' }, { id: 'r-repeat', label: 'x', kind: 'sigma', lo: 0.1, hi: 0.1, resolved: true })).toBe('±0.20 mΩ');
+  });
+});
+
+describe('ArcGauge caption', () => {
+  // "Rough, as of 15 min ago" painted across the arc (Chris, 2026-11-04): the caption sat inside the ring's fixed box.
+  it('renders outside the ring box, so no caption can overlap the dial', () => {
+    let tree: TestRenderer.ReactTestRenderer;
+    act(() => { tree = TestRenderer.create(<ArcGauge value={0.95} color="#0a0" label="≈95%" size={140} caption="Rough, as of 15 min ago" />); });
+    const ring = tree!.root.findAll((n) => (n.type as unknown as string) === 'View' && n.props.style?.height === 140)[0];
+    expect(ring).toBeDefined();
+    expect(ring.findAll((n) => n.props.children === 'Rough, as of 15 min ago')).toHaveLength(0);
+    expect(tree!.root.findAll((n) => (n.type as unknown as string) === 'Text' && n.props.children === 'Rough, as of 15 min ago')).toHaveLength(1);
+  });
+  it('the band edge ticks can be turned off; the band itself stays', () => {
+    let tree: TestRenderer.ReactTestRenderer;
+    act(() => { tree = TestRenderer.create(<ArcGauge value={0.85} color="#0a0" label="85%" band={[0.6, 0.9]} showBandEdges={false} />); });
+    expect(tree!.root.findAll((n) => n.props.testID === 'arc-band-edge')).toHaveLength(0);
+    expect(tree!.root.findAll((n) => n.props.testID === 'arc-band').length).toBeGreaterThan(0);
   });
 });
 

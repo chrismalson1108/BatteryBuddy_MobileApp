@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewStyle, type StyleProp } from 'react-native';
 import Svg, { Circle, Path, Defs, LinearGradient, Stop } from 'react-native-svg';
 
@@ -10,17 +10,17 @@ export function Title({ children, style }: { children: React.ReactNode; style?: 
   const t = useTheme();
   return <Text style={[T.title, { color: t.text }, style]}>{children}</Text>;
 }
-export function Heading({ children, style }: { children: React.ReactNode; style?: any }) {
+export function Heading({ children, style, numberOfLines }: { children: React.ReactNode; style?: any; numberOfLines?: number }) {
   const t = useTheme();
-  return <Text style={[T.heading, { color: t.text }, style]}>{children}</Text>;
+  return <Text numberOfLines={numberOfLines} style={[T.heading, { color: t.text }, style]}>{children}</Text>;
 }
 export function Body({ children, dim, style }: { children: React.ReactNode; dim?: boolean; style?: any }) {
   const t = useTheme();
   return <Text style={[T.body, { color: dim ? t.textDim : t.text }, style]}>{children}</Text>;
 }
-export function Caption({ children, style }: { children: React.ReactNode; style?: any }) {
+export function Caption({ children, style, testID, numberOfLines }: { children: React.ReactNode; style?: any; testID?: string; numberOfLines?: number }) {
   const t = useTheme();
-  return <Text style={[T.caption, { color: t.textFaint }, style]}>{children}</Text>;
+  return <Text testID={testID} numberOfLines={numberOfLines} style={[T.caption, { color: t.textFaint }, style]}>{children}</Text>;
 }
 
 /* -------------------------------- layout -------------------------------- */
@@ -46,6 +46,76 @@ export function SectionHeader({ title, action }: { title: string; action?: React
     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: space.sm, marginTop: space.lg }}>
       <Text style={[T.label, { color: t.textDim, textTransform: 'uppercase', letterSpacing: 0.7 }]}>{title}</Text>
       {action}
+    </View>
+  );
+}
+
+/** A small chevron: right when closed, down when open. */
+export function Chevron({ open, color, size = 12 }: { open?: boolean; color?: string; size?: number }) {
+  const t = useTheme();
+  return (
+    <Svg width={size} height={size} viewBox="0 0 12 12">
+      <Path d={open ? 'M2 4 L6 8 L10 4' : 'M4 2 L8 6 L4 10'} stroke={color ?? t.textFaint} strokeWidth={1.8} fill="none" strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  );
+}
+
+/**
+ * One section of a long screen, as a single row: its title, the one line worth knowing, and a chevron.
+ * The caller renders the body under it only while open, so nothing is computed until someone asks for it.
+ */
+export function SectionRow({ testID, title, summary, summaryColor, open, onToggle }: {
+  testID: string; title: string; summary?: string | null; summaryColor?: string; open: boolean; onToggle: () => void;
+}) {
+  const t = useTheme();
+  return (
+    <Pressable
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityState={{ expanded: open }}
+      accessibilityLabel={summary ? `${title}, ${summary}` : title}
+      onPress={onToggle}
+      style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+    >
+      <View style={{
+        flexDirection: 'row', alignItems: 'center', gap: space.md, minHeight: 56,
+        paddingHorizontal: space.lg, paddingVertical: space.md,
+        backgroundColor: t.surface, borderRadius: radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: t.border,
+      }}>
+        <View style={{ flex: 1 }}>
+          <Text style={[T.label, { color: t.text, fontSize: 15 }]}>{title}</Text>
+          {summary ? <Text numberOfLines={2} style={[T.caption, { color: summaryColor ?? t.textDim, marginTop: 2 }]}>{summary}</Text> : null}
+        </View>
+        <Chevron open={open} />
+      </View>
+    </Pressable>
+  );
+}
+
+/** The inline "Details" control: a chevron and a word, inside a card. */
+export function DetailsToggle({ testID, title, open, onPress, color }: {
+  testID?: string; title: string; open: boolean; onPress: () => void; color?: string;
+}) {
+  const t = useTheme();
+  return (
+    <Pressable testID={testID} accessibilityRole="button" accessibilityState={{ expanded: open }} hitSlop={space.lg} onPress={onPress}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <Text style={[T.label, { color: color ?? t.textDim }]}>{title}</Text>
+        <Chevron open={open} color={color ?? t.textDim} size={10} />
+      </View>
+    </Pressable>
+  );
+}
+
+/** Text a reader can ask for: a chart's explanation, a caveat. Closed until tapped. */
+export function MoreText({ testID, title = 'About this chart', color, style, children }: {
+  testID?: string; title?: string; color?: string; style?: StyleProp<ViewStyle>; children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <View style={style}>
+      <DetailsToggle testID={testID} title={title} color={color} open={open} onPress={() => setOpen((o) => !o)} />
+      {open ? <View style={{ marginTop: space.xs }}>{children}</View> : null}
     </View>
   );
 }
@@ -155,10 +225,13 @@ export function ProgressBar({ fraction, color }: { fraction: number; color?: str
  * arc: each end of the range stays visible whatever the value (B1.5 review).
  */
 export function ArcGauge({
-  value, size = 148, stroke = 12, color, track, label, sublabel, caption, band,
+  value, size = 148, stroke = 12, color, track, label, sublabel, caption, band, showBandEdges = true, testID,
 }: {
   value: number | null; size?: number; stroke?: number; color: string; track?: string;
   label: string; sublabel?: string; caption?: string; band?: [number, number];
+  /** The radial ticks at each end of the band. Off where the range is a tap away rather than on the dial. */
+  showBandEdges?: boolean;
+  testID?: string;
 }) {
   const t = useTheme();
   const r = (size - stroke) / 2;
@@ -186,7 +259,10 @@ export function ArcGauge({
     return `M ${x0} ${y0} A ${r} ${r} 0 ${large} 1 ${x1} ${y1}`;
   };
 
+  // ⚠️ THE CAPTION GOES UNDER THE RING, NEVER INSIDE IT. It used to sit in the ring's fixed-size box with no width:
+  // "Rough, as of 15 min ago" is wider than the hole, so it painted across the arc (Chris, 2026-11-04).
   return (
+    <View testID={testID} style={{ width: size, alignItems: 'center' }}>
     <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
       <Svg width={size} height={size} style={{ position: 'absolute' }}>
         <Path d={arc(START, START + SWEEP)} stroke={track ?? t.surfaceAlt} strokeWidth={stroke} strokeLinecap="round" fill="none" />
@@ -196,18 +272,20 @@ export function ArcGauge({
         {value != null && frac > 0.001 ? (
           <Path d={arc(START, START + SWEEP * frac)} stroke={color} strokeWidth={stroke} strokeLinecap="round" fill="none" />
         ) : null}
-        {bandFr ? (
+        {bandFr && showBandEdges ? (
           <>
             <Path testID="arc-band-edge" d={tick(bandFr[0])} stroke={t.text} strokeWidth={2} strokeLinecap="round" fill="none" />
             <Path testID="arc-band-edge" d={tick(bandFr[1])} stroke={t.text} strokeWidth={2} strokeLinecap="round" fill="none" />
           </>
         ) : null}
       </Svg>
-      <View style={{ alignItems: 'center' }}>
-        <Text style={{ fontSize: 34, fontWeight: '700', color: t.text, fontVariant: ['tabular-nums'] }}>{label}</Text>
-        {sublabel ? <Text style={[T.label, { color, marginTop: -2 }]}>{sublabel}</Text> : null}
-        {caption ? <Text style={[T.caption, { color: t.textFaint, marginTop: 3, textAlign: 'center' }]}>{caption}</Text> : null}
+      <View style={{ alignItems: 'center', width: size - stroke * 2 - 8 }}>
+        <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} maxFontSizeMultiplier={1.2}
+          style={{ fontSize: Math.round(size * 0.24), fontWeight: '700', color: t.text, fontVariant: ['tabular-nums'] }}>{label}</Text>
+        {sublabel ? <Text numberOfLines={1} style={[T.label, { color, marginTop: -2 }]}>{sublabel}</Text> : null}
       </View>
+    </View>
+    {caption ? <Text style={[T.caption, { color: t.textFaint, marginTop: 3, textAlign: 'center' }]}>{caption}</Text> : null}
     </View>
   );
 }

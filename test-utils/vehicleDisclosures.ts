@@ -1,12 +1,17 @@
 /**
- * Open the vehicle screen's opt-in sections (Details, How this is calculated), so a test reads everything the
- * screen can show. ⚠️ A "never prints X" assertion on a collapsed section would pass because nothing rendered,
- * so the screen tests assert on it open; the collapsed default has its own tests in screens.smoke.
- * A no-op on any other screen, and it throws on a vehicle screen it cannot open.
+ * Open everything the vehicle screen and the fleet cards can open (Details, How this is calculated, every section and
+ * "About this chart"), so a test reads all a screen can show. ⚠️ A "never prints X" assertion on a collapsed section
+ * would pass because nothing rendered, so the screen tests assert on it open; the collapsed default has its own tests
+ * in screens.smoke. A no-op on any other screen, and it throws on a vehicle screen it cannot open.
  */
 import { act, type ReactTestRenderer } from 'react-test-renderer';
 
-const TOGGLES = ['vehicle-gauge-details-toggle', 'vehicle-how-calculated-toggle'];
+/** The sections every full vehicle screen has, whatever data it holds. */
+const REQUIRED = ['vehicle-gauge-details-toggle', 'vehicle-how-calculated-toggle', 'vehicle-parked-toggle', 'vehicle-battery-toggle'];
+const IS_TOGGLE = /^(vehicle|fleet-card|trips|history|rests)-.*-toggle$/;
+
+const pressables = (tree: ReactTestRenderer) => tree.root.findAll((n) => typeof n.props?.testID === 'string'
+  && IS_TOGGLE.test(n.props.testID) && typeof n.props?.onPress === 'function' && n.props?.accessibilityState != null);
 
 /** The Pressable itself, not the DetailsToggle wrapping it (which has the same testID and onPress). */
 export function vehicleToggle(tree: ReactTestRenderer, id: string) {
@@ -15,11 +20,17 @@ export function vehicleToggle(tree: ReactTestRenderer, id: string) {
 
 export async function openVehicleDisclosures(tree: ReactTestRenderer): Promise<void> {
   // Only the full vehicle screen has this section, so "Vehicle not found" and other screens pass through.
-  if (!tree.root.findAll((n) => n.props?.title === 'Parked current').length) return;
-  for (const id of TOGGLES) {
-    const toggle = vehicleToggle(tree, id);
-    if (!toggle) throw new Error(`vehicle screen without its ${id}: its assertions would read a collapsed screen`);
-    // eslint-disable-next-line no-await-in-loop
-    if (!toggle.props.accessibilityState.expanded) await act(async () => { toggle.props.onPress(); });
+  if (tree.root.findAll((n) => n.props?.title === 'Parked current').length) {
+    for (const id of REQUIRED) {
+      if (!vehicleToggle(tree, id)) throw new Error(`vehicle screen without its ${id}: its assertions would read a collapsed screen`);
+    }
   }
+  // Opening a section can reveal another toggle, so look again after every press.
+  for (let guard = 0; guard < 200; guard += 1) {
+    const closed = pressables(tree).find((n) => n.props.accessibilityState.expanded === false);
+    if (!closed) return;
+    // eslint-disable-next-line no-await-in-loop
+    await act(async () => { closed.props.onPress(); });
+  }
+  throw new Error('a disclosure would not stay open');
 }

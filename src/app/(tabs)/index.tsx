@@ -8,12 +8,12 @@ import { useShallow } from 'zustand/react/shallow';
 import { useApp, type VehicleSummary } from '../../state/store';
 import { msSinceFleetRefresh } from '../../state/refreshClock';
 import { stopForReading } from '../../domain/socCharge';
-import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../../ui/components';
-import { healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
+import { Body, Button, Caption, Card, Chevron, DetailsToggle, Divider, EmptyState, HealthDot, Heading, Pill, ProgressBar, Row, Screen, Sparkline, Title } from '../../ui/components';
+import { chargeColor, healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
 import { MIN_CRANKS_FOR_A_BAND, chargeFigure, displaySoh } from '../../domain/estimation';
-import { chargeLabelLine, headlineCcaRangeShort, gaugeView, tierReasonLine, untieredProvisionalLine } from '../../domain/vehicleView';
+import { chargeEmptyHint, chargeLabelLine, headlineCcaRangeShort, gaugeView, tierReasonLine, untieredProvisionalLine, wideFigureRange } from '../../domain/vehicleView';
 import { Chemistry } from '../../device/contract';
-import { staleSyncShort } from '../../domain/syncHealth';
+import { ago, lastUpdatedAt, staleSyncShort } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
 import { Mark, Wordmark } from '../../ui/Wordmark';
 
@@ -160,6 +160,8 @@ export default function FleetScreen() {
 
 function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: () => void }) {
   const t = useTheme();
+  // The card is the two numbers and when they are from; everything said about them is one tap away (E13).
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const { vehicle, battery, soh, socState, lastSample, worstSeverity, device } = summary;
   // B4.1 (SOH-8, TEM-6(2)): the health colour and label come from the FULL
   // interval of the qualified figure, never from its point - "Replace" is not
@@ -167,9 +169,8 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
   const hq = displaySoh(soh) != null ? soh?.q ?? null : null;
   const hv = gaugeView(hq);
   const hc = healthColor(t, hq);
-  // Build 45: always a figure, and always saying what it is. A provisional
-  // health (no band yet) and an estimated charge are shown muted with their
-  // reason; neither moves the pill, the edge bar, the alerts or the order.
+  // Build 45: always a figure, and always saying what it is. A provisional health (no band yet) is shown muted with
+  // its word and moves neither the pill, the edge bar, the alerts nor the order.
   const prov = displaySoh(soh) == null ? summary.sohProvisional ?? null : null;
   const pv = prov?.q ? gaugeView(prov.q) : null;
   const nowS = Math.floor(Date.now() / 1000);
@@ -200,67 +201,83 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
   const cv = gaugeView(charge.q);
   const chargeReason = tierReasonLine(cv, [charge.label]);
 
-  // ⚠️ THE LAST GOOD SYNC WHEN THERE IS ONE, NOT last_seen_at ALONE. That is
-  // written at connect, so a connect whose download then failed read "Updated
-  // just now" over data that was not (Luke-feedback audit #26).
-  const updatedAt = summary.syncHealth?.okAt ?? device?.last_seen_at ?? null;
-  const lastSeen = updatedAt ? relative(updatedAt) : 'never connected';
-  const stale = staleSyncShort(summary.syncHealth, nowS);
+  // ⚠️ THE NEWEST DATA ON THIS PHONE, FROM WHICHEVER PHONE TOOK IT (lastUpdatedAt, Chris 2026-11-04). Not this phone's
+  // own last sync, which reads "6d ago" on a car another phone on the account is feeding right now.
+  const updatedAt = lastUpdatedAt(summary, nowS);
+  const lastSeen = updatedAt ? ago(updatedAt, nowS) : 'never connected';
+  const stale = staleSyncShort(summary.syncHealth, nowS, lastSample?.epoch_s ?? null);
   // ⚠️ NEVER socState.soc UNLESS ANCHORED. An unanchored state carries the 0.5
   // placeholder, and rendering it as "50%" is the defect Luke reported on a
   // battery resting at 12.78 V - which is ~100%. chargeFigure reads the
   // battery's voltage instead, and says so.
 
+  const healthText = hq ? hv.label : prov ? (pv ? pv.label : `≈${Math.round(prov.soh * 100)}%`) : '—';
+  const healthFraction = hq ? hv.value01 : prov ? (pv ? pv.value01 : prov.soh) : null;
+  const verdict = healthLabel(hq);
+  // ⚠️ "no starts recorded" IS ONLY TRUE OF ONE OF THESE. A vehicle that has never been started with the monitor
+  // fitted and one whose starts were all rejected want opposite advice. See SohResult.cranksSeen.
+  const noHealthWhy = !soh || soh.cranksSeen === 0 ? 'no starts recorded'
+    : soh.cranksUsable === 0 ? `${soh.cranksSeen} start${soh.cranksSeen === 1 ? '' : 's'}, none usable yet`
+      : `${soh.cranksUsable} of ${MIN_CRANKS_FOR_A_BAND} usable starts`;
+  // ⚠️ A REST OF ANY AGE IS NOT A CURRENT CHARGE. With no count to read, chargeFigure quotes the last rest however old
+  // it is, driven since or not. It stays muted with its age beside it, whatever the number: a green 100 % beside
+  // "Updated just now" would read as the battery now.
+  const staleRest = charge.kind === 'last-rest';
+  const healthHint = prov
+    ? `provisional${wideFigureRange(pv) ? ` · ${wideFigureRange(pv)}` : ''}`
+    : wideFigureRange(hv)
+      ? wideFigureRange(hv)
+      : healthFraction == null ? (hq ? 'withheld' : noHealthWhy) : null;
+
   return (
-    <Card onPress={onPress} style={{ padding: 0, overflow: 'hidden' }}>
-      {/* Health is carried by a full-height edge bar as well as colour, so the
-          state survives greyscale and colour-blindness. */}
+    <Card style={{ padding: 0, overflow: 'hidden' }}>
+      {/* A verdict is carried by a full-height edge bar as well as colour, so it survives greyscale and
+          colour-blindness. No verdict, no bar. */}
       <View style={{ flexDirection: 'row' }}>
-        <View style={{ width: 5, backgroundColor: hc }} />
-        <View style={{ flex: 1, padding: space.lg }}>
-          <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+        {verdict !== 'Unknown' ? <View testID="fleet-card-edge" style={{ width: 5, backgroundColor: hc }} /> : null}
+        <View style={{ flex: 1 }}>
+          {/* ⚠️ Details IS NOT INSIDE THIS PRESSABLE. A Pressable is one element to VoiceOver, so a control nested in
+              it cannot be reached: the card opens the vehicle, and the row under it opens the card's own details. */}
+          <Pressable testID="fleet-card-open" onPress={onPress} accessibilityRole="button"
+            style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1, padding: space.lg, paddingBottom: 0 })}>
+          <Row style={{ alignItems: 'flex-start' }} gap={space.sm}>
             <View style={{ flex: 1 }}>
-              <Heading>{vehicle.name}</Heading>
-              <Caption>
+              <Heading numberOfLines={1}>{vehicle.name}</Heading>
+              <Caption numberOfLines={1}>
                 {[vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(' ') || 'Vehicle'}
               </Caption>
             </View>
-            <Pill label={healthLabel(hq)} color={hc} />
+            {/* Half the row at most, so the longest verdict wraps instead of squeezing out the vehicle's name. */}
+            {verdict !== 'Unknown' ? <View style={{ flexShrink: 1, maxWidth: '50%' }}><Pill label={verdict} color={hc} /></View> : null}
+            <View style={{ marginTop: 5 }}><Chevron /></View>
           </Row>
 
-          {/* ⚠️ HALF EACH, TOP-ALIGNED (build 45). A provisional health carries
-              a sentence of reason, and with auto-width columns it took the whole
-              row and pushed Charge off the card (seen in the simulator). */}
+          {/* ⚠️ HALF EACH, TOP-ALIGNED (build 45): neither figure can push the other off the card. */}
           <Row style={{ marginTop: space.lg, alignItems: 'flex-start' }} gap={space.xl}>
-            <View style={{ flex: 1 }}>
-              <Caption>Health</Caption>
-              <Text style={{ fontSize: 26, fontWeight: '700', color: prov ? t.textDim : hc, fontVariant: ['tabular-nums'] }}>
-                {hq ? hv.label : prov ? (pv ? pv.label : `≈${Math.round(prov.soh * 100)}%`) : '—'}
-              </Text>
-              {/* ⚠️ THE RANGE AND THE TIER ARE PART OF THE NUMBER (B4.1, PRE-4). */}
-              {hq ? <Caption>{hv.range ? `${hv.range} · ${hv.tierWord}` : `${hv.tierWord} · ${hv.reason}`}</Caption> : null}
-              {/* ⚠️ "no crank data" IS ONLY TRUE OF ONE OF THESE. A vehicle
-                  that has never been started with the monitor fitted and one
-                  whose starts were all rejected want opposite advice, and the
-                  card said the same thing to both. See SohResult.cranksSeen. */}
-              {prov
-                ? <Caption>{`provisional${pv ? ` · ${pv.range ? `${pv.range} · ` : ''}${pv.tierWord}` : ''} · ${prov.reason}${untieredProvisionalLine(prov) ? ` · ${untieredProvisionalLine(prov)}` : ''}`}</Caption>
-                : hq && headlineCcaRangeShort(soh)
-                ? <Caption>{headlineCcaRangeShort(soh)}</Caption>
-                : hq
-                  ? null
-                : !soh || soh.cranksSeen === 0
-                  ? <Caption>no starts recorded</Caption>
-                  : soh.cranksUsable === 0
-                    ? <Caption>{soh.cranksSeen} start{soh.cranksSeen === 1 ? '' : 's'}, none usable yet</Caption>
-                    : <Caption>{soh.cranksUsable} of {MIN_CRANKS_FOR_A_BAND} usable starts</Caption>}
-            </View>
+            <FleetFigure
+              title="State of charge" text={cv.label} fraction={cv.value01}
+              color={staleRest ? t.textDim : chargeColor(t, cv.value01)}
+              hint={cv.value01 == null ? chargeEmptyHint(charge.label) : staleRest ? charge.label : null}
+            />
+            <FleetFigure
+              title="State of health" text={healthText} fraction={healthFraction}
+              color={prov ? t.textDim : hc}
+              hint={healthHint}
+            />
+          </Row>
+          </Pressable>
 
-            <View style={{ flex: 1 }}>
-              <Caption>Charge</Caption>
-              <Text style={{ fontSize: 26, fontWeight: '700', color: charge.kind === 'measured' ? t.text : t.textDim, fontVariant: ['tabular-nums'] }}>
-                {cv.label}
-              </Text>
+          <View style={{ paddingHorizontal: space.lg, paddingBottom: space.lg }}>
+          <Row style={{ marginTop: space.md, justifyContent: 'space-between' }}>
+            <Caption testID="fleet-card-updated">Updated {lastSeen}</Caption>
+            <DetailsToggle testID="fleet-card-details-toggle" title="Details" open={detailsOpen} onPress={() => setDetailsOpen((o) => !o)} />
+          </Row>
+          {stale ? <Caption style={{ marginTop: 2, color: t.watch }}>{stale}</Caption> : null}
+
+          {detailsOpen ? (
+            <View testID="fleet-card-details">
+              <Divider />
+              <Caption style={{ color: t.textDim, fontWeight: '700' }}>State of charge</Caption>
               {cv.range ? <Caption>{`${cv.range} · ${cv.tierWord}`}</Caption> : null}
               {/* B4.1 review round 3: a WITHHELD figure says so and why, as the Health block does - not only
                   chargeFigure's label (on the voltage path "estimate, reads high · ..." under a dash). Only
@@ -270,28 +287,42 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
               {chargeLabelLine(charge.label, cv, !!charge.q && cv.tier === 'withheld') ? <Caption>{charge.label}</Caption> : null}
               {/* B4.1 review: why a shown figure has its tier, as on the vehicle gauge. */}
               {chargeReason ? <Caption>{chargeReason}</Caption> : null}
-            </View>
-            {/* ⚠️ NO "~N mo" (B4.1, SOH-11). The per-crank projection it printed
-                is gone (C4); the wear trend's range belongs on the vehicle
-                screen with its caveat, and a bare figure here would read as a
-                date. The card shows nothing rather than that. */}
-          </Row>
 
-          <Row style={{ marginTop: space.md, justifyContent: 'space-between' }}>
-            <Caption>{battery ? `${battery.brand ?? 'Battery'}${battery.rated_cca ? ` · ${battery.rated_cca} CCA` : ''}` : 'No battery configured'}</Caption>
-            <Caption>Updated {lastSeen}</Caption>
-          </Row>
-          {stale ? <Caption style={{ marginTop: 2, color: t.watch }}>{stale}</Caption> : null}
+              <Caption style={{ color: t.textDim, fontWeight: '700', marginTop: space.sm }}>State of health</Caption>
+              {/* ⚠️ THE RANGE AND THE TIER ARE PART OF THE NUMBER (B4.1, PRE-4). */}
+              {hq ? <Caption>{hv.range ? `${hv.range} · ${hv.tierWord}` : `${hv.tierWord} · ${hv.reason}`}</Caption> : null}
+              {prov
+                ? <Caption>{`provisional${pv ? ` · ${pv.range ? `${pv.range} · ` : ''}${pv.tierWord}` : ''} · ${prov.reason}${untieredProvisionalLine(prov) ? ` · ${untieredProvisionalLine(prov)}` : ''}`}</Caption>
+                : hq && headlineCcaRangeShort(soh)
+                ? <Caption>{headlineCcaRangeShort(soh)}</Caption>
+                : hq
+                  ? null
+                  : <Caption>{noHealthWhy}</Caption>}
+              {/* ⚠️ NO "~N mo" (B4.1, SOH-11). The per-crank projection it printed is gone (C4); the wear trend's
+                  range belongs on the vehicle screen with its caveat, and a bare figure here would read as a date. */}
+
+              <Caption style={{ color: t.textDim, fontWeight: '700', marginTop: space.sm }}>Battery</Caption>
+              <Caption>{battery ? [battery.brand, battery.rated_cca ? `${battery.rated_cca} CCA` : null, battery.rated_ah ? `${battery.rated_ah} Ah` : null].filter(Boolean).join(' · ') || 'No rating set' : 'No battery configured'}</Caption>
+            </View>
+          ) : null}
+          </View>
         </View>
       </View>
     </Card>
   );
 }
 
-function relative(epochS: number): string {
-  const s = Math.floor(Date.now() / 1000) - epochS;
-  if (s < 90) return 'just now';
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
+/** One figure on the card: what it is, the number in its colour, and a bar for at-a-glance level. */
+function FleetFigure({ title, text, fraction, color, hint }: {
+  title: string; text: string; fraction: number | null; color: string; hint: string | null;
+}) {
+  return (
+    <View style={{ flex: 1 }}>
+      <Caption>{title}</Caption>
+      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}
+        style={{ fontSize: 30, fontWeight: '700', color, fontVariant: ['tabular-nums'], marginTop: 2 }}>{text}</Text>
+      <View style={{ marginTop: space.xs }}><ProgressBar fraction={fraction ?? 0} color={color} /></View>
+      {hint ? <Caption style={{ marginTop: space.xs }}>{hint}</Caption> : null}
+    </View>
+  );
 }

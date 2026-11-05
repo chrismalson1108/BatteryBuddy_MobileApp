@@ -12,7 +12,7 @@ import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, 
 import { crankDqExcludedBy, crankRExcludedBy, dqWindowWords, resistanceChartSeries } from '../../domain/history';
 import { crankShown, crankTierHint } from '../../domain/crankShown';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
-import { Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader } from '../../ui/components';
+import { Caption, Card, EmptyState, MoreText, Pill, Row, Screen, SectionHeader } from '../../ui/components';
 import { ResistanceChart } from '../../ui/ResistanceChart';
 import { space, type as T, useTheme } from '../../ui/theme';
 
@@ -203,15 +203,21 @@ export default function HistoryScreen() {
               <SectionHeader title="Internal resistance over time (at 25 °C)" />
               <Card>
                 <ResistanceChart points={trend} width={chartW} color={t.watch} />
-                <Caption style={{ marginTop: space.sm }}>
+                {/* ⚠️ NOT BEHIND THE TOGGLE: a start missing from the chart is not something the line can say. */}
+                {refusedN > 0 || noRN > 0 ? (
+                  <Caption style={{ marginTop: space.sm }}>
+                    {(refusedN > 0 ? `${refusedN} start${refusedN === 1 ? ' is' : 's are'} not plotted: the health figure refuses ${refusedN === 1 ? 'it' : 'them'} (open one for why). ` : '')
+                      + (noRN > 0 ? `${noRN} start${noRN === 1 ? ' is' : 's are'} not plotted: no internal resistance was measured on ${noRN === 1 ? 'it' : 'them'}. ` : '')}
+                  </Caption>
+                ) : null}
+                <MoreText testID="history-chart-about-toggle" style={{ marginTop: space.sm }}>
+                <Caption>
                   {`Each point is one start the health figure uses, normalised to 25 °C on the CDR temperature curve; its whisker is `
                     + `twice the 1.2 % back-to-back repeatability plus the cold-curve width below 21 °C. `
                     + (restedN ? `Filled points (${restedN}) are starts after 8 h or more of rest. ` : '')
                     + (chart.segments.length > 1
                       ? `The line breaks where the monitor's crank capture changed - firmware 0.29 moved readings about 5 % - so a step across a break is not the battery. `
-                      : 'Firmware 0.29 changed how starts are captured and moved readings about 5 %: a step across that update is not the battery. ')
-                    + (refusedN > 0 ? `${refusedN} start${refusedN === 1 ? ' is' : 's are'} not plotted: the health figure refuses ${refusedN === 1 ? 'it' : 'them'} (open one for why). ` : '')
-                    + (noRN > 0 ? `${noRN} start${noRN === 1 ? ' is' : 's are'} not plotted: no internal resistance was measured on ${noRN === 1 ? 'it' : 'them'}. ` : '')}
+                      : 'Firmware 0.29 changed how starts are captured and moved readings about 5 %: a step across that update is not the battery. ')}
                   {/* ⚠️ NO "WEARING OUT" ON A DAY COUNT (data review 2026-10-20 4.3-4.5).
                       Season and soak still move R25, and the Lukesmobile three-week rise was
                       that and no measurable wear. The end-of-life card is where a trend is judged. */}
@@ -223,6 +229,7 @@ export default function HistoryScreen() {
                       + 'which is far too short to show wear: what the line shows is the scatter between starts. '
                       + 'Wear shows only as a rise that persists over months at matching temperatures.'}
                 </Caption>
+                </MoreText>
               </Card>
               <SectionHeader title={historyCountLabel(cranks.length)} />
             </View>

@@ -23,6 +23,7 @@ import {
 } from './qualifier';
 import { SOH_BOX } from './provenance';
 import { accuracyRawFields, rawStateMeaning } from './rawState';
+import { firmwareAtLeast } from './resetReason';
 import { voltsCalibratedAt, withheldCharge, type BoardCountInput, type ChargeCal } from './socCharge';
 import type { Rest } from './restReadings';
 import { dqWindowWords, type SocAnchor } from './history';
@@ -62,6 +63,27 @@ export function boardAnchorText(b: Pick<BoardCountInput, 'anchorKind' | 'anchorA
   if (!finite(b.anchorAgeMaxS) || !finite(b.atS)) return `counted since ${kind}; its age was not reported`;
   const age = b.anchorAgeMaxS + Math.max(0, nowS - b.atS);
   return `counted since ${kind} at most ${ageAtMostText(age)} ago`;
+}
+
+/**
+ * The one short line under a charge gauge with no number (E13).
+ * ⚠️ "no reading yet" ONLY WHEN THAT IS TRUE. A withheld figure has readings it will not stand behind, and a board
+ * reading ~0 V has no battery on it; both used to print a warning here, and neither is "nothing yet". The reason is in
+ * Details; the word is what stays on the closed view.
+ */
+export function chargeEmptyHint(label: string | null | undefined): string {
+  if (label === 'not measured') return 'no reading yet';
+  if (label === 'no battery connected') return label;
+  return 'withheld';
+}
+
+/**
+ * The range a shown figure must keep beside its number on the closed view, or null.
+ * ⚠️ E12's CONDITION. A health figure that failed the Rough bar is shown anyway only with its range beside it: "we
+ * obviously know it's rough" (E13) took the pill off figures that passed, not this one.
+ */
+export function wideFigureRange(g: Pick<GaugeView, 'tier' | 'value01' | 'range'> | null | undefined): string | null {
+  return g && g.tier === 'withheld' && g.value01 != null && g.range ? g.range : null;
 }
 
 export interface GaugeView {
@@ -506,7 +528,11 @@ export function crankTempVoid(c: { tempFrozen?: boolean | null; dqKinds?: readon
  * Projected life (SOH-11)
  * ------------------------------------------------------------------ */
 
-export interface WearCard { heading: string; caption: string; tier: Tier | null }
+export interface WearCard {
+  heading: string; caption: string; tier: Tier | null;
+  /** The heading is the at-the-threshold warning, which a closed row has to go on saying. */
+  atLine?: boolean;
+}
 
 /**
  * The projected-life card from the wear trend (wearTrend.ts). The months go
@@ -522,6 +548,7 @@ export function wearCard(w: WearTrend | null | undefined, band: SohBand | null |
   if (w.status === 'published' && atLine) {
     return {
       heading: 'May already be at the replacement threshold - no date can be given yet',
+      atLine: true,
       caption: 'The measured wear trend puts this battery at or near the resistance at which a starter battery is normally condemned.'
         + (isUncheckedSegment(w.segment) ? ' Firmware 0.43.0 changed how starts are captured and nothing has checked these starts against earlier ones.' : ''),
       // E10: this claim takes no months through eolMethods, so the capture segment's cap is applied here.
@@ -555,6 +582,9 @@ export function wearCard(w: WearTrend | null | undefined, band: SohBand | null |
 
 export type RinJumpState = 'rise' | 'none-reported' | 'not-evaluated';
 
+/** From this version est::sohGate stops refusing SAMPLES_LOST (firmware PR #48, OPEN_WORK E13). */
+const GATE_ADMITS_LOST_FIRMWARE = '0.44.0';
+
 /**
  * What the rin_jump card says. 'rise': the board latched RIN_JUMP. "No sharp
  * rise reported" ONLY when the live frame carries TFlag.SOH_VALID (the board's
@@ -587,6 +617,11 @@ export function rinJumpCard(a: {
   }
   if (a.liveFlags == null) {
     return { state: 'not-evaluated', text: 'Not evaluated on this screen: whether the board\'s own health gate has admitted a start since it restarted is read only while it is connected.' };
+  }
+  // ⚠️ THE FLAG IS THE REASON ONLY UP TO 0.43. From 0.44.0 the board's gate admits a SAMPLES_LOST start (E13), so on a
+  // board just updated, with no start since, naming the run would blame the flag for a check that has simply not run yet.
+  if (firmwareAtLeast(a.firmware, GATE_ADMITS_LOST_FIRMWARE) === true) {
+    return { state: 'not-evaluated', text: 'Not evaluated yet: the board checks at its next start.' };
   }
   let run = 0;
   while (run < a.cranks.length && (a.cranks[run].flags & CFlag.SAMPLES_LOST) !== 0) run++;

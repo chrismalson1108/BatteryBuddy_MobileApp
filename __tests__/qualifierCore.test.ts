@@ -316,7 +316,7 @@ describe('E12 (Chris, 2026-11-04): health_pct keeps a point estimate when withhe
   });
   test('tierText says "shown anyway" instead of "No number" exactly when wideRangeFigure is present', () => {
     const q = qualify('health_pct', 60, [b(31, 5)]);
-    expect(tierText(q)).toBe("Shown anyway, at Chris's instruction: the range is wider than the Rough bar; treat it as Rough or worse.");
+    expect(tierText(q)).toBe("Shown anyway: the range is wider than the Rough bar; treat it as Rough or worse.");
     expect(tierText(qualify('health_pct', 50, [b(1)], ['no-rating']))).toBe('No number: no battery rating.');
   });
 });
