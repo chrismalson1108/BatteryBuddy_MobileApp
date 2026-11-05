@@ -80,6 +80,14 @@ export function movedBoardText(m: { movedToName: string | null; lastCrankS: numb
   return `${m.movedToName ? `This monitor is on ${m.movedToName} now` : 'This monitor is no longer on this vehicle'}. Everything it recorded here is kept and shown, through its last start here on ${when}.`;
 }
 
+/** The line on a vehicle that also shows an earlier monitor's records (OPEN_WORK E16). Health stays on the live board. */
+export function earlierBoardsText(boards: readonly { firstCrankS: number; lastCrankS: number }[]): string {
+  const day = (s: number) => new Date(s * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  const from = Math.min(...boards.map((b) => b.firstCrankS));
+  const to = Math.max(...boards.map((b) => b.lastCrankS));
+  return `History includes ${boards.length === 1 ? 'an earlier monitor' : 'earlier monitors'}, ${day(from)} to ${day(to)}. Health uses this monitor only.`;
+}
+
 /**
  * The one short line under a charge gauge with no number (E13).
  * ⚠️ "no reading yet" ONLY WHEN THAT IS TRUE. A withheld figure has readings it will not stand behind, and a board

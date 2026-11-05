@@ -116,6 +116,8 @@ export interface VehicleRow {
   created_at: number; updated_at: number;
   /** Set when the user archives it. The measurements are never touched. */
   archived_at?: number | null;
+  /** The vehicle this one's records now show under (OPEN_WORK E16). The cloud's to set; no phone writes it. */
+  merged_into?: Id | null;
   /**
    * ⚠️ THE CLOUD HAS THIS COLUMN AND THE LOCAL TABLE DOES NOT, so it is
    * optional and reads undefined on this phone. A delete is hard locally and
@@ -135,7 +137,7 @@ export interface VehicleRow {
  */
 export async function listVehicles(): Promise<VehicleRow[]> {
   return (await db()).getAllAsync<VehicleRow>(
-    'SELECT * FROM vehicles WHERE archived_at IS NULL ORDER BY created_at ASC'
+    'SELECT * FROM vehicles WHERE archived_at IS NULL AND merged_into IS NULL ORDER BY created_at ASC'
   );
 }
 
@@ -242,7 +244,7 @@ export async function unarchiveVehicle(id: Id): Promise<void> {
 
 export async function listArchivedVehicles(): Promise<VehicleRow[]> {
   return (await db()).getAllAsync<VehicleRow>(
-    'SELECT * FROM vehicles WHERE archived_at IS NOT NULL ORDER BY archived_at DESC'
+    'SELECT * FROM vehicles WHERE archived_at IS NOT NULL AND merged_into IS NULL ORDER BY archived_at DESC'
   );
 }
 
@@ -475,6 +477,60 @@ export async function movedBoardForVehicle(vehicleId: Id): Promise<MovedBoard | 
     ? await d.getFirstAsync<{ name: string }>('SELECT name FROM vehicles WHERE id = ?', [device.vehicle_id])
     : null;
   return { device, movedToName: to?.name ?? null, lastCrankS: last.s };
+}
+
+export async function setVehicleMergedInto(vehicleId: Id, mergedInto: Id | null): Promise<void> {
+  // No updated_at bump: this is the cloud's value arriving, not an edit for this phone to push back.
+  await (await db()).runAsync('UPDATE vehicles SET merged_into = ? WHERE id = ? AND merged_into IS NOT ?',
+    [mergedInto, vehicleId, mergedInto]);
+}
+
+/** The vehicles whose records show under this one. */
+export async function vehiclesMergedInto(vehicleId: Id): Promise<VehicleRow[]> {
+  return (await db()).getAllAsync<VehicleRow>('SELECT * FROM vehicles WHERE merged_into = ?', [vehicleId]);
+}
+
+/**
+ * A board that recorded the vehicles merged into this one, and on which of their batteries. The starts say which
+ * board, as movedBoardForVehicle reads them. untilS bounds its drives and rests: a board now paired to some other
+ * vehicle stops at its last start here, since its log runs on under that car. One still paired to a merged vehicle
+ * never left this car, so all of its log counts (null), bar what data_annotations exclude.
+ */
+export interface EarlierBoard {
+  deviceId: string; batteryIds: Id[]; chemistry: number; firstCrankS: number; lastCrankS: number;
+  untilS: number | null; zeroed: number | null;
+}
+
+export async function earlierBoardsForVehicle(vehicleId: Id): Promise<EarlierBoard[]> {
+  const rows = await (await db()).getAllAsync<{
+    device_id: string; battery_id: Id; chemistry: number; first_s: number; last_s: number; zeroed: number | null; on_merged: number;
+  }>(
+    `SELECT c.device_id, c.battery_id, b.chemistry, MIN(c.epoch_s) AS first_s, MAX(c.epoch_s) AS last_s, d.zeroed,
+            EXISTS (SELECT 1 FROM vehicles p WHERE p.id = d.vehicle_id AND p.merged_into = v.merged_into) AS on_merged
+       FROM vehicles v
+       JOIN batteries b ON b.vehicle_id = v.id
+       JOIN crank_events c ON c.battery_id = b.id
+       LEFT JOIN devices d ON d.device_id = c.device_id
+      WHERE v.merged_into = ? AND c.epoch_s IS NOT NULL
+      GROUP BY c.device_id, c.battery_id
+      ORDER BY last_s DESC`,
+    [vehicleId]);
+  const out = new Map<string, EarlierBoard>();
+  for (const r of rows) {
+    const b = out.get(r.device_id);
+    if (b) {
+      b.batteryIds.push(r.battery_id);
+      b.firstCrankS = Math.min(b.firstCrankS, r.first_s);
+      b.lastCrankS = Math.max(b.lastCrankS, r.last_s);
+      if (b.untilS != null) b.untilS = b.lastCrankS;
+    } else {
+      out.set(r.device_id, {
+        deviceId: r.device_id, batteryIds: [r.battery_id], chemistry: r.chemistry,
+        firstCrankS: r.first_s, lastCrankS: r.last_s, untilS: r.on_merged ? null : r.last_s, zeroed: r.zeroed,
+      });
+    }
+  }
+  return [...out.values()];
 }
 
 export async function getDeviceForVehicle(vehicleId: Id): Promise<DeviceRow | null> {
@@ -876,6 +932,15 @@ export async function listCranksForBattery(deviceId: string, batteryId: Id, limi
   const rows = await (await db()).getAllAsync<CrankRow>(
     'SELECT * FROM crank_events WHERE device_id = ? AND battery_id = ? ORDER BY epoch_s DESC, seq DESC LIMIT ?',
     [deviceId, batteryId, limit]);
+  return rows.map(rowToCrank);
+}
+
+export async function listCranksForBatteries(deviceId: string, batteryIds: readonly Id[], limit = 200): Promise<CrankEvent[]> {
+  if (!batteryIds.length) return [];
+  const rows = await (await db()).getAllAsync<CrankRow>(
+    `SELECT * FROM crank_events WHERE device_id = ? AND battery_id IN (${batteryIds.map(() => '?').join(',')})
+      ORDER BY epoch_s DESC, seq DESC LIMIT ?`,
+    [deviceId, ...batteryIds, limit]);
   return rows.map(rowToCrank);
 }
 

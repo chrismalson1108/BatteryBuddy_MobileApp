@@ -50,6 +50,7 @@ import {
   chargeEmptyHint, movedBoardText, plainFigure, wideFigureRange, closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, restLogWindowFromS, rowsBackToLastDrive, REST_LOG_LOOKBACK_S, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
   staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
+  earlierBoardsText,
 } from '../../domain/vehicleView';
 import { ArcGauge, Body, Button, Caption, Card, DetailsToggle, Divider, Heading, KeyValue, MoreText, SectionRow, Pill, ProgressBar, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
@@ -1312,11 +1313,12 @@ export default function VehicleScreen() {
         <>
         {/* ⚠️ NOT `> 1`. With a single stored crank the only way into the history was absent, so a board holding
             one event looked like a board with no history at all. */}
-        {cranks.length > 0 ? (
+        {summary?.earlierBoards?.length ? <Caption style={{ marginBottom: space.xs }}>{earlierBoardsText(summary.earlierBoards)}</Caption> : null}
+        {cranks.length > 0 || summary?.earlierBoards?.length ? (
           <Pressable onPress={() => router.push(`/history/${vehicle.id}`)} hitSlop={8} accessibilityRole="button" style={{ alignSelf: 'flex-end' }}>
             {/* ⚠️ THE LIST IS CAPPED AT 40 BY THE QUERY, so this printed "See all 40" on a device with 200 stored -
                 the one number on the row is the limit, not the count. */}
-            <Caption style={{ color: t.accent, fontWeight: '600' }}>{cranks.length >= 40 ? 'See all' : `See all ${cranks.length}`}</Caption>
+            <Caption style={{ color: t.accent, fontWeight: '600' }}>{cranks.length >= 40 || summary?.earlierBoards?.length ? 'See all' : `See all ${cranks.length}`}</Caption>
           </Pressable>
         ) : null}
         {lastCrank ? (

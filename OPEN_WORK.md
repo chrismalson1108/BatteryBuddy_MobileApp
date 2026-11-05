@@ -39,6 +39,11 @@ section Z for the current state.
   answered by the data. INSTALL_CHANGE on cfae 11-03 18:15 to 20:39: repeated reboots, +1200 A rail rows and six calibration changes around
   starts #1-4, and #2 and #4 read 8-9 % high. Median effect 5.434 to 5.420 mOhm, about 0.3 health points.
 - **LukesmobileN16 is merged too:** it holds start #106 and the 10-22 and 10-28 drives on 733a, and one real start on board 1cc3.
+- **Release order:** the migration, then the OTA, then the merge rows. Doing them out of order is safe: the pull reads `merged_into` in
+  its own query and survives the column being absent, and old JS ignores it. Archiving Lukesmobile before the OTA would hide its data
+  until the OTA lands, so the rows go last.
+- **Measured on the production rows, real screens, before and after:** health 46.7 % both ways. Starts 10 to 111, plus 6 hidden non-starts.
+  Chart 9 to 78 points. Drives 10 to 94. Rests 3 to 63. A phone holds raw samples for 14 days, so it lists fewer of the old drives.
 - **Open for Chris:** the model year (Lukesmobile says 2015, Luke v2.2 says 2016; the merged vehicle keeps 2016).
 ## E17. Asked for by Chris, 2026-11-05: are the V1 starts actually clean?
 

@@ -37,23 +37,36 @@ export default function RestsScreen() {
   const deviceId = boardOf(summary);
   const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const [rests, setRests] = useState<Rest[] | null>(null);
+  // Rests of the earlier monitors merged into this vehicle. Listed and charted; "the reading that counts now" is never one.
+  const [earlierRests, setEarlierRests] = useState<(Rest & { boardId: string })[]>([]);
+  const earlierBoards = summary?.earlierBoards;
+  const earlierKey = (earlierBoards ?? []).map((b) => `${b.deviceId}@${b.untilS}`).join('|');
 
   useEffect(() => {
     nav.setOptions({ title: summary ? `${summary.vehicle.name} resting voltage` : 'Resting voltage' });
   }, [nav, summary]);
 
   const load = useCallback(async () => {
+    const past: (Rest & { boardId: string })[] = [];
+    for (const b of earlierBoards ?? []) {
+      if (b.deviceId === deviceId) continue;
+      const q = await loadRestsQualified(b.deviceId, { chemistry: b.chemistry as Chemistry, untilEpoch: b.untilS });
+      past.push(...q.rests.map((r) => ({ ...r, boardId: b.deviceId })));
+    }
+    setEarlierRests(past.sort((x, y) => y.startS - x.startS));
     if (!deviceId) { setRests([]); return; }
     // Plan B4.2: each rest's reading qualified (chemistry, voltage calibration), for its tier pill and charge.
     setRests((await loadRestsQualified(deviceId, { chemistry: summary?.battery ? chem : null, untilEpoch: summary?.movedBoard?.lastCrankS ?? null })).rests);
-  }, [deviceId, chem, summary?.battery, summary?.movedBoard?.lastCrankS]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deviceId, chem, summary?.battery, summary?.movedBoard?.lastCrankS, earlierKey]);
   // Re-read whenever a sync rebuilds the fleet, as history/[id] does.
   useEffect(() => { void load(); }, [load, fleet]);
 
   if (rests == null) {
     return <Screen><View style={{ padding: space.xl }}><ActivityIndicator /></View></Screen>;
   }
-  if (!rests.length) {
+  const listed: (Rest & { boardId?: string })[] = [...rests, ...earlierRests];
+  if (!listed.length) {
     return (
       <Screen>
         <EmptyState
@@ -76,7 +89,7 @@ export default function RestsScreen() {
   // none for a temperature that was not measured (B1.6 - the qualifier refuses those too).
   const nowCharge = now ? restChargeText(now.best) : null;
   const nowHint = now ? restChargeHint(now.best) : null;
-  const trend: TrendPoint[] = rests
+  const trend: TrendPoint[] = listed
     .filter((r) => r.best)
     .map((r) => ({ t: r.best!.atS, v: r.best!.volts }))
     .sort((a, b) => a.t - b.t);
@@ -89,8 +102,8 @@ export default function RestsScreen() {
   return (
     <Screen>
       <FlatList
-        data={rests}
-        keyExtractor={(r) => r.id}
+        data={listed}
+        keyExtractor={(r) => `${r.boardId ?? ''}:${r.id}`}
         contentContainerStyle={{ padding: space.lg, gap: space.sm, paddingBottom: 60 }}
         ListHeaderComponent={
           <View style={{ marginBottom: space.md, gap: space.sm }}>
@@ -139,7 +152,7 @@ export default function RestsScreen() {
                 <TrendChart data={trend} width={width - space.lg * 4} color={t.good} unit="V" />
               </Card>
             ) : null}
-            <SectionHeader title={`${rests.length} rest${rests.length === 1 ? '' : 's'}`} />
+            <SectionHeader title={`${listed.length} rest${listed.length === 1 ? '' : 's'}`} />
           </View>
         }
         renderItem={({ item }) => {
@@ -156,7 +169,7 @@ export default function RestsScreen() {
           const rebuilt = item.readings65.some((x) => x.source === 'log' && x.volts != null);
           const fromPhone = item.direct.some((d) => d.kind === 'phone');
           return (
-            <Card onPress={() => router.push(`/rest/${deviceId}:${item.id}?vehicle=${id}`)} style={{ paddingVertical: space.md }}>
+            <Card onPress={() => router.push(`/rest/${item.boardId ?? deviceId}:${item.id}?vehicle=${id}`)} style={{ paddingVertical: space.md }}>
               <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
                 <View style={{ flex: 1 }}>
                   <Text style={[T.body, { color: t.text, fontWeight: '600' }]}>{clock(item.startS)}</Text>

@@ -7,9 +7,9 @@ import * as DB from '../../db';
 import { markCrankContext, markFrozenTemps } from '../../lib/tempHealth';
 import { useApp } from '../../state/store';
 import { boardOf } from '../../state/fleetSort';
-import { deviceTimeline } from '../../state/fleetHealth';
+import { deviceTimeline, earlierBoardAnchors } from '../../state/fleetHealth';
 import { CFlag, Chemistry, type CrankEvent } from '../../device/contract';
-import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank } from '../../domain/estimation';
+import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank, type RestedAnchor, type ResistanceTrendPoint } from '../../domain/estimation';
 import { crankDqExcludedBy, crankRExcludedBy, dqWindowWords, resistanceChartSeries } from '../../domain/history';
 import { crankShown, crankTierHint } from '../../domain/crankShown';
 import { recordIsNotAStart } from '../../domain/looseStarts';
@@ -42,6 +42,9 @@ export function historyCountLabel(n: number, limit: number = HISTORY_LIMIT, notS
 /** The history list's sentence when the data-quality marks could not be read (fail closed, review round 5). */
 export const HISTORY_MARKS_FAILED_TEXT = 'Not graded: the data-quality marks for these starts could not be read, so which of them fall in a window excluded for crank resistance is unknown. No resistance chart and no resistance on any row until they can be.';
 
+/** A start and the board that recorded it: seq is only unique per board. */
+type BoardCrank = GradedCrank & { deviceId: string };
+
 export default function HistoryScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
@@ -58,13 +61,19 @@ export default function HistoryScreen() {
   const deviceId = boardOf(summary);
   // Only the board on this vehicle: connected under another car, a board that has moved on is not this screen's to fetch from.
   const live = activeDeviceId === summary?.device?.device_id && connection.phase === 'ready';
-  const [cranks, setCranks] = useState<GradedCrank[]>([]);
+  const earlierBoards = summary?.earlierBoards;
+  const earlierKey = (earlierBoards ?? []).map((b) => `${b.deviceId}@${b.lastCrankS}@${b.batteryIds.join(',')}`).join('|');
+  const earlierRef = useRef(earlierBoards);
+  earlierRef.current = earlierBoards;
+  const [cranks, setCranks] = useState<BoardCrank[]>([]);
+  const [earlierAnchors, setEarlierAnchors] = useState<Map<string, RestedAnchor[]>>(new Map());
   // The first load has finished: until then the screen says it is loading, not "No crank events yet".
   const [loaded, setLoaded] = useState(false);
   // The data-quality marks could not be read: fail closed - no chart and no R on any row (review round 5).
   const [marksFailed, setMarksFailed] = useState(false);
-  const [haveWave, setHaveWave] = useState<Set<number>>(new Set());
-  const [verdicts, setVerdicts] = useState<Map<number, boolean | null>>(new Map());
+  // Both keyed `${deviceId}:${seq}`.
+  const [haveWave, setHaveWave] = useState<Set<string>>(new Set());
+  const [verdicts, setVerdicts] = useState<Map<string, boolean | null>>(new Map());
   const [fetching, setFetching] = useState<number | null>(null);
 
   // ⚠️ THE SUMMARY AND THE WAVEFORM ARE DIFFERENT DOWNLOADS, AND ONLY ONE IS
@@ -82,7 +91,8 @@ export default function HistoryScreen() {
       });
       if (w?.length) {
         await DB.saveWaveform(deviceId, c.seq, w);
-        setHaveWave(await DB.waveformSeqs(deviceId));
+        const seqs = await DB.waveformSeqs(deviceId);
+        setHaveWave((prev) => new Set([...prev, ...[...seqs].map((q) => `${deviceId}:${q}`)]));
         void pushToCloud();
       }
     } catch (e: any) {
@@ -93,41 +103,65 @@ export default function HistoryScreen() {
   useEffect(() => { nav.setOptions({ title: summary ? `${summary.vehicle.name} history` : 'History' }); }, [nav, summary]);
 
   const load = useCallback(async () => {
-    if (!deviceId) return;
-    const listed = summary?.movedBoard && summary.battery
-      ? await DB.listCranksForBattery(deviceId, summary.battery.id, HISTORY_LIMIT)
-      : await DB.listCranks(deviceId, HISTORY_LIMIT, summary?.battery?.id ?? null);
-    const frozen = await markFrozenTemps(deviceId, listed);
-    // Plan B4.2 (SOH-14, B3.3 hand-off): the chart grades each crank exactly as the health figure does, so it
-    // needs the same marks - data quality, the pre-crank temperature, the rest class, the capture revision.
-    let rows: GradedCrank[] = frozen;
+    const earlier = earlierRef.current ?? [];
+    if (!deviceId && !earlier.length) return;
+    const byBoard = new Map<string, CrankEvent[]>();
+    if (deviceId) {
+      byBoard.set(deviceId, summary?.movedBoard && summary.battery
+        ? await DB.listCranksForBattery(deviceId, summary.battery.id, HISTORY_LIMIT)
+        : await DB.listCranks(deviceId, HISTORY_LIMIT, summary?.battery?.id ?? null));
+    }
+    for (const b of earlier) {
+      byBoard.set(b.deviceId, [...(byBoard.get(b.deviceId) ?? []), ...await DB.listCranksForBatteries(b.deviceId, b.batteryIds, HISTORY_LIMIT)]);
+    }
     let failed = false;
-    // ⚠️ WITH EVERY CRANK OF THE DEVICE AS restedStart'S EVIDENCE, as fleetHealth passes it (B4.2 review): the
-    // rest verdict is cached for the session, so one taken from this screen's 300 rows of one battery would be
-    // the verdict the headline reuses.
-    try {
-      const timeline = await deviceTimeline(deviceId, Math.floor(Date.now() / 1000));
-      const deviceCranks = (await DB.listCranks(deviceId, 100_000)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
-      rows = await markCrankContext(deviceId, frozen, { timeline, deviceCranks });
-    } catch { rows = frozen; failed = true; }
+    let rows: BoardCrank[] = [];
+    const anchors = new Map<string, RestedAnchor[]>();
+    for (const [board, listed] of byBoard) {
+      const frozen = await markFrozenTemps(board, listed);
+      // Plan B4.2 (SOH-14, B3.3 hand-off): the chart grades each crank exactly as the health figure does, so it
+      // needs the same marks - data quality, the pre-crank temperature, the rest class, the capture revision.
+      let marked: GradedCrank[] = frozen;
+      // ⚠️ WITH EVERY CRANK OF THE DEVICE AS restedStart'S EVIDENCE, as fleetHealth passes it (B4.2 review): the
+      // rest verdict is cached for the session, so one taken from this screen's 300 rows of one battery would be
+      // the verdict the headline reuses.
+      try {
+        const timeline = await deviceTimeline(board, Math.floor(Date.now() / 1000));
+        const deviceCranks = (await DB.listCranks(board, 100_000)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
+        marked = await markCrankContext(board, frozen, { timeline, deviceCranks });
+      } catch { marked = frozen; failed = true; }
+      rows.push(...marked.map((c) => ({ ...c, deviceId: board })));
+      const past = earlier.find((b) => b.deviceId === board);
+      if (past && board !== deviceId) {
+        try { anchors.set(board, await earlierBoardAnchors(board, listed, past.chemistry as Chemistry)); } catch { failed = true; }
+      }
+    }
+    if (byBoard.size > 1) rows = rows.sort((x, y) => (y.epochS ?? 0) - (x.epochS ?? 0) || y.seq - x.seq).slice(0, HISTORY_LIMIT);
     // ⚠️ UNMARKED CRANKS HAVE NO dqKinds, SO EVERY WINDOW CHECK WOULD PASS THEM (B4.2 review round 5): the chart
     // would plot ground-test starts and the rows would print their R. Withhold both instead.
     setMarksFailed(failed);
     setCranks(rows);
+    setEarlierAnchors(anchors);
     setLoaded(true);
-    const seqs = await DB.waveformSeqs(deviceId);
-    setHaveWave(seqs);
-    // ⚠️ THIS IS NOT BOUNDED AT 12. The device ring holds 12, but the PHONE's
-    // waveform store is never pruned - every sync can add 12 and a pull up to 60
-    // per device - and this ran again on every `fleet` change. Holding every
-    // parsed trace in state cost about 47 MB per 100 traces for one boolean per
-    // row (W2-130). So only the verdict is kept, computed once per (device,
-    // seq) and cached for the session; each trace is dropped as soon as
-    // isWeakCrank has read it. Cranks we hold no waveform for get no entry and
-    // so no badge, which is isWeakCrank's contract.
-    setVerdicts(await computeWeakVerdicts(
-      deviceId, rows, seqs, (seq) => DB.getWaveform(deviceId, seq), VERDICTS));
-  }, [deviceId, summary?.battery?.id]);
+    const have = new Set<string>();
+    const weak = new Map<string, boolean | null>();
+    for (const board of byBoard.keys()) {
+      const seqs = await DB.waveformSeqs(board);
+      for (const q of seqs) have.add(`${board}:${q}`);
+      setHaveWave(new Set(have));
+      // ⚠️ THIS IS NOT BOUNDED AT 12. The device ring holds 12, but the PHONE's
+      // waveform store is never pruned - every sync can add 12 and a pull up to 60
+      // per device - and this ran again on every `fleet` change. Holding every
+      // parsed trace in state cost about 47 MB per 100 traces for one boolean per
+      // row (W2-130). So only the verdict is kept, computed once per (device,
+      // seq) and cached for the session; each trace is dropped as soon as
+      // isWeakCrank has read it. Cranks we hold no waveform for get no entry and
+      // so no badge, which is isWeakCrank's contract.
+      const verdict = await computeWeakVerdicts(board, rows.filter((c) => c.deviceId === board), seqs, (seq) => DB.getWaveform(board, seq), VERDICTS);
+      for (const [q, v] of verdict) weak.set(`${board}:${q}`, v);
+    }
+    setVerdicts(weak);
+  }, [deviceId, summary?.battery?.id, earlierKey]);
 
   // Same staleness bug the vehicle screen had: `load` only changes identity
   // when the device or battery id does, so this ran once and never saw anything
@@ -151,16 +185,28 @@ export default function HistoryScreen() {
   const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const crankAnchors = summary?.crankAnchors;
   const graded = useMemo(() => {
-    const anchors = crankAnchors ?? [];
-    const chart = resistanceChartSeries(marksFailed ? [] : resistanceTrendPoints(cranks, { chemistry: chem, anchors }));
+    const points: ResistanceTrendPoint[] = [];
+    let refusedN = 0;
+    let noRN = 0;
+    for (const board of new Set(cranks.map((c) => c.deviceId))) {
+      const own = board === deviceId;
+      const rows = cranks.filter((c) => c.deviceId === board);
+      const anchors = (own ? crankAnchors : earlierAnchors.get(board)) ?? [];
+      const boardChem = (own ? chem : earlierBoards?.find((b) => b.deviceId === board)?.chemistry ?? chem) as Chemistry;
+      const pts = marksFailed ? [] : resistanceTrendPoints(rows, { chemistry: boardChem, anchors });
+      // Two boards are two rulers: the line breaks between them, as it does at a capture change.
+      points.push(...(own ? pts : pts.map((p) => ({ ...p, segment: `${board}:${p.segment}` }))));
+      const starts = rows.filter((c) => c.epochS != null && !notAStart(c));
+      const plotted = new Set(pts.map((p) => p.seq));
+      const refused = starts.filter((c) => !plotted.has(c.seq)
+        && measurementRefusal(c, boardChem, restedAnchorBefore(anchors, c.epochS)) != null).length;
+      refusedN += refused;
+      noRN += starts.filter((c) => !plotted.has(c.seq)).length - refused;
+    }
+    const chart = resistanceChartSeries(points);
     const trend = chart.points;
-    const starts = cranks.filter((c) => c.epochS != null && !notAStart(c));
-    const plotted = new Set(trend.map((p) => p.seq));
-    const refusedN = starts.filter((c) => !plotted.has(c.seq)
-      && measurementRefusal(c, chem, restedAnchorBefore(anchors, c.epochS)) != null).length;
-    const noRN = starts.filter((c) => !plotted.has(c.seq)).length - refusedN;
     return { chart, trend, refusedN, noRN, restedN: trend.filter((p) => p.rested).length };
-  }, [cranks, marksFailed, chem, crankAnchors]);
+  }, [cranks, marksFailed, chem, crankAnchors, earlierAnchors, earlierBoards, deviceId]);
 
   // ⚠️ HIDDEN, NOT DELETED (Chris, 2026-11-05). A record that was never a start (733a #79-84) stays in the database
   // and one tap away; it just does not sit in the list of starts or inflate its count.
@@ -226,7 +272,7 @@ export default function HistoryScreen() {
     <Screen>
       <FlatList
         data={listed}
-        keyExtractor={(c) => String(c.seq)}
+        keyExtractor={(c) => `${c.deviceId}:${c.seq}`}
         contentContainerStyle={{ padding: space.lg, gap: space.sm, paddingBottom: 60 }}
         ListHeaderComponent={
           trend.length > 3 ? (
@@ -246,6 +292,7 @@ export default function HistoryScreen() {
                   {`Each point is one start the health figure uses, normalised to 25 °C on the CDR temperature curve; its whisker is `
                     + `twice the 1.2 % back-to-back repeatability plus the cold-curve width below 21 °C. `
                     + (restedN ? `Filled points (${restedN}) are starts after 8 h or more of rest. ` : '')
+                    + (earlierBoards?.length ? 'The line also breaks where the monitor itself changed: two boards are two rulers. ' : '')
                     + (chart.segments.length > 1
                       ? `The line breaks where the monitor's crank capture changed - firmware 0.29 moved readings about 5 % - so a step across a break is not the battery. `
                       : 'Firmware 0.29 changed how starts are captured and moved readings about 5 %: a step across that update is not the battery. ')}
@@ -297,9 +344,9 @@ export default function HistoryScreen() {
           // cranks while opening any one of them said "Normal". A verdict that
           // disagrees with itself one tap apart is worse than no verdict.
           // null means no waveform, which means no verdict: render nothing.
-          const weak = verdicts.get(item.seq) ?? null;
+          const weak = verdicts.get(`${item.deviceId}:${item.seq}`) ?? null;
           return (
-            <Card onPress={() => router.push(`/crank/${deviceId}:${item.seq}?vehicle=${id}`)} style={{ paddingVertical: space.md }}>
+            <Card onPress={() => router.push(`/crank/${item.deviceId}:${item.seq}?vehicle=${id}`)} style={{ paddingVertical: space.md }}>
               <Row style={{ justifyContent: 'space-between' }}>
                 <View style={{ flex: 1 }}>
                   <Text style={[T.body, { color: t.text, fontWeight: '600' }]}>
@@ -320,9 +367,9 @@ export default function HistoryScreen() {
                   {r && crankTierHint(shown.rQ) ? <Caption style={{ textAlign: 'right' }}>{crankTierHint(shown.rQ)}</Caption> : null}
                   <Row gap={6}>
                     {weak === true ? <Pill label="Weak" color={t.watch} /> : null}
-                    {haveWave.has(item.seq)
+                    {haveWave.has(`${item.deviceId}:${item.seq}`)
                       ? <Pill label="Graph" color={t.good} />
-                      : live
+                      : live && item.deviceId === deviceId
                         ? <Pressable
                             onPress={(e) => { e.stopPropagation?.(); void fetchWave(item); }}
                             hitSlop={8}

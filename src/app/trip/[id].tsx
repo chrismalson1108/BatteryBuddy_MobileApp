@@ -6,7 +6,7 @@ import Svg, { Path, Rect, Line, Text as SvgText } from 'react-native-svg';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
-import { summaryForBoard } from '../../state/fleetSort';
+import { boardsOf, summaryForBoard } from '../../state/fleetSort';
 import { deriveTrips, meanValidChargingTempC, type Trip, type LogPoint } from '../../domain/trips';
 import type { CrankEvent } from '../../device/contract';
 import { humanDuration, whenLabel } from '../(tabs)/trips';
@@ -181,7 +181,7 @@ export default function TripScreen() {
     const ratedAh = summaryForBoard(fleet, deviceId)?.battery?.rated_ah ?? null;
     const board = await tripBoardContext(deviceId, ratedAh, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
     const boardOwner = summaryForBoard(fleet, deviceId);
-    const deviceZeroed = boardOwner?.device?.zeroed ?? boardOwner?.movedBoard?.zeroed ?? null;
+    const deviceZeroed = boardsOf(boardOwner).find((b) => b.deviceId === deviceId)?.zeroed ?? null;
     const trips = deriveTrips(deviceId, log, all, { shuntMicroOhm: board.cal.shuntMicroOhm ?? null });   // newest first
     const idx = trips.findIndex((x) => x.startedAt === startedAt);
     const found = idx >= 0 ? trips[idx] : null;

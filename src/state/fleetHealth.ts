@@ -20,7 +20,7 @@
  *  - capture revisions are written back to crank_events (backfill, TEM-8).
  */
 
-import { Chemistry } from '../device/contract';
+import { Chemistry, type CrankEvent } from '../device/contract';
 import * as DB from '../db';
 import {
   HEADLINE_CRANK_WINDOW, LEGACY_ASSUMED_RATED_CCA, changeSinceMonitoringBegan, computeSoh, headlineWindow, provisionalSoh, qualifiedRestedAnchors,
@@ -76,6 +76,15 @@ export async function deviceTimeline(deviceId: string, nowS: number): Promise<Fi
 
 async function annotationsOf(deviceId: string): Promise<DqAnnotation[]> {
   try { return await DB.listAnnotations(deviceId); } catch { return []; }
+}
+
+/**
+ * The rested anchors of an earlier monitor's starts, read as vehicleHealth reads the live board's. Each board grades
+ * by its own: another board's reading is another ruler.
+ */
+export async function earlierBoardAnchors(deviceId: string, cranks: CrankEvent[], chem: Chemistry): Promise<RestedAnchor[]> {
+  const rested = qualifiedRestedAnchors(await DB.listOcv(deviceId, 0, 50), null);
+  return markFrozenAnchors(deviceId, [...rested, ...await preCrankLogAnchors(deviceId, cranks, chem, rested, Infinity)]);
 }
 
 export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHealth> {

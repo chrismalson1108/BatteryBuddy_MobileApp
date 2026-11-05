@@ -3,7 +3,7 @@ import { ScrollView, View, Text, Pressable, useWindowDimensions, ActivityIndicat
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 
 import { useApp } from '../../state/store';
-import { summaryForBoard } from '../../state/fleetSort';
+import { boardsOf, summaryForBoard } from '../../state/fleetSort';
 import { Chemistry } from '../../device/contract';
 import { impliedSocPct } from '../../domain/estimation';
 import { OCV_MAX_DECAY_RATIO, OCV_WINDOWS_MIN, restPointsFrom, type RestPoint } from '../../domain/ocvFit';
@@ -40,7 +40,7 @@ export default function RestDetailScreen() {
   const { width } = useWindowDimensions();
   const fleet = useApp((s) => s.fleet);
   const summary = fleet.find((f) => f.vehicle.id === vehicle) ?? summaryForBoard(fleet, deviceId);
-  const untilS = summary?.movedBoard?.lastCrankS ?? null;
+  const untilS = boardsOf(summary).find((b) => b.deviceId === deviceId)?.untilS ?? summary?.movedBoard?.lastCrankS ?? null;
   const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const [rest, setRest] = useState<Rest | null | undefined>(undefined);
   const [loaded, setLoaded] = useState<QualifiedRests | null>(null);

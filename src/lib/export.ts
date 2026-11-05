@@ -490,13 +490,17 @@ export async function gatherExportInput(
   const annotations: NonNullable<ExportInput['annotations']> = {};
   const socState: NonNullable<ExportInput['socState']> = {};
 
-  const wantVehicle = (id: string | null) => !sel.vehicleIds.length
-    || (id != null && sel.vehicleIds.includes(id));
+  // A chosen vehicle brings the vehicles merged into it (OPEN_WORK E16), each still under its own name and battery.
+  const mergedVehicleIds: string[] = [];
+  for (const id of sel.vehicleIds) mergedVehicleIds.push(...(await DB.vehiclesMergedInto(id)).map((v) => v.id));
+  const chosen = [...sel.vehicleIds, ...mergedVehicleIds];
+  const wantVehicle = (id: string | null) => !chosen.length
+    || (id != null && chosen.includes(id));
 
   // ⚠️ A CHOSEN VEHICLE'S RECORDS, EVEN IF ITS BOARD HAS GONE ON TO ANOTHER ONE (DB.movedBoardForVehicle). Choosing it used to
   // export nothing of its own. The board is whole: an export retains everything, and each crank row names its battery.
   const movedBoards: NonNullable<ExportInput['movedBoards']> = {};
-  for (const id of sel.vehicleIds) {
+  for (const id of chosen) {
     const moved = await DB.movedBoardForVehicle(id);
     if (moved) movedBoards[moved.device.device_id] = { vehicleId: id, lastCrankS: moved.lastCrankS };
   }
@@ -595,6 +599,7 @@ export async function gatherExportInput(
 
   return {
     movedBoards,
+    mergedVehicleIds,
     generatedAt: new Date(),
     appVersion,
     vehicles, batteries, devices, cranks, waveforms, ocv, samples, rollups, estimator, locations, linkEvents,
