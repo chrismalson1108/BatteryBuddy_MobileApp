@@ -19,6 +19,18 @@ section Z for the current state.
 
 ---
 
+## E19. Asked for by Chris, 2026-11-05: show some end of life at the UTD expo, Dec 10. NOT BUILT, recommendation with him
+
+"We need to show some sort of EOL. Should we lower the requirements? Can we use V1 and V2 data?" New cars will be V2 only, so mixing boards
+is only this car's question.
+
+- **Measured, 76 usable starts, 09-29 to 11-05, one offset per capture and board, day means:** +19 +/- 23 %/yr with a temperature term,
+  95 % -27 to +64 %/yr, t 0.82. Rested only: +45 +/- 40 %/yr, t 1.14. Nothing is distinguishable from zero. Boards agree: V1's last capture 5.465 mOhm,
+  V2 5.420, 0.8 % apart with 1.5 % scatter per start. So the limit is time, not measurement quality.
+- **Against the replace line, no trend needed:** 5.434 mOhm is 99.7 % of 5.452 at the 0.42 constant. At 0.35 it is 16 % past the line; at 0.50, 19 % short.
+- **Recommended:** keep the date's gate; add a labelled preliminary card with the line position and the trend with its interval, from both boards.
+  Check the car on a handheld tester and measure one new battery, which is what tightens the 0-80 % range.
+
 ## E18. Asked for by Chris, 2026-11-05: the merged vehicle's charts cover the full duration
 
 "Why does health say 0 to 80 %, and why did everything not transfer over? Shouldn't this show state of charge, state of health and
