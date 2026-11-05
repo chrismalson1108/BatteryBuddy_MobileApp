@@ -19,24 +19,27 @@ section Z for the current state.
 
 ---
 
-## E16. Asked for by Chris, 2026-11-05: one vehicle for Luke's car, and bad data out of the way. NOT BUILT, awaiting his answers
+## E16. Asked for by Chris, 2026-11-05: one vehicle for Luke's car, and bad data out of the way. BUILDING
 
 - **Asked:** Lukesmobile (V1 PCB) and Luke v2.2 (V2 PCB) are one car. Merge them so the data is not redundant, keep nothing out by
-  deleting it, and take incorrect data (tests, bad cranks) out of the merged view. Asked whether to archive both and start a new one.
-- **Proposed, not agreed:** keep Luke v2.2 as the one vehicle rather than a new one, which would need re-pairing and hold nothing new.
-  V1 board 441d644f733a becomes its past monitor (`replaced_at` set, `vehicle_id` moved); Lukesmobile and LukesmobileN16 archived. No row deleted. Starts, charts and drives show every board with a visible break at the change.
-  **Health not pooled:** two boards are two rulers (the reason a merge was rejected in `confirmReplaceMonitor`), and 0.6 % on 4 and 9
-  starts is encouraging, not proof. Bad data uses `data_annotations`, which exclude without deleting, plus a "show excluded" toggle.
-  An in-app action, not a database edit, since each phone holds its own copy; how an edit would reach them is unchecked.
-- **Measured 2026-11-05:** 733a has 106 starts, 72 clean by flags and windows. The rest are already excluded: ground test #79-94,
-  stuck temperature #85-100, re-cranks, early firmware era. cfae has 10, 9 clean (#3 a re-crank). Not annotated: rows at 15-16 V on
-  10-29 (733a 17:48-17:51, cfae 17:23-17:25 UTC), which look like a bench supply.
-- **LukesmobileN16 holds about a day (Chris asked, 2026-11-05):** board 1cc3abf50692 has 15 minutes (10-22 23:58 to 10-23 00:13 UTC, 88
-  samples, 1 start, 0 resting readings). Board 733a while paired to it has 1,679 samples, nearly all from 10-22 and 10-28: Lukesmobile's
-  last drive, two drives and start #106 on 10-28, and the 4-minute 15-16 V run on 10-29. His word: one day is not worth worrying about.
-  So 1cc3 is not attached in the merge; N16 is archived and its rows stay. #106 comes along with 733a.
-- **Open for Chris:** is V2 PCB CAMRY (board 1c8f5733ce6a, no starts) this car too? Were the 10-29 16 V rows a bench test? Battery
-  sticker CCA (640 vs 625, the source of most of the 45 vs 50 % gap) and the model year (2015 vs 2016).
+  deleting it, and take incorrect data (tests, bad cranks) out of the merged view.
+- **His answers, 2026-11-05:** Luke v2.2 is the merged vehicle. V2 PCB CAMRY was a one-day test and stays out. "Feel free to continue
+  merging everything." He asked whether the way to do it is visual or in the database, "so it's not coded in the app".
+- **Why not the database alone:** phones keep their own copy and it wins. Moving `batteries.vehicle_id` makes `createBattery` hit its own
+  primary key, which throws out of `pullEverything` and stops the pull on every phone. Moving `crank_events.battery_id` never lands,
+  because the pull is `INSERT OR IGNORE`. Moving `devices.vehicle_id` is pushed back by the next sync, because the guard lets pairing
+  decisions through. And the screens read one board per vehicle, so the rows would be correct and still not show.
+- **Why not rewriting `device_id`:** seq collides (1-106 and 1-10), and it would claim one board measured what another did. Two boards are
+  two rulers.
+- **What is being built:** the merge is data, one nullable column, `vehicles.merged_into`, which no phone writes. The app gets a general
+  "earlier monitors" feature with no vehicle or board named in the code. Original rows are not edited, and clearing the column undoes it.
+  Health stays on the live board only.
+- **Bad data, by `data_annotations`, which already reach phones with no release:** BENCH on 733a 10-29 17:42 to 17:51 and on cfae from its
+  first row to 11-03 18:15; both step 5, 6, 7 up to 16 V in even increments at about 0 A, which is a bench supply, so that question is
+  answered by the data. INSTALL_CHANGE on cfae 11-03 18:15 to 20:39: repeated reboots, +1200 A rail rows and six calibration changes around
+  starts #1-4, and #2 and #4 read 8-9 % high. Median effect 5.434 to 5.420 mOhm, about 0.3 health points.
+- **LukesmobileN16 is merged too:** it holds start #106 and the 10-22 and 10-28 drives on 733a, and one real start on board 1cc3.
+- **Open for Chris:** the model year (Lukesmobile says 2015, Luke v2.2 says 2016; the merged vehicle keeps 2016).
 
 ## E15. Asked for by Chris, 2026-11-05: no approximate sign on My Vehicles or the vehicle screen
 
