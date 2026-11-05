@@ -8,7 +8,7 @@
 import type { Chemistry } from '../device/contract';
 import { crankSegmentKey, internalResistance, isMeasurementGrade, resistanceAt25C_Cdr, restedAnchorBefore, SOH_REPLACE_RATIO, CRANK_R_UNCERTAINTY, type GradedCrank, type RestedAnchor } from './estimation';
 import { CCA_DERATE, CCA_DERATE_PLAUSIBLE } from './sohReference';
-import { condemnResistance, localDay, olsFit, WEAR_MIN_DAYS, WEAR_MIN_SPAN_DAYS } from './wearTrend';
+import { condemnResistance, olsFit, WEAR_MIN_DAYS, WEAR_MIN_SPAN_DAYS } from './wearTrend';
 
 /** Fewer than this says nothing about a slope, even with its range beside it. */
 export const PRELIM_TREND_MIN_DAYS = 8;
@@ -39,7 +39,7 @@ export interface PreliminaryEol {
 
 export function preliminaryEol(i: {
   rNowOhm: number | null | undefined; rRef: number | null | undefined; ratedCca: number | null | undefined; chemistry: Chemistry;
-  cranks: readonly GradedCrank[]; anchors: readonly RestedAnchor[]; tzOffsetS?: number;
+  cranks: readonly GradedCrank[]; anchors: readonly RestedAnchor[];
   /** The fit splits here (dataQuality.setupBoundaries): a calibration or setup change is a step, not wear. */
   boundaries?: readonly number[];
   /** The headline's band: a figure whose precision straddles the line is at it, wherever its median falls. */
@@ -62,7 +62,7 @@ export function preliminaryEol(i: {
     ratedCca: rated,
     impliedCca: rated != null ? rated * (rNew / rNow) : null,
     lineCca: rated != null ? rated * SOH_REPLACE_RATIO : null,
-    trend: resistanceTrendSoFar(i.cranks, i.chemistry, i.anchors, i.tzOffsetS, i.boundaries),
+    trend: resistanceTrendSoFar(i.cranks, i.chemistry, i.anchors, i.boundaries),
   };
 }
 
@@ -70,10 +70,12 @@ export function preliminaryEol(i: {
  * ln R25 per year over day means, so same-day starts do not count as independent. One offset per capture segment and
  * per stretch between setup changes, because a capture, calibration or setup change steps the reading and is not wear;
  * a term for rested starts, which read higher than restarts; and one for temperature.
+ *
+ * ⚠️ UTC DAYS, NOT THE PHONE'S. The same starts must give the same trend on every phone and in the final report, and a
+ * local day would move it with the phone's time zone (found in CI: +39 % a year in Chicago, +42 % in UTC).
  */
 export function resistanceTrendSoFar(
-  cranks: readonly GradedCrank[], chemistry: Chemistry, anchors: readonly RestedAnchor[], tzOffsetS?: number,
-  boundaries: readonly number[] = [],
+  cranks: readonly GradedCrank[], chemistry: Chemistry, anchors: readonly RestedAnchor[], boundaries: readonly number[] = [],
 ): PrelimTrend | null {
   const groups = new Map<string, { day: number; seg: string; rested: boolean; lnR: number[]; T: number[] }>();
   let nStarts = 0;
@@ -82,7 +84,7 @@ export function resistanceTrendSoFar(
     const r = internalResistance(c);
     if (r == null || !(r > 0)) continue;
     nStarts += 1;
-    const day = localDay(c.epochS, tzOffsetS);
+    const day = Math.floor(c.epochS / 86400);
     const seg = `${crankSegmentKey(c)}|${boundaries.filter((b) => b <= c.epochS!).length}`;
     const rested = c.restClass === 'rested';
     const key = `${day}|${seg}|${rested}`;

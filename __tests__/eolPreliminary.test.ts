@@ -104,9 +104,19 @@ describe('the trend so far', () => {
     });
     const blind = resistanceTrendSoFar(stepped, Chemistry.Flooded, [])!;
     expect(blind.lo).toBeGreaterThan(0);
-    const split = resistanceTrendSoFar(stepped, Chemistry.Flooded, [], undefined, [T0 + boundaryDay * DAY - 1])!;
+    const split = resistanceTrendSoFar(stepped, Chemistry.Flooded, [], [T0 + boundaryDay * DAY - 1])!;
     expect(split.lo).toBeLessThan(0);
     expect(split.hi).toBeGreaterThan(0);
+  });
+  it('reads the same in every time zone', () => {
+    const before = process.env.TZ;
+    try {
+      process.env.TZ = 'America/Chicago';
+      const chicago = resistanceTrendSoFar(days(0.3), Chemistry.Flooded, []);
+      process.env.TZ = 'Asia/Tokyo';
+      const tokyo = resistanceTrendSoFar(days(0.3), Chemistry.Flooded, []);
+      expect(tokyo).toEqual(chicago);
+    } finally { process.env.TZ = before; }
   });
   it('same-day starts count once toward the days, but all toward the starts', () => {
     const twice = [...days(0), ...days(0).map((c) => ({ ...c, seq: c.seq + 100, epochS: c.epochS! + 600 }))];
