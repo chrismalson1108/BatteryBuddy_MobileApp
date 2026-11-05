@@ -274,9 +274,16 @@ export default function VehicleScreen() {
     return () => { cancelled = true; };
   }, [deviceFirmware, fwChannel, fwSlotBytes]);
 
+  // ⚠️ A VEHICLE WHOSE BOARD HAS MOVED ON STOPS AT ITS LAST START. Everything below is keyed on the board, not the battery, so
+  // unbounded this screen read the other car's rests, parks and log as this vehicle's. Starts strictly by battery: listCranks
+  // also takes unassigned ones, which on a board that has moved on could be the other car's.
+  const untilS = movedBoard?.lastCrankS ?? null;
   const load = useCallback(async () => {
     if (!deviceId) return;
-    const frozenMarked = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null));
+    const batteryCranks = (limit: number) => (untilS != null && summary?.battery
+      ? DB.listCranksForBattery(deviceId, summary.battery.id, limit)
+      : DB.listCranks(deviceId, limit, summary?.battery?.id ?? null));
+    const frozenMarked = await markFrozenTemps(deviceId, await batteryCranks(40));
     // B4.1: marked as fleetHealth marks them (data quality, pre-crank temperature, rest class), so the
     // refusals this screen names are the gate's own. A failed read marks nothing (strict either way).
     let rows: GradedCrank[] = frozenMarked;
@@ -288,14 +295,16 @@ export default function VehicleScreen() {
     setLastWave(rows.length ? await DB.getWaveform(deviceId, rows[0].seq) : null);
     const startS = summary?.battery ? await DB.attributionStart(summary.battery.id, summary.battery.vehicle_id) : null;
     setBatteryStartS(startS);
-    const ocvRows = await DB.listOcv(deviceId, 0, 200);
-    const est = await DB.latestEstimatorState(deviceId);
+    const ocvRows = (await DB.listOcv(deviceId, 0, 200)).filter((r) => untilS == null || r.epoch_s <= untilS);
+    const est = untilS == null
+      ? await DB.latestEstimatorState(deviceId)
+      : (await DB.listEstimatorState(deviceId, 0, 100_000)).filter((r) => r.read_at <= untilS).sort((a, b) => b.read_at - a.read_at)[0] ?? null;
     const annRows = await DB.listAnnotations(deviceId).catch(() => [] as DqAnnotation[]);
     const calRow = await DB.latestDeviceCalibration(deviceId).catch(() => null);
     let readRowsEst: (ReanchorRead & SocAnchorRead & { reboots: number | null })[] = [];
     let parkReads: ParkRead[] = [];
     try {
-      const estAll = await DB.listEstimatorState(deviceId, 0, 100_000);
+      const estAll = (await DB.listEstimatorState(deviceId, 0, 100_000)).filter((r) => untilS == null || r.read_at <= untilS);
       parkReads = estAll.map((r) => ({ read_at: r.read_at, park_open: r.park_open, park_seconds: r.park_seconds, park_as: r.park_as }));
       readRowsEst = estAll.map((r) => ({
         read_at: r.read_at, last_ocv_epoch: r.last_ocv_epoch, anchor_byte: r.anchor_byte ?? null, flags: r.flags ?? null, firmware: r.firmware ?? null,
@@ -337,21 +346,21 @@ export default function VehicleScreen() {
     // most recent sample that was still charging, so it needs the drive before
     // the rest to find where the rest begins. Handing it only the quiet
     // samples would put t=0 wherever the query happened to start.
-    const loadNowS = Math.floor(Date.now() / 1000);
+    const loadNowS = untilS ?? Math.floor(Date.now() / 1000);
     // ⚠️ B5.4 (D4): THE DAY BEFORE THE NEWEST STORED SAMPLE, NOT BEFORE NOW (vehicleView.restLogWindowFromS), and
     // back to the drive before it when the rest is longer than that day (rowsBackToLastDrive) - so the card, the
     // rest detail and the rests list build the same rest from the same rows.
     const newestSample = await DB.latestSample(deviceId, 0, loadNowS).catch(() => null);
     const restFromS = restLogWindowFromS(newestSample?.epoch_s ?? null, loadNowS);
-    const windowRows = await DB.listSamples(deviceId, restFromS);
+    const windowRows = await DB.listSamples(deviceId, restFromS, loadNowS);
     let restRows = windowRows;
     try {
       const before = rowsBackToLastDrive(
         await DB.listSamples(deviceId, restFromS - REST_LOG_LOOKBACK_S, restFromS - 1), windowRows, CHARGING_VOLTS);
       if (before.length) restRows = [...before, ...windowRows];
     } catch { restRows = windowRows; }
-    const boardRows = await DB.listBoardOcv(deviceId);
-    const readRows = await DB.listBoardOcvReads(deviceId);
+    const boardRows = (await DB.listBoardOcv(deviceId)).filter((r) => untilS == null || r.epoch_s <= untilS);
+    const readRows = (await DB.listBoardOcvReads(deviceId)).filter((r) => untilS == null || r.ocv_epoch <= untilS);
     // Plan B1.6: a resting reading at a temperature that was not measured keeps
     // its volts and loses its percentage - judged by the annotations AND the
     // log (a frozen run), so a phone whose detectors have not run still
@@ -380,13 +389,13 @@ export default function VehicleScreen() {
     setBoardOcv(boardRows);
     setBoardReads(readRows);
     setTempInvalidAt(() => invalidAt);
-    const since = Math.floor(Date.now() / 1000) - 30 * 86400;
-    const rollups = await DB.listRollups(deviceId, since);
+    const since = loadNowS - 30 * 86400;
+    const rollups = (await DB.listRollups(deviceId, since)).filter((r) => untilS == null || r.hour_s <= untilS);
     // B5.4 (D8): the rollups alone until the raw log below is read (then the recent hours join them).
     let trendHours: TrendPoint[] = rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max }));
     let trendRaw = false;
     setSocRollups(rollups);
-    setHourlySoc(await DB.listHourlySoc(deviceId, since));
+    setHourlySoc((await DB.listHourlySoc(deviceId, since)).filter((r) => untilS == null || r.hour_s <= untilS));
     // ⚠️ THE COUNT'S BAND NEEDS THE LOG ITSELF (history.socHistoryHours; B4.2 hand-off). Each row carries the
     // B1.6 verdict on its temperature (only a positive verdict is a measurement: an unreachable verdict refuses
     // every row) and whether a live annotation excludes it for 'charge'. Any failure leaves no summary, so no
@@ -397,12 +406,12 @@ export default function VehicleScreen() {
     let histInvalid: (epochS: number, tempC: number | null) => boolean = () => true;
     let histClock: ((epochS: number) => number | null) | null = null;
     try {
-      const histLog = await DB.listSamples(deviceId, since);
+      const histLog = await DB.listSamples(deviceId, since, loadNowS);
       histClock = restClockFromLog(histLog, CHARGING_VOLTS);
       // ⚠️ B5.4 (D8): THE LAST 14 DAYS TOO. Rollups exist only for hours older than now - 14 d (rollupAndPrune), so
       // the chart stopped a fortnight back; the newer whole hours are averaged here from the raw log with the
       // rollup's own row rules (terminalTrend.ts).
-      const th = terminalTrend(rollups, histLog, { nowS: Math.floor(Date.now() / 1000), sinceS: since, annotations: annRows, deviceId });
+      const th = terminalTrend(rollups, histLog, { nowS: loadNowS, sinceS: since, annotations: annRows, deviceId });
       trendHours = th.map((h) => ({ t: h.t, v: h.v, lo: h.lo, hi: h.hi }));
       trendRaw = true;
       setTrendRecent(th.some((h) => h.fromRaw) ? 'raw' : 'none');
@@ -421,13 +430,13 @@ export default function VehicleScreen() {
     // ⚠️ EVERY CRANK ON THIS BATTERY, AND ANCHORS FOR ALL OF THEM. A count
     // cap cut the oldest points - the near-new end wear is judged against -
     // and the store's anchors only cover its newest 40 cranks (historyAnchors).
-    const all = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, HISTORY_CRANK_LIMIT, summary?.battery?.id ?? null));
+    const all = await markFrozenTemps(deviceId, await batteryCranks(HISTORY_CRANK_LIMIT));
     // B4.2 hand-off: marked exactly as fleetHealth marks the headline's cranks - the firmware timeline (capture
     // revision, so the line breaks where the capture changed) and EVERY crank record of the device (the rest
     // verdict). A failed read marks nothing beyond the frozen-temperature mark (strict either way).
     let allMarked: GradedCrank[] = all;
     try {
-      const timeline = await deviceTimeline(deviceId, loadNowS);
+      const timeline = await deviceTimeline(deviceId, Math.floor(Date.now() / 1000));
       const deviceCranks = (await DB.listCranks(deviceId, HISTORY_CRANK_LIMIT)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
       allMarked = await markCrankContext(deviceId, all, { timeline, deviceCranks });
     } catch { allMarked = all; }
@@ -442,7 +451,7 @@ export default function VehicleScreen() {
     setHistoryRestClock(() => histClock);
     setHistoryAnchorRows(anchorRows);
     setHistoryCranks(allMarked);
-  }, [deviceId, summary?.battery?.id]);
+  }, [deviceId, summary?.battery?.id, untilS]);
 
   // ⚠️ RELOAD WHEN THE STORE CHANGES, NOT ONLY ON MOUNT. `load` only changes
   // identity when deviceId or the battery id does, so this ran once and the
@@ -571,7 +580,7 @@ export default function VehicleScreen() {
   // parked card use (offsetCal below). The history band took devices.zeroed alone, so a stale
   // devices.zeroed = 1 under an unzeroed Config dropped the whole band (socHistory draws none when zeroed).
   const zeroedFlag: boolean = summary?.chargeInputs?.cal?.zeroed
-    ?? (latestCal?.zeroed != null ? latestCal.zeroed === 1 : summary?.device?.zeroed === 1);
+    ?? (latestCal?.zeroed != null ? latestCal.zeroed === 1 : (summary?.device?.zeroed ?? summary?.movedBoard?.zeroed) === 1);
   // The band's clock: when the board's count was re-anchored (OCV-6 / SOC-6). Before 0.34.0 every
   // published reading re-anchors (main.cpp setSoc on an OCV-method change); from 0.34.0 the decoded anchor
   // byte decides, and a reading whose read carried OCV_UNANCHORED never counts (vehicleView.reanchorEpochs).
@@ -661,7 +670,9 @@ export default function VehicleScreen() {
       return { ...r, tempValid: !judgedInvalidAt(atS, r.tempC), restedS, drivenSince: drivenAfter(atS),
         excluded: restChargeExclusion(annotations, deviceId, atS, restedS, null) };
     })();
-  const chargeReading = isLive && telemetry && telemetry.volts != null
+  // ⚠️ NO CHARGE ON A VEHICLE WHOSE BOARD HAS MOVED ON, WHATEVER THIS SCREEN READ. A car with no board on it has no current
+  // reading, and the fleet card already says so: both must say the same, not a charge here and a dash there.
+  const chargeReading = movedBoard ? null : isLive && telemetry && telemetry.volts != null
     ? { epochS: nowS, volts: telemetry.volts, amps: telemetry.amps, tempC: telemetry.tempC, tempValid: liveTempOk }
     : newestRow ? { epochS: newestRow.epoch_s, volts: newestRow.volts, amps: newestRow.amps, tempC: newestRow.temp_c, tempValid: liveTempOk } : null;
   // B3.2: the inputs fleetCharge built (chargeInputsFor) - the engine stop, the board's count, the calibration.
@@ -674,7 +685,7 @@ export default function VehicleScreen() {
     socState,
     reading: chargeReading,
     // Plan B1.6: a reading at a temperature that was not measured gives no percentage.
-    lastRest: restedForDisplay,
+    lastRest: movedBoard ? null : restedForDisplay,
     chemistry: chem,
     nowS,
     // B3.2: the count's capacity comes from the battery's rating; without it there is no phone count.
@@ -756,7 +767,7 @@ export default function VehicleScreen() {
   // is not known is banded as unzeroed (bands.ts), and an unknown calibration as none at all.
   const offsetCal: OffsetCal = {
     ...(ci?.cal ?? {}),
-    deviceId: device?.device_id ?? null,
+    deviceId: deviceId,
     // The newest Config snapshot before the devices row, which can lag it (B4.1 review round 2): the same
     // order the live caveat uses, so the band, the caveat and the Ah precision agree.
     zeroed: zeroedFlag,
@@ -808,7 +819,7 @@ export default function VehicleScreen() {
   const crankBySeq = (sq: number) => historyCranks.find((c) => c.seq === sq) ?? cranks.find((c) => c.seq === sq) ?? null;
   const headlineTemps = hSub ? hSub.seqs.map((sq) => crankBySeq(sq)?.tempC ?? null) : [];
   const tempCaption = hSub && hSub.seqs.every((sq) => crankBySeq(sq) != null)
-    ? healthTempCaption(headlineTemps, device?.device_id ?? null) : null;
+    ? healthTempCaption(headlineTemps, deviceId) : null;
   // The refusals are judged on the screen's newest CRANK_LIST_N cranks (marked with their data quality and
   // rest class, as the gate sees them). When those do not reach back to the headline's newest start, older
   // newer-than-headline starts exist that were not judged here, so every count is "at least" (B4.1 review).
@@ -936,7 +947,9 @@ export default function VehicleScreen() {
           text: 'Find a monitor',
           onPress: () => router.push({
             pathname: '/connect',
-            params: { vehicleId: vehicle.id, replacing: deviceId ?? '' },
+            // ⚠️ THE BOARD ON THIS VEHICLE, NEVER deviceId: on a vehicle whose board has moved on that is a board on another car,
+            // and connect.tsx retires what it is handed. Nothing brings a retired board back.
+            params: { vehicleId: vehicle.id, replacing: device?.device_id ?? '' },
           }),
         },
       ],
@@ -1131,15 +1144,17 @@ export default function VehicleScreen() {
                   <Pill label={TIER_LABEL[cgv.tier]} color={tierColor(t, cgv.tier)} />
                 </Row>
                 {cgv.range ? <Caption style={{ marginTop: 2 }}>{`Range ${cgv.range}`}</Caption> : null}
-                <Caption style={{ marginTop: 2 }}>{charge.label}</Caption>
-                <Caption style={{ marginTop: 2 }}>{chargeDetailText}</Caption>
+                <Caption style={{ marginTop: 2 }}>{movedBoard ? movedBoardText(movedBoard) : charge.label}</Caption>
+                {movedBoard ? null : <Caption style={{ marginTop: 2 }}>{chargeDetailText}</Caption>}
+                {movedBoard ? null : (
                 <Caption style={{ marginTop: 2, color: cgv.tier === 'withheld' ? t.watch : t.textFaint }}>
                   {cgv.tierSentence}
                 </Caption>
+                )}
                 {chargeReason ? (
                   <Caption style={{ marginTop: 2, color: t.textFaint }}>{chargeReason}</Caption>
                 ) : null}
-                {cgv.tier === 'withheld' && chargeUnlocks.length ? (
+                {!movedBoard && cgv.tier === 'withheld' && chargeUnlocks.length ? (
                   <Caption style={{ marginTop: 2, color: t.accent }}>
                     {`To improve: ${chargeUnlocks.join(' ')}`}
                   </Caption>
@@ -1300,7 +1315,7 @@ export default function VehicleScreen() {
           </Pressable>
         ) : null}
         {lastCrank ? (
-          <CrankCard event={lastCrank} deviceId={deviceId!} wave={lastWave} marksFailed={cranksMarksFailed} onPress={() => router.push(`/crank/${deviceId}:${lastCrank.seq}`)} />
+          <CrankCard event={lastCrank} deviceId={deviceId!} wave={lastWave} marksFailed={cranksMarksFailed} onPress={() => router.push(`/crank/${deviceId}:${lastCrank.seq}?vehicle=${vehicle.id}`)} />
         ) : (
           <Card>
             <Body dim>
@@ -1350,7 +1365,7 @@ export default function VehicleScreen() {
         <Pressable onPress={() => router.push(`/rests/${vehicle.id}`)} hitSlop={8} accessibilityRole="button" style={{ alignSelf: 'flex-end' }}>
           <Caption style={{ color: t.accent, fontWeight: '600' }}>See all</Caption>
         </Pressable>
-        <Card onPress={shownRest && deviceId ? () => router.push({ pathname: '/rest/[id]', params: { id: `${deviceId}:${shownRest.rest.id}`, at: String(shownRest.best.atS) } }) : undefined}>
+        <Card onPress={shownRest && deviceId ? () => router.push({ pathname: '/rest/[id]', params: { vehicle: vehicle.id, id: `${deviceId}:${shownRest.rest.id}`, at: String(shownRest.best.atS) } }) : undefined}>
           {shownRest ? (
             <>
               {(() => {
@@ -1365,7 +1380,7 @@ export default function VehicleScreen() {
                   chemistry: chemOk ? chem : null, isEma: src === 'log', own: ownSettling,
                   domain: {
                     tempC: b.tempValid ? b.tempC : null, cca: battery?.rated_cca ?? null, ah: battery?.rated_ah ?? null,
-                    chem: chemOk ? chem : null, device: device?.device_id ?? null,
+                    chem: chemOk ? chem : null, device: deviceId,
                   },
                 });
                 const rc = restCard({

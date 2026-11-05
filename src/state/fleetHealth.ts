@@ -117,7 +117,8 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
     ? await preCrankLogAnchors(device.device_id, all, chem, restedOcv, Infinity)
     : await preCrankLogAnchors(device.device_id, await DB.listCranks(device.device_id, 40, null), chem, restedOcv))]);
   if (battery) {
-    const timeline = await deviceTimeline(device.device_id, nowS);
+    // Real now, whatever atS is: it stamps the firmware the board runs today, which is not what it ran at atS.
+    const timeline = await deviceTimeline(device.device_id, Math.floor(Date.now() / 1000));
     const deviceCranks = (await DB.listCranks(device.device_id, 100_000)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
     // markFrozenTemps: a crank whose temperature the log shows stuck is
     // refused, not normalised with it (data review 2026-10-20 5.1).

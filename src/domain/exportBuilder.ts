@@ -76,6 +76,8 @@ import {
 export const EXPORT_FORMAT_VERSION = 2;
 
 export interface ExportInput {
+  /** Board id to the chosen vehicle it recorded on, where that board has since gone on to another vehicle. */
+  movedBoards?: Record<string, string>;
   generatedAt: Date;
   appVersion: string;
   vehicles: { id: string; name: string; make: string | null; model: string | null;
@@ -971,10 +973,15 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
   const wantedVehicles = d.vehicles.filter(
     (v) => !sel.vehicleIds.length || sel.vehicleIds.includes(v.id));
   const wantedIds = new Set(wantedVehicles.map((v) => v.id));
-  const devices = d.devices.filter((dv) => !dv.vehicle_id || wantedIds.has(dv.vehicle_id));
+  // A chosen vehicle's board that has moved on counts as that vehicle's here, in the filter and in the files' names.
+  const allDevices = d.devices.map((dv) => {
+    const on = d.movedBoards?.[dv.device_id];
+    return on && wantedIds.has(on) ? { ...dv, vehicle_id: on } : dv;
+  });
+  const devices = allDevices.filter((dv) => !dv.vehicle_id || wantedIds.has(dv.vehicle_id));
   // Built once over EVERY device, in listDevices order, so a device's stem
   // does not change with which vehicles happen to be selected.
-  const stems = deviceStems(d.devices, d.vehicles);
+  const stems = deviceStems(allDevices, d.vehicles);
   const nameFor = (deviceId: string) => stems.get(deviceId) ?? slug(deviceId);
 
   const counts: string[] = [];

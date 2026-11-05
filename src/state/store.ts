@@ -62,7 +62,7 @@ export interface VehicleSummary {
    * This vehicle's board is on another vehicle now (DB.movedBoardForVehicle). `device` stays null, so nothing connects
    * to it or raises alerts from it under this vehicle; the screens read its history from here. Absent otherwise.
    */
-  movedBoard?: { deviceId: string; movedToName: string | null; lastCrankS: number };
+  movedBoard?: { deviceId: string; movedToName: string | null; lastCrankS: number; zeroed: number | null };
   soh: SohResult | null;
   /**
    * A health figure to SHOW when `soh` has no band (domain provisionalSoh,
@@ -2458,7 +2458,7 @@ async function refreshFleetOnce(): Promise<void> {
         } catch { /* a caption, never worth failing the fleet over */ }
       }
 
-      summaries.push({ ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
+      summaries.push({ ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS, zeroed: moved.device.zeroed ?? null } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
     }
 
     sortFleet(summaries);

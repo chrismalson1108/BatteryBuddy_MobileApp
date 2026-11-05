@@ -54,7 +54,8 @@ export default function HistoryScreen() {
 
   const summary = fleet.find((f) => f.vehicle.id === id);
   const deviceId = boardOf(summary);
-  const live = activeDeviceId === deviceId && connection.phase === 'ready';
+  // Only the board on this vehicle: connected under another car, a board that has moved on is not this screen's to fetch from.
+  const live = activeDeviceId === summary?.device?.device_id && connection.phase === 'ready';
   const [cranks, setCranks] = useState<GradedCrank[]>([]);
   // The first load has finished: until then the screen says it is loading, not "No crank events yet".
   const [loaded, setLoaded] = useState(false);
@@ -91,7 +92,10 @@ export default function HistoryScreen() {
 
   const load = useCallback(async () => {
     if (!deviceId) return;
-    const frozen = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, HISTORY_LIMIT, summary?.battery?.id ?? null));
+    const listed = summary?.movedBoard && summary.battery
+      ? await DB.listCranksForBattery(deviceId, summary.battery.id, HISTORY_LIMIT)
+      : await DB.listCranks(deviceId, HISTORY_LIMIT, summary?.battery?.id ?? null);
+    const frozen = await markFrozenTemps(deviceId, listed);
     // Plan B4.2 (SOH-14, B3.3 hand-off): the chart grades each crank exactly as the health figure does, so it
     // needs the same marks - data quality, the pre-crank temperature, the rest class, the capture revision.
     let rows: GradedCrank[] = frozen;
@@ -269,7 +273,7 @@ export default function HistoryScreen() {
           // null means no waveform, which means no verdict: render nothing.
           const weak = verdicts.get(item.seq) ?? null;
           return (
-            <Card onPress={() => router.push(`/crank/${deviceId}:${item.seq}`)} style={{ paddingVertical: space.md }}>
+            <Card onPress={() => router.push(`/crank/${deviceId}:${item.seq}?vehicle=${id}`)} style={{ paddingVertical: space.md }}>
               <Row style={{ justifyContent: 'space-between' }}>
                 <View style={{ flex: 1 }}>
                   <Text style={[T.body, { color: t.text, fontWeight: '600' }]}>

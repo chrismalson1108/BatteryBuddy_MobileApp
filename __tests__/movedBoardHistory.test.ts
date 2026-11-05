@@ -54,16 +54,20 @@ describe('a vehicle whose board has gone on to another one', () => {
     expect(await h!.DB.getDeviceForVehicle(s.vehicleId)).toBeNull();
   });
 
-  it('is history only: no board on it, no charge, no alerts raised from a board on another car', async () => {
+  it('is history only: no board on it, no charge, and the alert pass raises nothing here from a board on another car', async () => {
     const { s } = await moved(fixtureClockS(NAME));
     await h!.useApp.getState().refreshFleet();
     const f = h!.useApp.getState().fleet.find((x) => x.vehicle.id === s.vehicleId)!;
     expect(f.device).toBeNull();
     expect(f.lastSample).toBeNull();
     expect(f.socState).toBeNull();
-    expect(h!.useApp.getState().fleet.filter((x) => x.device?.device_id === BOARD)).toHaveLength(1);
-    expect(h!.useApp.getState().fleet.find((x) => x.device?.device_id === BOARD)!.vehicle.id).not.toBe(s.vehicleId);
-    expect(h!.useApp.getState().fleet.find((x) => x.vehicle.id === s.vehicleId)?.openAlerts ?? 0).toBe(0);
+    const owners = h!.useApp.getState().fleet.filter((x) => x.device?.device_id === BOARD);
+    expect(owners).toHaveLength(1);
+    expect(owners[0].vehicle.id).not.toBe(s.vehicleId);
+    await h!.store.runAlertPass();
+    const raised = await h!.DB.listAlerts(false);
+    expect(raised.length).toBeGreaterThan(0);                                 // the pass ran, and judged the car it is on
+    expect(raised.filter((a) => a.vehicle_id === s.vehicleId)).toHaveLength(0);
   });
 
   it('still has a health figure long after the board left: the 45-day window closes at its last start', async () => {
@@ -74,11 +78,15 @@ describe('a vehicle whose board has gone on to another one', () => {
     expect(gaugeView(f.soh?.q).label).toMatch(/\d+%/);
   });
 
-  it('choosing the vehicle in an export still brings its board', async () => {
+  it('choosing the vehicle in an export writes its board, under its own name', async () => {
     const { s } = await moved(fixtureClockS(NAME));
     const { gatherExportInput } = require('../src/lib/export') as typeof import('../src/lib/export');
-    const input = await gatherExportInput({ vehicleIds: [s.vehicleId], kinds: ['cranks'] } as any, 'test');
-    expect(input.cranks?.[BOARD]?.length ?? 0).toBeGreaterThan(50);
+    const { buildExport } = require('../src/domain/exportBuilder') as typeof import('../src/domain/exportBuilder');
+    const sel = { vehicleIds: [s.vehicleId], kinds: ['cranks'] } as any;
+    const entries = buildExport(sel, await gatherExportInput(sel, 'test'));
+    const crankFile = entries.find((e) => e.name === 'cranks/fixture-733a.csv');
+    expect(crankFile).toBeDefined();
+    expect(Buffer.from(crankFile!.data).toString('utf8').split('\n').length).toBeGreaterThan(50);
   });
 
   it('not this case: a board still on the vehicle, a retired board, a battery with no starts', async () => {
@@ -87,6 +95,8 @@ describe('a vehicle whose board has gone on to another one', () => {
     await h!.DB.upsertDevice({ device_id: BOARD, vehicle_id: s.vehicleId, transport: 'ble' });
     expect(await h!.DB.movedBoardForVehicle(s.vehicleId)).toBeNull();     // back on it
     await h!.DB.upsertDevice({ device_id: BOARD, vehicle_id: other, transport: 'ble' });
+    await h!.DB.retireDevice(BOARD, 1_793_000_000);
+    expect(await h!.DB.movedBoardForVehicle(s.vehicleId)).toBeNull();     // retired: the replace flow says what that resets
     const empty = await h!.DB.createVehicle({ name: 'No starts' });
     await h!.DB.createBattery({ vehicle_id: empty, device_id: BOARD, chemistry: 0, rated_cca: 640, rated_ah: 50, installed_at: 1_790_000_000 } as any);
     expect(await h!.DB.movedBoardForVehicle(empty)).toBeNull();

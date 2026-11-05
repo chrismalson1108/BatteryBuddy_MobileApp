@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { movedBoardText } from '../../domain/vehicleView';
 import { FlatList, View, Text, useWindowDimensions, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { useRouter } from '../../ui/nav';
@@ -44,8 +45,8 @@ export default function RestsScreen() {
   const load = useCallback(async () => {
     if (!deviceId) { setRests([]); return; }
     // Plan B4.2: each rest's reading qualified (chemistry, voltage calibration), for its tier pill and charge.
-    setRests((await loadRestsQualified(deviceId, { chemistry: summary?.battery ? chem : null })).rests);
-  }, [deviceId, chem, summary?.battery]);
+    setRests((await loadRestsQualified(deviceId, { chemistry: summary?.battery ? chem : null, untilEpoch: summary?.movedBoard?.lastCrankS ?? null })).rests);
+  }, [deviceId, chem, summary?.battery, summary?.movedBoard?.lastCrankS]);
   // Re-read whenever a sync rebuilds the fleet, as history/[id] does.
   useEffect(() => { void load(); }, [load, fleet]);
 
@@ -94,7 +95,9 @@ export default function RestsScreen() {
           <View style={{ marginBottom: space.md, gap: space.sm }}>
             {now ? (
               <Card>
-                <Caption>The reading that counts now</Caption>
+                {/* A vehicle whose board has moved on has no "now": this is the last one before it left. */}
+                {summary?.movedBoard ? <Caption style={{ marginBottom: space.xs }}>{movedBoardText(summary.movedBoard)}</Caption> : null}
+                <Caption>{summary?.movedBoard ? 'The last reading that counted here' : 'The reading that counts now'}</Caption>
                 <Row style={{ alignItems: 'baseline', marginTop: 4 }} gap={space.sm}>
                   <Text style={[T.title, { color: t.text, fontVariant: ['tabular-nums'] }]}>{now.best.volts.toFixed(3)} V</Text>
                   {!nowSettling && nowCharge != null ? <Body dim>{nowCharge} charge</Body> : null}
@@ -152,7 +155,7 @@ export default function RestsScreen() {
           const rebuilt = item.readings65.some((x) => x.source === 'log' && x.volts != null);
           const fromPhone = item.direct.some((d) => d.kind === 'phone');
           return (
-            <Card onPress={() => router.push(`/rest/${deviceId}:${item.id}`)} style={{ paddingVertical: space.md }}>
+            <Card onPress={() => router.push(`/rest/${deviceId}:${item.id}?vehicle=${id}`)} style={{ paddingVertical: space.md }}>
               <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
                 <View style={{ flex: 1 }}>
                   <Text style={[T.body, { color: t.text, fontWeight: '600' }]}>{clock(item.startS)}</Text>

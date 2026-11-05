@@ -279,6 +279,8 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
             <View testID="fleet-card-details">
               <Divider />
               <Caption style={{ color: t.textDim, fontWeight: '700' }}>State of charge</Caption>
+              {movedBoard ? <Caption>{movedBoardText(movedBoard)}</Caption> : (
+              <>
               {cv.range ? <Caption>{`${cv.range} · ${cv.tierWord}`}</Caption> : null}
               {/* B4.1 review round 3: a WITHHELD figure says so and why, as the Health block does - not only
                   chargeFigure's label (on the voltage path "estimate, reads high · ..." under a dash). Only
@@ -288,6 +290,8 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
               {chargeLabelLine(charge.label, cv, !!charge.q && cv.tier === 'withheld') ? <Caption>{charge.label}</Caption> : null}
               {/* B4.1 review: why a shown figure has its tier, as on the vehicle gauge. */}
               {chargeReason ? <Caption>{chargeReason}</Caption> : null}
+              </>
+              )}
 
               <Caption style={{ color: t.textDim, fontWeight: '700', marginTop: space.sm }}>State of health</Caption>
               {/* ⚠️ THE RANGE AND THE TIER ARE PART OF THE NUMBER (B4.1, PRE-4). */}
@@ -302,7 +306,6 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
               {/* ⚠️ NO "~N mo" (B4.1, SOH-11). The per-crank projection it printed is gone (C4); the wear trend's
                   range belongs on the vehicle screen with its caveat, and a bare figure here would read as a date. */}
 
-              {movedBoard ? <Caption style={{ marginTop: space.sm }}>{movedBoardText(movedBoard)}</Caption> : null}
               <Caption style={{ color: t.textDim, fontWeight: '700', marginTop: space.sm }}>Battery</Caption>
               <Caption>{battery ? [battery.brand, battery.rated_cca ? `${battery.rated_cca} CCA` : null, battery.rated_ah ? `${battery.rated_ah} Ah` : null].filter(Boolean).join(' · ') || 'No rating set' : 'No battery configured'}</Caption>
             </View>

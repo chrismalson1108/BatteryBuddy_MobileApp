@@ -180,7 +180,8 @@ export default function TripScreen() {
     // parked draw comes from its park accumulator through parkedDraw, and every amp figure carries its band.
     const ratedAh = summaryForBoard(fleet, deviceId)?.battery?.rated_ah ?? null;
     const board = await tripBoardContext(deviceId, ratedAh, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
-    const deviceZeroed = fleet.find((f) => f.device?.device_id === deviceId)?.device?.zeroed ?? null;
+    const boardOwner = summaryForBoard(fleet, deviceId);
+    const deviceZeroed = boardOwner?.device?.zeroed ?? boardOwner?.movedBoard?.zeroed ?? null;
     const trips = deriveTrips(deviceId, log, all, { shuntMicroOhm: board.cal.shuntMicroOhm ?? null });   // newest first
     const idx = trips.findIndex((x) => x.startedAt === startedAt);
     const found = idx >= 0 ? trips[idx] : null;

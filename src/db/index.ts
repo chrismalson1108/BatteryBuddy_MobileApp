@@ -462,8 +462,9 @@ export async function movedBoardForVehicle(vehicleId: Id): Promise<MovedBoard | 
   if (!battery) return null;
   const d = await db();
   // The starts themselves say which board, not batteries.device_id, which a battery commissioned before it existed lacks.
+  // The board with the most of them, so one stray start from another board cannot hide the rest.
   const last = await d.getFirstAsync<{ device_id: string; s: number | null }>(
-    'SELECT device_id, MAX(epoch_s) AS s FROM crank_events WHERE battery_id = ? GROUP BY device_id ORDER BY s DESC LIMIT 1',
+    'SELECT device_id, MAX(epoch_s) AS s FROM crank_events WHERE battery_id = ? GROUP BY device_id ORDER BY COUNT(*) DESC, s DESC LIMIT 1',
     [battery.id]);
   if (!last || last.s == null) return null;
   const device = await d.getFirstAsync<DeviceRow>(

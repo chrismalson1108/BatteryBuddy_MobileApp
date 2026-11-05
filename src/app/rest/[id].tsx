@@ -30,7 +30,7 @@ import { radius, space, type as T, useTheme } from '../../ui/theme';
  * counterpart for the OTHER measurement this board makes.
  */
 export default function RestDetailScreen() {
-  const { id, at } = useLocalSearchParams<{ id: string; at?: string }>();
+  const { id, at, vehicle } = useLocalSearchParams<{ id: string; at?: string; vehicle?: string }>();
   const [deviceId, restId] = (id ?? '').split(':');
   // The reading the link was made from (findRest): the vehicle screen's rests
   // come from a 24 h window, so its id can name a rest this screen never builds.
@@ -39,7 +39,8 @@ export default function RestDetailScreen() {
   const nav = useNavigation();
   const { width } = useWindowDimensions();
   const fleet = useApp((s) => s.fleet);
-  const summary = summaryForBoard(fleet, deviceId);
+  const summary = fleet.find((f) => f.vehicle.id === vehicle) ?? summaryForBoard(fleet, deviceId);
+  const untilS = summary?.movedBoard?.lastCrankS ?? null;
   const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const [rest, setRest] = useState<Rest | null | undefined>(undefined);
   const [loaded, setLoaded] = useState<QualifiedRests | null>(null);
@@ -48,10 +49,10 @@ export default function RestDetailScreen() {
   const load = useCallback(async () => {
     if (!deviceId) { setRest(null); return; }
     // Plan B4.2: every Best qualified (chemistry, voltage calibration) and the B1.6 verdicts passed on.
-    const q = await loadRestsQualified(deviceId, { chemistry: summary?.battery ? chem : null });
+    const q = await loadRestsQualified(deviceId, { chemistry: summary?.battery ? chem : null, untilEpoch: untilS });
     setLoaded(q);
     setRest(findRest(q.rests, restId, atS));
-  }, [deviceId, restId, atS, chem, summary?.battery]);
+  }, [deviceId, restId, atS, chem, summary?.battery, untilS]);
   useEffect(() => { void load(); }, [load, fleet]);
   // The tracking average (ocvEma.ts): shown beside the 65-minute reading,
   // never picked. Memoised before the early returns - it walks the whole log.

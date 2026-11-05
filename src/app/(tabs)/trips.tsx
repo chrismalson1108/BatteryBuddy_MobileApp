@@ -97,10 +97,12 @@ export default function TripsScreen() {
       const nameBy: Record<string, string> = {};
       const bandBy: Record<string, TripBands> = {};
       const cavBy: Record<string, string[]> = {};
+      const seenBoards = new Set<string>();
       for (const f of fleetRef.current) {
         // A board that moved on still has this vehicle's drives; where its new vehicle is listed too, that one reads them.
         const dev = boardOf(f);
-        if (!dev || (!f.device && fleetRef.current.some((o) => o.device?.device_id === dev))) continue;
+        if (!dev || seenBoards.has(dev) || (!f.device && fleetRef.current.some((o) => o.device?.device_id === dev))) continue;
+        seenBoards.add(dev);
         nameBy[dev] = f.vehicle.name;
         // From 0 on purpose: rollupAndPrune keeps raw samples for 14 days (longer
         // only while the cloud mirror has not seen them), so this is bounded.
@@ -111,11 +113,14 @@ export default function TripsScreen() {
         let invalid: ((e: number, t: number | null) => boolean) | null = null;
         try { invalid = await tempInvalidAtFor(dev, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }))); } catch { invalid = null; }
         const tempValidAt = (e: number, t: number | null) => t != null && Number.isFinite(t) && invalid != null && !invalid(e, t);
-        const ts = deriveTrips(dev, log, cranks, { shuntMicroOhm: cal.shuntMicroOhm ?? null });
+        // The drives this vehicle made: on a board that moved on, none that began after its last start here.
+        const madeUntil = f.device ? null : f.movedBoard?.lastCrankS ?? null;
+        const ts = deriveTrips(dev, log, cranks, { shuntMicroOhm: cal.shuntMicroOhm ?? null })
+          .filter((tr) => madeUntil == null || tr.startedAt <= madeUntil + 60);
         let anns: DqAnnotation[] = [];
         let annsFailed = false;
         try { anns = await DB.listAnnotations(dev); } catch { anns = []; annsFailed = true; }
-        const zeroed = f.device?.zeroed ?? null;
+        const zeroed = f.device?.zeroed ?? f.movedBoard?.zeroed ?? null;
         // ⚠️ EACH DRIVE UNDER THE CALIBRATION IT WAS MEASURED UNDER (tripBands.tripCalAt, B4.2 review): a zero made
         // after a drive does not narrow its band. Each drive gets its own slice of the log (sorted by epoch_s),
         // not the whole log once per drive.
