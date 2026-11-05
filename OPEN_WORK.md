@@ -37,7 +37,8 @@ Evidence, not proof:
 Also asked the same day: remove WiFi as well. Done for this test only, as 0.44.2 on the same branch, by building with `BB_WIFI=0`. The code stays in the repo and the app is unchanged. Chris has not said whether he wants WiFi gone for good.
 
 Open:
-- Chris runs `flash_id` on the module on COM12, then flashes 0.44.2 on a 16 MB module and sends the serial boot log. It changes two things at once, so if the board recovers, flash 0.44.1 (`f1f09ca`, clock only) to tell them apart.
+- Chris reported `f1f09ca` (0.44.1) "didn't work" on that module, no detail yet. It has the same 16 MB header, so it does not test the clock. Test build 0.44.3 (`fix/test-4mb-no-wifi`, 4 MB header and table, no WiFi, OSR 1024) is up for it, not flashed.
+- Chris runs `flash_id` on the module on COM12, then sends the serial boot log from whichever build boots. It changes two things at once, so if the board recovers, flash 0.44.1 (`f1f09ca`, clock only) to tell them apart.
 - Chris decides whether to withdraw 0.43.0 and 0.44.0 from `stable-wifi16` (`withdrawn_at`, nothing deleted). 0.42.0 is the fallback.
 - If the clock is confirmed: measure the sampler's pass time before any OSR 512 returns.
 - Whatever the result: `setup()` has no watchdog after `Sampler.begin()`, so a hang there never resets the board. Not fixed.
