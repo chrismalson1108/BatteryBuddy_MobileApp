@@ -100,6 +100,25 @@ lost class on the first 0.44.0 cranks. If it does not drop, the prints were not 
 crank from #14 carries the flag, and the unflagged ones are pre-0.29, when the firmware could not see a loss), and a guess
 that UART baud rate was the blocking mechanism (the TX buffer is 2048 B; the cost is formatting and driver writes).
 
+**Shipped 2026-11-05 UTC: app JS build 69 (update d8332aa0, PR #89), firmware 0.44.0 on `stable-wifi16` (PR #48).** bb-ota ran with
+--skip-sim-check because `xcrun simctl` hangs here (below). The same check was run by hand on commit da2ef66: exported as an OTA
+is, on the installed Release binary, alive with no crash report. The published bundle holds the project URL. **No board has run
+0.40 or later yet.**
+
+**Asked by Luke, 2026-11-04: two cranks 30 min apart used different `v_rest`, he expected them closer. Do we need to change it?
+Checked on 79 usable full-rate cranks (733a 69, Luke v2.2 9, 1cc3 1; 21-67 °C), and the answer is no.**
+
+- The board's `v_rest` is exactly the earliest quarter of its own trace on all 96 stored full-rate cranks since capture rev 2 (0.0 mV).
+  Luke's filter-lag bug of 2026-09-29 (up to 108.7 mV) shows only in rev 1.
+- Consecutive starts 10-60 min apart differ by a median 74 mV (max 412), but R25 by a median 1.0 %. Luke v2.2 #6 to #7, 23 min apart
+  with a drive between: +128 mV, R25 +0.2 %.
+- R25 against `v_rest`, each against its neighbours: -0.28 % per +100 mV, r2 0.03. A pure artifact would be +2.27 %.
+- `v_min` moves +115 mV per +100 mV of `v_rest`, r2 0.68: the shift is real battery voltage.
+- Median scatter of R25: today 1.24 %. Forcing `v_rest` equal: 2.14 %, worse. Using the voltage just before the fall: 1.19 %, no real gain.
+- By time since 13.2 V or more: under 5 min +0.9 %, 5-15 -1.0 %, 15-60 -0.5 %, 1-8 h -0.7 %, over 8 h +1.1 %, while `v_rest` falls 12.74 to 12.41 V.
+- **Watch, not fix:** Luke v2.2 #4, 12.906 V, 1.3 min after charging, read +8.5 %, and may be surface charge. It is the only crank above 12.8 V; two at about
+  12.77 V read +1-2 %. #2, on the same outing, read +8.0 % with a normal `v_rest`, so that day may have another cause. Winter is untested.
+
 **Still open, not fixed here:**
 
 - **E8 item 2's "already correct, already shipped" was wrong** until 0.44.0: the replay used the app's gate, not the board's.
@@ -110,6 +129,8 @@ that UART baud rate was the blocking mechanism (the TX buffer is 2048 B; the cos
 - **`xcrun simctl` hangs on this Mac** (L-0090): Apple's wrapper runs `xcodebuild -runFirstLaunch` because CoreSimulator is
   older than it expects, and that waits on an admin prompt. The real binary in CoreSimulator.framework and `axe` both work
   against the booted Simulator with no install.
+- **Firmware branches:** deleted `claude/kind-bell-k95ggb`, `fix/crank-storage-0.30`, `harish`, `test/0.34.0-crank-regression`,
+  `docs/stale-samples-lost-gate-note` on Chris's word; a git bundle is at ~/.cache/fw-branch-backups on the Mac mini. `bench/2026-10-01-028-usb-flash` kept.
 - **App draft PRs left alone:** #5 (Always location prompt) and #7 (key-fob parasitic alert) still look needed; #9 is an
   unbuilt alternator view, a product call; #3, #4, #6, #8 and #31 look superseded; #81's analysis is not yet copied here.
 
