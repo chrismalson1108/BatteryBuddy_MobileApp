@@ -362,7 +362,7 @@ describe('D4: the vehicle resting card shows the rest the rest detail shows, wha
     setParams({ id: vid });
     const Vs = V();
     const text = await render(<Vs />);
-    expect(text).toMatch(/Resting voltage See all Latest 12\.\d{3} V/);
+    expect(text).toMatch(/Resting voltage [\d.]+ V · [^·]+ See all Latest 12\.\d{3} V/);
     expect(text).toMatch(/1[67]\.\d h after engine stop/);
     expect(text).not.toMatch(/Rested [01]\.\d h/);
     expect(text).not.toContain('this phone holds no quiet logged readings for this rest');

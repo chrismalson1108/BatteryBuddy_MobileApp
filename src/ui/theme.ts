@@ -12,6 +12,7 @@ import { useColorScheme } from 'react-native';
 import type { TextStyle } from 'react-native';
 
 import { SOH_REPLACE_BELOW, SOH_WATCH_BELOW } from '../domain/sohEstimation';
+import { SOC_GOOD_FROM_PCT, SOC_LOW_PCT } from '../domain/alerts';
 import { displayEdges, type Qualified } from '../domain/qualifier';
 
 /**
@@ -159,6 +160,20 @@ export function healthColor(t: Theme, q: HealthFigure | null | undefined): strin
   if (iv.lo < SOH_REPLACE_BELOW) return t.bad;
   if (iv.lo < SOH_WATCH_BELOW) return t.watch;
   return t.good;
+}
+
+/**
+ * The colour of a state of charge, from the figure shown (0..1), or unknown when none is shown.
+ * ⚠️ FROM THE POINT, UNLIKE HEALTH, ON PURPOSE (Chris, 2026-11-04: "if charge is 95%, don't you think it should be
+ * green?"). Charge goes back up on the next drive, and this is a colour on a number, not a verdict: a health label
+ * claims a side of a line for months, and an alert still judges charge by its own rules (alerts.ts). The lines are
+ * the alert's, so a card never reads green under a low-charge alert.
+ */
+export function chargeColor(t: Theme, value01: number | null | undefined): string {
+  if (value01 == null || !Number.isFinite(value01)) return t.unknown;
+  const pct = value01 * 100;
+  if (pct < SOC_LOW_PCT) return t.bad;
+  return pct < SOC_GOOD_FROM_PCT ? t.watch : t.good;
 }
 
 export function severityColor(t: Theme, s: 'info' | 'warn' | 'critical' | null): string {

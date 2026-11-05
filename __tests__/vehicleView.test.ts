@@ -168,7 +168,7 @@ describe('gaugeView: the number is its text, band, range and tier; withheld is "
     expect(v.tier).toBe('withheld');
     expect(v.tierWord).toBe('Withheld');
     expect(v.tierSentence).toBe(
-      "Shown anyway, at Chris's instruction: the range is wider than the Rough bar; treat it as Rough or worse.",
+      "Shown anyway: the range is wider than the Rough bar; treat it as Rough or worse.",
     );
     expect(v.reason).toBe('the range is wider than the Rough bar');
     expect(v.unlocks).toEqual(['More starts after 8 h or more of rest.']);

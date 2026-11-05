@@ -30,19 +30,55 @@ export function ago(epochS: number, nowS: number): string {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
-/** True when this board's most recent sync attempt failed. */
-export function lastSyncFailed(h: SyncHealth | null | undefined): h is SyncHealth & { failedAt: number } {
-  return !!h?.failedAt && !(h.okAt != null && h.okAt >= h.failedAt);
+/** A board clock this far ahead of the phone is not evidence of anything newer (the log clock has stepped before). */
+const FUTURE_SKEW_S = 300;
+
+/** The fields lastUpdatedAt reads; VehicleSummary has them all. */
+export interface FreshnessInput {
+  syncHealth?: { okAt: number | null } | null;
+  lastSample?: { epoch_s: number } | null;
+  device?: { last_seen_at: number | null } | null;
+}
+
+/**
+ * When this car's data on THIS phone was last current, from ANY phone on the account.
+ *
+ * ⚠️ okAt ALONE IS ONE PHONE'S STORY (Chris, 2026-11-04). It is a local row written only when this phone
+ * finishes its own Bluetooth sync, so with the car feeding the cloud through someone else's phone the card read
+ * "Updated 6d ago" beside a charge "as of 15 min ago". A family has several phones and several vehicles. The
+ * newest reading held here is the same fact from whichever phone took it, so the later of the two wins.
+ * last_seen_at stays the last resort only: it is written at connect, before any data arrives (audit #26).
+ */
+export function lastUpdatedAt(s: FreshnessInput, nowS: number): number | null {
+  const usable = (x: number | null | undefined): x is number =>
+    x != null && Number.isFinite(x) && x > 0 && x <= nowS + FUTURE_SKEW_S;
+  const held = [s.syncHealth?.okAt, s.lastSample?.epoch_s].filter(usable);
+  if (held.length) return Math.max(...held);
+  const seen = s.device?.last_seen_at;
+  return usable(seen) ? seen : null;
+}
+
+/**
+ * True when this board's most recent sync attempt failed and nothing newer has reached this phone since.
+ * ⚠️ newestDataAt: another phone's readings arriving after the failure supersede it, or the card says
+ * "Last sync failed 6d ago" about a car whose data is minutes old.
+ */
+export function lastSyncFailed(h: SyncHealth | null | undefined, newestDataAt?: number | null): h is SyncHealth & { failedAt: number } {
+  if (!h?.failedAt) return false;
+  if (h.okAt != null && h.okAt >= h.failedAt) return false;
+  return !(newestDataAt != null && newestDataAt >= h.failedAt);
 }
 
 /** The short form, for the fleet card beside "Updated ...": null unless the last attempt failed. */
-export function staleSyncShort(h: SyncHealth | null | undefined, nowS: number): string | null {
-  return lastSyncFailed(h) ? `Last sync failed ${ago(h.failedAt, nowS)}` : null;
+export function staleSyncShort(h: SyncHealth | null | undefined, nowS: number, newestDataAt?: number | null): string | null {
+  return lastSyncFailed(h, newestDataAt) ? `Last sync failed ${ago(h.failedAt, nowS)}` : null;
 }
 
 /** The caption for a board whose most recent sync attempt failed, else null. */
-export function staleSyncLine(h: SyncHealth | null | undefined, nowS: number): string | null {
-  if (!lastSyncFailed(h)) return null;
+export function staleSyncLine(h: SyncHealth | null | undefined, nowS: number, newestDataAt?: number | null): string | null {
+  if (!lastSyncFailed(h, newestDataAt)) return null;
+  const newerThanSync = newestDataAt != null && (h.okAt == null || newestDataAt > h.okAt);
   return `Last sync failed ${ago(h.failedAt, nowS)} - `
-    + (h.okAt != null ? `data shown is from the last good sync, ${ago(h.okAt, nowS)}.` : 'data shown may be out of date.');
+    + (newerThanSync ? `the newest data on this phone is from ${ago(newestDataAt as number, nowS)}.`
+      : h.okAt != null ? `data shown is from the last good sync, ${ago(h.okAt, nowS)}.` : 'data shown may be out of date.');
 }

@@ -612,6 +612,8 @@ function healthShown(s: SohResult): boolean {
 /** soc_critical below this, soc_low below SOC_LOW_PCT (percent; the same 35 / 50 % as today). */
 export const SOC_CRITICAL_PCT = 35;
 export const SOC_LOW_PCT = 50;
+/** Charge reads green from here: 75 % is the 12.4 V line the charts call partly discharged below. A colour only; it raises nothing. */
+export const SOC_GOOD_FROM_PCT = 75;
 /** The displayed figure's point rule needs TIER_CONFIDENCE[tier] at least this: Estimated or better (today's 0.5). */
 export const SOC_POINT_CONFIDENCE = 0.5;
 /** Clear point, percent (today's 0.62). */

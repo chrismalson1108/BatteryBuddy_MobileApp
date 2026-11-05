@@ -36,6 +36,41 @@ Recorded before the work. Chris's words, condensed:
 7. **Firmware:** cleaned up; the open PRs' issues all fixed; higher sampling is more resolution, not more storage.
 8. **Verify** (tests, Simulator if possible), **then push everything live** - app and firmware.
 
+**Built on branch cc/20261105-ui-cleanup:**
+
+- **My Vehicles card:** name, "State of charge" and "State of health" as big coloured numbers with a level bar, when the
+  data is from, and a Details toggle holding everything the card used to print. Charge colours by its level on the
+  alert's lines (`chargeColor`, `SOC_GOOD_FROM_PCT`). A verdict of Unknown prints no pill and no edge bar.
+- **"Updated":** `lastUpdatedAt` (syncHealth.ts), the later of this phone's own sync and the newest reading held here
+  from any phone. The card, the sort and the vehicle banner share it. A failed sync that newer data has overtaken no
+  longer shows. Root cause: `syncHealth.okAt` is one phone's local row.
+- **Vehicle screen:** gauges plus closed rows, each with its one line. Tier pills, ranges and captions moved into Details.
+  ⚠️ This reverses E11's "pill and range always visible" on Chris's word ("we obviously know it's rough"); the
+  approximate sign stays on the number. A closed row still says the bad news (Weak, Not a start, Too high, a stale figure).
+- **Overlap:** ArcGauge's caption is under the ring now, so no caption can cross the dial.
+- **Rough is amber, not red:** it describes the figure, not the battery. The "at Chris's instruction" wording is gone.
+- **Trips, history, rests:** the caveat and chart paragraphs are closed by default, still one tap away.
+
+Verified in the Simulator on real rows pulled read-only (Luke v2.2 and two others), on the installed Release binary of the
+OTA runtime, with cloud config blanked: light, dark, accessibility text size, Details open, tap-through.
+Not verified there: a signed-in account (Settings' account screens), a live BLE link (LiveCard), and an alert card.
+
+**Found while doing this, and not fixed here:**
+
+- **The firmware's SOH and RIN_JUMP have never run on a real crank.** `est::sohGate` refuses SAMPLES_LOST, which 99 of 99
+  cranks since capture rev 2 carry, and returns before the Rin baseline, R_new and SOH. ⚠️ So E8 item 2's "already
+  correct, already shipped" about the sharp-rise alert is WRONG: that check used the app's gate, not the board's.
+  The fix is firmware PR "0.44.0" (draft): a ratchet loosening, so Chris's decision, not merged.
+- **Boards on the 4 MB image stop at 0.41.0.** 0.42.0 retired that build, so such a board can never get OSR 512 or any
+  later fix, and the app says "up to date". 733a looks like one (its 0.39.0 could only have come from `stable`); flash
+  size is not in the database. Chris decides: USB-flash, swapping to a 16 MB module.
+- **Metro's transform cache keeps inlined EXPO_PUBLIC values.** A local `expo export` with those variables emptied still
+  shipped the real URL, so the reverse is a hazard: exporting with them empty into the shared cache could feed a later
+  publish a bundle with no cloud config. Test bundles need their own TMPDIR.
+- **`xcrun simctl` hangs on this Mac** (L-0090): Apple's wrapper runs `xcodebuild -runFirstLaunch` because CoreSimulator is
+  older than it expects, and that waits on an admin prompt. The real binary in CoreSimulator.framework and `axe` both work
+  against the booted Simulator with no install.
+
 ## E11. Vehicle screen: gauges by default, the rest opt-in (Chris, 2026-11-04)
 
 - **Asked for:** Charge and Health always visible and prominent. The long paragraphs, the definition box, the
@@ -377,6 +412,8 @@ ever falls), and Chris's ask named health specifically.
    to keep out of this comparison, which is why the detector reads its input
    downstream of that gate. 20 % sits with more than 3x margin above this
    real car's natural measurement-grade scatter and is not a loose bar.
+   ⚠️ **WRONG, corrected 2026-11-04 (E13): the board's gate refuses every real crank, so this detector has never run.**
+   The replay below used the app's `isMeasurementGrade`, which dropped SAMPLES_LOST in JS 45; `est::sohGate` did not.
    **Nothing added or changed.** No code touches this; it was already
    correct, already shipped, already tested, and does not interact with
    L-0119's fix (independent alert kind, no qualifier/precision-band

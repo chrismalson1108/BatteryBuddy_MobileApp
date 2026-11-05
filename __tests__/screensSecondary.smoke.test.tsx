@@ -79,6 +79,7 @@ import { qualify } from '../src/domain/qualifier';
 import { PARKED_NOT_MEASURED_TEXT, PARKED_NOT_READ_TEXT } from '../src/domain/tripStory';
 import { FIX, fixtureStore, patchFixtureDevice, resetFixture, seedDatabase, FIXTURE_CRANKS } from '../test-utils/storeFixture';
 import { fakeConfig, fakeRawState } from '../test-utils/fakeTransport';
+import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 import { restTierPill } from '../src/ui/restTier';
 
 const setParams = (p: Record<string, string>) => { require('expo-router').__params.current = p; };
@@ -112,6 +113,7 @@ async function render(el: React.ReactElement): Promise<string> {
   const r = tree as ReactTestRenderer | null;
   if (r) mounted.add(r);
   await settle();
+  if (r) { await openVehicleDisclosures(r); await settle(); }
   const json = r ? r.toJSON() : null;
   expect(json).not.toBeNull();
   return textOf(json).replace(/\s+/g, ' ');

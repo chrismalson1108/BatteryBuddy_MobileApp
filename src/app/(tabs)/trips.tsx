@@ -15,7 +15,7 @@ import type { TripCal } from '../../domain/tripBands';
 import type { DqAnnotation } from '../../domain/dataQuality';
 import { tempInvalidAtFor } from '../../lib/tempHealth';
 import { looseCrankVerdict, looseStartsCaption, NOT_STARTS_CAPTION, type LooseVerdict } from '../../domain/looseStarts';
-import { Body, Caption, Card, Divider, Heading, Row, Screen, SectionHeader } from '../../ui/components';
+import { Body, Caption, Card, Divider, Heading, Row, Screen, SectionHeader, MoreText } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
 
 /** "14 min", "1 h 22 min" — durations read as words, not as 4920 s. */
@@ -209,10 +209,13 @@ export default function TripsScreen() {
           if (!devs.length) return null;
           const lines = devs.flatMap((d) => caveatBy[d].map((text, k) => ({ key: `${d}:${k}`, text: `${devs.length > 1 ? `${names[d] ?? d}: ` : ''}${text}` })));
           return (
-            <Card>
-              {lines.map((l, i) => (
-                <Caption key={l.key} style={{ color: t.watch, marginTop: i ? 4 : 0 }}>{l.text}</Caption>
-              ))}
+            <Card style={{ paddingVertical: space.md }}>
+              {/* Named in a line, said in full on a tap (E13): it is the same sentence above every list, every time. */}
+              <MoreText testID="trips-caveat-toggle" title="Amp-hours are approximate" color={t.watch}>
+                {lines.map((l, i) => (
+                  <Caption key={l.key} style={{ color: t.watch, marginTop: i ? 4 : 0 }}>{l.text}</Caption>
+                ))}
+              </MoreText>
             </Card>
           );
         })()}

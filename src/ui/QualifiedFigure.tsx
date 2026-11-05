@@ -25,8 +25,9 @@ export { TIER_LABEL };
 export function tierColor(t: Theme, tier: Tier): string {
   switch (tier) {
     case 'confirmed': case 'good': return t.good;
-    case 'estimated': return t.watch;
-    case 'rough': return t.bad;
+    // ⚠️ NOT RED. Rough describes the figure, not the battery: a red pill under a healthy 95 % reads as a fault.
+    // Red stays for faults and for a figure actually below a line.
+    case 'estimated': case 'rough': return t.watch;
     default: return t.unknown;
   }
 }

@@ -10,7 +10,7 @@ import {
 } from '../../domain/restReadings';
 import { loadRestsQualified } from '../../lib/restsData';
 import { hoursAfterStopText, restChargeHint, restChargeText, restTierPill } from '../../ui/restTier';
-import { Body, Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader } from '../../ui/components';
+import { Body, Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader, MoreText } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { space, type as T, useTheme } from '../../ui/theme';
 
@@ -107,10 +107,12 @@ export default function RestsScreen() {
                         : '. This stays the reading that counts.')}
                   </Caption>
                 ) : null}
-                <Caption style={{ marginTop: space.sm }}>
-                  The monitor predicts the resting voltage 65 minutes after the car stops. The battery keeps settling for
-                  hours after that, so once it has sat for 4 hours the latest reading off the battery counts instead.
-                </Caption>
+                <MoreText testID="rests-how-toggle" title="How this works" style={{ marginTop: space.sm }}>
+                  <Caption>
+                    The monitor predicts the resting voltage 65 minutes after the car stops. The battery keeps settling for
+                    hours after that, so once it has sat for 4 hours the latest reading off the battery counts instead.
+                  </Caption>
+                </MoreText>
               </Card>
             ) : null}
             {avg12 != null ? (
