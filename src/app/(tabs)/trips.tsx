@@ -102,9 +102,9 @@ export default function TripsScreen() {
       const cavBy: Record<string, string[]> = {};
       const seenBoards = new Set<string>();
       const earlier = new Set<string>();
-      for (const { f, deviceId: dev, untilS: madeUntil, zeroed } of fleetRef.current.flatMap((f) => boardsOf(f).map((b) => ({ f, ...b })))) {
+      for (const { f, deviceId: dev, untilS: madeUntil, zeroed, ratedAh: boardAh } of fleetRef.current.flatMap((f) => boardsOf(f).map((b) => ({ f, ...b })))) {
         // A board that moved on still has this vehicle's drives; where its new vehicle is listed too, that one reads them.
-        if (seenBoards.has(dev) || (!f.device && dev === f.movedBoard?.deviceId && fleetRef.current.some((o) => o.device?.device_id === dev))) continue;
+        if (seenBoards.has(dev) || (f.device?.device_id !== dev && fleetRef.current.some((o) => o.device?.device_id === dev))) continue;
         seenBoards.add(dev);
         if (f.device?.device_id !== dev && f.movedBoard?.deviceId !== dev) earlier.add(dev);
         nameBy[dev] = f.vehicle.name;
@@ -138,7 +138,7 @@ export default function TripsScreen() {
         // only when it is a measurement and current (measuredTemp.currentMeasuredTempC); otherwise null, and the
         // caveat gives the invalid-temperature band and says the board temperature is unknown.
         const tempC = currentMeasuredTempC(log, tempValidAt, Math.floor(Date.now() / 1000));
-        const ratedAh = f.battery?.rated_ah ?? null;
+        const ratedAh = boardAh ?? f.battery?.rated_ah ?? null;
         // One caveat per calibration the listed drives were measured under; when there is more than one (drives
         // either side of a zero), each says which drives it covers.
         const groups = new Map<string, { from: number; to: number }>();

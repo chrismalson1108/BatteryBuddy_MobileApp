@@ -47,6 +47,11 @@ import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 import * as DB from '../src/db';
 import { CFlag, Chemistry } from '../src/device/contract';
 import { earlierBoardsText } from '../src/domain/vehicleView';
+import { measurementRefusal } from '../src/domain/sohEstimation';
+import { restChargeText } from '../src/ui/restTier';
+import { loadRestsQualified } from '../src/lib/restsData';
+import { ResistanceChart } from '../src/ui/ResistanceChart';
+import { TrendChart } from '../src/ui/charts';
 import { vehicleHealth } from '../src/state/fleetHealth';
 import { FIX, FIXTURE_CRANKS, fixtureStore, resetFixture, seedDatabase } from '../test-utils/storeFixture';
 
@@ -100,7 +105,7 @@ const crankAt = (seq: number, epochS: number, over: Record<string, unknown> = {}
 });
 
 /** A car on its new board, with an older vehicle merged into it on its old board. */
-async function mergedCar(tag: string, opts: { merged?: boolean } = {}) {
+async function mergedCar(tag: string, opts: { merged?: boolean; oldChem?: Chemistry; oldZeroed?: number; oldAh?: number } = {}) {
   const dev = `mrgnew${tag}`;
   const oldDev = `mrgold${tag}`;
   const vid = `veh-${dev}`;
@@ -112,8 +117,8 @@ async function mergedCar(tag: string, opts: { merged?: boolean } = {}) {
   await DB.createBattery({ id: bid, vehicle_id: vid, device_id: dev, chemistry: Chemistry.Flooded, rated_cca: 640, rated_ah: 50, installed_at: NOW - 200 * 86400 });
   await DB.upsertDevice({ device_id: dev, vehicle_id: vid, firmware: '0.39.0', hardware: 'V2', transport: 'ble', peripheral_id: `p-${dev}`, last_seen_at: NOW, zeroed: 0 });
   await DB.createVehicle({ id: oldVid, name: `Old ${tag}` });
-  await DB.createBattery({ id: oldBid, vehicle_id: oldVid, device_id: oldDev, chemistry: Chemistry.Flooded, rated_cca: 640, rated_ah: 50, installed_at: NOW - 300 * 86400 });
-  await DB.upsertDevice({ device_id: oldDev, vehicle_id: oldVid, firmware: '0.39.0', hardware: 'V1', transport: 'ble', last_seen_at: NOW - 30 * 86400, zeroed: 0 });
+  await DB.createBattery({ id: oldBid, vehicle_id: oldVid, device_id: oldDev, chemistry: opts.oldChem ?? Chemistry.Flooded, rated_cca: 640, rated_ah: opts.oldAh ?? 50, installed_at: NOW - 300 * 86400 });
+  await DB.upsertDevice({ device_id: oldDev, vehicle_id: oldVid, firmware: '0.39.0', hardware: 'V1', transport: 'ble', last_seen_at: NOW - 30 * 86400, zeroed: opts.oldZeroed ?? 0 });
   if (opts.merged !== false) await DB.setVehicleMergedInto(oldVid, vid);
   const summary = async () => {
     const earlierBoards = await DB.earlierBoardsForVehicle(vid);
@@ -126,8 +131,8 @@ async function mergedCar(tag: string, opts: { merged?: boolean } = {}) {
       earlierBoards: earlierBoards.length ? earlierBoards : undefined,
     };
   };
-  const show = async () => {
-    fixtureStore.setState({ fleet: [await summary()] as any, activeDeviceId: FIX.deviceId, transport: null } as any);
+  const show = async (over: Record<string, unknown> = {}) => {
+    fixtureStore.setState({ fleet: [{ ...await summary(), ...over }] as any, activeDeviceId: FIX.deviceId, transport: null } as any);
     setParams({ id: vid });
   };
   return { dev, oldDev, vid, bid, oldVid, oldBid, show };
@@ -174,10 +179,19 @@ describe('the start history', () => {
     const text = await render(React.createElement(R('../src/app/history/[id]')));
     expect(text).toContain('The line also breaks where the monitor itself changed');
     expect(text).toContain('These 6 starts');
+    // Only live-board starts feed health, so the caption does not say every point does.
+    expect(text).toContain("the figure itself uses only this monitor's starts");
+    expect(text).not.toContain('Each point is one start the health figure uses');
+    const chart = (await mount(React.createElement(R('../src/app/history/[id]')))).root.findByType(ResistanceChart);
+    const breaks = chart.props.points.filter((p: any) => p.breakBefore);
+    expect(breaks).toHaveLength(1);
+    expect(breaks[0].seq).toBe(1);
     const alone = await mergedCar('hist0003', { merged: false });
     await ownStarts(alone.dev, alone.bid);
     await alone.show();
-    expect(await render(React.createElement(R('../src/app/history/[id]')))).not.toContain('monitor itself changed');
+    const lone = await render(React.createElement(R('../src/app/history/[id]')));
+    expect(lone).not.toContain('monitor itself changed');
+    expect(lone).toContain('Each point is one start the health figure uses');
   });
 
   it('grades an earlier board\'s start by that board\'s rested reading, not the live board\'s', async () => {
@@ -202,7 +216,119 @@ describe('the start history', () => {
     await c.show();
     const text = await render(React.createElement(R('../src/app/history/[id]')));
     expect(text).toContain('1 start is not plotted');
+    expect(text).toContain("it fails the health figure's checks");
     expect(text).toContain('5 recorded starts');
+  });
+
+  it('orders by time across boards, so an earlier board\'s newer start comes first, and caps the whole list', async () => {
+    const c = await mergedCar('hist0006');
+    await DB.insertCranks(c.dev, { id: c.bid, startEpoch: null }, [crankAt(1, NOW - 50 * H, { vMin: 8.4 })] as any);
+    await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 10 * H, { vMin: 8.1 })] as any);
+    await c.show();
+    const text = flat(await mount(React.createElement(R('../src/app/history/[id]'))));
+    expect(text.indexOf('dipped to 8.10 V')).toBeLessThan(text.indexOf('dipped to 8.40 V'));
+    await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null },
+      Array.from({ length: 300 }, (_, i) => crankAt(i + 2, NOW - (60 + i) * H)) as any);
+    await c.show();
+    expect(flat(await mount(React.createElement(R('../src/app/history/[id]'))))).toContain('Latest 300 starts');
+  });
+
+  it('a merged vehicle\'s start on the live board itself is listed in order, once', async () => {
+    const c = await mergedCar('hist0007');
+    await DB.insertCranks(c.dev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 10 * H, { vMin: 8.1 })] as any);
+    await DB.insertCranks(c.dev, { id: c.bid, startEpoch: null }, [crankAt(2, NOW - 50 * H, { vMin: 8.4 })] as any);
+    await c.show();
+    const text = flat(await mount(React.createElement(R('../src/app/history/[id]'))));
+    expect(text).toContain('2 recorded starts');
+    expect(text.indexOf('dipped to 8.10 V')).toBeLessThan(text.indexOf('dipped to 8.40 V'));
+  });
+
+  it('offers "Get graph" only on the live board, and a trace on one board does not mark the same seq on another', async () => {
+    const c = await mergedCar('hist0008');
+    await DB.insertCranks(c.dev, { id: c.bid, startEpoch: null }, [crankAt(1, NOW - 20 * H, { vMin: 8.4 })] as any);
+    await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 200 * H, { vMin: 8.1 }), crankAt(2, NOW - 201 * H, { vMin: 8.2 })] as any);
+    await DB.saveWaveform(c.oldDev, 1, [{ tMs: 0, volts: 12, amps: 0 }, { tMs: 1, volts: 8, amps: -800 }] as any);
+    await c.show();
+    const count = (t: string, w: string) => t.split(w).length - 1;
+    const idle = flat(await mount(React.createElement(R('../src/app/history/[id]'))));
+    expect(count(idle, 'Graph')).toBe(1);
+    expect(count(idle, 'Get graph')).toBe(0);
+    await c.show();
+    fixtureStore.setState({ activeDeviceId: c.dev, connection: { ...fixtureStore.getState().connection, phase: 'ready' }, transport: {} } as any);
+    const live = flat(await mount(React.createElement(R('../src/app/history/[id]'))));
+    expect(count(live, 'Get graph')).toBe(1);
+  });
+
+  it('fails closed when an earlier board\'s anchors cannot be read: no chart, no R, as with unread marks', async () => {
+    const c = await mergedCar('hist0009');
+    await ownStarts(c.dev, c.bid);
+    await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 200 * H, { tempC: 33 })] as any);
+    await c.show();
+    const real = DB.listOcv;
+    const spy = jest.spyOn(DB, 'listOcv').mockImplementation(async (d: string, ...rest: any[]) => {
+      if (d === c.oldDev) throw new Error('test: no anchors');
+      return (real as any)(d, ...rest);
+    });
+    try {
+      const { HISTORY_MARKS_FAILED_TEXT } = require('../src/app/history/[id]');
+      const text = await render(React.createElement(R('../src/app/history/[id]')));
+      expect(text).toContain(HISTORY_MARKS_FAILED_TEXT);
+      expect(text).not.toMatch(/\d+\.\d mΩ/);
+    } finally { spy.mockRestore(); }
+  });
+
+  describe('the earlier board\'s own chemistry and readings', () => {
+    /** A key-on voltage flooded admits and AGM refuses, read from the gate itself so this cannot drift from the curves. */
+    const splitVolts = (() => {
+      const probe = (v: number) => crankAt(1, NOW - 200 * H, { vRest: v, vMin: 8.0, tempC: 30 }) as any;
+      for (let v = 12.0; v < 13.0; v += 0.01) {
+        if (measurementRefusal(probe(v), Chemistry.Flooded, null) == null && measurementRefusal(probe(v), Chemistry.AGM, null)?.reason === 'below-soc-gate') return v;
+      }
+      throw new Error('no voltage separates the two curves');
+    })();
+    const at = NOW - 200 * H;
+    const start = () => [crankAt(1, at, { vRest: splitVolts, vMin: 8.0, tempC: 30 })] as any;
+
+    it('history grades by the earlier battery\'s chemistry, not the live one\'s', async () => {
+      const c = await mergedCar('chem0001', { oldChem: Chemistry.AGM });
+      await ownStarts(c.dev, c.bid);
+      await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, start());
+      await c.show();
+      expect(await render(React.createElement(R('../src/app/history/[id]')))).toContain('1 start is not plotted');
+    });
+    it('the crank screen does too', async () => {
+      const c = await mergedCar('chem0002', { oldChem: Chemistry.AGM });
+      await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, start());
+      await c.show();
+      setParams({ id: `${c.oldDev}:1`, vehicle: c.vid });
+      expect(await render(React.createElement(R('../src/app/crank/[id]')))).toContain('Not a health measurement');
+    });
+    it('a frozen rested reading on that board lifts nothing', async () => {
+      const c = await mergedCar('anch0001');
+      await ownStarts(c.dev, c.bid);
+      await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, at, { vRest: 12.1, vMin: 8.0, tempC: 30 })] as any);
+      const d = await DB.db();
+      await d.runAsync('INSERT INTO ocv_readings (device_id, epoch_s, volts, temp_c, soc, rested_s) VALUES (?,?,?,?,?,?)',
+        [c.oldDev, at - 3600, 12.65, 30, 0.9, 12 * H]);
+      await DB.upsertAnnotation({
+        id: `${c.oldDev}:TEMP_FROZEN:${at - 7200}`, device_id: c.oldDev, kind: 'TEMP_FROZEN', from_s: at - 7200, to_s: at - 1800, source: 'owner',
+        detector: null, detector_version: null, params: null, note: 'test', retracted_at: null, created_at: NOW, updated_at: NOW,
+      } as any);
+      await c.show();
+      expect(await render(React.createElement(R('../src/app/history/[id]')))).toContain('1 start is not plotted');
+    });
+    it('a rest in that board\'s log lifts its start, with no stored reading at all', async () => {
+      const c = await mergedCar('anch0002');
+      await ownStarts(c.dev, c.bid);
+      const rows: Row[] = [];
+      for (let s = 12 * H; s > 0; s -= 60) rows.push({ epochS: at - s, volts: 12.62, amps: -0.03, tempC: 30 + (s % 180) / 180, soc: null });
+      await DB.insertSamples(c.oldDev, rows as any);
+      await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, at, { vRest: 12.1, vMin: 8.0, tempC: 30 })] as any);
+      await c.show();
+      const text = await render(React.createElement(R('../src/app/history/[id]')));
+      expect(text).toContain('These 5 starts');
+      expect(text).not.toContain('not plotted');
+    });
   });
 });
 
@@ -227,7 +353,8 @@ describe('the crank screen', () => {
     const d = await DB.db();
     await d.runAsync('INSERT INTO ocv_readings (device_id, epoch_s, volts, temp_c, soc, rested_s) VALUES (?,?,?,?,?,?)',
       [c.dev, at - 3600, 12.65, 30, 0.9, 12 * H]);
-    await c.show();
+    // The live board's anchor would lift it, in the summary as the store builds it.
+    await c.show({ crankAnchors: [{ epochS: at - 3600, volts: 12.65, tempC: 30, restedS: 12 * H, tempValid: true }] });
     setParams({ id: `${c.oldDev}:1`, vehicle: c.vid });
     const text = await render(React.createElement(R('../src/app/crank/[id]')));
     expect(text).toContain('Not a health measurement');
@@ -305,6 +432,43 @@ describe('rests', () => {
     expect(text).toMatch(/\b2 rests\b/);
     expect(text).toContain('The reading that counts now');
   });
+  it('charts each board on its own, never one line through two rulers', async () => {
+    const c = await mergedCar('rest0003');
+    await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 400 * H, { tempC: 33 })] as any);
+    for (const h of [300, 270, 240]) await DB.insertSamples(c.oldDev, rest(NOW - h * H, 17) as any);
+    for (const h of [120, 90, 60]) await DB.insertSamples(c.dev, rest(NOW - h * H, 17) as any);
+    await c.show();
+    const tree = await mount(React.createElement(R('../src/app/rests/[id]')));
+    const charts = tree.root.findAllByType(TrendChart);
+    expect(charts).toHaveLength(2);
+    expect(charts.map((x) => x.props.data.length)).toEqual([3, 3]);
+    expect(charts[0].props.data[0].t).toBeGreaterThan(charts[1].props.data[2].t);
+    expect(flat(tree)).toContain('The reading that counted on an earlier monitor');
+  });
+  it('qualifies an earlier board\'s rest by the earlier battery\'s chemistry', async () => {
+    const c = await mergedCar('rest0004', { oldChem: Chemistry.AGM });
+    await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 200 * H, { tempC: 33 })] as any);
+    await DB.insertSamples(c.oldDev, rest(NOW - 100 * H, 17) as any);
+    await c.show();
+    const agm = await loadRestsQualified(c.oldDev, { chemistry: Chemistry.AGM, untilEpoch: null });
+    const flooded = await loadRestsQualified(c.oldDev, { chemistry: Chemistry.Flooded, untilEpoch: null });
+    const agmText = restChargeText(agm.rests[0].best!);
+    expect(agmText).not.toBe(restChargeText(flooded.rests[0].best!));
+    expect(flat(await mount(React.createElement(R('../src/app/rests/[id]'))))).toContain(agmText!);
+  });
+  it('a board now on another car lists no rest from after its last start here, and will not open one', async () => {
+    const c = await mergedCar('rest0005');
+    await DB.createVehicle({ id: 'veh-elsewhere-r', name: 'Elsewhere' });
+    await DB.upsertDevice({ device_id: c.oldDev, vehicle_id: 'veh-elsewhere-r', transport: 'ble', last_seen_at: NOW });
+    await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 200 * H, { tempC: 33 })] as any);
+    await DB.insertSamples(c.oldDev, rest(NOW - 100 * H, 17) as any);
+    const later = await loadRestsQualified(c.oldDev, { chemistry: Chemistry.Flooded, untilEpoch: null });
+    expect(later.rests.length).toBeGreaterThan(0);
+    await c.show();
+    expect(flat(await mount(React.createElement(R('../src/app/rests/[id]'))))).toContain('No resting readings yet');
+    setParams({ id: `${c.oldDev}:${later.rests[0].id}`, vehicle: c.vid });
+    expect(flat(await mount(React.createElement(R('../src/app/rest/[id]'))))).toContain('Rest not found');
+  });
 });
 
 describe('drives', () => {
@@ -330,6 +494,37 @@ describe('drives', () => {
     expect(text).toContain('1 drive');
     expect(text).toContain('Car trip0001');
     expect(text).not.toContain('Old trip0001');
+  });
+  it('a board on a listed car is that car\'s to show, whichever vehicle is listed first', async () => {
+    const c = await mergedCar('trip0003');
+    await DB.createVehicle({ id: 'veh-other-t', name: 'Other car' });
+    await DB.upsertDevice({ device_id: c.oldDev, vehicle_id: 'veh-other-t', transport: 'ble', last_seen_at: NOW });
+    await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 100 * H, { tempC: 33 })] as any);
+    await DB.insertSamples(c.oldDev, [...drive(NOW - 100 * H), ...drive(NOW - 90 * H), ...drive(NOW - 80 * H)] as any);
+    await c.show();
+    const target = fixtureStore.getState().fleet[0] as any;
+    const other = { ...target, vehicle: { ...target.vehicle, id: 'veh-other-t', name: 'Other car' }, earlierBoards: undefined,
+      device: { ...target.device, device_id: c.oldDev, vehicle_id: 'veh-other-t' } };
+    const seen: string[] = [];
+    for (const fleet of [[target, other], [other, target]]) {
+      fixtureStore.setState({ fleet } as any);
+      seen.push(await list());
+    }
+    expect(seen[0]).toContain('3 drives');
+    expect(seen[0]).toContain('Other car');
+    expect(seen[1]).toContain('3 drives');
+    expect(seen[1]).toContain('Other car');
+  });
+  it('labels the caveat for each board, and each drive under its own board\'s zero state', async () => {
+    const c = await mergedCar('trip0004', { oldZeroed: 1, oldAh: 80 });
+    await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 100 * H, { tempC: 33 })] as any);
+    await DB.insertSamples(c.oldDev, drive(NOW - 100 * H) as any);
+    await DB.insertSamples(c.dev, drive(NOW - 20 * H) as any);
+    await DB.insertCranks(c.dev, { id: c.bid, startEpoch: null }, [crankAt(1, NOW - 20 * H, { tempC: 33 })] as any);
+    await c.show();
+    const text = await render(React.createElement(R('../src/app/(tabs)/trips')));
+    expect(text).toContain('Car trip0004 (earlier monitor):');
+    expect(text).toMatch(/Car trip0004: /);
   });
   it('a board now on another car stops at its last start here', async () => {
     const c = await mergedCar('trip0002');

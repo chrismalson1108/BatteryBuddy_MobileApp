@@ -89,10 +89,14 @@ export default function RestsScreen() {
   // none for a temperature that was not measured (B1.6 - the qualifier refuses those too).
   const nowCharge = now ? restChargeText(now.best) : null;
   const nowHint = now ? restChargeHint(now.best) : null;
-  const trend: TrendPoint[] = listed
+  const pointsOf = (rows: readonly Rest[]): TrendPoint[] => rows
     .filter((r) => r.best)
     .map((r) => ({ t: r.best!.atS, v: r.best!.volts }))
     .sort((a, b) => a.t - b.t);
+  const trend = pointsOf(rests);
+  // Two boards are two rulers: each earlier monitor gets its own chart, never one line through both.
+  const earlierTrends = [...new Set(earlierRests.map((r) => r.boardId))]
+    .map((boardId) => ({ boardId, data: pointsOf(earlierRests.filter((r) => r.boardId === boardId)) }));
   // The 65-minute prediction against a reading at 12 hours: the board's own
   // accuracy, measured on this battery.
   const at12 = rests.map((r) => r.check)
@@ -152,6 +156,12 @@ export default function RestsScreen() {
                 <TrendChart data={trend} width={width - space.lg * 4} color={t.good} unit="V" />
               </Card>
             ) : null}
+            {earlierTrends.filter((e) => e.data.length >= 3).map((e) => (
+              <Card key={e.boardId}>
+                <Caption style={{ marginBottom: space.sm }}>The reading that counted on an earlier monitor</Caption>
+                <TrendChart data={e.data} width={width - space.lg * 4} color={t.textDim} unit="V" />
+              </Card>
+            ))}
             <SectionHeader title={`${listed.length} rest${listed.length === 1 ? '' : 's'}`} />
           </View>
         }

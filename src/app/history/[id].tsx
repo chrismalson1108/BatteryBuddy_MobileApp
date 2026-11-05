@@ -136,7 +136,7 @@ export default function HistoryScreen() {
         try { anchors.set(board, await earlierBoardAnchors(board, listed, past.chemistry as Chemistry)); } catch { failed = true; }
       }
     }
-    if (byBoard.size > 1) rows = rows.sort((x, y) => (y.epochS ?? 0) - (x.epochS ?? 0) || y.seq - x.seq).slice(0, HISTORY_LIMIT);
+    if (earlier.length) rows = rows.sort((x, y) => (y.epochS ?? 0) - (x.epochS ?? 0) || y.seq - x.seq).slice(0, HISTORY_LIMIT);
     // ⚠️ UNMARKED CRANKS HAVE NO dqKinds, SO EVERY WINDOW CHECK WOULD PASS THEM (B4.2 review round 5): the chart
     // would plot ground-test starts and the rows would print their R. Withhold both instead.
     setMarksFailed(failed);
@@ -283,13 +283,17 @@ export default function HistoryScreen() {
                 {/* ⚠️ NOT BEHIND THE TOGGLE: a start missing from the chart is not something the line can say. */}
                 {refusedN > 0 || noRN > 0 ? (
                   <Caption style={{ marginTop: space.sm }}>
-                    {(refusedN > 0 ? `${refusedN} start${refusedN === 1 ? ' is' : 's are'} not plotted: the health figure refuses ${refusedN === 1 ? 'it' : 'them'} (open one for why). ` : '')
+                    {(refusedN > 0 ? `${refusedN} start${refusedN === 1 ? ' is' : 's are'} not plotted: ${earlierBoards?.length
+                      ? `${refusedN === 1 ? 'it fails' : 'they fail'} the health figure's checks`
+                      : `the health figure refuses ${refusedN === 1 ? 'it' : 'them'}`} (open one for why). ` : '')
                       + (noRN > 0 ? `${noRN} start${noRN === 1 ? ' is' : 's are'} not plotted: no internal resistance was measured on ${noRN === 1 ? 'it' : 'them'}. ` : '')}
                   </Caption>
                 ) : null}
                 <MoreText testID="history-chart-about-toggle" style={{ marginTop: space.sm }}>
                 <Caption>
-                  {`Each point is one start the health figure uses, normalised to 25 °C on the CDR temperature curve; its whisker is `
+                  {`${earlierBoards?.length
+                    ? "Each point is one start that passes the health figure's checks, though the figure itself uses only this monitor's starts"
+                    : 'Each point is one start the health figure uses'}, normalised to 25 °C on the CDR temperature curve; its whisker is `
                     + `twice the 1.2 % back-to-back repeatability plus the cold-curve width below 21 °C. `
                     + (restedN ? `Filled points (${restedN}) are starts after 8 h or more of rest. ` : '')
                     + (earlierBoards?.length ? 'The line also breaks where the monitor itself changed: two boards are two rulers. ' : '')

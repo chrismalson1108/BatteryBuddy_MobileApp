@@ -71,6 +71,23 @@ describe('the local record of a merge', () => {
     expect(before).toBeLessThanOrEqual((await DB.getVehicle(old))!.updated_at);
   });
 
+  test('a merged, unarchived vehicle does not hold its board against pairing under a name nobody can see', async () => {
+    const { DB } = load(new FakeSupabase({ userId: OWNER, clock: () => T * 1000 }));
+    const { target, old } = await car(DB);
+    expect((await DB.activeVehicleForDevice('bbbbbbbbbbbb'))?.id).toBe(old);
+    await DB.setVehicleMergedInto(old, target);
+    expect(await DB.activeVehicleForDevice('bbbbbbbbbbbb')).toBeNull();
+  });
+
+  test('setting it says whether anything changed', async () => {
+    const { DB } = load(new FakeSupabase({ userId: OWNER, clock: () => T * 1000 }));
+    const { target, old } = await car(DB);
+    expect(await DB.setVehicleMergedInto(old, target)).toBe(true);
+    expect(await DB.setVehicleMergedInto(old, target)).toBe(false);
+    expect(await DB.setVehicleMergedInto(old, null)).toBe(true);
+    expect(await DB.setVehicleMergedInto(old, null)).toBe(false);
+  });
+
   test('setting it is not an edit: updated_at does not move, so no phone pushes it back', async () => {
     const { DB } = load(new FakeSupabase({ userId: OWNER, clock: () => T * 1000 }));
     const { target, old } = await car(DB);
@@ -86,7 +103,7 @@ describe('the local record of a merge', () => {
     expect(await DB.earlierBoardsForVehicle(target)).toEqual([]);
     await DB.setVehicleMergedInto(old, target);
     expect(await DB.earlierBoardsForVehicle(target)).toEqual([{
-      deviceId: 'bbbbbbbbbbbb', batteryIds: [oldBat], chemistry: 1, firstCrankS: T - 900, lastCrankS: T - 800, untilS: null, zeroed: null,
+      deviceId: 'bbbbbbbbbbbb', batteryIds: [oldBat], chemistry: 1, firstCrankS: T - 900, lastCrankS: T - 800, ratedAh: null, untilS: null, zeroed: null,
     }]);
   });
 
@@ -110,6 +127,11 @@ describe('the local record of a merge', () => {
     expect(b.batteryIds.sort()).toEqual([oldBat, otherBat].sort());
     expect(b.firstCrankS).toBe(T - 900);
     expect(b.lastCrankS).toBe(T - 100);
+    expect(b.untilS).toBeNull();
+    // Now on a car that is not part of this one: it stops at its last start on EITHER merged vehicle.
+    const elsewhere = await DB.createVehicle({ name: 'Elsewhere' });
+    await DB.upsertDevice({ device_id: 'bbbbbbbbbbbb', vehicle_id: elsewhere, transport: 'ble' });
+    expect((await DB.earlierBoardsForVehicle(target)).find((x) => x.deviceId === 'bbbbbbbbbbbb')!.untilS).toBe(T - 100);
     expect(boards.map((x) => x.deviceId).sort()).toEqual(['bbbbbbbbbbbb', 'cccccccccccc']);
     expect((await DB.listCranksForBatteries('bbbbbbbbbbbb', b.batteryIds, 100)).map((c) => c.seq)).toEqual([3, 2, 1]);
     expect(await DB.listCranksForBatteries('bbbbbbbbbbbb', [], 100)).toEqual([]);
@@ -153,8 +175,10 @@ describe('through a sync', () => {
     expect('merged_into' in row).toBe(false);
 
     row.merged_into = NEW;
-    await sync.syncToCloud();
+    const adopted = await sync.syncToCloud();
     expect((await DB.getVehicle(OLD))!.merged_into).toBe(NEW);
+    // Counted as pulled, so the store repaints the fleet.
+    expect(adopted.pulled?.vehicles).toBeGreaterThan(0);
     expect((await DB.listVehicles()).map((v) => v.id)).not.toContain(OLD);
     expect(cloud.tableRows('vehicles').find((v: any) => v.id === OLD)!.merged_into).toBe(NEW);
 
@@ -166,5 +190,18 @@ describe('through a sync', () => {
     await sync.syncToCloud();
     expect((await DB.getVehicle(OLD))!.merged_into).toBeNull();
     expect((await DB.listVehicles()).map((v) => v.id)).toContain(OLD);
+  });
+
+  test('a soft-deleted row\'s merge does not reach the phone', async () => {
+    const cloud = new FakeSupabase({ userId: OWNER, clock: () => T * 1000 });
+    const { sync, DB } = load(cloud);
+    await DB.createVehicle({ id: OLD, name: 'Old' });
+    await DB.createVehicle({ id: NEW, name: 'New' });
+    await sync.syncToCloud();
+    const row = cloud.tableRows('vehicles').find((v: any) => v.id === OLD)!;
+    row.merged_into = NEW;
+    row.deleted_at = T;
+    await sync.syncToCloud();
+    expect((await DB.getVehicle(OLD))!.merged_into ?? null).toBeNull();
   });
 });

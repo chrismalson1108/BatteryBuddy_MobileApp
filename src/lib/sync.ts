@@ -417,7 +417,7 @@ async function pullEverything(
   // column still syncs; a failed read leaves what this phone knew until the next pull.
   try {
     const { data: merges, error } = await sb.from('vehicles').select('id,merged_into').is('deleted_at', null);
-    if (!error) for (const m of merges ?? []) await DB.setVehicleMergedInto(m.id, m.merged_into ?? null);
+    if (!error) for (const m of merges ?? []) if (await DB.setVehicleMergedInto(m.id, m.merged_into ?? null)) out.vehicles++;
   } catch { /* retried on the next pull */ }
 
   // Batteries, so a restored vehicle has a nameplate and - critically - its

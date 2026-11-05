@@ -410,7 +410,7 @@ export async function activeVehicleForDevice(deviceId: string): Promise<VehicleR
   return (await db()).getFirstAsync<VehicleRow>(
     `SELECT v.* FROM vehicles v
        JOIN devices d ON d.vehicle_id = v.id
-      WHERE d.device_id = ? AND v.archived_at IS NULL AND d.replaced_at IS NULL
+      WHERE d.device_id = ? AND v.archived_at IS NULL AND v.merged_into IS NULL AND d.replaced_at IS NULL
       LIMIT 1`,
     [deviceId]);
 }
@@ -479,10 +479,12 @@ export async function movedBoardForVehicle(vehicleId: Id): Promise<MovedBoard | 
   return { device, movedToName: to?.name ?? null, lastCrankS: last.s };
 }
 
-export async function setVehicleMergedInto(vehicleId: Id, mergedInto: Id | null): Promise<void> {
+/** True when this changed what the phone held. */
+export async function setVehicleMergedInto(vehicleId: Id, mergedInto: Id | null): Promise<boolean> {
   // No updated_at bump: this is the cloud's value arriving, not an edit for this phone to push back.
-  await (await db()).runAsync('UPDATE vehicles SET merged_into = ? WHERE id = ? AND merged_into IS NOT ?',
+  const res = await (await db()).runAsync('UPDATE vehicles SET merged_into = ? WHERE id = ? AND merged_into IS NOT ?',
     [mergedInto, vehicleId, mergedInto]);
+  return res.changes > 0;
 }
 
 /** The vehicles whose records show under this one. */
@@ -497,15 +499,15 @@ export async function vehiclesMergedInto(vehicleId: Id): Promise<VehicleRow[]> {
  * never left this car, so all of its log counts (null), bar what data_annotations exclude.
  */
 export interface EarlierBoard {
-  deviceId: string; batteryIds: Id[]; chemistry: number; firstCrankS: number; lastCrankS: number;
+  deviceId: string; batteryIds: Id[]; chemistry: number; ratedAh: number | null; firstCrankS: number; lastCrankS: number;
   untilS: number | null; zeroed: number | null;
 }
 
 export async function earlierBoardsForVehicle(vehicleId: Id): Promise<EarlierBoard[]> {
   const rows = await (await db()).getAllAsync<{
-    device_id: string; battery_id: Id; chemistry: number; first_s: number; last_s: number; zeroed: number | null; on_merged: number;
+    device_id: string; battery_id: Id; chemistry: number; rated_ah: number | null; first_s: number; last_s: number; zeroed: number | null; on_merged: number;
   }>(
-    `SELECT c.device_id, c.battery_id, b.chemistry, MIN(c.epoch_s) AS first_s, MAX(c.epoch_s) AS last_s, d.zeroed,
+    `SELECT c.device_id, c.battery_id, b.chemistry, b.rated_ah, MIN(c.epoch_s) AS first_s, MAX(c.epoch_s) AS last_s, d.zeroed,
             EXISTS (SELECT 1 FROM vehicles p WHERE p.id = d.vehicle_id AND p.merged_into = v.merged_into) AS on_merged
        FROM vehicles v
        JOIN batteries b ON b.vehicle_id = v.id
@@ -525,7 +527,7 @@ export async function earlierBoardsForVehicle(vehicleId: Id): Promise<EarlierBoa
       if (b.untilS != null) b.untilS = b.lastCrankS;
     } else {
       out.set(r.device_id, {
-        deviceId: r.device_id, batteryIds: [r.battery_id], chemistry: r.chemistry,
+        deviceId: r.device_id, batteryIds: [r.battery_id], chemistry: r.chemistry, ratedAh: r.rated_ah,
         firstCrankS: r.first_s, lastCrankS: r.last_s, untilS: r.on_merged ? null : r.last_s, zeroed: r.zeroed,
       });
     }

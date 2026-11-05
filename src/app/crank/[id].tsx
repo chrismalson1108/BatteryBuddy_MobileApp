@@ -49,6 +49,7 @@ export default function CrankDetailScreen() {
   const earlier = summary?.earlierBoards?.find((b) => b.deviceId === deviceId && deviceId !== summary?.device?.device_id) ?? null;
   const chem = (earlier?.chemistry ?? summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const [earlierAnchors, setEarlierAnchors] = useState<RestedAnchor[] | null>(null);
+  const [earlierAnchorsFailed, setEarlierAnchorsFailed] = useState(false);
   const crankAnchors = earlier ? earlierAnchors : summary?.crankAnchors;
   const earlierKey = earlier ? `${earlier.deviceId}@${earlier.batteryIds.join(',')}` : null;
   useEffect(() => {
@@ -58,7 +59,7 @@ export default function CrankDetailScreen() {
       const all = await DB.listCranksForBatteries(earlier.deviceId, earlier.batteryIds, 100_000);
       const anchors = await earlierBoardAnchors(earlier.deviceId, all, earlier.chemistry as Chemistry);
       if (!cancelled) setEarlierAnchors(anchors);
-    })().catch(() => { if (!cancelled) setEarlierAnchors([]); });
+    })().catch(() => { if (!cancelled) { setEarlierAnchors([]); setEarlierAnchorsFailed(true); } });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [earlierKey]);
@@ -74,7 +75,8 @@ export default function CrankDetailScreen() {
   const [exporting, setExporting] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   // The data-quality marks could not be read (markCrankContext threw): fail closed - no R, R tier or CCA.
-  const [marksFailed, setMarksFailed] = useState(false);
+  const [marksUnread, setMarksFailed] = useState(false);
+  const marksFailed = marksUnread || earlierAnchorsFailed;
 
   // ⚠️ WHICH CRANK HAD A MONITOR DOWNLOAD START AND NOT RETURN A TRACE. A
   // link drop cancels the run that was downloading (its error goes with it)

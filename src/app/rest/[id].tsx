@@ -41,7 +41,8 @@ export default function RestDetailScreen() {
   const fleet = useApp((s) => s.fleet);
   const summary = fleet.find((f) => f.vehicle.id === vehicle) ?? summaryForBoard(fleet, deviceId);
   const untilS = boardsOf(summary).find((b) => b.deviceId === deviceId)?.untilS ?? summary?.movedBoard?.lastCrankS ?? null;
-  const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+  const chem = (summary?.earlierBoards?.find((b) => b.deviceId === deviceId && deviceId !== summary?.device?.device_id)?.chemistry
+    ?? summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const [rest, setRest] = useState<Rest | null | undefined>(undefined);
   const [loaded, setLoaded] = useState<QualifiedRests | null>(null);
   const [open, setOpen] = useState<number>(0);

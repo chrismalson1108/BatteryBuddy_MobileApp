@@ -9,7 +9,7 @@ import { lastUpdatedAt, type FreshnessInput } from '../domain/syncHealth';
 interface BoardHolder {
   device?: { device_id: string; zeroed?: number | null } | null;
   movedBoard?: { deviceId: string; lastCrankS?: number; zeroed?: number | null } | null;
-  earlierBoards?: readonly { deviceId: string; untilS: number | null; zeroed: number | null }[] | null;
+  earlierBoards?: readonly { deviceId: string; untilS: number | null; zeroed: number | null; ratedAh?: number | null }[] | null;
 }
 
 /** Whose records this vehicle's screens read: the board on it, else the board its battery recorded on before it moved on. */
@@ -17,16 +17,19 @@ export function boardOf(s: BoardHolder | null | undefined): string | null {
   return s?.device?.device_id ?? s?.movedBoard?.deviceId ?? null;
 }
 
+/** ratedAh is the earlier battery's, where it differs from the vehicle's current one. */
+export interface VehicleBoard { deviceId: string; untilS: number | null; zeroed: number | null; ratedAh?: number | null }
+
 /**
  * Every board whose records show on this vehicle's screens, its own first. untilS is when it stopped counting here,
  * null while it is still on the vehicle.
  */
-export function boardsOf(s: BoardHolder | null | undefined): { deviceId: string; untilS: number | null; zeroed: number | null }[] {
-  const out: { deviceId: string; untilS: number | null; zeroed: number | null }[] = [];
+export function boardsOf(s: BoardHolder | null | undefined): VehicleBoard[] {
+  const out: VehicleBoard[] = [];
   if (s?.device) out.push({ deviceId: s.device.device_id, untilS: null, zeroed: s.device.zeroed ?? null });
   else if (s?.movedBoard) out.push({ deviceId: s.movedBoard.deviceId, untilS: s.movedBoard.lastCrankS ?? null, zeroed: s.movedBoard.zeroed ?? null });
   for (const b of s?.earlierBoards ?? []) {
-    if (!out.some((o) => o.deviceId === b.deviceId)) out.push({ deviceId: b.deviceId, untilS: b.untilS, zeroed: b.zeroed });
+    if (!out.some((o) => o.deviceId === b.deviceId)) out.push({ deviceId: b.deviceId, untilS: b.untilS, zeroed: b.zeroed, ratedAh: b.ratedAh });
   }
   return out;
 }
