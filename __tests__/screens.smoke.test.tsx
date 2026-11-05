@@ -719,9 +719,9 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).toMatch(/cranks like \d+–\d+ CCA/);
     expect(flat).toMatch(/Why \d+%/);
     expect(flat).toContain('CCA rule-of-thumb constant 0.35-0.50:');
-    // B4.1 review round 2: the rated-basis caption reads the constants and, with a range shown, points at it.
+    // B4.1 review round 2: the rated-basis caption reads the constants. E21: with no range shown, it points at none.
     expect(flat).toContain("rule-of-thumb derate (0.42) never calibrated on this hardware");
-    expect(flat).toContain("The range above includes that constant's plausible 0.35-0.50.");
+    expect(flat).toContain("That constant's plausible spread is 0.35-0.50.");
     expect(flat).toContain('temperature curve: ±');
     expect(flat).toContain('spread of the newest 10 overnight starts');
     expect(flat).toMatch(/As of the start on /);

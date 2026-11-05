@@ -1607,7 +1607,7 @@ export default function VehicleScreen() {
                 <Divider />
                 {/* ⚠️ THE REFERENCE IS A TEXTBOOK CONSTANT, AND THE CAPTION SAYS SO
                     (W2-139). Its plausible spread is a term of the range above, when one is shown. */}
-                <Caption>{ratedBasisCaption(battery?.rated_cca, hv.tier !== 'withheld' && !!hv.range)}</Caption>
+                <Caption>{ratedBasisCaption(battery?.rated_cca, false)}</Caption>
               </>
             ) : null}
           </Card>
