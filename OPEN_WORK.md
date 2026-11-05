@@ -19,6 +19,23 @@ section Z for the current state.
 
 ---
 
+## E13. Asked for by Chris, 2026-11-04 (evening): clean up the app UI, then ship app and firmware
+
+Recorded before the work. Chris's words, condensed:
+
+1. **Whole app:** "a whole bunch of UI issues, clean everything up". Not "a shit ton of information all at once":
+   cleanly laid out, drop-downs for the rest, and every piece of information still reachable.
+2. **Labels:** it should say "State of charge" (and "State of health").
+3. **Overlap on the vehicle screen:** "Rough, as of 15 min ago" paints across the arc and the "≈95%". "It should
+   just show the charge and show the health. We obviously know it's rough." Minimize the text, not delete it, and
+   make sure opening it works.
+4. **"Updated 6 days ago" is wrong** (Luke v2.2): the car is running and another phone on the same account is
+   feeding the database. A family can have several phones and several vehicles.
+5. **My Vehicles tab:** congested, not pretty. A 95 % charge should be green. More user-friendly, details on demand.
+6. **SOH:** firmware and app both working on the new algorithm.
+7. **Firmware:** cleaned up; the open PRs' issues all fixed; higher sampling is more resolution, not more storage.
+8. **Verify** (tests, Simulator if possible), **then push everything live** - app and firmware.
+
 ## E11. Vehicle screen: gauges by default, the rest opt-in (Chris, 2026-11-04)
 
 - **Asked for:** Charge and Health always visible and prominent. The long paragraphs, the definition box, the
