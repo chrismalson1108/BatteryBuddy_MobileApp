@@ -66,6 +66,21 @@ export function boardAnchorText(b: Pick<BoardCountInput, 'anchorKind' | 'anchorA
 }
 
 /**
+ * A figure as My Vehicles and the vehicle screen print it, without the approximate sign (Chris, 2026-11-05: "it's obviously
+ * rough, just say 95 %"). ⚠️ THE TEXT ONLY: displayText and the qualifier are untouched, so the 5-point grid of a Rough
+ * figure, its tier and range in Details, and E12's range beside a figure past the Rough bar all stand. OPEN_WORK E15.
+ */
+export function plainFigure(text: string): string {
+  return text.replace(/^≈/, '');
+}
+
+/** What a vehicle says when its board has gone on to another one (DB.movedBoardForVehicle): nothing is lost, and why no live figure. */
+export function movedBoardText(m: { movedToName: string | null; lastCrankS: number }): string {
+  const when = new Date(m.lastCrankS * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return `${m.movedToName ? `This monitor is on ${m.movedToName} now` : 'This monitor is no longer on this vehicle'}. Everything it recorded here is kept and shown, through its last start here on ${when}.`;
+}
+
+/**
  * The one short line under a charge gauge with no number (E13).
  * ⚠️ "no reading yet" ONLY WHEN THAT IS TRUE. A withheld figure has readings it will not stand behind, and a board
  * reading ~0 V has no battery on it; both used to print a warning here, and neither is "nothing yet". The reason is in

@@ -634,3 +634,115 @@ describe('review round 1 (D9 class): the trip detail\'s alternator floor never u
     expect(text).toMatch(/The alternator averaged below 13\.2\d V \(the floor for 39 °C\)/);
   });
 });
+
+/*
+ * A vehicle whose board has gone on to another one (OPEN_WORK E14; ship-gate review 2026-11-05). The real screen over the
+ * real database: nothing the board recorded after its last start here may read as this vehicle's, and nothing on this
+ * screen may act on that board.
+ */
+describe('History only: a vehicle whose board has moved on', () => {
+  const NOW_S = NOW;
+  /** A drive, then parked for `hours`: after long enough, a plainly chargeable resting reading. */
+  const driveThenRest = (stopS: number, hours: number): Row[] => {
+    const rows: Row[] = [];
+    for (let s = -1800; s <= 0; s += 30) rows.push({ epochS: stopS + s, volts: 14.1, amps: 20, tempC: working(25, s + 1800), soc: null });
+    for (let s = 60; s <= hours * H; s += 60) rows.push({ epochS: stopS + s, volts: 12.55, amps: -0.03, tempC: working(25, s), soc: null });
+    return rows;
+  };
+  async function movedVehicle(dev: string) {
+    const { vid, summary } = await addVehicle(dev);
+    const lastCrankS = NOW_S - 20 * 24 * H;
+    await DB.insertCranks(dev, `bat-${dev}`, [crankAt(1, lastCrankS - 2 * 24 * H), crankAt(2, lastCrankS - 24 * H), crankAt(3, lastCrankS)] as any);
+    const other = `veh-other-${dev}`;
+    await DB.createVehicle({ id: other, name: 'The New Car' });
+    await DB.upsertDevice({ device_id: dev, vehicle_id: other, transport: 'ble', peripheral_id: `p-${dev}` });
+    // A rest from long after the board left, on the new car's battery: a settled, plainly chargeable reading.
+    await DB.insertSamples(dev, driveThenRest(NOW_S - 18 * H, 17) as any);
+    // A start after the board left, on the new car's battery.
+    await DB.createBattery({ id: `bat-other-${dev}`, vehicle_id: other, device_id: dev, chemistry: Chemistry.Flooded, rated_cca: 640, rated_ah: 50, installed_at: NOW_S - 19 * 24 * H } as any);
+    await DB.insertCranks(dev, `bat-other-${dev}`, [crankAt(4, NOW_S - 5 * H)] as any);
+    const movedBoard = { deviceId: dev, movedToName: 'The New Car', lastCrankS, zeroed: null };
+    return { vid, lastCrankS, moved: { ...summary, device: null, movedBoard, socState: null, lastSample: null, lastRest: null, chargeInputs: null } };
+  }
+
+  it('shows it as history, with no charge figure and nothing from after the board left', async () => {
+    const { vid, moved } = await movedVehicle('b54moved0001');
+    only(moved);
+    setParams({ id: vid });
+    const Vs = require('../src/app/vehicle/[id]').default;
+    const text = await render(<Vs />);
+    expect(text).toContain('History only');
+    expect(text).toContain('This monitor is on The New Car now');
+    expect(text).toMatch(/State of charge\s+—/);
+    expect(text).toContain('monitor moved');
+    expect(text).not.toMatch(/State of charge\s+\d/);
+    expect(text).not.toMatch(/Implies\s+\d/);
+    expect(text).not.toContain('Live');
+    expect(text).not.toContain('last rest,');
+    expect(text).not.toContain('nothing measured yet');
+  });
+
+  it('hands the board on the other car to nothing that acts on one: Replaced the monitor carries no board', async () => {
+    const { vid, moved } = await movedVehicle('b54moved0002');
+    only(moved);
+    setParams({ id: vid });
+    const { Alert } = require('react-native');
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined as any);
+    const Vs = require('../src/app/vehicle/[id]').default;
+    let tree: any = null;
+    await act(async () => { tree = TestRenderer.create(<Vs />); });
+    mounted.add(tree);
+    await settle();
+    await openVehicleDisclosures(tree);
+    await settle();
+    const btn = tree.root.findAll((n: any) => n.props?.label === 'Replaced the monitor' && typeof n.props?.onPress === 'function')[0];
+    expect(btn).toBeDefined();
+    await act(async () => { btn.props.onPress(); });
+    const buttons = alert.mock.calls[0][2] as { text: string; onPress?: () => void }[];
+    const push = require('expo-router').__router.push as jest.Mock;
+    push.mockClear();
+    await act(async () => { buttons.find((b) => b.text === 'Find a monitor')!.onPress!(); });
+    expect(push.mock.calls[push.mock.calls.length - 1][0]).toMatchObject({ pathname: '/connect', params: { replacing: '' } });
+    alert.mockRestore();
+  });
+
+  it('the Trips tab counts this vehicle\'s starts only: the new car\'s start is not listed here', async () => {
+    const { moved } = await movedVehicle('b54moved0004');
+    only(moved);
+    const T = require('../src/app/(tabs)/trips').default;
+    const text = await render(<T />);
+    expect(text).toMatch(/3 starts with no drive/);
+    expect(text).not.toMatch(/4 starts with no drive/);
+  });
+
+  it('the charge chart plots no resting reading from after the board left', async () => {
+    const { vid, lastCrankS, moved } = await movedVehicle('b54moved0005');
+    const dev = 'b54moved0005';
+    for (const [k, at] of [lastCrankS - 3 * 24 * H, lastCrankS - 2 * 24 * H, NOW_S - 6 * H].entries()) {
+      await DB.recordOcv(dev, { epochS: at, volts: 12.05 + k * 0.01, tempC: 25, restedS: 12 * H, source: 'device' } as any);
+    }
+    only(moved);
+    setParams({ id: vid });
+    const Vs = require('../src/app/vehicle/[id]').default;
+    let tree: any = null;
+    await act(async () => { tree = TestRenderer.create(<Vs />); });
+    mounted.add(tree);
+    await settle();
+    await openVehicleDisclosures(tree);
+    await settle();
+    const charts = tree.root.findAll((n: any) => Array.isArray(n.props?.marks) && n.props.marks.length > 0);
+    expect(charts.length).toBeGreaterThan(0);
+    for (const c of charts) for (const m of c.props.marks) expect(m.t).toBeLessThanOrEqual(lastCrankS);
+  });
+
+  it('the rests list stops at the last start too, and has no "now"', async () => {
+    const { vid, moved } = await movedVehicle('b54moved0003');
+    only(moved);
+    setParams({ id: vid });
+    const L = require('../src/app/rests/[id]').default;
+    const text = await render(<L />);
+    expect(text).not.toContain('The reading that counts now');
+    expect(text).not.toMatch(/Parked \d+ h now/);
+    expect(text).not.toMatch(/\b1[67] h\b/);
+  });
+});

@@ -76,6 +76,8 @@ import {
 export const EXPORT_FORMAT_VERSION = 2;
 
 export interface ExportInput {
+  /** Board id to the chosen vehicle it recorded on, where that board has since gone on to another vehicle. */
+  movedBoards?: Record<string, { vehicleId: string; lastCrankS: number }>;
   generatedAt: Date;
   appVersion: string;
   vehicles: { id: string; name: string; make: string | null; model: string | null;
@@ -971,15 +973,26 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
   const wantedVehicles = d.vehicles.filter(
     (v) => !sel.vehicleIds.length || sel.vehicleIds.includes(v.id));
   const wantedIds = new Set(wantedVehicles.map((v) => v.id));
-  const devices = d.devices.filter((dv) => !dv.vehicle_id || wantedIds.has(dv.vehicle_id));
+  // A chosen vehicle's board that has moved on counts as that vehicle's here, in the filter and in the files' names.
+  const allDevices = d.devices.map((dv) => {
+    const on = d.movedBoards?.[dv.device_id]?.vehicleId;
+    return on && wantedIds.has(on) ? { ...dv, vehicle_id: on } : dv;
+  });
+  const devices = allDevices.filter((dv) => !dv.vehicle_id || wantedIds.has(dv.vehicle_id));
   // Built once over EVERY device, in listDevices order, so a device's stem
   // does not change with which vehicles happen to be selected.
-  const stems = deviceStems(d.devices, d.vehicles);
+  const stems = deviceStems(allDevices, d.vehicles);
   const nameFor = (deviceId: string) => stems.get(deviceId) ?? slug(deviceId);
 
   const counts: string[] = [];
   /** Things the manifest cannot express: a file NOT written, and why. */
   const notes: string[] = [];
+  // ⚠️ THE WHOLE BOARD, NOT ONLY THIS VEHICLE'S PART OF IT: an export retains everything, and samples and readings are kept per
+  // board. So it says where this vehicle's part stops. Each crank row names its own battery.
+  for (const [deviceId, m] of Object.entries(d.movedBoards ?? {})) {
+    if (!wantedIds.has(m.vehicleId)) continue;
+    notes.push(`Board ${deviceId} has gone on to another vehicle. Its rows after ${new Date(m.lastCrankS * 1000).toISOString()}, its last start on the vehicle chosen here, belong to that vehicle.`);
+  }
   // B4.5: one context per device (its annotations, log, validity, calibration), built once, and one
   // grading of ALL its cranks (not only the selected range): the rest class, the anchors and the
   // health history need the cranks around the ones written.
@@ -1035,7 +1048,9 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
                        'transport', 'zeroed', 'last_error_code', 'reset_reason',
                        'replaced_at_iso', 'clock_epoch_s', 'clock_uptime_ms')];
     for (const dv of devices) {
-      lines.push(row(dv.device_id, dv.vehicle_id, nameFor(dv.device_id), dv.label, dv.firmware,
+      // The pairing as it is, whichever vehicle this file set is named after.
+      const pairedTo = d.devices.find((x) => x.device_id === dv.device_id)?.vehicle_id ?? null;
+      lines.push(row(dv.device_id, pairedTo, nameFor(dv.device_id), dv.label, dv.firmware,
         dv.hardware, dv.transport, dv.zeroed == null ? '' : (dv.zeroed === 1 ? 1 : 0),
         dv.last_error_code,
         resetReasonLabel(dv.last_error_code ?? 0, dv.firmware).label,
@@ -1980,7 +1995,7 @@ function readme(
     '',
     'Files',
     ...counts.map((c) => '  ' + c),
-    ...(notes.length ? ['Not written, or written incomplete', ...notes.map((n) => '  ' + n)] : []),
+    ...(notes.length ? ['Not written, written incomplete, or worth knowing', ...notes.map((n) => '  ' + n)] : []),
     '',
     // ⚠️ TWO CLOCKS, ONE `_iso` NAMESPACE. Nothing said which file came from
     // which, and the locations join pairs across them (W2-072).

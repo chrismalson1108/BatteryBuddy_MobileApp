@@ -25,10 +25,10 @@ export function Caption({ children, style, testID, numberOfLines }: { children: 
 
 /* -------------------------------- layout -------------------------------- */
 
-export function Card({ children, style, onPress }: { children: React.ReactNode; style?: StyleProp<ViewStyle>; onPress?: () => void }) {
+export function Card({ children, style, onPress, testID }: { children: React.ReactNode; style?: StyleProp<ViewStyle>; onPress?: () => void; testID?: string }) {
   const t = useTheme();
   const body = (
-    <View style={[{ backgroundColor: t.surface, borderRadius: radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: t.border, padding: space.lg }, style]}>
+    <View testID={testID} style={[{ backgroundColor: t.surface, borderRadius: radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: t.border, padding: space.lg }, style]}>
       {children}
     </View>
   );

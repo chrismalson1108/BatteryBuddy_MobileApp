@@ -441,6 +441,42 @@ export async function pairingConflict(deviceId: string, vehicleId: Id): Promise<
   return owner && owner.id !== vehicleId ? owner : null;
 }
 
+/**
+ * The board this vehicle's own battery recorded on, when that board has since been paired to another vehicle.
+ *
+ * ⚠️ A RE-PAIR MOVES devices.vehicle_id, AND THAT IS THE ONLY LINK THE SCREENS FOLLOWED. Every measurement hangs off
+ * device_id, and this vehicle's cranks are still marked with its battery, so nothing is lost; but with no board row
+ * pointing here the vehicle read as empty. Found on Lukesmobile (Chris, 2026-11-04): 105 starts and 100 traces in the
+ * database, nothing on screen after a restore, because its board had gone on to another vehicle on 10-23. Archiving
+ * had nothing to do with it; a restore only made the empty vehicle visible.
+ *
+ * ⚠️ FOR READING ONLY, SO NOT getDeviceForVehicle. That one answers "which board is on this vehicle", and auto-connect,
+ * the alert pass and the crank attribution all act on it. The board is on the other vehicle now, and handing it to this
+ * one would connect to it under the wrong car and raise its alerts here. A retired board is not this case: it keeps
+ * vehicle_id, and the screen says what a replacement resets. No starts on this battery, nothing to show: null.
+ */
+export interface MovedBoard { device: DeviceRow; movedToName: string | null; lastCrankS: number }
+
+export async function movedBoardForVehicle(vehicleId: Id): Promise<MovedBoard | null> {
+  const battery = await currentBattery(vehicleId);
+  if (!battery) return null;
+  const d = await db();
+  // The starts themselves say which board, not batteries.device_id, which a battery commissioned before it existed lacks.
+  // The board with the most of them, so one stray start from another board cannot hide the rest.
+  const last = await d.getFirstAsync<{ device_id: string; s: number | null }>(
+    'SELECT device_id, MAX(epoch_s) AS s FROM crank_events WHERE battery_id = ? GROUP BY device_id ORDER BY COUNT(*) DESC, s DESC LIMIT 1',
+    [battery.id]);
+  if (!last || last.s == null) return null;
+  const device = await d.getFirstAsync<DeviceRow>(
+    'SELECT * FROM devices WHERE device_id = ? AND replaced_at IS NULL AND (vehicle_id IS NULL OR vehicle_id <> ?)',
+    [last.device_id, vehicleId]);
+  if (!device) return null;
+  const to = device.vehicle_id
+    ? await d.getFirstAsync<{ name: string }>('SELECT name FROM vehicles WHERE id = ?', [device.vehicle_id])
+    : null;
+  return { device, movedToName: to?.name ?? null, lastCrankS: last.s };
+}
+
 export async function getDeviceForVehicle(vehicleId: Id): Promise<DeviceRow | null> {
   // ⚠️ ORDER BY, OR THIS RETURNS THE OLDEST MONITOR FOR EVER. LIMIT 1 with no
   // ordering gives SQLite's rowid order, i.e. the first device ever paired to

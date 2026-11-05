@@ -478,6 +478,17 @@ describe('crank/[id]', () => {
     expect(text).toContain('did not finish');
   });
 
+  it('a trace-less crank never asks a DIFFERENT connected board: its same-numbered crank is not this one', async () => {
+    const t = fixtureTransport();
+    const getWaveform = jest.fn(() => new Promise<never>(() => {}));
+    (t as any).getWaveform = getWaveform;
+    setParams({ id: `${FIX.deviceId}:1` });
+    fixtureStore.setState({ transport: t, activeDeviceId: 'aaaaaaaaaaaa' });
+    const K = Screen();
+    await render(<K />);
+    expect(getWaveform).not.toHaveBeenCalled();
+  });
+
   it('control: opening a trace-less crank with no link does say it was never stored', async () => {
     setParams({ id: `${FIX.deviceId}:1` });
     fixtureStore.setState({ transport: null });
@@ -613,10 +624,10 @@ describe('(tabs)/index - the fleet tab', () => {
     });
     const F = Screen();
     const { text } = await render(<F />);
-    expect(text).toContain('≈38%');
+    expect(text).toContain('38%');
     // textOf joins text nodes with a space; on screen it is one string.
     expect(text).toMatch(/provisional ·\s+tested at ~25% charge; reads low below 70%/);
-    expect(text).toMatch(/≈\d+%/);
+    expect(text).toMatch(/State of health\s+\d+%/);
     expect(text).toContain('estimate');
     expect(text).not.toContain('50%');            // never the unanchored placeholder
     expect(text).not.toContain('not measured');
@@ -699,13 +710,13 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     // band is about [54, 77] and is shown on the 5-point grid as "Range 50–80%", which touches the watch line.
     // It read "At replace line" beside a range reaching 80; it now reads "Watch or replace - undetermined",
     // the less definite label (theme.healthInterval uses displayEdges).
-    expect(flat).toMatch(/State of health ≈\d+% Watch or replace - undetermined/);
+    expect(flat).toMatch(/State of health \d+% Watch or replace - undetermined/);
     expect(flat).not.toContain('At replace line');
     // E8: the h = 0.70 figure's range is shown "40–95%" on the 5-point grid (the ratio 0.64 showed "50–80%").
     expect(flat).toContain('Range 40–95%');
     expect(flat).toMatch(/Range \d+–\d+%/);
     expect(flat).toMatch(/cranks like \d+–\d+ CCA/);
-    expect(flat).toMatch(/Why ≈\d+%/);
+    expect(flat).toMatch(/Why \d+%/);
     expect(flat).toContain('CCA rule-of-thumb constant 0.35-0.50:');
     // B4.1 review round 2: the rated-basis caption reads the constants and, with a range shown, points at it.
     expect(flat).toContain("rule-of-thumb derate (0.42) never calibrated on this hardware");
@@ -810,7 +821,7 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(home).toContain('Watch or replace - undetermined');
     expect(home).not.toContain('At replace line');
     expect(home).toContain('40–95% · Rough');   // E8, as the vehicle screen
-    expect(home).toMatch(/≈\d+%/);
+    expect(home).toMatch(/State of health \d+%/);
     expect(home).toMatch(/\d+–\d+% · Rough/);
     expect(home).toMatch(/\d+–\d+ CCA/);
     expect(home).not.toMatch(/≈\d+ CCA/);
@@ -858,7 +869,7 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     const Vs = V();
     const { text, tree } = await render(<Vs />);
     const flat = flatOf(text);
-    expect(flat).toMatch(/State of charge ≈\d+%/);
+    expect(flat).toMatch(/State of charge \d+%/);
     expect(flat).toMatch(/Range \d+–\d+%/);
     expect(flat).toContain('Rough');
     expect(flat).toContain('An indication only; the true value may lie outside the range on this battery.');
@@ -875,6 +886,23 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
 
   // Chris, 2026-11-04: "It should just show the charge and show the health. We obviously know it's rough." The
   // approximate sign stays on the number; the tier, the range and the sentence are one tap away, none of them gone.
+  it('the vehicle screen prints no approximate sign on a figure, opened all the way (Chris, 2026-11-05)', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    fixtureStore.setState({
+      liveSoc: { ...(fixtureStore.getState().liveSoc as object), anchored: false, soc: 0.5 } as any,
+      telemetry: { ...(fixtureStore.getState().telemetry as object), volts: 12.61, amps: -0.097, tempC: 21 } as any,
+    });
+    withSummary({ tempValid: true, chargeInputs: { stop: { stopS: nowS - 14 * 3600, asOfS: nowS - 60 }, board: null, cal: null } as any });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const flat = flatOf((await render(<Vs />)).text);
+    expect(flat).toMatch(/State of charge \d+%/);
+    expect(flat).not.toMatch(/≈\s?\d+\s?%/);
+    // The tier and range it dropped the sign in favour of.
+    expect(flat).toMatch(/Range \d+–\d+%/);
+    expect(flat).toContain('Rough');
+  });
+
   it('collapsed the gauge is the number alone; Details brings back the tier pill, the range and the sentence', async () => {
     const nowS = Math.floor(Date.now() / 1000);
     fixtureStore.setState({
@@ -886,7 +914,7 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     const Vs = V();
     const { text, tree } = await render(<Vs />, { collapsed: true });
     const flat = flatOf(text);
-    expect(flat).toMatch(/State of charge ≈\d+%/);
+    expect(flat).toMatch(/State of charge \d+%/);
     expect(flat).not.toMatch(/Range \d+–\d+%/);
     expect(tree.root.findAll((n) => n.props?.label === 'Rough' && n.props?.color != null)).toHaveLength(0);
     expect(flat).not.toContain('An indication only');
@@ -952,8 +980,8 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).toContain('No number: no battery rating.');
     expect(flat).toContain('Why there is no health figure');
     // No health percentage anywhere near the gauge or in the card: not the point, not a range.
-    expect(flat).not.toMatch(/State of health ≈\d/);
-    expect(flat).not.toMatch(/Why ≈\d+%/);
+    expect(flat).not.toMatch(/State of health \d/);
+    expect(flat).not.toMatch(/Why \d+%/);
     expect(flat).not.toMatch(/Range \d+–\d+% cranks like/);
     // The CCA implied by the measured resistance is its own range (no rating needed), so it stays.
     expect(flat).toMatch(/cranks like \d+–\d+ CCA/);
@@ -984,7 +1012,7 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     const Vs = V();
     const { text, tree } = await render(<Vs />);
     const flat = flatOf(text);
-    expect(flat).toContain(`State of health ${pv.label} Provisional`);
+    expect(flat).toContain(`State of health ${pv.label.replace(/^≈/, '')} Provisional`);
     expect(flat).toContain(`State of health Rough Range ${pv.range}`);
     expect(flat).toContain(sohProvisional.reason);
     expect(flat).toContain('Rough: outside the range this method was checked on.');
@@ -1018,7 +1046,7 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     const flat = flatOf((await render(<Vs />)).text);
     expect(flat).toContain(sohProvisional.reason);
     expect(flat).not.toContain(UNTIERED_PROVISIONAL_TEXT);
-    expect(flat).toContain(`State of health ${pv.label} Provisional`);
+    expect(flat).toContain(`State of health ${pv.label.replace(/^≈/, '')} Provisional`);
     expect(flat).toContain(`State of health Rough Range ${pv.range}`);
     const Fs = F();
     const home = flatOf((await render(<Fs />)).text);
@@ -1068,7 +1096,7 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     const m = home.match(/State of charge Withheld · ([^·]+?) (estimate, reads high|State of health)/);
     expect(m).not.toBeNull();
     expect(m![1].length).toBeGreaterThan(5);
-    expect(home).not.toMatch(/State of charge ≈\d/);
+    expect(home).not.toMatch(/State of charge \d/);
   });
 });
 
@@ -1402,7 +1430,7 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     const row = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
       && textOf((n as any).children ?? null).includes('Parked'))[0];
     await act(async () => { row.props.onPress(); });
-    expect(require('expo-router').__router.push).toHaveBeenCalledWith(`/rest/${FIX.deviceId}:${rest0}`);
+    expect(require('expo-router').__router.push).toHaveBeenCalledWith(`/rest/${FIX.deviceId}:${rest0}?vehicle=${FIX.vehicleId}`);
   });
 
   it('the detail page shows every reading, the board\'s workings and the curve', async () => {
@@ -1516,7 +1544,7 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     // Audit #8: the reading's own time travels with the windowed id, so the
     // detail screen (built from the whole log) can find it either way.
     expect(require('expo-router').__router.push).toHaveBeenCalledWith({
-      pathname: '/rest/[id]', params: { id: `${FIX.deviceId}:${rest0}`, at: expect.stringMatching(/^\d+$/) },
+      pathname: '/rest/[id]', params: { vehicle: FIX.vehicleId, id: `${FIX.deviceId}:${rest0}`, at: expect.stringMatching(/^\d+$/) },
     });
   });
 
@@ -1786,7 +1814,7 @@ describe('B4.1 - the resting-voltage card by the time since the stop', () => {
       const Vs = V();
       const before = (await render(<Vs />)).text.replace(/\s+/g, ' ');
       // Control: without the window the card prints its qualified percentage.
-      expect(before).toMatch(/Resting voltage [\d.]+ V · [^·]+ · [^·]+ See all Latest 12\.\d{3} V Implies ≈\d+%/);
+      expect(before).toMatch(/Resting voltage [\d.]+ V · [^·]+ · [^·]+ See all Latest 12\.\d{3} V Implies \d+%/);
       await DB.upsertAnnotation({
         id, device_id: FIX.deviceId, kind: 'MULTISTREAM_WINDOW', from_s: rest0 + 3600, to_s: rest0 + 2 * 3600, source: 'owner', detector: null,
         detector_version: null, params: null, note: 'B4.1 round 4 smoke', retracted_at: null, created_at: nowS, updated_at: nowS,
@@ -1795,7 +1823,7 @@ describe('B4.1 - the resting-voltage card by the time since the stop', () => {
       // RE-PINNED (B5.4, Simulator check): the window in plain words; the raw kind name reached the user.
       expect(after).toMatch(/Resting voltage [\d.]+ V · [^·]+ · [^·]+ See all Latest 12\.\d{3} V Implies — withheld - inside a data-quality window that excludes resting voltage \(two log streams from one board\)/);
       expect(after).not.toContain('MULTISTREAM_WINDOW');
-      expect(after).not.toMatch(/Implies ≈\d+%/);
+      expect(after).not.toMatch(/Implies \d+%/);
     } finally {
       await DB.retractAnnotation(id);
       b1.mockRestore();
@@ -1848,6 +1876,12 @@ describe('B4.1 - MethodComparison renders a withheld qualifier as "—" with its
     // 64 (5-point steps), never "64.0%", which claims a precision the range does not carry.
     expect(flat).toContain('Coulomb counting (phone) · Rough ≈65%');
     expect(flat).not.toContain('64.0%');
+    // The vehicle screen's panels print it without the sign (OPEN_WORK E15): same grid, same tier word beside it.
+    const plain = (await render(<MethodComparison plain title="State of charge" methods={methods} />)).text.replace(/\s+/g, ' ');
+    expect(plain).toContain('Coulomb counting (phone) · Rough 65%');
+    expect(JSON.stringify((await render(<MethodComparison plain title="State of charge" methods={methods} />)).tree.toJSON())).not.toContain('≈');
+    expect(plain).not.toContain('≈');
+    expect(plain).not.toContain('64.0%');
   });
 
   it('control: a row without a qualifier keeps its one-decimal value and no tier word', async () => {
@@ -1910,7 +1944,7 @@ describe('the fleet card', () => {
     const closed = flat(text);
     expect(closed).toContain('State of charge');
     expect(closed).toContain('State of health');
-    expect(closed).toMatch(/State of charge ≈\d+%/);
+    expect(closed).toMatch(/State of charge \d+%/);
     expect(closed).not.toMatch(/\d+–\d+%/);
     expect(closed).not.toContain('Rough');
     expect(closed).not.toContain('CCA');
@@ -1929,7 +1963,7 @@ describe('the fleet card', () => {
       chargeInputs: { stop: { stopS: nowS - 14 * 3600, asOfS: nowS - 60 }, board: null, cal: null },
     });
     const { lightTheme, chargeColor } = require('../src/ui/theme');
-    const num = tree.root.findAll((n) => (n.type as unknown as string) === 'Text' && /^≈\d+%$/.test(String(n.props.children)))[0];
+    const num = tree.root.findAll((n) => (n.type as unknown as string) === 'Text' && /^\d+%$/.test(String(n.props.children)))[0];
     const pct = Number(/\d+/.exec(String(num.props.children))![0]);
     const styles = [num.props.style].flat(5).filter(Boolean);
     expect(styles.some((x: any) => x.color === chargeColor(lightTheme, pct / 100))).toBe(true);
@@ -1973,11 +2007,40 @@ describe('the fleet card', () => {
     });
     expect(flat(text)).toMatch(/last rest, 23 ?d ago/);
     const { lightTheme } = require('../src/ui/theme');
-    const num = tree.root.findAll((n) => (n.type as unknown as string) === 'Text' && /^≈\d+%$/.test(String(n.props.children)))[0];
+    const num = tree.root.findAll((n) => (n.type as unknown as string) === 'Text' && /^\d+%$/.test(String(n.props.children)))[0];
     expect(num).toBeDefined();
     const styles = [num.props.style].flat(5).filter(Boolean);
     expect(styles.some((x: any) => x.color === lightTheme.textDim)).toBe(true);
     expect(styles.some((x: any) => x.color === lightTheme.good)).toBe(false);
+  });
+
+  // Chris, 2026-11-05: "it's obviously rough, just say 95 %". The number loses its sign; its tier and range stay in Details.
+  it('prints no approximate sign anywhere, closed or open, and the tier and range are still in Details', async () => {
+    const nowS = NOW();
+    const { text, tree } = await card({
+      tempValid: true,
+      lastSample: { epoch_s: nowS - 300, volts: 12.61, amps: -0.097, temp_c: 21, soc: null },
+      chargeInputs: { stop: { stopS: nowS - 14 * 3600, asOfS: nowS - 60 }, board: null, cal: null },
+    });
+    expect(flat(text)).toMatch(/State of charge \d+%/);
+    expect(flat(text)).not.toContain('≈');
+    const toggle = vehicleToggle(tree, 'fleet-card-details-toggle');
+    await act(async () => { toggle.props.onPress(); });
+    const open = flat(textOf(tree.toJSON()));
+    expect(open).not.toContain('≈');
+    expect(open).toMatch(/\d+–\d+% · Rough/);
+  });
+
+  // Chris, 2026-11-04: a restored vehicle whose board has moved on still shows what it recorded.
+  it('a board that has moved on: when the data stops, and why no charge', async () => {
+    const { text } = await card({
+      device: null, lastSample: null, socState: null, lastRest: null, chargeInputs: { stop: null, board: null, cal: null },
+      movedBoard: { deviceId: '441d644f733a', movedToName: 'LukesmobileN16', lastCrankS: 1792967460 },
+    });
+    expect(flat(text)).toMatch(/Last data Oct \d+/);
+    expect(flat(text)).toContain('monitor moved');
+    expect(flat(text)).not.toContain('never connected');
+    expect(flat(text)).not.toContain('no reading yet');
   });
 
   it('a verdict of Unknown prints no pill; the number stands on its own', async () => {

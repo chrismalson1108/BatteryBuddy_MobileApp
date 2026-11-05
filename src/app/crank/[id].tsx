@@ -8,6 +8,7 @@ import { deviceTimeline } from '../../state/fleetHealth';
 import { fetchCloudWaveform } from '../../lib/sync';
 import { resolveCrankTrace } from '../../lib/crankTrace';
 import { useApp } from '../../state/store';
+import { summaryForBoard } from '../../state/fleetSort';
 import { exportCrank } from '../../lib/export';
 import { CFlag, Chemistry, type CrankEvent, type WaveformPoint } from '../../device/contract';
 import {
@@ -29,16 +30,21 @@ import { CrankWaveformChart } from '../../ui/charts';
 import { space, type as T, useTheme } from '../../ui/theme';
 
 export default function CrankDetailScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, vehicle } = useLocalSearchParams<{ id: string; vehicle?: string }>();
   const [deviceId, seqStr] = (id ?? '').split(':');
   const seq = Number(seqStr);
   const t = useTheme();
   const { width } = useWindowDimensions();
-  const transport = useApp((s) => s.transport);
+  // ⚠️ ONLY THE BOARD THIS CRANK IS FROM. Whatever is connected would otherwise be asked for this seq, and a different board's
+  // crank of the same number would be saved as this one's trace, then pushed.
+  const connected = useApp((s) => s.transport);
+  const activeDeviceId = useApp((s) => s.activeDeviceId);
+  const transport = activeDeviceId === deviceId ? connected : null;
   // The exported files name the vehicle, so a CSV that has left the phone still
   // says which car it came from. Falls back to the device id.
   const fleet = useApp((s) => s.fleet);
-  const summary = fleet.find((f) => f.device?.device_id === deviceId);
+  // The vehicle it was opened from when there is one: a board that has moved on has starts graded by each car's own anchors.
+  const summary = fleet.find((f) => f.vehicle.id === vehicle) ?? summaryForBoard(fleet, deviceId);
   const summaryName = summary?.vehicle.name ?? deviceId;
   const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const crankAnchors = summary?.crankAnchors;

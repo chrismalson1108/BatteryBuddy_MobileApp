@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { movedBoardText } from '../../domain/vehicleView';
 import { FlatList, View, Text, useWindowDimensions, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { useRouter } from '../../ui/nav';
 
 import { useApp } from '../../state/store';
+import { boardOf } from '../../state/fleetSort';
 import { Chemistry } from '../../device/contract';
 import {
   clock, latestBest, latestSettledBest, noReadingReason, restSummaryLine, settlingLine, TRUE_REST_S, type Rest,
@@ -32,7 +34,7 @@ export default function RestsScreen() {
   const { width } = useWindowDimensions();
   const fleet = useApp((s) => s.fleet);
   const summary = fleet.find((f) => f.vehicle.id === id);
-  const deviceId = summary?.device?.device_id ?? null;
+  const deviceId = boardOf(summary);
   const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const [rests, setRests] = useState<Rest[] | null>(null);
 
@@ -43,8 +45,8 @@ export default function RestsScreen() {
   const load = useCallback(async () => {
     if (!deviceId) { setRests([]); return; }
     // Plan B4.2: each rest's reading qualified (chemistry, voltage calibration), for its tier pill and charge.
-    setRests((await loadRestsQualified(deviceId, { chemistry: summary?.battery ? chem : null })).rests);
-  }, [deviceId, chem, summary?.battery]);
+    setRests((await loadRestsQualified(deviceId, { chemistry: summary?.battery ? chem : null, untilEpoch: summary?.movedBoard?.lastCrankS ?? null })).rests);
+  }, [deviceId, chem, summary?.battery, summary?.movedBoard?.lastCrankS]);
   // Re-read whenever a sync rebuilds the fleet, as history/[id] does.
   useEffect(() => { void load(); }, [load, fleet]);
 
@@ -67,7 +69,8 @@ export default function RestsScreen() {
   // newer rest still settling is named under the header instead.
   const newest = latestBest(rests);
   const now = latestSettledBest(rests) ?? newest;
-  const settlingNow = newest && now && newest.rest.id !== now.rest.id && newest.best.kind === 'settling' ? newest : null;
+  // Not on a vehicle whose board has moved on: there is no "now" there, and the board has parked elsewhere since.
+  const settlingNow = !summary?.movedBoard && newest && now && newest.rest.id !== now.rest.id && newest.best.kind === 'settling' ? newest : null;
   const nowSettling = now?.best.kind === 'settling';
   // A Best's charge is its qualified figure (plan B4.2, OCV-1): none where the qualifier withholds one, and
   // none for a temperature that was not measured (B1.6 - the qualifier refuses those too).
@@ -93,7 +96,9 @@ export default function RestsScreen() {
           <View style={{ marginBottom: space.md, gap: space.sm }}>
             {now ? (
               <Card>
-                <Caption>The reading that counts now</Caption>
+                {/* A vehicle whose board has moved on has no "now": this is the last one before it left. */}
+                {summary?.movedBoard ? <Caption style={{ marginBottom: space.xs }}>{movedBoardText(summary.movedBoard)}</Caption> : null}
+                <Caption>{summary?.movedBoard ? 'The last reading that counted here' : 'The reading that counts now'}</Caption>
                 <Row style={{ alignItems: 'baseline', marginTop: 4 }} gap={space.sm}>
                   <Text style={[T.title, { color: t.text, fontVariant: ['tabular-nums'] }]}>{now.best.volts.toFixed(3)} V</Text>
                   {!nowSettling && nowCharge != null ? <Body dim>{nowCharge} charge</Body> : null}
@@ -151,7 +156,7 @@ export default function RestsScreen() {
           const rebuilt = item.readings65.some((x) => x.source === 'log' && x.volts != null);
           const fromPhone = item.direct.some((d) => d.kind === 'phone');
           return (
-            <Card onPress={() => router.push(`/rest/${deviceId}:${item.id}`)} style={{ paddingVertical: space.md }}>
+            <Card onPress={() => router.push(`/rest/${deviceId}:${item.id}?vehicle=${id}`)} style={{ paddingVertical: space.md }}>
               <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
                 <View style={{ flex: 1 }}>
                   <Text style={[T.body, { color: t.text, fontWeight: '600' }]}>{clock(item.startS)}</Text>

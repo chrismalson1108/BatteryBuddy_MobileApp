@@ -19,6 +19,51 @@ section Z for the current state.
 
 ---
 
+## E15. Asked for by Chris, 2026-11-05: no approximate sign on My Vehicles or the vehicle screen
+
+"Remove the roughly-estimated equal sign. It's obviously rough. Just say 95 % or 50 %." His call, and it reverses E13's "the
+approximate sign stays on the number". `plainFigure` strips it where those two screens print a figure: the card, both gauges, "Why
+NN%", the resting card and the method rows on the vehicle screen. `displayText` and the qualifier are unchanged, so tier, grid and range are untouched:
+a Rough figure is still shown to the nearest 5 %, Details still has its tier and range, and a figure past the Rough bar still
+keeps its range beside it (E12). The rests list, rest detail and the alert text keep the sign: they were not in the ask.
+
+## E14. Asked for by Chris, 2026-11-05: a restored vehicle has to show its data
+
+- **Asked:** restored Lukesmobile, "the vehicle with the most data on the V1 PCB", and saw none of it. Archive should only take a
+  vehicle off My Vehicles; restoring should bring everything back, with nothing changed.
+- **Found: nothing was lost, and archiving was not the cause.** In the database on 2026-11-05: board 441d644f733a holds 106 starts,
+  100 traces, 399 hourly rollups and 13 resting readings. 105 of the starts carry Lukesmobile's battery (36b6a175), #1 to #105,
+  09-29 to 10-22. The board's `devices.vehicle_id` moved to LukesmobileN16 when it was paired there, and #106 (10-28) carries N16's
+  battery. The screens found a vehicle's records only through `devices.vehicle_id`, so Lukesmobile read as empty once it was on
+  screen again. N16 did not show them either: health is strict per battery, so it had one start.
+- **Fixed on branch cc/20261105-archived-history:** `DB.movedBoardForVehicle` finds the board with the most starts on the vehicle's
+  own battery. A vehicle in that state is **History only**, and it reads that board **only up to its last start here**:
+  - **Shown:** health, starts, resting readings, hourly voltage, parked current, drives that began by then, and export.
+  - **Not shown:** anything later. Those rows are stored per board, so unbounded they read the other car's rests and parks as this
+    vehicle's. A vehicle's final rest, after its last start, is therefore not shown either; the export has it.
+  - **Charge:** no current figure on any screen ("monitor moved"), since a car with no board has no current reading. Its own dated
+    resting readings still say what they implied at the time, dated, and read as past: "The last reading that counted here".
+  - **Acts on nothing:** `device` stays null and `deviceId` is for reading only, so nothing connects to the board under this vehicle,
+    raises alerts from it, changes its pairing, or retires it. Health is judged as of its last start, or it would go blank 45 days on.
+- **Found in review, fixed before shipping:** "Replaced the monitor" passed that board to the connect flow, which retires what it is
+  handed, and nothing clears `replaced_at`; a charge figure and resting percentage from the other car's battery; a chosen vehicle's
+  export built with none of its board, the filter being repeated in `buildExport`; a crank screen that could download a same-numbered
+  trace from a different connected board and save it here (older bug, newly reachable); drives listed twice.
+- **Routes carry the vehicle** (`?vehicle=`), so a start opened from Lukesmobile is graded with Lukesmobile's anchors even with N16 restored.
+- **Found in the second review, fixed before shipping:** the new car's start on the Trips tab under this vehicle; a resting dot from after
+  the board left on the charge chart; that chart's window running on today rather than the last start; `devices.csv` claiming the
+  board was on this vehicle, and no note of where its part stops; "No parked time" on a board with a park (reads up to 10 min past
+  the last start count, because a park is reported after the start that ends it); a permanent "no new start" warning.
+- **Not fixed, older than this:** picking a board from the connect screen re-pairs it with no conflict check, even from an active
+  vehicle (`store.ts` connectInner; commission does check). Nothing is retired, and it is the way back when the other vehicle is archived.
+- **Limits:**
+  - After "Replaced the battery" the vehicle's current battery has no starts, so it reads empty again, as a paired vehicle does. A product
+    call, and the old starts are still in the export.
+  - With N16 restored too, the Trips tab lists the board's drives under N16.
+  - Choosing Lukesmobile in an export includes the whole board, with #106; each crank row names its battery.
+- **Not changed:** the board stays paired to N16, so N16 keeps its one start. To make Lukesmobile the live vehicle again, archive N16
+  and pair the board from Lukesmobile.
+
 ## E13. Asked for by Chris, 2026-11-04 (evening): clean up the app UI, then ship app and firmware
 
 Recorded before the work. Chris's words, condensed:

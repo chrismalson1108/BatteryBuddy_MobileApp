@@ -11,7 +11,7 @@ import { stopForReading } from '../../domain/socCharge';
 import { Body, Button, Caption, Card, Chevron, DetailsToggle, Divider, EmptyState, HealthDot, Heading, Pill, ProgressBar, Row, Screen, Sparkline, Title } from '../../ui/components';
 import { chargeColor, healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
 import { MIN_CRANKS_FOR_A_BAND, chargeFigure, displaySoh } from '../../domain/estimation';
-import { chargeEmptyHint, chargeLabelLine, headlineCcaRangeShort, gaugeView, tierReasonLine, untieredProvisionalLine, wideFigureRange } from '../../domain/vehicleView';
+import { chargeEmptyHint, chargeLabelLine, headlineCcaRangeShort, gaugeView, movedBoardText, plainFigure, tierReasonLine, untieredProvisionalLine, wideFigureRange } from '../../domain/vehicleView';
 import { Chemistry } from '../../device/contract';
 import { ago, lastUpdatedAt, staleSyncShort } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
@@ -162,7 +162,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
   const t = useTheme();
   // The card is the two numbers and when they are from; everything said about them is one tap away (E13).
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const { vehicle, battery, soh, socState, lastSample, worstSeverity, device } = summary;
+  const { vehicle, battery, soh, socState, lastSample, worstSeverity, device, movedBoard } = summary;
   // B4.1 (SOH-8, TEM-6(2)): the health colour and label come from the FULL
   // interval of the qualified figure, never from its point - "Replace" is not
   // printed under a range that runs above the replace line.
@@ -211,7 +211,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
   // battery resting at 12.78 V - which is ~100%. chargeFigure reads the
   // battery's voltage instead, and says so.
 
-  const healthText = hq ? hv.label : prov ? (pv ? pv.label : `≈${Math.round(prov.soh * 100)}%`) : '—';
+  const healthText = plainFigure(hq ? hv.label : prov ? (pv ? pv.label : `${Math.round(prov.soh * 100)}%`) : '—');
   const healthFraction = hq ? hv.value01 : prov ? (pv ? pv.value01 : prov.soh) : null;
   const verdict = healthLabel(hq);
   // ⚠️ "no starts recorded" IS ONLY TRUE OF ONE OF THESE. A vehicle that has never been started with the monitor
@@ -255,9 +255,9 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
           {/* ⚠️ HALF EACH, TOP-ALIGNED (build 45): neither figure can push the other off the card. */}
           <Row style={{ marginTop: space.lg, alignItems: 'flex-start' }} gap={space.xl}>
             <FleetFigure
-              title="State of charge" text={cv.label} fraction={cv.value01}
+              title="State of charge" text={plainFigure(cv.label)} fraction={cv.value01}
               color={staleRest ? t.textDim : chargeColor(t, cv.value01)}
-              hint={cv.value01 == null ? chargeEmptyHint(charge.label) : staleRest ? charge.label : null}
+              hint={movedBoard && cv.value01 == null ? 'monitor moved' : cv.value01 == null ? chargeEmptyHint(charge.label) : staleRest ? charge.label : null}
             />
             <FleetFigure
               title="State of health" text={healthText} fraction={healthFraction}
@@ -269,7 +269,8 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
 
           <View style={{ paddingHorizontal: space.lg, paddingBottom: space.lg }}>
           <Row style={{ marginTop: space.md, justifyContent: 'space-between' }}>
-            <Caption testID="fleet-card-updated">Updated {lastSeen}</Caption>
+            {/* A board that has moved on has no "updated": what is here stops at its last start on this battery. */}
+            <Caption testID="fleet-card-updated">{movedBoard ? `Last data ${new Date(movedBoard.lastCrankS * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })}` : `Updated ${lastSeen}`}</Caption>
             <DetailsToggle testID="fleet-card-details-toggle" title="Details" open={detailsOpen} onPress={() => setDetailsOpen((o) => !o)} />
           </Row>
           {stale ? <Caption style={{ marginTop: 2, color: t.watch }}>{stale}</Caption> : null}
@@ -278,6 +279,8 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
             <View testID="fleet-card-details">
               <Divider />
               <Caption style={{ color: t.textDim, fontWeight: '700' }}>State of charge</Caption>
+              {movedBoard ? <Caption>{movedBoardText(movedBoard)}</Caption> : (
+              <>
               {cv.range ? <Caption>{`${cv.range} · ${cv.tierWord}`}</Caption> : null}
               {/* B4.1 review round 3: a WITHHELD figure says so and why, as the Health block does - not only
                   chargeFigure's label (on the voltage path "estimate, reads high · ..." under a dash). Only
@@ -287,6 +290,8 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
               {chargeLabelLine(charge.label, cv, !!charge.q && cv.tier === 'withheld') ? <Caption>{charge.label}</Caption> : null}
               {/* B4.1 review: why a shown figure has its tier, as on the vehicle gauge. */}
               {chargeReason ? <Caption>{chargeReason}</Caption> : null}
+              </>
+              )}
 
               <Caption style={{ color: t.textDim, fontWeight: '700', marginTop: space.sm }}>State of health</Caption>
               {/* ⚠️ THE RANGE AND THE TIER ARE PART OF THE NUMBER (B4.1, PRE-4). */}

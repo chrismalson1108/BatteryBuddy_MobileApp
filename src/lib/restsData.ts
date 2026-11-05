@@ -56,12 +56,19 @@ export interface QualifiedRests {
  * verdict).
  */
 export async function loadRestsQualified(
-  deviceId: string, opts: { sinceEpoch?: number; chemistry?: Chemistry | null } = {},
+  deviceId: string, opts: {
+    sinceEpoch?: number; chemistry?: Chemistry | null;
+    /** Nothing after this: a vehicle whose board has moved on stops at its last start (DB.movedBoardForVehicle). */
+    untilEpoch?: number | null;
+  } = {},
 ): Promise<QualifiedRests> {
-  const log = await DB.listSamples(deviceId, opts.sinceEpoch ?? 0);
-  const board = await DB.listBoardOcv(deviceId);
-  const stored = await DB.listOcv(deviceId, 0, 2000);
-  const reads = await DB.listBoardOcvReads(deviceId);
+  const until = opts.untilEpoch ?? null;
+  const log = until == null ? await DB.listSamples(deviceId, opts.sinceEpoch ?? 0) : await DB.listSamples(deviceId, opts.sinceEpoch ?? 0, until);
+  const upTo = <T extends { epoch_s: number }>(rows: T[]): T[] => (until == null ? rows : rows.filter((r) => r.epoch_s <= until));
+  const board = upTo(await DB.listBoardOcv(deviceId));
+  const stored = upTo(await DB.listOcv(deviceId, 0, 2000));
+  const allReads = await DB.listBoardOcvReads(deviceId);
+  const reads = until == null ? allReads : allReads.filter((r) => r.ocv_epoch <= until);
   const tempRows: TempRow[] = log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }));
   // A reading at a temperature the annotations or the log say was not measured keeps its
   // volts and loses its percentage (plan B1.6; Best.tempValid / pctWithheld).
