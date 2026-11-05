@@ -32,8 +32,10 @@ Evidence, not proof:
 - Hypothesis: the sampler (priority 5, core 1) takes all of core 1 at 128 us per conversion, so `setup()` in loopTask never finishes, and no watchdog is armed yet to reset the board. The sampler's pass time has never been measured.
 - Separate and unexplained: BROWNOUT resets at 17:52, 18:05, 18:06 and 18:15 UTC.
 
+Also asked the same day: remove WiFi as well. Done for this test only, as 0.44.2 on the same branch, by building with `BB_WIFI=0`. The code stays in the repo and the app is unchanged. Chris has not said whether he wants WiFi gone for good.
+
 Open:
-- Chris flashes 0.44.1 and sends the serial boot log.
+- Chris flashes 0.44.2 and sends the serial boot log. It changes two things at once, so if the board recovers, flash 0.44.1 (`f1f09ca`, clock only) to tell them apart.
 - Chris decides whether to withdraw 0.43.0 and 0.44.0 from `stable-wifi16` (`withdrawn_at`, nothing deleted). 0.42.0 is the fallback.
 - If the clock is confirmed: measure the sampler's pass time before any OSR 512 returns.
 - Whatever the result: `setup()` has no watchdog after `Sampler.begin()`, so a hang there never resets the board. Not fixed.
