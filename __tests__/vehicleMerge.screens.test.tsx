@@ -400,6 +400,111 @@ describe('the vehicle screen and its health figure', () => {
   });
 });
 
+describe('the vehicle screen\'s charts', () => {
+  const earlier = (deviceId: string, t0: number) => ({
+    deviceId,
+    soc: { counted: [{ t: t0, v: 80 }, { t: t0 + H, v: 81 }], rested: [{ t: t0 + 2 * H, v: 82, volts: 12.6, settled: true }], longestUnanchoredH: 30 },
+    soh: [{ t: t0, soh: 0.5 }, { t: t0 + H, soh: 0.51 }],
+    terminal: [{ t: t0, v: 12.6 }, { t: t0 + H, v: 12.7 }, { t: t0 + 2 * H, v: 12.8 }],
+    resistance: [{ t: t0, v: 5.4, u: 0.1, segment: `${deviceId}:C`, restClass: 'rested', seq: 1 }, { t: t0 + H, v: 5.5, u: 0.1, segment: `${deviceId}:C`, restClass: 'restart', seq: 2 }],
+    gaps: [], frozenLeftOut: 4, restedDays: 16, restedSpanDays: 28,
+  });
+  const charts = async (c: { vid: string }) => {
+    setParams({ id: c.vid });
+    const tree = await mount(React.createElement(R('../src/app/vehicle/[id]')));
+    await openVehicleDisclosures(tree);
+    await settle();
+    return { tree, trend: tree.root.findAllByType(TrendChart), resistance: tree.root.findAllByType(ResistanceChart) };
+  };
+  const loaderModule = () => require('../src/lib/earlierBoardHistory') as typeof import('../src/lib/earlierBoardHistory');
+
+  it('charge, health, voltage and resistance all carry the earlier board\'s points, with a break at the hand-over', async () => {
+    const c = await mergedCar('char0001');
+    await ownStarts(c.dev, c.bid);
+    await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 400 * H, { tempC: 33 })] as any);
+    const t0 = NOW - 400 * H;
+    const spy = jest.spyOn(loaderModule(), 'loadEarlierHistory').mockImplementation(async () => earlier(c.oldDev, t0) as any);
+    try {
+      await c.show();
+      const { tree, trend, resistance } = await charts(c);
+      const byUnit = (u: string | undefined, pick: (d: any[]) => boolean) => trend.find((x) => x.props.unit === u && pick(x.props.data));
+      const soc = byUnit('%', (d) => d.some((p) => p.v === 80));
+      expect(soc?.props.data.map((p: any) => p.t).slice(0, 2)).toEqual([t0, t0 + H]);
+      expect(soc?.props.marks.some((m: any) => m.t === t0 + 2 * H)).toBe(true);
+      const soh = byUnit('%', (d) => d.some((p) => p.v === 50));
+      expect(soh?.props.data.length).toBeGreaterThanOrEqual(2);
+      const volts = trend.find((x) => x.props.data.some((p: any) => p.v === 12.8 && p.t === t0 + 2 * H));
+      expect(volts).toBeDefined();
+      expect(resistance.length).toBeGreaterThan(0);
+      const pts = resistance[0].props.points;
+      expect(pts[0].t).toBe(t0);
+      expect(pts.filter((p: any) => p.breakBefore).length).toBeGreaterThanOrEqual(1);
+      const text = flat(tree);
+      expect(text).toContain('Internal resistance over time');
+      expect(text).toContain('two monitors are two rulers');
+      expect(text).toContain('The earlier monitor had 16 days of rested starts over 28 days');
+      expect(spy).toHaveBeenCalled();
+      expect(spy.mock.calls[0][0].deviceId).toBe(c.oldDev);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('a board with nothing merged asks for nothing and says nothing about monitors', async () => {
+    const c = await mergedCar('char0002', { merged: false });
+    await ownStarts(c.dev, c.bid);
+    const spy = jest.spyOn(loaderModule(), 'loadEarlierHistory');
+    try {
+      await c.show();
+      const { tree } = await charts(c);
+      expect(spy).not.toHaveBeenCalled();
+      const text = flat(tree);
+      expect(text).not.toContain('two monitors are two rulers');
+      expect(text).not.toContain('The earlier monitor had');
+    } finally { spy.mockRestore(); }
+  });
+
+  it('an earlier board that cannot be read says so, and the live board\'s charts stay', async () => {
+    const c = await mergedCar('char0003');
+    await ownStarts(c.dev, c.bid);
+    await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 400 * H, { tempC: 33 })] as any);
+    const spy = jest.spyOn(loaderModule(), 'loadEarlierHistory').mockImplementation(async () => { throw new Error('test: unreadable'); });
+    try {
+      await c.show();
+      const { tree, resistance } = await charts(c);
+      expect(flat(tree)).toContain("The earlier monitor's history could not be read");
+      expect(resistance[0]?.props.points.every((p: any) => p.segment.startsWith(`${c.dev}:`))).toBe(true);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('opens the charts at the earlier board\'s first start, past the usual 30 days', async () => {
+    const c = await mergedCar('char0004');
+    await ownStarts(c.dev, c.bid);
+    const first = NOW - 60 * 24 * H;
+    await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, first, { tempC: 33 })] as any);
+    const rollups = jest.spyOn(DB, 'listRollups');
+    const spy = jest.spyOn(loaderModule(), 'loadEarlierHistory').mockImplementation(async () => earlier(c.oldDev, first) as any);
+    try {
+      await c.show();
+      await charts(c);
+      const asked = rollups.mock.calls.filter((call) => call[0] === c.dev).map((call) => call[1]);
+      expect(Math.min(...(asked as number[]))).toBeLessThanOrEqual(first);
+    } finally { spy.mockRestore(); rollups.mockRestore(); }
+  });
+
+  it('asks the 16 MB channel for the update row until the board has been asked', async () => {
+    const fw = require('../src/lib/firmwareUpdate') as typeof import('../src/lib/firmwareUpdate');
+    const check = jest.spyOn(fw, 'checkForUpdate').mockImplementation(async () => ({ state: 'up_to_date' }) as any);
+    try {
+      const c = await mergedCar('char0005', { merged: false });
+      await ownStarts(c.dev, c.bid);
+      await c.show();
+      await charts(c);
+      expect(check.mock.calls.length).toBeGreaterThan(0);
+      expect(check.mock.calls.every((call) => call[1] === 'stable-wifi16')).toBe(true);
+      expect(check.mock.calls[0][0]).toBe('0.39.0');
+    } finally { check.mockRestore(); }
+  });
+});
+
 describe('rests', () => {
   const rest = (stopS: number, hours: number): Row[] => {
     const rows: Row[] = [];

@@ -25,11 +25,15 @@ export function terminalTrend(
   o: { nowS: number; sinceS: number; annotations?: readonly DqAnnotation[]; deviceId?: string | null },
 ): TrendHour[] {
   const out = new Map<number, TrendHour>();
+  const anns = o.annotations ?? [];
+  // A bench supply's voltage is not this battery's: no hour touching a bench session is drawn from its rollup.
+  const benchAt = (from: number, to: number) => !!o.deviceId && anns.length > 0
+    && coveringAnnotations(anns, o.deviceId, from, to, 'time').some((a) => a.kind === 'BENCH');
   for (const r of rollups) {
     if (!finite(r.hour_s) || r.hour_s < o.sinceS || !finite(r.v_avg)) continue;
+    if (benchAt(r.hour_s, r.hour_s + 3599)) continue;
     out.set(r.hour_s, { t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max });
   }
-  const anns = o.annotations ?? [];
   const nowHour = Math.floor(o.nowS / 3600) * 3600;
   const acc = new Map<number, { sum: number; n: number; lo: number; hi: number }>();
   for (const s of raw) {
@@ -37,6 +41,7 @@ export function terminalTrend(
     if (s.volts < MIN_PLAUSIBLE_VOLTS) continue;
     const h = Math.floor(s.epoch_s / 3600) * 3600;
     if (h >= nowHour || out.has(h)) continue;
+    if (benchAt(s.epoch_s, s.epoch_s)) continue;
     if (o.deviceId && anns.length
       && coveringAnnotations(anns, o.deviceId, s.epoch_s, s.epoch_s, 'time').some((a) => a.kind === 'INTERLEAVED')) continue;
     const a = acc.get(h);
