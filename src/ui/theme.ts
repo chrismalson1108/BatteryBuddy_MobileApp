@@ -176,6 +176,19 @@ export function chargeColor(t: Theme, value01: number | null | undefined): strin
   return pct < SOC_GOOD_FROM_PCT ? t.watch : t.good;
 }
 
+/**
+ * The colour of a health FIGURE, from its point on the replace and watch lines (Chris, 2026-11-05, OPEN_WORK E24:
+ * "just color by the number anyways").
+ * ⚠️ THIS IS NOT healthColor. healthColor judges the whole interval and stays grey when the interval spans a line;
+ * it still drives the verdict pill, the fleet card's edge bar and anything that claims a side of a line. This
+ * colours the big number and its bar only, by the number shown, however wide its range.
+ */
+export function healthFigureColor(t: Theme, value01: number | null | undefined): string {
+  if (value01 == null || !Number.isFinite(value01)) return t.unknown;
+  if (value01 < SOH_REPLACE_BELOW) return t.bad;
+  return value01 < SOH_WATCH_BELOW ? t.watch : t.good;
+}
+
 export function severityColor(t: Theme, s: 'info' | 'warn' | 'critical' | null): string {
   return s === 'critical' ? t.bad : s === 'warn' ? t.watch : s === 'info' ? t.accent : t.unknown;
 }

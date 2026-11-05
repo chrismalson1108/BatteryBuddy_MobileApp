@@ -9,7 +9,7 @@ import { useApp, type VehicleSummary } from '../../state/store';
 import { msSinceFleetRefresh } from '../../state/refreshClock';
 import { stopForReading } from '../../domain/socCharge';
 import { Body, Button, Caption, Card, Chevron, DetailsToggle, Divider, EmptyState, HealthDot, Heading, Pill, ProgressBar, Row, Screen, Sparkline, Title } from '../../ui/components';
-import { chargeColor, healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
+import { chargeColor, healthColor, healthFigureColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
 import { MIN_CRANKS_FOR_A_BAND, chargeFigure, displaySoh } from '../../domain/estimation';
 import { chargeEmptyHint, chargeLabelLine, headlineCcaRangeShort, gaugeView, movedBoardText, plainFigure, tierReasonLine, untieredProvisionalLine, wideFigureRange } from '../../domain/vehicleView';
 import { Chemistry } from '../../device/contract';
@@ -253,12 +253,15 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
           <Row style={{ marginTop: space.lg, alignItems: 'flex-start' }} gap={space.xl}>
             <FleetFigure
               title="State of charge" text={plainFigure(cv.label)} fraction={cv.value01}
-              color={staleRest ? t.textDim : chargeColor(t, cv.value01)}
+              // E24 (Chris, 2026-11-05): coloured by the number, a last rest too; its age stays printed under it.
+              color={chargeColor(t, cv.value01)}
               hint={movedBoard && cv.value01 == null ? 'monitor moved' : cv.value01 == null ? chargeEmptyHint(charge.label) : staleRest ? charge.label : null}
             />
             <FleetFigure
               title="State of health" text={healthText} fraction={healthFraction}
-              color={prov ? t.textDim : hc}
+              // E24: by the number on the replace and watch lines, provisional or wide-range too. The pill and the
+              // edge bar still come from healthColor/healthLabel, which judge the whole interval.
+              color={healthFigureColor(t, healthFraction)}
               hint={healthHint}
             />
           </Row>

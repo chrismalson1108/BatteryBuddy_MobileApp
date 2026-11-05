@@ -2004,7 +2004,8 @@ describe('the fleet card', () => {
     expect(flat(text)).toContain('no reading yet');
   });
 
-  it('a rest of any age stays muted with its age beside it, never a green current charge', async () => {
+  // E24 (Chris, 2026-11-05: "just color by the number anyways"): this used to stay muted. The age stays beside it.
+  it('a rest of any age keeps its age beside it and is coloured by its number', async () => {
     const nowS = NOW();
     const { text, tree } = await card({
       tempValid: true,
@@ -2017,8 +2018,9 @@ describe('the fleet card', () => {
     const num = tree.root.findAll((n) => (n.type as unknown as string) === 'Text' && /^\d+%$/.test(String(n.props.children)))[0];
     expect(num).toBeDefined();
     const styles = [num.props.style].flat(5).filter(Boolean);
-    expect(styles.some((x: any) => x.color === lightTheme.textDim)).toBe(true);
-    expect(styles.some((x: any) => x.color === lightTheme.good)).toBe(false);
+    // 12.78 V rested reads full, so the number is green, and the age line is still there to say it is a rest.
+    expect(styles.some((x: any) => x.color === lightTheme.good)).toBe(true);
+    expect(styles.some((x: any) => x.color === lightTheme.textDim)).toBe(false);
   });
 
   // Chris, 2026-11-05: "it's obviously rough, just say 95 %". The number loses its sign; its tier and range stay in Details.

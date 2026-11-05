@@ -55,7 +55,7 @@ import {
 import { eolAboutText, eolHeading, eolStrengthText, eolTrendText } from '../../domain/eolPreliminary';
 import { ArcGauge, Body, Button, Caption, Card, DetailsToggle, Divider, Heading, KeyValue, MoreText, SectionRow, Pill, ProgressBar, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
-import { chargeColor, healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
+import { chargeColor, healthColor, healthFigureColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
 import { checkForUpdate, firmwareChannelFor, type UpdateCheck } from '../../lib/firmwareUpdate';
 import { loadEarlierHistory, type EarlierHistory } from '../../lib/earlierBoardHistory';
 import { ResistanceChart } from '../../ui/ResistanceChart';
@@ -1146,8 +1146,8 @@ export default function VehicleScreen() {
                 value={cgv.value01}
                 band={cgv.band ?? undefined}
                 showBandEdges={false}
-                // ⚠️ A REST OF ANY AGE IS NOT A CURRENT CHARGE: muted with its age under it (see the fleet card).
-                color={charge.kind === 'last-rest' ? t.unknown : chargeColor(t, cgv.value01)}
+                // E24 (Chris, 2026-11-05): coloured by the number, a last rest too. Its age stays printed under it.
+                color={chargeColor(t, cgv.value01)}
                 label={plainFigure(cgv.label)}
                 size={gaugeSize}
               />
@@ -1163,7 +1163,8 @@ export default function VehicleScreen() {
                 testID="gauge-health"
                 value={hq ? hv.value01 : prov ? (pv ? pv.value01 : prov.soh) : null}
                 showBandEdges={false}
-                color={prov ? t.unknown : hc}
+                // E24: by the number on the replace and watch lines; the pill below still judges the whole interval.
+                color={healthFigureColor(t, hq ? hv.value01 : prov ? (pv ? pv.value01 : prov.soh) : null)}
                 label={plainFigure(hq ? hv.label : prov ? (pv ? pv.label : `${Math.round(prov.soh * 100)}%`) : '—')}
                 size={gaugeSize}
               />
