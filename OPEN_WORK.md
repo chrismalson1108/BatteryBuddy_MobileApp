@@ -28,14 +28,16 @@ Test build: firmware PR #49, branch `fix/test-adc-osr-1024`, version 0.44.1, OSR
 Evidence, not proof:
 - All four recorded 0.44.0 boots report uptime 4.88-4.92 s. There are no `estimator_state` or `samples` rows on 0.44.0, including during a 59 s link. The LED, telemetry and STATUS refresh are all driven from `loop()`.
 - No board has ever produced a telemetry row or a capture rev 5 crank on 0.43.0 or 0.44.0. Both are live on `stable-wifi16`.
-- The board reported 0.35.0 with telemetry working until 18:06 UTC, and first reported 0.44.0 at 18:15 UTC. That is the same 16 MB table (no row changed since 0.35.0), which makes the partition the weaker suspect.
+- The board reported 0.35.0 with telemetry working until 18:06 UTC, and first reported 0.44.0 at 18:15 UTC. That is the same 16 MB table (no row changed since 0.35.0).
+- Serial log, 12:36 local (18:36 UTC), COM12: `Detected size(4096k) smaller than the size in the binary image header(16384k). Probe failed`, then `assert failed: do_core_init startup.c:328` and a reboot, in a loop. This is before `setup()`, so no LED and no Bluetooth, and neither the clock nor WiFi can be the cause of it. Every build since 0.35.0 sets a 16 MB header, including 0.44.1 and 0.44.2, so neither test build boots on that chip. The module that connected at 12:23 on 0.44.0 passed this check, so this is most likely a different module or a flash fault. Which one is not known yet: `esptool.py flash_id` decides. The app's "16 MB" comes from `ESP.getFlashChipSize()`, which reads the image header, not the chip.
+- The clock theory is still untested. It concerns the 0.44.0 boots that reached Bluetooth, and needs a module that passes this check.
 - Hypothesis: the sampler (priority 5, core 1) takes all of core 1 at 128 us per conversion, so `setup()` in loopTask never finishes, and no watchdog is armed yet to reset the board. The sampler's pass time has never been measured.
 - Separate and unexplained: BROWNOUT resets at 17:52, 18:05, 18:06 and 18:15 UTC.
 
 Also asked the same day: remove WiFi as well. Done for this test only, as 0.44.2 on the same branch, by building with `BB_WIFI=0`. The code stays in the repo and the app is unchanged. Chris has not said whether he wants WiFi gone for good.
 
 Open:
-- Chris flashes 0.44.2 and sends the serial boot log. It changes two things at once, so if the board recovers, flash 0.44.1 (`f1f09ca`, clock only) to tell them apart.
+- Chris runs `flash_id` on the module on COM12, then flashes 0.44.2 on a 16 MB module and sends the serial boot log. It changes two things at once, so if the board recovers, flash 0.44.1 (`f1f09ca`, clock only) to tell them apart.
 - Chris decides whether to withdraw 0.43.0 and 0.44.0 from `stable-wifi16` (`withdrawn_at`, nothing deleted). 0.42.0 is the fallback.
 - If the clock is confirmed: measure the sampler's pass time before any OSR 512 returns.
 - Whatever the result: `setup()` has no watchdog after `Sampler.begin()`, so a hang there never resets the board. Not fixed.
