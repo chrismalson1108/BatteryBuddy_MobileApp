@@ -729,8 +729,9 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).not.toMatch(/\d+% confident/);
     expect(flat).not.toContain('depending on the temperature curve');
     expect(flat).not.toContain('Confirmed');
-    // The arc carries the band.
-    expect(tree.root.findAll((n) => n.props?.testID === 'arc-band').length).toBeGreaterThanOrEqual(1);
+    // E21: the health gauge's arc no longer draws the range.
+    const healthArc = tree.root.findAll((n) => n.props?.testID === 'gauge-health')[0];
+    expect(healthArc.findAll((n) => n.props?.testID === 'arc-band')).toHaveLength(0);
   });
 
   it('health: the temperature caption is read off the headline\'s own starts - two at 18 °C are said, never hidden', async () => {
@@ -1021,7 +1022,7 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).toContain(sohProvisional.reason);
     expect(flat).toContain('Rough: outside the range this method was checked on.');
     const arc = tree.root.findAll((n) => n.props?.testID === 'gauge-health')[0];
-    expect(arc.props.band).toEqual(pv.band);
+    expect(arc.props.band).toBeUndefined();   // E21: the arc drew the same range
     // The fleet card: the same figure with its range and tier word.
     const Fs = F();
     const home = flatOf((await render(<Fs />)).text);

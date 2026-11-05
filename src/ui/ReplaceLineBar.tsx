@@ -20,9 +20,10 @@ export function ReplaceLineBar({ eol }: { eol: PreliminaryEol }) {
         <View style={{ position: 'absolute', top: 0, bottom: 0, left: at(eol.rLineOhm), width: 2, backgroundColor: t.text }} />
       </View>
       <View style={{ position: 'absolute', top: -2, left: at(eol.rNowOhm), width: 16, height: 16, marginLeft: -8, borderRadius: 8, borderWidth: 2, borderColor: t.surface, backgroundColor: color }} />
-      <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: space.xs }}>
-        <Text style={[T.caption, { color: t.textDim }]}>{`New ${(eol.rNewOhm * 1000).toFixed(1)} mΩ`}</Text>
-        <Text style={[T.caption, { color: t.textDim }]}>{`Line ${(eol.rLineOhm * 1000).toFixed(2)} mΩ`}</Text>
+      <View style={{ height: 16, marginTop: space.xs }}>
+        <Text style={[T.caption, { color: t.textDim, position: 'absolute', left: 0 }]}>{`New ${(eol.rNewOhm * 1000).toFixed(1)} mΩ`}</Text>
+        {/* Under the line itself, not at the end of the bar. */}
+        <Text style={[T.caption, { color: t.textDim, position: 'absolute', left: at(eol.rLineOhm), width: 110, marginLeft: -55, textAlign: 'center' }]}>{`Replace line ${(eol.rLineOhm * 1000).toFixed(2)} mΩ`}</Text>
       </View>
     </View>
   );

@@ -1161,7 +1161,6 @@ export default function VehicleScreen() {
               <ArcGauge
                 testID="gauge-health"
                 value={hq ? hv.value01 : prov ? (pv ? pv.value01 : prov.soh) : null}
-                band={(hq ? hv.band : pv?.band) ?? undefined}
                 showBandEdges={false}
                 color={prov ? t.unknown : hc}
                 label={plainFigure(hq ? hv.label : prov ? (pv ? pv.label : `${Math.round(prov.soh * 100)}%`) : '—')}

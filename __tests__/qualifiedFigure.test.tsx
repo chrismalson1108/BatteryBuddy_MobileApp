@@ -61,7 +61,7 @@ describe('QualifiedFigure', () => {
     act(() => tree!.unmount());
   });
 
-  test('E12 (Chris, 2026-11-04): a health_pct withheld only for a range wider than the Rough bar still shows its number and range', () => {
+  test('E12 (Chris, 2026-11-04): a health_pct withheld only for a range wider than the Rough bar still shows its number, with no range since E21', () => {
     let tree: TestRenderer.ReactTestRenderer;
     // health_pct is on LINEAR_FALLBACK: one term's lo/hi (31/5) pass straight through as the combined
     // half-widths. max(31, 5) = 31 exceeds the 30-point Rough bar, so this is the width-withheld path.
@@ -72,7 +72,8 @@ describe('QualifiedFigure', () => {
     const t = texts(tree!);
     expect(t).not.toMatch(/^—$/m);
     expect(t).toMatch(/≈60%/);
-    expect(t).toMatch(/Range 25–65%/);
+    // E21 (Chris, 2026-11-05): the number stays, the range does not.
+    expect(t).not.toMatch(/25–65%/);
     expect(t).toMatch(/Shown anyway/);
     // Still pilled "Withheld": the tier itself did not change, only the number's visibility.
     expect(t).toMatch(/Withheld/);
