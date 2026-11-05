@@ -19,6 +19,15 @@ section Z for the current state.
 
 ---
 
+## E23. Asked for by Chris, 2026-11-05 (evening): bring back 16 MB, then WiFi, then the ADC resolution, one stage at a time. IN PROGRESS
+
+"Can you fix the 16mb flash issue so I can try it again on a PCB ... make sure everything you do for the wifi and 16mb flash is good and proper ... 16mb flash but not wifi first ... then we can add in wifi? then we can add in the adc resolution?"
+
+- Stage A, 0.45.1: the 16 MB table and header, `BB_WIFI=0`, OSR 1024. A USB test build, not main.
+- Stage B, 0.45.2: A plus `BB_WIFI=1`.
+- Stage C: A and B plus OSR 512. Proposed, not built. 0.44.0 with OSR 512 never ran `loop()` on `cfae`.
+- An upload guard refuses a 16 MB build on a chip that reads smaller. A 4 MB DevKit plugged in by mistake cost most of 2026-11-05.
+
 ## E22. Asked for by Chris, 2026-11-05: remove the ADC clock change to test a dark board. TEST BUILD UP, NOT FLASHED
 
 Board `1c8f5733cfae` on firmware 0.44.0: LED dark, no telemetry, connecting only some of the time. Chris suspected the clock change or the 16 MB partition and asked for the clock change to come out.
