@@ -517,6 +517,7 @@ export async function earlierBoardsForVehicle(vehicleId: Id): Promise<EarlierBoa
       GROUP BY c.device_id, c.battery_id
       ORDER BY last_s DESC`,
     [vehicleId]);
+  // Newest battery first, so a board's first row already carries its last start: untilS needs no widening below.
   const out = new Map<string, EarlierBoard>();
   for (const r of rows) {
     const b = out.get(r.device_id);
@@ -524,7 +525,6 @@ export async function earlierBoardsForVehicle(vehicleId: Id): Promise<EarlierBoa
       b.batteryIds.push(r.battery_id);
       b.firstCrankS = Math.min(b.firstCrankS, r.first_s);
       b.lastCrankS = Math.max(b.lastCrankS, r.last_s);
-      if (b.untilS != null) b.untilS = b.lastCrankS;
     } else {
       out.set(r.device_id, {
         deviceId: r.device_id, batteryIds: [r.battery_id], chemistry: r.chemistry, ratedAh: r.rated_ah,

@@ -526,6 +526,31 @@ describe('drives', () => {
     expect(text).toContain('Car trip0004 (earlier monitor):');
     expect(text).toMatch(/Car trip0004: /);
   });
+  describe('a zeroed earlier board beside a live board that never was', () => {
+    const setup = async (tag: string) => {
+      const c = await mergedCar(tag, { oldZeroed: 1 });
+      const d = await DB.db();
+      await d.runAsync('INSERT INTO device_calibration (device_id, read_at, calibrated_at, volts_calibrated, zeroed) VALUES (?,?,?,?,?)',
+        [c.oldDev, NOW - 500 * H, NOW - 500 * H, 1, 1]);
+      await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 100 * H, { tempC: 33 })] as any);
+      await DB.insertSamples(c.oldDev, drive(NOW - 100 * H) as any);
+      await c.show();
+      return c;
+    };
+    it('the drive list judges the drive by its own board', async () => {
+      await setup('trip0005');
+      expect(await render(React.createElement(R('../src/app/(tabs)/trips')))).not.toContain('has never been zeroed');
+    });
+    it('and so does the drive itself', async () => {
+      const c = await setup('trip0006');
+      const { deriveTrips } = require('../src/domain/trips') as typeof import('../src/domain/trips');
+      const [trip] = deriveTrips(c.oldDev, await DB.listSamples(c.oldDev, 0), await DB.listCranks(c.oldDev, 10, null), {});
+      setParams({ id: `${c.oldDev}:${trip.startedAt}` });
+      const text = await render(React.createElement(R('../src/app/trip/[id]')));
+      expect(text).toContain('min');
+      expect(text).not.toContain('has never been zeroed');
+    });
+  });
   it('a board now on another car stops at its last start here', async () => {
     const c = await mergedCar('trip0002');
     await DB.createVehicle({ id: 'veh-elsewhere', name: 'Elsewhere' });
