@@ -19,6 +19,22 @@ section Z for the current state.
 
 ---
 
+## E16. Asked for by Chris, 2026-11-05: one vehicle for Luke's car, and bad data out of the way. NOT BUILT, awaiting his answers
+
+- **Asked:** Lukesmobile (V1 PCB) and Luke v2.2 (V2 PCB) are one car. Merge them so the data is not redundant, keep nothing out by
+  deleting it, and take incorrect data (tests, bad cranks) out of the merged view. Asked whether to archive both and start a new one.
+- **Proposed, not agreed:** keep Luke v2.2 as the one vehicle rather than a new one, which would need re-pairing and hold nothing new.
+  V1 boards 441d644f733a and 1cc3abf50692 become its past monitors (`replaced_at` set, `vehicle_id` moved); Lukesmobile and
+  LukesmobileN16 archived. No row deleted. Starts, charts and drives show every board with a visible break at the change.
+  **Health not pooled:** two boards are two rulers (the reason a merge was rejected in `confirmReplaceMonitor`), and 0.6 % on 4 and 9
+  starts is encouraging, not proof. Bad data uses `data_annotations`, which exclude without deleting, plus a "show excluded" toggle.
+  An in-app action, not a database edit, since each phone holds its own copy; how an edit would reach them is unchecked.
+- **Measured 2026-11-05:** 733a has 106 starts, 72 clean by flags and windows. The rest are already excluded: ground test #79-94,
+  stuck temperature #85-100, re-cranks, early firmware era. cfae has 10, 9 clean (#3 a re-crank). Not annotated: rows at 15-16 V on
+  10-29 (733a 17:48-17:51, cfae 17:23-17:25 UTC), which look like a bench supply.
+- **Open for Chris:** is V2 PCB CAMRY (board 1c8f5733ce6a, no starts) this car too? Were the 10-29 16 V rows a bench test? Battery
+  sticker CCA (640 vs 625, the source of most of the 45 vs 50 % gap) and the model year (2015 vs 2016).
+
 ## E15. Asked for by Chris, 2026-11-05: no approximate sign on My Vehicles or the vehicle screen
 
 "Remove the roughly-estimated equal sign. It's obviously rough. Just say 95 % or 50 %." His call, and it reverses E13's "the
