@@ -19,6 +19,14 @@ section Z for the current state.
 
 ---
 
+## E21. Asked for by Chris, 2026-11-05: no health range on screen
+
+"Can you also remove the 0-80 %? We are still testing internal resistance, so we don't know exactly what the new resistance would be for that
+exact battery." His call, and it reverses E12's "a figure past the Rough bar keeps its range beside it". The range leaves My Vehicles, the gauge, Details
+and Health evidence. Nothing is computed differently: the qualifier, its tier and `wideRangeFigure` are unchanged, the terms stay listed under
+Health evidence, and the range stays in the export. The charge range stays. For the final report: the shown figure is 45 % on a 2-76 % range, most of it
+the new-battery rule of thumb, so a written health figure should carry that range.
+
 ## E20. Asked for by Chris, 2026-11-05: Luke's car works as if it never had two monitors
 
 "Completely merge the V1 and V2 of Luke's car so it works as if all the data was recorded on V2. New cars will strictly use V2." His call, and

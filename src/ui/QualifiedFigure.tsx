@@ -80,7 +80,8 @@ export function QualifiedFigure({
   const [open, setOpen] = useState(false);
   // E12 (Chris, 2026-11-04): a health_pct withheld only for width still shows its number and range here.
   const wide = wideRangeDisplay(q);
-  const range = wide ? wide.range : displayRange(q);
+  // No health range on screen (Chris, 2026-11-05, OPEN_WORK E21). The tier and the terms stay behind the tap.
+  const range = q.quantity === 'health_pct' ? null : wide ? wide.range : displayRange(q);
   const text = q.tier === 'withheld' ? (wide ? wide.text : '—') : displayText(q);
   const a11yNumber = wide ? wide.text : displayText(q);
   return (

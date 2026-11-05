@@ -144,7 +144,7 @@ const ownStarts = async (dev: string, bid: string) => DB.insertCranks(dev, { id:
   [1, 2, 3, 4].map((seq) => crankAt(seq, NOW - (20 - seq) * H, { tempC: 30 + seq, vMin: 8.4 })) as any);
 
 const R = (m: string) => require(m).default;
-const ROUTES = ['../src/app/vehicle/[id]', '../src/app/history/[id]', '../src/app/crank/[id]', '../src/app/rests/[id]', '../src/app/rest/[id]', '../src/app/(tabs)/trips', '../src/app/trip/[id]'];
+const ROUTES = ['../src/app/(tabs)/index', '../src/app/vehicle/[id]', '../src/app/history/[id]', '../src/app/crank/[id]', '../src/app/rests/[id]', '../src/app/rest/[id]', '../src/app/(tabs)/trips', '../src/app/trip/[id]'];
 
 beforeAll(async () => {
   for (const m of ROUTES) require(m);
@@ -740,5 +740,30 @@ describe('the export', () => {
     expect(body(/vehicles\.csv$/)).toContain('Old expt0001');
     expect(body(/vehicles\.csv$/)).toContain('Car expt0001');
     expect(entries.some((e) => e.name.startsWith('cranks/') && Buffer.from(e.data).toString('utf8').split('\n').length > 1 && e.name.includes('old'))).toBe(true);
+  });
+});
+
+describe('no health range on screen (E21)', () => {
+  const wideQ = (value: number, lo: number, hi: number) => ({
+    quantity: 'health_pct', value: null, lo: null, hi: null, tier: 'withheld', caps: [], terms: [], reason: 'range wider than the Rough bar',
+    unlocks: [], wideRangeFigure: { value, lo, hi },
+  });
+  it('the vehicle screen and My Vehicles show the number and not its range', async () => {
+    const c = await mergedCar('rang0001', { merged: false });
+    await ownStarts(c.dev, c.bid);
+    const soh = {
+      soh: 0.47, sohByArrhenius: null, confidence: 0.3, resistance: 0.00543, estimatedCca: 417, basis: 'rated', band: 'threshold', headlineSet: 'all-grade',
+      caption: 'from measurement-grade starts', precisionLo: 0.44, precisionHi: 0.48, coverage: 0.875, asOfEpochS: NOW - 16 * H, segment: 'C',
+      q: wideQ(46.7, 1.9, 76.5), factors: [], subsets: { rested: { n: 0, seqs: [] }, all: { n: 4, seqs: [4, 3, 2, 1] }, restarts: { n: 0, seqs: [] } },
+    };
+    await c.show({ soh });
+    setParams({ id: c.vid });
+    const vehicle = await render(React.createElement(R('../src/app/vehicle/[id]')));
+    expect(vehicle).toContain('45%');
+    expect(vehicle).not.toMatch(/Range 0–80/);
+    expect(vehicle).not.toContain('0–80%');
+    const home = await render(React.createElement(R('../src/app/(tabs)/index')));
+    expect(home).toContain('45%');
+    expect(home).not.toContain('0–80%');
   });
 });

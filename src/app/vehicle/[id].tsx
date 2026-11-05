@@ -1169,8 +1169,6 @@ export default function VehicleScreen() {
               />
               {hq && healthLabel(hq) !== 'Unknown' ? <View style={{ marginTop: 4 }}><Pill label={healthLabel(hq)} color={hc} /></View> : null}
               {prov ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>Provisional</Caption> : null}
-              {/* E12's condition: a figure past the Rough bar keeps its range beside it. */}
-              {wideFigureRange(shownHv) ? <Caption testID="gauge-health-range" style={{ textAlign: 'center', marginTop: 2 }}>{`Range ${wideFigureRange(shownHv)}`}</Caption> : null}
               {hq && hv.value01 == null ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>withheld</Caption> : null}
               {/* With nothing on the dial these short lines are all that says why. */}
               {!hq && !prov ? (
@@ -1219,7 +1217,6 @@ export default function VehicleScreen() {
                   <Text style={[T.label, { color: t.text }]}>State of health</Text>
                   {shownHv ? <Pill label={TIER_LABEL[shownHv.tier]} color={tierColor(t, shownHv.tier)} /> : null}
                 </Row>
-                {shownHv?.range ? <Caption style={{ marginTop: 2 }}>{`Range ${shownHv.range}`}</Caption> : null}
                 <Caption style={{ marginTop: 2 }}>
                   {prov ? prov.reason
                     : hq ? [headlineCcaRangeText(soh), soh?.caption].filter(Boolean).join(' · ') || hv.tierSentence
@@ -1545,7 +1542,7 @@ export default function VehicleScreen() {
             staleLine,
             soh?.factors.find((f) => factorMark(f).tone === 'watch')?.label != null
               ? `${soh!.factors.find((f) => factorMark(f).tone === 'watch')!.label}: check` : null,
-          ].filter(Boolean).join(' · ') || (hq ? [hv.range ? `Range ${hv.range}` : null, wear?.heading].filter(Boolean).join(' · ') : wear?.heading ?? 'No health figure yet')}
+          ].filter(Boolean).join(' · ') || (hq ? wear?.heading ?? '' : wear?.heading ?? 'No health figure yet')}
           summaryColor={wear?.atLine || staleLine || soh?.factors.some((f) => factorMark(f).tone === 'watch') ? t.watch : undefined}
           open={isOpen('health')} onToggle={() => toggleSection('health')} />
         {isOpen('health') ? (
@@ -1576,7 +1573,7 @@ export default function VehicleScreen() {
               <Pill label={TIER_LABEL[hv.tier]} color={tierColor(t, hv.tier)} />
             </Row>
             <Caption style={{ marginTop: 2 }}>
-              {`${hv.range ? `Range ${hv.range} · ` : ''}${healthLabel(hq)}${soh.caption ? ` · ${soh.caption}` : ''}`}
+              {[wideFigureRange(hv) ? null : healthLabel(hq), soh.caption].filter(Boolean).join(' · ')}
             </Caption>
             {/* ⚠️ THE TERMS, NOT A SECOND POINT ESTIMATE. The range is the sum of
                 these, and each says what it is and how big. The Arrhenius curve
