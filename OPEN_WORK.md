@@ -19,6 +19,27 @@ section Z for the current state.
 
 ---
 
+## E22. Asked for by Chris, 2026-11-05: remove the ADC clock change to test a dark board. TEST BUILD UP, NOT FLASHED
+
+Board `1c8f5733cfae` on firmware 0.44.0: LED dark, no telemetry, connecting only some of the time. Chris suspected the clock change or the 16 MB partition and asked for the clock change to come out.
+
+Test build: firmware PR #49, branch `fix/test-adc-osr-1024`, version 0.44.1, OSR 1024. DO NOT MERGE: a merge to `main` publishes. Only flashing it decides this.
+
+Evidence, not proof:
+- All four recorded 0.44.0 boots report uptime 4.88-4.92 s. There are no `estimator_state` or `samples` rows on 0.44.0, including during a 59 s link. The LED, telemetry and STATUS refresh are all driven from `loop()`.
+- No board has ever produced a telemetry row or a capture rev 5 crank on 0.43.0 or 0.44.0. Both are live on `stable-wifi16`.
+- The board reported 0.35.0 with telemetry working until 18:06 UTC, and first reported 0.44.0 at 18:15 UTC. That is the same 16 MB table (no row changed since 0.35.0), which makes the partition the weaker suspect.
+- Hypothesis: the sampler (priority 5, core 1) takes all of core 1 at 128 us per conversion, so `setup()` in loopTask never finishes, and no watchdog is armed yet to reset the board. The sampler's pass time has never been measured.
+- Separate and unexplained: BROWNOUT resets at 17:52, 18:05, 18:06 and 18:15 UTC.
+
+Open:
+- Chris flashes 0.44.1 and sends the serial boot log.
+- Chris decides whether to withdraw 0.43.0 and 0.44.0 from `stable-wifi16` (`withdrawn_at`, nothing deleted). 0.42.0 is the fallback.
+- If the clock is confirmed: measure the sampler's pass time before any OSR 512 returns.
+- Whatever the result: `setup()` has no watchdog after `Sampler.begin()`, so a hang there never resets the board. Not fixed.
+- Some `estimator_state` rows at 17:52-17:54 UTC say 0.35.0 and 0.39.0 at the same reboot count. Not explained.
+- Also asked and not done: set up Cursor on Luke's Windows laptop to pull, build, flash and monitor.
+
 ## E21. Asked for by Chris, 2026-11-05: no health range on screen
 
 "Can you also remove the 0-80 %? We are still testing internal resistance, so we don't know exactly what the new resistance would be for that
