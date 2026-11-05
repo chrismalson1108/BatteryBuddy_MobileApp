@@ -19,7 +19,7 @@ section Z for the current state.
 
 ---
 
-## E16. Asked for by Chris, 2026-11-05: one vehicle for Luke's car, and bad data out of the way. BUILDING
+## E16. Asked for by Chris, 2026-11-05: one vehicle for Luke's car, and bad data out of the way. SHIPPED in JS build 71
 
 - **Asked:** Lukesmobile (V1 PCB) and Luke v2.2 (V2 PCB) are one car. Merge them so the data is not redundant, keep nothing out by
   deleting it, and take incorrect data (tests, bad cranks) out of the merged view.
@@ -45,6 +45,11 @@ section Z for the current state.
 - **Measured on the production rows, real screens, before and after:** health 46.7 % both ways. Starts 10 to 111, plus 6 hidden non-starts.
   With every raw sample: chart 78 points, 94 drives, 63 rests. On a phone, which holds raw samples for 14 days, the Simulator showed 70
   points, 14 drives and 19 rests: 8 older starts lose the log reading that lifts them over the charge gate and are refused, the safe way.
+- **Done 2026-11-05 in production:** migration `20261105125908`, JS build 71, then the rows: `merged_into` on Lukesmobile and
+  LukesmobileN16, Lukesmobile archived, and the three annotations above. To undo: null `merged_into`, set `retracted_at` on the annotations,
+  and clear `archived_at` on Lukesmobile with a new `updated_at`.
+- **Not done:** the health-over-time chart and the wear trend stay on the live board. The rests and drives a phone lists stop at its 14 days
+  of raw samples, as for every vehicle. Not yet seen on a real phone.
 - **Open for Chris:** the model year (Lukesmobile says 2015, Luke v2.2 says 2016; the merged vehicle keeps 2016).
 ## E17. Asked for by Chris, 2026-11-05: are the V1 starts actually clean?
 
