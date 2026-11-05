@@ -24,14 +24,17 @@ section Z for the current state.
 - **Asked:** Lukesmobile (V1 PCB) and Luke v2.2 (V2 PCB) are one car. Merge them so the data is not redundant, keep nothing out by
   deleting it, and take incorrect data (tests, bad cranks) out of the merged view. Asked whether to archive both and start a new one.
 - **Proposed, not agreed:** keep Luke v2.2 as the one vehicle rather than a new one, which would need re-pairing and hold nothing new.
-  V1 boards 441d644f733a and 1cc3abf50692 become its past monitors (`replaced_at` set, `vehicle_id` moved); Lukesmobile and
-  LukesmobileN16 archived. No row deleted. Starts, charts and drives show every board with a visible break at the change.
+  V1 board 441d644f733a becomes its past monitor (`replaced_at` set, `vehicle_id` moved); Lukesmobile and LukesmobileN16 archived. No row deleted. Starts, charts and drives show every board with a visible break at the change.
   **Health not pooled:** two boards are two rulers (the reason a merge was rejected in `confirmReplaceMonitor`), and 0.6 % on 4 and 9
   starts is encouraging, not proof. Bad data uses `data_annotations`, which exclude without deleting, plus a "show excluded" toggle.
   An in-app action, not a database edit, since each phone holds its own copy; how an edit would reach them is unchecked.
 - **Measured 2026-11-05:** 733a has 106 starts, 72 clean by flags and windows. The rest are already excluded: ground test #79-94,
   stuck temperature #85-100, re-cranks, early firmware era. cfae has 10, 9 clean (#3 a re-crank). Not annotated: rows at 15-16 V on
   10-29 (733a 17:48-17:51, cfae 17:23-17:25 UTC), which look like a bench supply.
+- **LukesmobileN16 holds about a day (Chris asked, 2026-11-05):** board 1cc3abf50692 has 15 minutes (10-22 23:58 to 10-23 00:13 UTC, 88
+  samples, 1 start, 0 resting readings). Board 733a while paired to it has 1,679 samples, nearly all from 10-22 and 10-28: Lukesmobile's
+  last drive, two drives and start #106 on 10-28, and the 4-minute 15-16 V run on 10-29. His word: one day is not worth worrying about.
+  So 1cc3 is not attached in the merge; N16 is archived and its rows stay. #106 comes along with 733a.
 - **Open for Chris:** is V2 PCB CAMRY (board 1c8f5733ce6a, no starts) this car too? Were the 10-29 16 V rows a bench test? Battery
   sticker CCA (640 vs 625, the source of most of the 45 vs 50 % gap) and the model year (2015 vs 2016).
 
