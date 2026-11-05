@@ -36,11 +36,14 @@ Evidence, not proof:
 
 Also asked the same day: remove WiFi as well. Done for this test only, as 0.44.2 on the same branch, by building with `BB_WIFI=0`. The code stays in the repo and the app is unchanged. Chris has not said whether he wants WiFi gone for good.
 
-Decision, same day: Chris asked to "fix everything based on the terminal", with no WiFi, the clock change reverted, and the result pushed to main. That is firmware 0.45.0 (PR #51): the 4 MB table and header, `BB_WIFI=0`, and OSR 1024 (capture rev 4). The V2 PCB on COM12 is the board that crash-looped. Its module reports 4 MB, so the 16 MB module seen that day was most likely the one in Luke's V1 board (`cfae`).
+Decision, same day: Chris asked to "fix everything based on the terminal", with no WiFi, the clock change reverted, and the result pushed to main. That is firmware 0.45.0 (PR #51, merge 74b49d8): the 4 MB table and header, `BB_WIFI=0`, and OSR 1024 (capture rev 4). PUBLISHED to `stable-wifi16` 2026-11-05 19:24 UTC, 1,425,888 B. Chris ran the equivalent test build 0.44.3 on the V2 PCB, and it worked. An Opus xhigh review returned "ship with notes", and its doc fixes are in fcd6888. Correction: `DeviceInfo.flashMb` reads the chip's JEDEC ID, not the header, so the "16 MB" at 12:23 was cfae's real chip. The V2 PCB on COM12 is the board that crash-looped. Its module reports 4 MB, so the 16 MB module seen that day was most likely the one in Luke's V1 board (`cfae`).
 
 Open:
 - Chris reported `f1f09ca` (0.44.1) "didn't work" on that module, no detail yet. It has the same 16 MB header, so it does not test the clock. Test build 0.44.3 (`fix/test-4mb-no-wifi`, 4 MB header and table, no WiFi, OSR 1024) is up for it, not flashed.
-- Chris runs `flash_id` on the module on COM12, then sends the serial boot log from whichever build boots. It changes two things at once, so if the board recovers, flash 0.44.1 (`f1f09ca`, clock only) to tell them apart.
+- Luke's V1 (`cfae`, 16 MB, stuck on 0.44.0): update it to 0.45.0 by OTA, which keeps its table and store. A USB flash formats its LittleFS and restarts crank numbering, and the phone drops new cranks up to #11. `crank clear` first needs the console, which a hung loop() does not serve.
+- The V2 PCB: USB-flash `main` (0.45.0) over the 0.44.3 test build. It is already on the 4 MB table, so its store is unaffected.
+- Chris: capture rev 4 for 0.45.0 (the 0.42.0 capture plus the no-print fix) or a new rev with an app change.
+- App, cosmetic: the WiFi screens still offer a 16 MB board "the wifi16 build". It changes two things at once, so if the board recovers, flash 0.44.1 (`f1f09ca`, clock only) to tell them apart.
 - 0.45.0 on `stable-wifi16` supersedes 0.43.0 and 0.44.0 there, so no withdrawal is needed.
 - Before the next firmware release: a board on 0.45.0 has no GATT.WIFI, so the app asks plain `stable` (frozen at 0.41.0). Publish there too, or change `firmwareChannelFor`.
 - If the clock is confirmed: measure the sampler's pass time before any OSR 512 returns.
