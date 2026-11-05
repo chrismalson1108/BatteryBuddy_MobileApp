@@ -41,7 +41,8 @@ keeps its range beside it (E12). The rests list, rest detail and the alert text 
   - **Shown:** health, starts, resting readings, hourly voltage, parked current, drives that began by then, and export.
   - **Not shown:** anything later. Those rows are stored per board, so unbounded they read the other car's rests and parks as this
     vehicle's. A vehicle's final rest, after its last start, is therefore not shown either; the export has it.
-  - **Charge:** none on any screen ("monitor moved"). A car with no board has no current reading.
+  - **Charge:** no current figure on any screen ("monitor moved"), since a car with no board has no current reading. Its own dated
+    resting readings still say what they implied at the time, dated, and read as past: "The last reading that counted here".
   - **Acts on nothing:** `device` stays null and `deviceId` is for reading only, so nothing connects to the board under this vehicle,
     raises alerts from it, changes its pairing, or retires it. Health is judged as of its last start, or it would go blank 45 days on.
 - **Found in review, fixed before shipping:** "Replaced the monitor" passed that board to the connect flow, which retires what it is
@@ -49,6 +50,12 @@ keeps its range beside it (E12). The rests list, rest detail and the alert text 
   export built with none of its board, the filter being repeated in `buildExport`; a crank screen that could download a same-numbered
   trace from a different connected board and save it here (older bug, newly reachable); drives listed twice.
 - **Routes carry the vehicle** (`?vehicle=`), so a start opened from Lukesmobile is graded with Lukesmobile's anchors even with N16 restored.
+- **Found in the second review, fixed before shipping:** the new car's start on the Trips tab under this vehicle; a resting dot from after
+  the board left on the charge chart; that chart's window running on today rather than the last start; `devices.csv` claiming the
+  board was on this vehicle, and no note of where its part stops; "No parked time" on a board with a park (reads up to 10 min past
+  the last start count, because a park is reported after the start that ends it); a permanent "no new start" warning.
+- **Not fixed, older than this:** picking a board from the connect screen re-pairs it with no conflict check, even from an active
+  vehicle (`store.ts` connectInner; commission does check). Nothing is retired, and it is the way back when the other vehicle is archived.
 - **Limits:**
   - After "Replaced the battery" the vehicle's current battery has no starts, so it reads empty again, as a paired vehicle does. A product
     call, and the old starts are still in the export.

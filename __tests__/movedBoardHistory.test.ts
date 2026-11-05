@@ -79,7 +79,7 @@ describe('a vehicle whose board has gone on to another one', () => {
   });
 
   it('choosing the vehicle in an export writes its board, under its own name', async () => {
-    const { s } = await moved(fixtureClockS(NAME));
+    const { s, other } = await moved(fixtureClockS(NAME));
     const { gatherExportInput } = require('../src/lib/export') as typeof import('../src/lib/export');
     const { buildExport } = require('../src/domain/exportBuilder') as typeof import('../src/domain/exportBuilder');
     const sel = { vehicleIds: [s.vehicleId], kinds: ['cranks'] } as any;
@@ -87,6 +87,11 @@ describe('a vehicle whose board has gone on to another one', () => {
     const crankFile = entries.find((e) => e.name === 'cranks/fixture-733a.csv');
     expect(crankFile).toBeDefined();
     expect(Buffer.from(crankFile!.data).toString('utf8').split('\n').length).toBeGreaterThan(50);
+    // It does not claim the board is still on this vehicle, and it says where this vehicle's part stops.
+    const devicesCsv = Buffer.from(entries.find((e) => e.name === 'devices.csv')!.data).toString('utf8');
+    expect(devicesCsv).toContain(`${BOARD},${other}`);
+    const readme = Buffer.from(entries.find((e) => e.name === 'README.txt')!.data).toString('utf8');
+    expect(readme).toContain(`Board ${BOARD} has gone on to another vehicle`);
   });
 
   it('not this case: a board still on the vehicle, a retired board, a battery with no starts', async () => {

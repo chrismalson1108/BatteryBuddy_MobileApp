@@ -152,7 +152,9 @@ export default function TripsScreen() {
         all.push(...ts);
         // B5.5 (NEW-2): each judged by the crank screen's rule (looseStarts): a "Not a start" fault or a capture with
         // no battery behind it is listed apart, and a start that is not a full measurement says why.
-        orphans.push(...cranksWithoutTrip(cranks, ts)
+        // Starts up to madeUntil too: on a board that moved on, a later start is the other car's.
+        const madeCranks = madeUntil == null ? cranks : cranks.filter((c) => c.epochS != null && c.epochS <= madeUntil);
+        orphans.push(...cranksWithoutTrip(madeCranks, ts)
           .map((c) => ({ crank: c, deviceId: dev, verdict: looseCrankVerdict(c, anns, dev, annsFailed) })));
       }
       if (mine !== generation.current) return;

@@ -126,19 +126,21 @@ export function refusedFormulaText(m: MethodResult): string | null {
   return `(formula ${f.toFixed(3)} V - not accepted: ${m.shownNotUsed!.reason})`;
 }
 
-function a11yValue(m: MethodResult): string {
+function a11yValue(m: MethodResult, plain = false): string {
   const f = refusedFormula(m);
   if (f != null) return `formula gives ${f.toFixed(3)} volts, not accepted`;
-  return shownForComparison(m) != null ? `${fmt(m)}, shown for comparison, not used` : fmt(m);
+  const v = plain ? plainFigure(fmt(m)) : fmt(m);
+  return shownForComparison(m) != null ? `${v}, shown for comparison, not used` : v;
 }
 
 /** The qualified figure's line in a row's sheet: the tier and range, or why there is none. */
-function qualifiedLine(m: MethodResult): string | null {
+function qualifiedLine(m: MethodResult, plain = false): string | null {
   const q = m.qualified;
   if (!q) return null;
   if (q.tier === 'withheld' || q.value == null) return `No qualified figure: ${withheldReason(m)}.`;
   const r = displayRange(q);
-  return `${displayText(q)}${r ? `, ${r}` : ''} · ${q.tier[0].toUpperCase()}${q.tier.slice(1)}. ${tierText(q)}`;
+  const v = plain ? plainFigure(displayText(q)) : displayText(q);
+  return `${v}${r ? `, ${r}` : ''} · ${q.tier[0].toUpperCase()}${q.tier.slice(1)}. ${tierText(q)}`;
 }
 
 export function MethodComparison({
@@ -160,7 +162,7 @@ export function MethodComparison({
       <Row style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
         <Caption>{title}</Caption>
         {primaryFormula != null ? (
-          <View style={{ alignItems: 'flex-end' }} accessibilityLabel={a11yValue(primary)}>
+          <View style={{ alignItems: 'flex-end' }} accessibilityLabel={a11yValue(primary, plain)}>
             <Text style={[T.title, { color: t.watch }]}>{`${primaryFormula.toFixed(3)} V`}</Text>
             <NotAccepted />
           </View>
@@ -194,7 +196,7 @@ export function MethodComparison({
                 key={m.id}
                 onPress={() => setOpenId(open ? null : m.id)}
                 accessibilityRole="button"
-                accessibilityLabel={`${m.label}, ${a11yValue(m)}. Tap for how it is calculated.`}
+                accessibilityLabel={`${m.label}, ${a11yValue(m, plain)}. Tap for how it is calculated.`}
                 style={{ paddingVertical: 8 }}
               >
                 {/* ⚠️ THE LABEL SHRINKS, THE NUMBER NEVER DOES. flexShrink
@@ -251,7 +253,7 @@ export function MethodComparison({
                     {formula != null && !m.cdr ? (
                       <Caption style={{ marginTop: 4, color: t.watch }}>{refusedFormulaText(m)}</Caption>
                     ) : null}
-                    {qualifiedLine(m) ? <Caption style={{ marginTop: 4 }}>{qualifiedLine(m)}</Caption> : null}
+                    {qualifiedLine(m, plain) ? <Caption style={{ marginTop: 4 }}>{qualifiedLine(m, plain)}</Caption> : null}
                     {m.cdr ? <CdrWindows w={m.cdr} at25={m.id.endsWith('25c')} inset /> : null}
                   </View>
                 ) : null}

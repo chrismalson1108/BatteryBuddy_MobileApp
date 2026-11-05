@@ -296,15 +296,17 @@ export default function VehicleScreen() {
     const startS = summary?.battery ? await DB.attributionStart(summary.battery.id, summary.battery.vehicle_id) : null;
     setBatteryStartS(startS);
     const ocvRows = (await DB.listOcv(deviceId, 0, 200)).filter((r) => untilS == null || r.epoch_s <= untilS);
-    const est = untilS == null
+    // A park is reported by the read after the start that ends it, so a few minutes past the last start still belong here.
+    const readUntilS = untilS == null ? null : untilS + 600;
+    const est = readUntilS == null
       ? await DB.latestEstimatorState(deviceId)
-      : (await DB.listEstimatorState(deviceId, 0, 100_000)).filter((r) => r.read_at <= untilS).sort((a, b) => b.read_at - a.read_at)[0] ?? null;
+      : (await DB.listEstimatorState(deviceId, 0, 100_000)).filter((r) => r.read_at <= readUntilS).sort((a, b) => b.read_at - a.read_at)[0] ?? null;
     const annRows = await DB.listAnnotations(deviceId).catch(() => [] as DqAnnotation[]);
     const calRow = await DB.latestDeviceCalibration(deviceId).catch(() => null);
     let readRowsEst: (ReanchorRead & SocAnchorRead & { reboots: number | null })[] = [];
     let parkReads: ParkRead[] = [];
     try {
-      const estAll = (await DB.listEstimatorState(deviceId, 0, 100_000)).filter((r) => untilS == null || r.read_at <= untilS);
+      const estAll = (await DB.listEstimatorState(deviceId, 0, 100_000)).filter((r) => readUntilS == null || r.read_at <= readUntilS);
       parkReads = estAll.map((r) => ({ read_at: r.read_at, park_open: r.park_open, park_seconds: r.park_seconds, park_as: r.park_as }));
       readRowsEst = estAll.map((r) => ({
         read_at: r.read_at, last_ocv_epoch: r.last_ocv_epoch, anchor_byte: r.anchor_byte ?? null, flags: r.flags ?? null, firmware: r.firmware ?? null,
@@ -442,8 +444,8 @@ export default function VehicleScreen() {
     } catch { allMarked = all; }
     // Readings taken at a stuck temperature are marked too: the charge dots
     // must not be corrected with it (the 10-19 12-hour row on 733a).
-    const anchorRows = await markFrozenAnchors(deviceId, await historyAnchors(deviceId, all,
-      (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry, startS));
+    const anchorRows = await markFrozenAnchors(deviceId, (await historyAnchors(deviceId, all,
+      (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry, startS)).filter((a) => untilS == null || a.epochS <= untilS));
     // One synchronous block (the B1.6 round 2 rule): the band's inputs land together.
     setSocHours(hoursSummary);
     setHistoryCal(histCal);
@@ -600,11 +602,12 @@ export default function VehicleScreen() {
   const rebootSpans = useMemo(() => rebootSpansFrom(estReads), [estReads]);
   const socSeries = useMemo(() => socHistory({
     raw: hourlySoc, rollups: socRollups, anchors: historyAnchorRows, chemistry: hbChem,
-    sinceS: Math.floor(Date.now() / 1000) - 30 * 86400,
+    // The window load() read: on a vehicle whose board has moved on, the 30 days before its last start.
+    sinceS: (untilS ?? Math.floor(Date.now() / 1000)) - 30 * 86400,
     countAnchors, ...(socHours ? { hours: socHours } : {}), rebootSpans,
     ratedAh: hbAh, ratedCca: hbCca, zeroed: zeroedFlag, cal: historyCal, deviceId,
     voltsCalibratedAt: (e) => voltsCalibratedAt(historyCalV, e), annotations,
-  }), [hourlySoc, socRollups, historyAnchorRows, hbChem, countAnchors, socHours, rebootSpans, hbAh, hbCca, zeroedFlag, historyCal, deviceId, historyCalV, annotations]);
+  }), [untilS, hourlySoc, socRollups, historyAnchorRows, hbChem, countAnchors, socHours, rebootSpans, hbAh, hbCca, zeroedFlag, historyCal, deviceId, historyCalV, annotations]);
   const frozenLeftOut = useMemo(() => historyCranks.filter((c) => c.tempFrozen).length, [historyCranks]);
 
   if (!summary) {
@@ -823,7 +826,8 @@ export default function VehicleScreen() {
   // The refusals are judged on the screen's newest CRANK_LIST_N cranks (marked with their data quality and
   // rest class, as the gate sees them). When those do not reach back to the headline's newest start, older
   // newer-than-headline starts exist that were not judged here, so every count is "at least" (B4.1 review).
-  const staleLine = soh?.asOfEpochS != null
+  // Not on a vehicle whose board has moved on: it cannot have a new start, so this would warn for ever about nothing.
+  const staleLine = !movedBoard && soh?.asOfEpochS != null
     ? staleHealthLine(soh.asOfEpochS, cranks
       .filter((c) => c.epochS != null && c.epochS > (soh.asOfEpochS as number))
       .map((c) => ({ refusal: measurementRefusal(c, chem, restedAnchorBefore(restedOcv, c.epochS)) })), nowS, {

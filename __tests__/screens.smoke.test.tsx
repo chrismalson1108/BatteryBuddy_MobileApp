@@ -478,6 +478,17 @@ describe('crank/[id]', () => {
     expect(text).toContain('did not finish');
   });
 
+  it('a trace-less crank never asks a DIFFERENT connected board: its same-numbered crank is not this one', async () => {
+    const t = fixtureTransport();
+    const getWaveform = jest.fn(() => new Promise<never>(() => {}));
+    (t as any).getWaveform = getWaveform;
+    setParams({ id: `${FIX.deviceId}:1` });
+    fixtureStore.setState({ transport: t, activeDeviceId: 'aaaaaaaaaaaa' });
+    const K = Screen();
+    await render(<K />);
+    expect(getWaveform).not.toHaveBeenCalled();
+  });
+
   it('control: opening a trace-less crank with no link does say it was never stored', async () => {
     setParams({ id: `${FIX.deviceId}:1` });
     fixtureStore.setState({ transport: null });
@@ -1868,6 +1879,7 @@ describe('B4.1 - MethodComparison renders a withheld qualifier as "—" with its
     // The vehicle screen's panels print it without the sign (OPEN_WORK E15): same grid, same tier word beside it.
     const plain = (await render(<MethodComparison plain title="State of charge" methods={methods} />)).text.replace(/\s+/g, ' ');
     expect(plain).toContain('Coulomb counting (phone) · Rough 65%');
+    expect(JSON.stringify((await render(<MethodComparison plain title="State of charge" methods={methods} />)).tree.toJSON())).not.toContain('≈');
     expect(plain).not.toContain('≈');
     expect(plain).not.toContain('64.0%');
   });

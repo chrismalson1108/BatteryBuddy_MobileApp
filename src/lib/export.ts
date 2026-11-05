@@ -495,10 +495,10 @@ export async function gatherExportInput(
 
   // ⚠️ A CHOSEN VEHICLE'S RECORDS, EVEN IF ITS BOARD HAS GONE ON TO ANOTHER ONE (DB.movedBoardForVehicle). Choosing it used to
   // export nothing of its own. The board is whole: an export retains everything, and each crank row names its battery.
-  const movedBoards: Record<string, string> = {};
+  const movedBoards: NonNullable<ExportInput['movedBoards']> = {};
   for (const id of sel.vehicleIds) {
     const moved = await DB.movedBoardForVehicle(id);
-    if (moved) movedBoards[moved.device.device_id] = id;
+    if (moved) movedBoards[moved.device.device_id] = { vehicleId: id, lastCrankS: moved.lastCrankS };
   }
 
   for (const d of devices) {
