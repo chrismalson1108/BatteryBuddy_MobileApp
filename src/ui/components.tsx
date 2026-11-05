@@ -84,7 +84,7 @@ export function SectionRow({ testID, title, summary, summaryColor, open, onToggl
       }}>
         <View style={{ flex: 1 }}>
           <Text style={[T.label, { color: t.text, fontSize: 15 }]}>{title}</Text>
-          {summary ? <Text numberOfLines={1} style={[T.caption, { color: summaryColor ?? t.textDim, marginTop: 2 }]}>{summary}</Text> : null}
+          {summary ? <Text numberOfLines={2} style={[T.caption, { color: summaryColor ?? t.textDim, marginTop: 2 }]}>{summary}</Text> : null}
         </View>
         <Chevron open={open} />
       </View>

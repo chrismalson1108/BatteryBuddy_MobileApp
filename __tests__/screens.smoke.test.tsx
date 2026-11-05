@@ -753,7 +753,7 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     const flat = flatOf((await render(<Vs />)).text);
     // 75 % with the derate term: [60-90 %] spans both lines.
     expect(flat).toContain('Watch or replace - undetermined');
-    expect(flat).not.toMatch(/Health Watch(?! or replace)/);
+    expect(flat).not.toMatch(/State of health \S+ Watch(?! or replace)/);
   });
 
   it('health: stale headline - "No ... start since <date>" with the refusals, past 14 days', async () => {
@@ -952,7 +952,7 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).toContain('No number: no battery rating.');
     expect(flat).toContain('Why there is no health figure');
     // No health percentage anywhere near the gauge or in the card: not the point, not a range.
-    expect(flat).not.toMatch(/≈\d+% Health/);
+    expect(flat).not.toMatch(/State of health ≈\d/);
     expect(flat).not.toMatch(/Why ≈\d+%/);
     expect(flat).not.toMatch(/Range \d+–\d+% cranks like/);
     // The CCA implied by the measured resistance is its own range (no rating needed), so it stays.
@@ -1786,14 +1786,14 @@ describe('B4.1 - the resting-voltage card by the time since the stop', () => {
       const Vs = V();
       const before = (await render(<Vs />)).text.replace(/\s+/g, ' ');
       // Control: without the window the card prints its qualified percentage.
-      expect(before).toMatch(/Resting voltage [\d.]+ V · [^·]+ See all Latest 12\.\d{3} V Implies ≈\d+%/);
+      expect(before).toMatch(/Resting voltage [\d.]+ V · [^·]+ · [^·]+ See all Latest 12\.\d{3} V Implies ≈\d+%/);
       await DB.upsertAnnotation({
         id, device_id: FIX.deviceId, kind: 'MULTISTREAM_WINDOW', from_s: rest0 + 3600, to_s: rest0 + 2 * 3600, source: 'owner', detector: null,
         detector_version: null, params: null, note: 'B4.1 round 4 smoke', retracted_at: null, created_at: nowS, updated_at: nowS,
       });
       const after = (await render(<Vs />)).text.replace(/\s+/g, ' ');
       // RE-PINNED (B5.4, Simulator check): the window in plain words; the raw kind name reached the user.
-      expect(after).toMatch(/Resting voltage [\d.]+ V · [^·]+ See all Latest 12\.\d{3} V Implies — withheld - inside a data-quality window that excludes resting voltage \(two log streams from one board\)/);
+      expect(after).toMatch(/Resting voltage [\d.]+ V · [^·]+ · [^·]+ See all Latest 12\.\d{3} V Implies — withheld - inside a data-quality window that excludes resting voltage \(two log streams from one board\)/);
       expect(after).not.toContain('MULTISTREAM_WINDOW');
       expect(after).not.toMatch(/Implies ≈\d+%/);
     } finally {
@@ -1933,6 +1933,51 @@ describe('the fleet card', () => {
     const pct = Number(/\d+/.exec(String(num.props.children))![0]);
     const styles = [num.props.style].flat(5).filter(Boolean);
     expect(styles.some((x: any) => x.color === chargeColor(lightTheme, pct / 100))).toBe(true);
+  });
+
+  // The review of this card, 2026-11-04: a closed view must not say less than the truth about a figure it is showing.
+  it('a withheld charge says withheld, not "no reading yet"', async () => {
+    const nowS = NOW();
+    const { text } = await card({
+      tempValid: false,
+      lastSample: { epoch_s: nowS - 300, volts: 12.61, amps: -0.097, temp_c: 21, soc: null },
+      chargeInputs: { stop: null, board: null, cal: null },
+    });
+    expect(flat(text)).toContain('State of charge — withheld');
+    expect(flat(text)).not.toContain('no reading yet');
+  });
+
+  it('a board reading ~0 V says no battery connected, not "no reading yet"', async () => {
+    const nowS = NOW();
+    const { text } = await card({
+      tempValid: true,
+      lastSample: { epoch_s: nowS - 300, volts: 0.003, amps: 0, temp_c: 21, soc: null },
+      chargeInputs: { stop: null, board: null, cal: null },
+    });
+    expect(flat(text)).toContain('no battery connected');
+    expect(flat(text)).not.toContain('no reading yet');
+  });
+
+  it('nothing measured at all does say "no reading yet"', async () => {
+    const { text } = await card({ lastSample: null, lastRest: null, socState: null, chargeInputs: { stop: null, board: null, cal: null } });
+    expect(flat(text)).toContain('no reading yet');
+  });
+
+  it('a rest of any age stays muted with its age beside it, never a green current charge', async () => {
+    const nowS = NOW();
+    const { text, tree } = await card({
+      tempValid: true,
+      lastSample: { epoch_s: nowS - 60, volts: 14.1, amps: 8, temp_c: 40, soc: null },
+      lastRest: { epochS: nowS - 23 * 86400, volts: 12.78, tempC: 21, tempValid: true, restedS: 12 * 3600, drivenSince: true, excluded: null },
+      chargeInputs: { stop: null, board: null, cal: null },
+    });
+    expect(flat(text)).toMatch(/last rest, 23 ?d ago/);
+    const { lightTheme } = require('../src/ui/theme');
+    const num = tree.root.findAll((n) => (n.type as unknown as string) === 'Text' && /^≈\d+%$/.test(String(n.props.children)))[0];
+    expect(num).toBeDefined();
+    const styles = [num.props.style].flat(5).filter(Boolean);
+    expect(styles.some((x: any) => x.color === lightTheme.textDim)).toBe(true);
+    expect(styles.some((x: any) => x.color === lightTheme.good)).toBe(false);
   });
 
   it('a verdict of Unknown prints no pill; the number stands on its own', async () => {

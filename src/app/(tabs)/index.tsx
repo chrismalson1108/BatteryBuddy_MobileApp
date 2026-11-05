@@ -11,7 +11,7 @@ import { stopForReading } from '../../domain/socCharge';
 import { Body, Button, Caption, Card, Chevron, DetailsToggle, Divider, EmptyState, HealthDot, Heading, Pill, ProgressBar, Row, Screen, Sparkline, Title } from '../../ui/components';
 import { chargeColor, healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
 import { MIN_CRANKS_FOR_A_BAND, chargeFigure, displaySoh } from '../../domain/estimation';
-import { chargeLabelLine, headlineCcaRangeShort, gaugeView, tierReasonLine, untieredProvisionalLine } from '../../domain/vehicleView';
+import { chargeEmptyHint, chargeLabelLine, headlineCcaRangeShort, gaugeView, tierReasonLine, untieredProvisionalLine, wideFigureRange } from '../../domain/vehicleView';
 import { Chemistry } from '../../device/contract';
 import { ago, lastUpdatedAt, staleSyncShort } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
@@ -169,9 +169,8 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
   const hq = displaySoh(soh) != null ? soh?.q ?? null : null;
   const hv = gaugeView(hq);
   const hc = healthColor(t, hq);
-  // Build 45: always a figure, and always saying what it is. A provisional
-  // health (no band yet) and an estimated charge are shown muted with their
-  // reason; neither moves the pill, the edge bar, the alerts or the order.
+  // Build 45: always a figure, and always saying what it is. A provisional health (no band yet) is shown muted with
+  // its word and moves neither the pill, the edge bar, the alerts nor the order.
   const prov = displaySoh(soh) == null ? summary.sohProvisional ?? null : null;
   const pv = prov?.q ? gaugeView(prov.q) : null;
   const nowS = Math.floor(Date.now() / 1000);
@@ -220,6 +219,15 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
   const noHealthWhy = !soh || soh.cranksSeen === 0 ? 'no starts recorded'
     : soh.cranksUsable === 0 ? `${soh.cranksSeen} start${soh.cranksSeen === 1 ? '' : 's'}, none usable yet`
       : `${soh.cranksUsable} of ${MIN_CRANKS_FOR_A_BAND} usable starts`;
+  // ⚠️ A REST OF ANY AGE IS NOT A CURRENT CHARGE. With no count to read, chargeFigure quotes the last rest however old
+  // it is, driven since or not. It stays muted with its age beside it, whatever the number: a green 100 % beside
+  // "Updated just now" would read as the battery now.
+  const staleRest = charge.kind === 'last-rest';
+  const healthHint = prov
+    ? `provisional${wideFigureRange(pv) ? ` · ${wideFigureRange(pv)}` : ''}`
+    : wideFigureRange(hv)
+      ? wideFigureRange(hv)
+      : healthFraction == null ? (hq ? 'withheld' : noHealthWhy) : null;
 
   return (
     <Card style={{ padding: 0, overflow: 'hidden' }}>
@@ -239,7 +247,8 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
                 {[vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(' ') || 'Vehicle'}
               </Caption>
             </View>
-            {verdict !== 'Unknown' ? <View style={{ flexShrink: 1 }}><Pill label={verdict} color={hc} /></View> : null}
+            {/* Half the row at most, so the longest verdict wraps instead of squeezing out the vehicle's name. */}
+            {verdict !== 'Unknown' ? <View style={{ flexShrink: 1, maxWidth: '50%' }}><Pill label={verdict} color={hc} /></View> : null}
             <View style={{ marginTop: 5 }}><Chevron /></View>
           </Row>
 
@@ -247,13 +256,13 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
           <Row style={{ marginTop: space.lg, alignItems: 'flex-start' }} gap={space.xl}>
             <FleetFigure
               title="State of charge" text={cv.label} fraction={cv.value01}
-              color={chargeColor(t, cv.value01)}
-              hint={cv.value01 == null ? 'no reading yet' : null}
+              color={staleRest ? t.textDim : chargeColor(t, cv.value01)}
+              hint={cv.value01 == null ? chargeEmptyHint(charge.label) : staleRest ? charge.label : null}
             />
             <FleetFigure
               title="State of health" text={healthText} fraction={healthFraction}
               color={prov ? t.textDim : hc}
-              hint={prov ? 'provisional' : healthFraction == null ? noHealthWhy : null}
+              hint={healthHint}
             />
           </Row>
           </Pressable>

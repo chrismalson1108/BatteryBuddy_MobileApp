@@ -166,8 +166,8 @@ export function healthColor(t: Theme, q: HealthFigure | null | undefined): strin
  * The colour of a state of charge, from the figure shown (0..1), or unknown when none is shown.
  * ⚠️ FROM THE POINT, UNLIKE HEALTH, ON PURPOSE (Chris, 2026-11-04: "if charge is 95%, don't you think it should be
  * green?"). Charge goes back up on the next drive, and this is a colour on a number, not a verdict: a health label
- * claims a side of a line for months, and an alert still judges charge by its own rules (alerts.ts). The lines are
- * the alert's, so a card never reads green under a low-charge alert.
+ * claims a side of a line for months, and an alert judges charge by its own rules and its own inputs (alerts.ts). The
+ * red line is the alert's, but its legacy and seed rules read other figures, so this is no promise about an alert.
  */
 export function chargeColor(t: Theme, value01: number | null | undefined): string {
   if (value01 == null || !Number.isFinite(value01)) return t.unknown;

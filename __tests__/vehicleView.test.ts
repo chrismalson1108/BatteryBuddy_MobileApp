@@ -835,3 +835,20 @@ describe('B4.1 review round 3: the estimator read and what judges its park land 
     }
   });
 });
+
+describe('the closed view', () => {
+  const { chargeEmptyHint, wideFigureRange } = require('../src/domain/vehicleView');
+  it('chargeEmptyHint says what is true of each empty charge', () => {
+    expect(chargeEmptyHint('not measured')).toBe('no reading yet');
+    expect(chargeEmptyHint('no battery connected')).toBe('no battery connected');
+    expect(chargeEmptyHint('temperature not measured')).toBe('withheld');
+    expect(chargeEmptyHint('estimate, reads high · 1.3h after engine off')).toBe('withheld');
+    expect(chargeEmptyHint(null)).toBe('withheld');
+  });
+  it('wideFigureRange keeps the range only beside a number that failed the Rough bar (E12)', () => {
+    expect(wideFigureRange({ tier: 'withheld', value01: 0.5, range: '15–80%' })).toBe('15–80%');
+    expect(wideFigureRange({ tier: 'rough', value01: 0.5, range: '40–60%' })).toBeNull();
+    expect(wideFigureRange({ tier: 'withheld', value01: null, range: null })).toBeNull();
+    expect(wideFigureRange(null)).toBeNull();
+  });
+});

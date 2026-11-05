@@ -64,6 +64,27 @@ export function boardAnchorText(b: Pick<BoardCountInput, 'anchorKind' | 'anchorA
   return `counted since ${kind} at most ${ageAtMostText(age)} ago`;
 }
 
+/**
+ * The one short line under a charge gauge with no number (E13).
+ * ⚠️ "no reading yet" ONLY WHEN THAT IS TRUE. A withheld figure has readings it will not stand behind, and a board
+ * reading ~0 V has no battery on it; both used to print a warning here, and neither is "nothing yet". The reason is in
+ * Details; the word is what stays on the closed view.
+ */
+export function chargeEmptyHint(label: string | null | undefined): string {
+  if (label === 'not measured') return 'no reading yet';
+  if (label === 'no battery connected') return label;
+  return 'withheld';
+}
+
+/**
+ * The range a shown figure must keep beside its number on the closed view, or null.
+ * ⚠️ E12's CONDITION. A health figure that failed the Rough bar is shown anyway only with its range beside it: "we
+ * obviously know it's rough" (E13) took the pill off figures that passed, not this one.
+ */
+export function wideFigureRange(g: Pick<GaugeView, 'tier' | 'value01' | 'range'> | null | undefined): string | null {
+  return g && g.tier === 'withheld' && g.value01 != null && g.range ? g.range : null;
+}
+
 export interface GaugeView {
   /** The text in the gauge: displayText (approximate sign by tier), or '—' when withheld. */
   label: string;
@@ -506,7 +527,11 @@ export function crankTempVoid(c: { tempFrozen?: boolean | null; dqKinds?: readon
  * Projected life (SOH-11)
  * ------------------------------------------------------------------ */
 
-export interface WearCard { heading: string; caption: string; tier: Tier | null }
+export interface WearCard {
+  heading: string; caption: string; tier: Tier | null;
+  /** The heading is the at-the-threshold warning, which a closed row has to go on saying. */
+  atLine?: boolean;
+}
 
 /**
  * The projected-life card from the wear trend (wearTrend.ts). The months go
@@ -522,6 +547,7 @@ export function wearCard(w: WearTrend | null | undefined, band: SohBand | null |
   if (w.status === 'published' && atLine) {
     return {
       heading: 'May already be at the replacement threshold - no date can be given yet',
+      atLine: true,
       caption: 'The measured wear trend puts this battery at or near the resistance at which a starter battery is normally condemned.'
         + (isUncheckedSegment(w.segment) ? ' Firmware 0.43.0 changed how starts are captured and nothing has checked these starts against earlier ones.' : ''),
       // E10: this claim takes no months through eolMethods, so the capture segment's cap is applied here.

@@ -47,7 +47,7 @@ import type { TripCal } from '../../domain/tripBands';
 import { findGroup } from '../../domain/batteryCatalog';
 import {
   headlineCcaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
-  closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, restLogWindowFromS, rowsBackToLastDrive, REST_LOG_LOOKBACK_S, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
+  chargeEmptyHint, wideFigureRange, closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, restLogWindowFromS, rowsBackToLastDrive, REST_LOG_LOOKBACK_S, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
   staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
 } from '../../domain/vehicleView';
@@ -1069,11 +1069,13 @@ export default function VehicleScreen() {
                 value={cgv.value01}
                 band={cgv.band ?? undefined}
                 showBandEdges={false}
-                color={chargeColor(t, cgv.value01)}
+                // ⚠️ A REST OF ANY AGE IS NOT A CURRENT CHARGE: muted with its age under it (see the fleet card).
+                color={charge.kind === 'last-rest' ? t.unknown : chargeColor(t, cgv.value01)}
                 label={cgv.label}
                 size={gaugeSize}
               />
-              {cgv.value01 == null ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>no reading yet</Caption> : null}
+              {cgv.value01 == null ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{chargeEmptyHint(charge.label)}</Caption>
+                : charge.kind === 'last-rest' ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{charge.label}</Caption> : null}
             </View>
 
             <View style={{ alignItems: 'center', flex: 1 }}>
@@ -1091,6 +1093,9 @@ export default function VehicleScreen() {
               />
               {hq && healthLabel(hq) !== 'Unknown' ? <View style={{ marginTop: 4 }}><Pill label={healthLabel(hq)} color={hc} /></View> : null}
               {prov ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>Provisional</Caption> : null}
+              {/* E12's condition: a figure past the Rough bar keeps its range beside it. */}
+              {wideFigureRange(shownHv) ? <Caption testID="gauge-health-range" style={{ textAlign: 'center', marginTop: 2 }}>{`Range ${wideFigureRange(shownHv)}`}</Caption> : null}
+              {hq && hv.value01 == null ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>withheld</Caption> : null}
               {/* With nothing on the dial these short lines are all that says why. */}
               {!hq && !prov ? (
                 <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>
@@ -1328,7 +1333,7 @@ export default function VehicleScreen() {
             hours the latest reading off the battery replaces the prediction.
             Every reading, and how each was worked out, is one tap away. */}
         <SectionRow testID="vehicle-resting-toggle" title="Resting voltage"
-          summary={shownRest ? `${shownRest.best.volts.toFixed(2)} V · ${shownRest.best.restedS != null ? `rested ${hoursText(shownRest.best.restedS)}` : 'still settling'}` : 'No readings yet'}
+          summary={shownRest ? `${shownRest.best.volts.toFixed(2)} V · ${shownRest.best.restedS != null ? `rested ${hoursText(shownRest.best.restedS)}` : 'still settling'} · ${clock(shownRest.best.atS)}` : 'No readings yet'}
           open={isOpen('resting')} onToggle={() => toggleSection('resting')} />
         {isOpen('resting') ? (
         <>
@@ -1454,8 +1459,15 @@ export default function VehicleScreen() {
         {isOpen('parked') ? <ParkedDrawCard parked={parked} raw={rawState} zeroed={offsetCal.zeroed} cal={offsetCal} /> : null}
 
         <SectionRow testID="vehicle-health-toggle" title="Health evidence"
-          summary={staleLine ?? (hq ? [hv.range ? `Range ${hv.range}` : null, wear?.heading].filter(Boolean).join(' · ') : wear?.heading ?? 'No health figure yet')}
-          summaryColor={staleLine ? t.watch : undefined}
+          // ⚠️ THE WARNINGS FIRST, THEN THE ONE LINE: at the threshold, no new start, a factor marked for checking. Each
+          // was on the default view until this row closed over it.
+          summary={[
+            wear?.atLine ? wear.heading : null,
+            staleLine,
+            soh?.factors.find((f) => factorMark(f).tone === 'watch')?.label != null
+              ? `${soh!.factors.find((f) => factorMark(f).tone === 'watch')!.label}: check` : null,
+          ].filter(Boolean).join(' · ') || (hq ? [hv.range ? `Range ${hv.range}` : null, wear?.heading].filter(Boolean).join(' · ') : wear?.heading ?? 'No health figure yet')}
+          summaryColor={wear?.atLine || staleLine || soh?.factors.some((f) => factorMark(f).tone === 'watch') ? t.watch : undefined}
           open={isOpen('health')} onToggle={() => toggleSection('health')} />
         {isOpen('health') ? (
         <>
@@ -1633,15 +1645,19 @@ export default function VehicleScreen() {
                   { from: 12.0, to: 12.4, color: t.watch },
                 ]}
               />
+              {/* ⚠️ NOT BEHIND THE TOGGLE: this says the chart stops 14 days early, which the line itself cannot (D8). */}
+              {trendRecent === 'unread' ? (
+                <Caption style={{ marginTop: space.sm, color: t.watch }}>
+                  The last 14 days are not shown: only older hours are kept as hourly summaries, and the raw readings for the recent ones could not be read.
+                </Caption>
+              ) : null}
               <MoreText testID="vehicle-voltage-history-about-toggle" style={{ marginTop: space.sm }}>
               <Caption>
                 Shaded band is the average; the lighter fill spans the minimum and maximum in each hour.
                 Below 12.4 V at rest is a partly discharged battery; below 12.0 V it is deeply discharged.
                 {trendRecent === 'raw'
                   ? ' Hours from the last 14 days are averaged on this phone from the raw readings; older hours come from the stored hourly summaries.'
-                  : trendRecent === 'unread'
-                    ? ' The last 14 days are not shown: only older hours are kept as hourly summaries, and the raw readings for the recent ones could not be read.'
-                    : ''}
+                  : ''}
               </Caption>
               </MoreText>
             </Card>
@@ -1884,7 +1900,17 @@ export default function VehicleScreen() {
               ) : null}
             </>
           ) : (
-            <Body dim>No battery configured for this vehicle.</Body>
+            <>
+              <Body dim>No battery configured for this vehicle.</Body>
+              {/* The row above can say an update is available with no battery set up, so the way to it is here too. */}
+              {device?.firmware ? (
+                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device.device_id } })}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Monitor firmware v${device.firmware}, tap to check for updates`}>
+                  <KeyValue k="Monitor firmware" v={`v${device.firmware}  ›`} />
+                </Pressable>
+              ) : null}
+            </>
           )}
           {device?.device_id ? <KeyValue k="Monitor ID" v={device.label ?? device.device_id} /> : null}
         </Card>

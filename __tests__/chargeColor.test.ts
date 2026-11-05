@@ -1,4 +1,4 @@
-/** A 95 % charge reads green (Chris, 2026-11-04), on the alert's own lines so a card is never green under a low-charge alert. */
+/** A 95 % charge reads green (Chris, 2026-11-04). Red starts at the alert's own low-charge line. */
 import { SOC_GOOD_FROM_PCT, SOC_LOW_PCT } from '../src/domain/alerts';
 import { chargeColor, lightTheme as t } from '../src/ui/theme';
 

@@ -46,7 +46,8 @@ Recorded before the work. Chris's words, condensed:
   longer shows. Root cause: `syncHealth.okAt` is one phone's local row.
 - **Vehicle screen:** gauges plus closed rows, each with its one line. Tier pills, ranges and captions moved into Details.
   ⚠️ This reverses E11's "pill and range always visible" on Chris's word ("we obviously know it's rough"); the
-  approximate sign stays on the number. A closed row still says the bad news (Weak, Not a start, Too high, a stale figure).
+  approximate sign stays on the number. A closed row still says the bad news (Weak, Not a start, Too high, a stale figure,
+  at the threshold, a factor marked check).
 - **Overlap:** ArcGauge's caption is under the ring now, so no caption can cross the dial.
 - **Rough is amber, not red:** it describes the figure, not the battery. The "at Chris's instruction" wording is gone.
 - **Trips, history, rests:** the caveat and chart paragraphs are closed by default, still one tap away.
@@ -55,21 +56,62 @@ Verified in the Simulator on real rows pulled read-only (Luke v2.2 and two other
 OTA runtime, with cloud config blanked: light, dark, accessibility text size, Details open, tap-through.
 Not verified there: a signed-in account (Settings' account screens), a live BLE link (LiveCard), and an alert card.
 
-**Found while doing this, and not fixed here:**
+**Ship-gate review of this branch (Opus, xhigh) found three blockers, all fixed before publishing:**
 
-- **The firmware's SOH and RIN_JUMP have never run on a real crank.** `est::sohGate` refuses SAMPLES_LOST, which 99 of 99
-  cranks since capture rev 2 carry, and returns before the Rin baseline, R_new and SOH. ⚠️ So E8 item 2's "already
-  correct, already shipped" about the sharp-rise alert is WRONG: that check used the app's gate, not the board's.
-  The fix is firmware PR "0.44.0" (draft): a ratchet loosening, so Chris's decision, not merged.
-- **Boards on the 4 MB image stop at 0.41.0.** 0.42.0 retired that build, so such a board can never get OSR 512 or any
-  later fix, and the app says "up to date". 733a looks like one (its 0.39.0 could only have come from `stable`); flash
-  size is not in the database. Chris decides: USB-flash, swapping to a 16 MB module.
+- "no reading yet" printed over every withheld charge. Now `chargeEmptyHint`: only when nothing was measured.
+- A rest of any age read as a green current charge beside "Updated just now". `kind: 'last-rest'` stays muted, with its age.
+- E12 allowed a health figure past the Rough bar on the condition its range stays beside it. It does, on both screens
+  (`wideFigureRange`). So on the closed view: "≈50%" with "0-100%" under it for Luke v2.2.
+
+Also fixed from it: closed rows go on saying at-the-threshold and a factor marked "check"; the resting row has its date; "the
+last 14 days are not shown" and "N starts are not plotted" stay outside the toggles; the header pill can no longer squeeze
+out the vehicle's name; two honesty regexes that could no longer match were repointed.
+
+**Chris, 2026-11-04, later the same evening:**
+
+- **V1 PCBs are finished; everything from now is V2 with the 16 MB module.** So a board on the old 4 MB image stopping at
+  0.41.0 is accepted, not work. Leftover: DeviceInfo's hardware byte still says V1 on V2 boards (BleWire.h), and
+  `alerts.ts` keys a temp_sensor_fault hint on it, so that hint never shows. Not fixed here: value change, needs vectors both sides.
+- **The V2 current-sense fault was soldering:** the MAX40056's own joints, closed in the ledger as L-0121 on 2026-11-03. Data
+  agrees: Luke v2.2 has logged 854-899 A starts since. **L-0127, Connor's board, is a separate entry and stays open** until
+  someone confirms: it had S- jumpered to PCB ground as a stopgap, which brings back B1.
+- **Asked: are the lost samples real, do they matter to R, and why are they lost? If insignificant, stop refusing those
+  cranks. Then ship both.** Answer below.
+
+**Why samples are lost (firmware FD2): `samplerTask` printed from the conversion path.** Holes start at exactly two lines:
+the near-miss print, at the first conversion 0.3 V below rest, and the trigger print. Measured on all 104 full-rate started
+cranks with a stored trace (92 flagged):
+
+- The stored minimum equals the record's `v_min` on 104 of 104.
+- The step leaving the trigger conversion is 5x its neighbours in V and 6x in I on flagged cranks, and not elevated on the
+  12 unflagged. Inferred hole about 2.4 ms, against 1.9 ms from `duration_ms - sample_count x 256 us`.
+- The near-miss crossing is usually about 20 ms before the trigger, on the pre-crank sag, where it costs nothing. The step leaving
+  it is 3x in I and 4-6x in V, flagged or not: the print predates the flag.
+- **On 7 traces the crossing lands on the dip's own fall** and the next point is up to 4 V lower (733a #94: 12.118 to 8.210 V
+  in one point). Of those, 5 are flagged and read r_int 2-4 % low against neighbours on that board (raw R, not
+  temperature-normalised), about normal scatter. That is the only effect on R found.
+- Lost class 5 (16-31 conversions, 4-8 ms) on nearly every rev 4 crank fits two such holes. **The stall length is inferred, not
+  timed on a board.** `lost_samples` itself is not on the wire. 733a #106 lost a further 28 ms mid-crank: a different cause (F6).
+
+**So:** firmware 0.44.0 moves both prints to loopTask and stops refusing the flag, Chris's call on this evidence. The check is
+lost class on the first 0.44.0 cranks. If it does not drop, the prints were not the whole story.
+
+**Corrects two things said earlier in this section's own session:** a comparison calling the older cranks "clean" (every
+crank from #14 carries the flag, and the unflagged ones are pre-0.29, when the firmware could not see a loss), and a guess
+that UART baud rate was the blocking mechanism (the TX buffer is 2048 B; the cost is formatting and driver writes).
+
+**Still open, not fixed here:**
+
+- **E8 item 2's "already correct, already shipped" was wrong** until 0.44.0: the replay used the app's gate, not the board's.
+- **`est::sohPct` will now publish and can differ from the app's** (about 47 % vs 50 % simulated on Luke v2.2, mean vs median).
 - **Metro's transform cache keeps inlined EXPO_PUBLIC values.** A local `expo export` with those variables emptied still
   shipped the real URL, so the reverse is a hazard: exporting with them empty into the shared cache could feed a later
   publish a bundle with no cloud config. Test bundles need their own TMPDIR.
 - **`xcrun simctl` hangs on this Mac** (L-0090): Apple's wrapper runs `xcodebuild -runFirstLaunch` because CoreSimulator is
   older than it expects, and that waits on an admin prompt. The real binary in CoreSimulator.framework and `axe` both work
   against the booted Simulator with no install.
+- **App draft PRs left alone:** #5 (Always location prompt) and #7 (key-fob parasitic alert) still look needed; #9 is an
+  unbuilt alternator view, a product call; #3, #4, #6, #8 and #31 look superseded; #81's analysis is not yet copied here.
 
 ## E11. Vehicle screen: gauges by default, the rest opt-in (Chris, 2026-11-04)
 
@@ -412,7 +454,7 @@ ever falls), and Chris's ask named health specifically.
    to keep out of this comparison, which is why the detector reads its input
    downstream of that gate. 20 % sits with more than 3x margin above this
    real car's natural measurement-grade scatter and is not a loose bar.
-   ⚠️ **WRONG, corrected 2026-11-04 (E13): the board's gate refuses every real crank, so this detector has never run.**
+   ⚠️ **WRONG, corrected 2026-11-04 (E13): up to 0.43 the board's gate refuses every real crank, so this detector has never run.**
    The replay below used the app's `isMeasurementGrade`, which dropped SAMPLES_LOST in JS 45; `est::sohGate` did not.
    **Nothing added or changed.** No code touches this; it was already
    correct, already shipped, already tested, and does not interact with
