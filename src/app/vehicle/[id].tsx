@@ -47,7 +47,7 @@ import type { TripCal } from '../../domain/tripBands';
 import { findGroup } from '../../domain/batteryCatalog';
 import {
   headlineCcaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
-  chargeEmptyHint, movedBoardText, wideFigureRange, closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, restLogWindowFromS, rowsBackToLastDrive, REST_LOG_LOOKBACK_S, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
+  chargeEmptyHint, movedBoardText, plainFigure, wideFigureRange, closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, restLogWindowFromS, rowsBackToLastDrive, REST_LOG_LOOKBACK_S, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
   staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
 } from '../../domain/vehicleView';
@@ -1081,7 +1081,7 @@ export default function VehicleScreen() {
                 showBandEdges={false}
                 // ⚠️ A REST OF ANY AGE IS NOT A CURRENT CHARGE: muted with its age under it (see the fleet card).
                 color={charge.kind === 'last-rest' ? t.unknown : chargeColor(t, cgv.value01)}
-                label={cgv.label}
+                label={plainFigure(cgv.label)}
                 size={gaugeSize}
               />
               {cgv.value01 == null ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{movedBoard ? 'monitor moved' : chargeEmptyHint(charge.label)}</Caption>
@@ -1098,7 +1098,7 @@ export default function VehicleScreen() {
                 band={(hq ? hv.band : pv?.band) ?? undefined}
                 showBandEdges={false}
                 color={prov ? t.unknown : hc}
-                label={hq ? hv.label : prov ? (pv ? pv.label : `≈${Math.round(prov.soh * 100)}%`) : '—'}
+                label={plainFigure(hq ? hv.label : prov ? (pv ? pv.label : `${Math.round(prov.soh * 100)}%`) : '—')}
                 size={gaugeSize}
               />
               {hq && healthLabel(hq) !== 'Unknown' ? <View style={{ marginTop: 4 }}><Pill label={healthLabel(hq)} color={hc} /></View> : null}
@@ -1383,7 +1383,7 @@ export default function VehicleScreen() {
                 // panel, the home card and the rest screens apply to this reading.
                 const ocvExcluded = restChargeExclusion(annotations, deviceId, b.atS, b.restedS, qr.clockS);
                 const guard = chemOk && rc.phase !== 'settling' && !ocvExcluded ? impliedSocPct(b.volts, chem, b.tempC, b.tempValid) : null;
-                const pctText = guard != null ? rc.pct.text : '—';
+                const pctText = guard != null ? plainFigure(rc.pct.text) : '—';
                 // A board reading on a clock under 65 min (restCard names it, B4.1 review round 4) is withheld for
                 // its own reason, not "it reads high until it settles".
                 const pctHint = rc.phase === 'settling'
@@ -1448,6 +1448,7 @@ export default function VehicleScreen() {
             rest, labelled, without picking one (ocvEma.ts). */}
         {restTwoWays && (restTwoWays.r65?.volts != null || restTwoWays.ema) ? (
           <MethodComparison
+            plain
             title="Resting voltage, two ways"
             methods={restVoltageMethods(restTwoWays.r65, restTwoWays.ema, restTwoWays.proj, { voltsCalibrated: restTwoWays.voltsCalibrated, chem: chemOk ? chem : null })}
             hint={restTwoWays.ema
@@ -1501,7 +1502,7 @@ export default function VehicleScreen() {
           <Card>
             <Row style={{ justifyContent: 'space-between' }}>
               {/* A width-withheld figure does show a number (E12), so "no health figure" would contradict the dial. */}
-              <Heading>{hv.value01 == null ? 'Why there is no health figure' : `Why ${hv.label}`}</Heading>
+              <Heading>{hv.value01 == null ? 'Why there is no health figure' : `Why ${plainFigure(hv.label)}`}</Heading>
               {/* ⚠️ THE TIER, NOT "N% confident" (B4.1). The confidence heuristic
                   is the alert path's (D51); what the figure can claim is its tier. */}
               <Pill label={TIER_LABEL[hv.tier]} color={tierColor(t, hv.tier)} />
@@ -1682,6 +1683,7 @@ export default function VehicleScreen() {
         {howCalculatedOpen ? (
         <>
         <MethodComparison
+          plain
           title="State of charge"
           methods={socMethods({
             // ⚠️ PROVENANCE, OR NOTHING (W1-069). telemetry.soc is already gated
@@ -1730,6 +1732,7 @@ export default function VehicleScreen() {
           })}
         />
         <MethodComparison
+          plain
           title="State of health"
           methods={hideArrhenius(sohMethods({
             // SOH-14 / C4: the crank itself (marked: frozen, data quality), so every row reads the app's own
@@ -1785,6 +1788,7 @@ export default function VehicleScreen() {
             over it. Only rendered when there is a real crank behind it - an empty comparison teaches nothing. */}
         {lastMeasurableCrank?.rInt != null ? (
           <MethodComparison
+            plain
             title="Temperature normalisation"
             methods={hideArrhenius(tempMethods({
               r0Raw: lastMeasurableCrank.rInt,
@@ -1820,6 +1824,7 @@ export default function VehicleScreen() {
           </Card>
         ) : restCurve.length >= 20 ? (
           <MethodComparison
+            plain
             title="Open-circuit voltage"
             methods={ocvMethods(restCurve, { ongoing: restCurveOngoing, voltsCalibrated: restVoltsCal, chem: chemOk ? chem : null })}
             hint={`Each predicts the voltage 12 hours after ${ocvHorizonText(restStop?.stopObserved === true)} - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest${restCurveOngoing ? ' so far' : ', where its log ends'}. Compare each only with the measured row in its own space; the flooded curve runs about 8 mV per 1% charge. Tap a row for what each assumes.`}
@@ -1827,6 +1832,7 @@ export default function VehicleScreen() {
         ) : null}
 
         <MethodComparison
+          plain
           title="End of life"
           methods={eolMethods({
             // SOH-11 / C4: the wear trend fleetHealth fitted; its qualifier decides whether months are shown.

@@ -65,6 +65,15 @@ export function boardAnchorText(b: Pick<BoardCountInput, 'anchorKind' | 'anchorA
   return `counted since ${kind} at most ${ageAtMostText(age)} ago`;
 }
 
+/**
+ * A figure as My Vehicles and the vehicle screen print it, without the approximate sign (Chris, 2026-11-05: "it's obviously
+ * rough, just say 95 %"). ⚠️ THE TEXT ONLY: displayText and the qualifier are untouched, so the 5-point grid of a Rough
+ * figure, its tier and range in Details, and E12's range beside a figure past the Rough bar all stand. OPEN_WORK E15.
+ */
+export function plainFigure(text: string): string {
+  return text.replace(/^≈/, '');
+}
+
 /** What a vehicle says when its board has gone on to another one (DB.movedBoardForVehicle): nothing is lost, and why no live figure. */
 export function movedBoardText(m: { movedToName: string | null; lastCrankS: number }): string {
   const when = new Date(m.lastCrankS * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' });

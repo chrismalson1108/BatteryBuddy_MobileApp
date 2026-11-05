@@ -7,6 +7,7 @@
  * The comparison exists to validate the algorithm, not to hedge about it.
  */
 import React, { useState } from 'react';
+import { plainFigure } from '../domain/vehicleView';
 import { View, Text, Pressable } from 'react-native';
 
 import type { MethodResult } from '../domain/methods';
@@ -141,9 +142,14 @@ function qualifiedLine(m: MethodResult): string | null {
 }
 
 export function MethodComparison({
-  title, methods, hint,
-}: { title: string; methods: MethodResult[]; hint?: string }) {
+  title, methods, hint, plain = false,
+}: {
+  title: string; methods: MethodResult[]; hint?: string;
+  /** Print figures without the approximate sign (plainFigure): the vehicle screen, whose rows say their tier beside them. */
+  plain?: boolean;
+}) {
   const t = useTheme();
+  const shown = (m: MethodResult) => (plain ? plainFigure(fmt(m)) : fmt(m));
   const [openId, setOpenId] = useState<string | null>(null);
   const primary = methods.find((m) => m.primary) ?? methods[0];
   const others = methods.filter((m) => m !== primary);
@@ -160,7 +166,7 @@ export function MethodComparison({
           </View>
         ) : (
           <Text style={[T.title, { color: primary.value == null ? t.textDim : t.text }]}>
-            {fmt(primary)}
+            {shown(primary)}
           </Text>
         )}
       </Row>
@@ -212,12 +218,12 @@ export function MethodComparison({
                     </View>
                   ) : shownForComparison(m) != null ? (
                     <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
-                      <Body style={{ color: t.watch, fontWeight: '600' }}>{fmt(m)}</Body>
+                      <Body style={{ color: t.watch, fontWeight: '600' }}>{shown(m)}</Body>
                       <Caption style={{ color: t.watch, fontWeight: '600' }}>not used</Caption>
                     </View>
                   ) : (
                     <Body style={{ color: m.value == null ? t.textDim : t.text, fontWeight: '600', flexShrink: 0 }}>
-                      {fmt(m)}
+                      {shown(m)}
                     </Body>
                   )}
                 </Row>

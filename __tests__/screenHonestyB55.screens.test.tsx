@@ -205,8 +205,9 @@ describe('NEW-1: no surface turns the Falcon\'s excluded 09-28 rest into a charg
     const text = await render(<V />);
     // The rest the screen quotes is the 09-28 one (the resting card's figures, still shown as volts).
     expect(text).toContain('12.151');
-    // Gauge: no "≈35 %", no "last rest, 23 d ago"; withheld with the window.
-    expect(text).not.toMatch(/≈\s?\d+\s?%/);
+    // Gauge: no "35 %", no "last rest, 23 d ago"; withheld with the window.
+    expect(text).not.toMatch(/State of charge\s+\d/);
+    expect(text).not.toMatch(/Implies\s+\d/);
     expect(text).not.toMatch(/last rest, \d+ d ago/);
     expect(text).toContain('last rest withheld');
     expect(text).toContain(`the last rest is ${WINDOW}`);
@@ -229,7 +230,7 @@ describe('NEW-1: no surface turns the Falcon\'s excluded 09-28 rest into a charg
     only(falcon.summary);
     const I = require('../src/app/(tabs)/index').default;
     const text = await render(<I />);
-    expect(text).not.toMatch(/≈\s?\d+\s?%/);
+    expect(text).not.toMatch(/State of charge\s+\d/);
     expect(text).toContain(`Withheld · the last rest is ${WINDOW}`);
   });
 
@@ -319,7 +320,8 @@ describe('round 6: 733a\'s newest settled rest (inside GROUND_TEST, at the froze
     expect(text).toContain(`No number: the last rest is ${GT}, and the temperature was not measured`);
     expect(text).toContain(`withheld - ${GT}; the temperature was not measured either`);
     expect(text).toMatch(/To improve: [^]*Fix or replace the temperature sensor\./);
-    expect(text).not.toMatch(/≈\s?\d+\s?%/);
+    expect(text).not.toMatch(/State of charge\s+\d/);
+    expect(text).not.toMatch(/Implies\s+\d/);
   });
 });
 

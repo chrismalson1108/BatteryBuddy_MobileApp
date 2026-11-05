@@ -11,7 +11,7 @@ import { stopForReading } from '../../domain/socCharge';
 import { Body, Button, Caption, Card, Chevron, DetailsToggle, Divider, EmptyState, HealthDot, Heading, Pill, ProgressBar, Row, Screen, Sparkline, Title } from '../../ui/components';
 import { chargeColor, healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
 import { MIN_CRANKS_FOR_A_BAND, chargeFigure, displaySoh } from '../../domain/estimation';
-import { chargeEmptyHint, chargeLabelLine, headlineCcaRangeShort, gaugeView, movedBoardText, tierReasonLine, untieredProvisionalLine, wideFigureRange } from '../../domain/vehicleView';
+import { chargeEmptyHint, chargeLabelLine, headlineCcaRangeShort, gaugeView, movedBoardText, plainFigure, tierReasonLine, untieredProvisionalLine, wideFigureRange } from '../../domain/vehicleView';
 import { Chemistry } from '../../device/contract';
 import { ago, lastUpdatedAt, staleSyncShort } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
@@ -211,7 +211,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
   // battery resting at 12.78 V - which is ~100%. chargeFigure reads the
   // battery's voltage instead, and says so.
 
-  const healthText = hq ? hv.label : prov ? (pv ? pv.label : `≈${Math.round(prov.soh * 100)}%`) : '—';
+  const healthText = plainFigure(hq ? hv.label : prov ? (pv ? pv.label : `${Math.round(prov.soh * 100)}%`) : '—');
   const healthFraction = hq ? hv.value01 : prov ? (pv ? pv.value01 : prov.soh) : null;
   const verdict = healthLabel(hq);
   // ⚠️ "no starts recorded" IS ONLY TRUE OF ONE OF THESE. A vehicle that has never been started with the monitor
@@ -255,7 +255,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
           {/* ⚠️ HALF EACH, TOP-ALIGNED (build 45): neither figure can push the other off the card. */}
           <Row style={{ marginTop: space.lg, alignItems: 'flex-start' }} gap={space.xl}>
             <FleetFigure
-              title="State of charge" text={cv.label} fraction={cv.value01}
+              title="State of charge" text={plainFigure(cv.label)} fraction={cv.value01}
               color={staleRest ? t.textDim : chargeColor(t, cv.value01)}
               hint={movedBoard && cv.value01 == null ? 'monitor moved' : cv.value01 == null ? chargeEmptyHint(charge.label) : staleRest ? charge.label : null}
             />

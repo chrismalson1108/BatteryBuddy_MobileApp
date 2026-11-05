@@ -19,6 +19,14 @@ section Z for the current state.
 
 ---
 
+## E15. Asked for by Chris, 2026-11-05: no approximate sign on My Vehicles or the vehicle screen
+
+"Remove the roughly-estimated equal sign. It's obviously rough. Just say 95 % or 50 %." His call, and it reverses E13's "the
+approximate sign stays on the number". `plainFigure` strips it where those two screens print a figure: the card, both gauges, "Why
+NN%", the resting card and the method rows. `displayText` and the qualifier are unchanged, so tier, grid and range are untouched:
+a Rough figure is still shown to the nearest 5 %, Details still has its tier and range, and a figure past the Rough bar still
+keeps its range beside it (E12). The rests list, rest detail and the alert text keep the sign: they were not in the ask.
+
 ## E14. Asked for by Chris, 2026-11-05: a restored vehicle has to show its data
 
 - **Asked:** restored Lukesmobile, "the vehicle with the most data on the V1 PCB", and saw none of it. Archive should only take a
