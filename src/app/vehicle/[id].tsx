@@ -274,9 +274,12 @@ export default function VehicleScreen() {
   // offered stable-wifi16; everything else stable, exactly as before. This
   // only decides the "Update" pill; /firmware asks the board again.
   const wifiVariant = boardWifi.asked ? boardWifi.variant : wifiSnap?.variant ?? null;
-  // Not asked yet: every board in the field now is a 16 MB V2, and /firmware asks before it installs anything. The
-  // 4 MB channel stopped at the last V1 release, so this named a version the board would never be offered.
-  const fwChannel = boardWifi.asked || wifiSnap ? firmwareChannelFor({ wifiLink: wifiVariant != null ? { variant: wifiVariant } : null }) : 'stable-wifi16';
+  // Connected, the board is asked and its answer decides, so a 4 MB board is never offered the 16 MB image. Not
+  // connected and never asked: every board in the field now is a 16 MB V2, and /firmware asks before it installs
+  // anything. The 4 MB channel stopped at the last V1 release, so this named a version the board would never be offered.
+  const fwChannel = boardWifi.asked || wifiSnap || isLive
+    ? firmwareChannelFor({ wifiLink: wifiVariant != null ? { variant: wifiVariant } : null })
+    : 'stable-wifi16';
   const fwSlotBytes = boardWifi.appSlotBytes;
   useEffect(() => {
     let cancelled = false;

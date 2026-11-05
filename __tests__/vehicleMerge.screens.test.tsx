@@ -500,6 +500,7 @@ describe('the vehicle screen\'s charts', () => {
       await charts(c);
       expect(check.mock.calls.length).toBeGreaterThan(0);
       expect(check.mock.calls.every((call) => call[1] === 'stable-wifi16')).toBe(true);
+      expect(check.mock.calls[0][0]).toBe('0.39.0');
     } finally { check.mockRestore(); }
   });
 });
