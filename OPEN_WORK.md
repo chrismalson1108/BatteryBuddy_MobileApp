@@ -19,6 +19,16 @@ section Z for the current state.
 
 ---
 
+## E25. Asked for by Chris, 2026-11-05 (evening): a cleaner car detail screen. IN PROGRESS
+
+"Can you make the car detail UI better? I like the numbers and the scale ... the best graphs, data and show that is clean and easy to read for customers that know nothing about batteries ... dont get rid of any information ... put X graph first easy to read and digest then put a drop down for more detail ... allow for detail that is for us testers."
+
+Plan: keep the two big gauges, put a plain-language summary and the one or two easiest graphs first, and move everything else behind collapsible sections, defaulting to closed. Nothing is removed. Verify on the simulator before publishing.
+
+## E24. Asked for by Chris, 2026-11-05 (evening): colour charge and health by the number. IN PROGRESS
+
+"Just color by the number anyways." This reverses the 2026-11-04 decisions that kept a last-rest charge muted (E13) and a wide-range health figure grey with no verdict (E12). Charge colours by `chargeColor` on its point, whatever its age. Health colours by its point on the replace (46 %) and watch (75 %) lines, even when its range spans both. On 2026-11-05 that range was 2-76 % around 45 %, so the figure now shows red. Chris's call, made knowing this. The verdict pills, the edge bar and alerts keep their own rules.
+
 ## E23. Asked for by Chris, 2026-11-05 (evening): bring back 16 MB, then WiFi, then the ADC resolution, one stage at a time. IN PROGRESS
 
 "Can you fix the 16mb flash issue so I can try it again on a PCB ... make sure everything you do for the wifi and 16mb flash is good and proper ... 16mb flash but not wifi first ... then we can add in wifi? then we can add in the adc resolution?"
