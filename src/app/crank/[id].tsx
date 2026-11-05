@@ -8,6 +8,7 @@ import { deviceTimeline } from '../../state/fleetHealth';
 import { fetchCloudWaveform } from '../../lib/sync';
 import { resolveCrankTrace } from '../../lib/crankTrace';
 import { useApp } from '../../state/store';
+import { summaryForBoard } from '../../state/fleetSort';
 import { exportCrank } from '../../lib/export';
 import { CFlag, Chemistry, type CrankEvent, type WaveformPoint } from '../../device/contract';
 import {
@@ -38,7 +39,7 @@ export default function CrankDetailScreen() {
   // The exported files name the vehicle, so a CSV that has left the phone still
   // says which car it came from. Falls back to the device id.
   const fleet = useApp((s) => s.fleet);
-  const summary = fleet.find((f) => f.device?.device_id === deviceId);
+  const summary = summaryForBoard(fleet, deviceId);
   const summaryName = summary?.vehicle.name ?? deviceId;
   const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const crankAnchors = summary?.crankAnchors;

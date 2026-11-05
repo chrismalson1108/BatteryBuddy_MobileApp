@@ -493,8 +493,19 @@ export async function gatherExportInput(
   const wantVehicle = (id: string | null) => !sel.vehicleIds.length
     || (id != null && sel.vehicleIds.includes(id));
 
+  // ⚠️ A CHOSEN VEHICLE'S BOARDS ARE THE ONES ITS BATTERIES RECORDED ON, NOT ONLY THE ONE PAIRED TO IT TODAY. A board that
+  // has gone on to another vehicle took everything with it otherwise: DB.movedBoardForVehicle has the case.
+  const boardsOfChosen = new Set<string>();
+  for (const id of sel.vehicleIds) {
+    for (const b of await DB.batteryHistory(id)) {
+      if (b.device_id) boardsOfChosen.add(b.device_id);
+    }
+    const moved = await DB.movedBoardForVehicle(id);
+    if (moved) boardsOfChosen.add(moved.device.device_id);
+  }
+
   for (const d of devices) {
-    if (!wantVehicle(d.vehicle_id)) continue;
+    if (!wantVehicle(d.vehicle_id) && !boardsOfChosen.has(d.device_id)) continue;
 
     if (has(sel, 'cranks') || has(sel, 'waveforms') || has(sel, 'graphs')) {
       // ⚠️ NO battery filter AND a high limit. An export exists to retain

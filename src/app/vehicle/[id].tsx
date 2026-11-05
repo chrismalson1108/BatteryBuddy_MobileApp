@@ -47,7 +47,7 @@ import type { TripCal } from '../../domain/tripBands';
 import { findGroup } from '../../domain/batteryCatalog';
 import {
   headlineCcaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
-  chargeEmptyHint, wideFigureRange, closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, restLogWindowFromS, rowsBackToLastDrive, REST_LOG_LOOKBACK_S, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
+  chargeEmptyHint, movedBoardText, wideFigureRange, closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, restLogWindowFromS, rowsBackToLastDrive, REST_LOG_LOOKBACK_S, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
   staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
 } from '../../domain/vehicleView';
@@ -173,8 +173,12 @@ export default function VehicleScreen() {
     return next;
   });
 
-  const deviceId = summary?.device?.device_id ?? null;
-  const isLive = activeDeviceId === deviceId && connection.phase === 'ready';
+  // ⚠️ TWO QUESTIONS, TWO IDS. deviceId is whose records this screen READS, which for a vehicle whose board has moved on is
+  // that board. Whether it is LIVE asks only about the board on this vehicle: connected to that board under another car, this
+  // screen is still a record of the past.
+  const movedBoard = summary?.movedBoard ?? null;
+  const deviceId = summary?.device?.device_id ?? movedBoard?.deviceId ?? null;
+  const isLive = !movedBoard && activeDeviceId === deviceId && connection.phase === 'ready';
 
   useEffect(() => { nav.setOptions({ title: summary?.vehicle.name ?? 'Vehicle' }); }, [nav, summary?.vehicle.name]);
 
@@ -243,7 +247,7 @@ export default function VehicleScreen() {
   const [wifiSnap, setWifiSnap] = useState<DeviceLiveSnapshot | null>(null);
   const [wifiSnapError, setWifiSnapError] = useState<string | null>(null);
   useFocusEffect(useCallback(() => {
-    if (isLive || !deviceId) return undefined;
+    if (isLive || !deviceId || movedBoard) return undefined;
     let cancelled = false;
     const pull = () => {
       fetchDeviceLive(deviceId)
@@ -254,7 +258,7 @@ export default function VehicleScreen() {
     pull();
     const timer = setInterval(pull, DEVICE_LIVE_POLL_MS);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [isLive, deviceId]));
+  }, [isLive, deviceId, movedBoard]));
 
   // Is there newer firmware than this board - on ITS channel? A wifi16 board
   // (GATT.WIFI variant 1, or the variant its last WiFi snapshot carried) is
@@ -1000,6 +1004,12 @@ export default function VehicleScreen() {
       >
 
         {/* ---------------- connection banner ---------------- */}
+        {movedBoard ? (
+          <Card testID="vehicle-moved-board">
+            <Text style={[T.label, { color: t.text }]}>History only</Text>
+            <Caption style={{ marginTop: 2 }}>{movedBoardText(movedBoard)}</Caption>
+          </Card>
+        ) : null}
         <ConnectionBanner
           isLive={isLive}
           phase={connection.phase}
@@ -1074,7 +1084,7 @@ export default function VehicleScreen() {
                 label={cgv.label}
                 size={gaugeSize}
               />
-              {cgv.value01 == null ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{chargeEmptyHint(charge.label)}</Caption>
+              {cgv.value01 == null ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{movedBoard ? 'monitor moved' : chargeEmptyHint(charge.label)}</Caption>
                 : charge.kind === 'last-rest' ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{charge.label}</Caption> : null}
             </View>
 

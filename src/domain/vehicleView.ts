@@ -65,6 +65,12 @@ export function boardAnchorText(b: Pick<BoardCountInput, 'anchorKind' | 'anchorA
   return `counted since ${kind} at most ${ageAtMostText(age)} ago`;
 }
 
+/** What a vehicle says when its board has gone on to another one (DB.movedBoardForVehicle): nothing is lost, and why no live figure. */
+export function movedBoardText(m: { movedToName: string | null; lastCrankS: number }): string {
+  const when = new Date(m.lastCrankS * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return `${m.movedToName ? `This monitor is on ${m.movedToName} now` : 'This monitor is no longer on this vehicle'}. Everything it recorded here is kept and shown, through its last start here on ${when}.`;
+}
+
 /**
  * The one short line under a charge gauge with no number (E13).
  * ⚠️ "no reading yet" ONLY WHEN THAT IS TRUE. A withheld figure has readings it will not stand behind, and a board

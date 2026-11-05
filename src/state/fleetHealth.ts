@@ -37,6 +37,8 @@ export interface VehicleHealthArgs {
   vehicle: DB.VehicleRow;
   battery: DB.BatteryRow | null;
   device: DB.DeviceRow;
+  /** Judge as of this moment instead of now: the last start of a battery whose board has moved on. */
+  atS?: number;
 }
 
 export interface VehicleHealth {
@@ -92,7 +94,7 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
   // when nothing fresher is known (build 45/47), and the SOC gate's R3
   // anchor below.
   const ocv = await DB.listOcv(device.device_id, 0, 50);
-  const nowS = Math.floor(Date.now() / 1000);
+  const nowS = args.atS ?? Math.floor(Date.now() / 1000);
   // Only rows read after a long rest, from this battery, can lift the SOC gate.
   // The board's 65-minute prediction is not a true rested measurement.
   const batteryStartS = battery ? await DB.attributionStart(battery.id, vehicle.id) : null;

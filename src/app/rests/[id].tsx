@@ -4,6 +4,7 @@ import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { useRouter } from '../../ui/nav';
 
 import { useApp } from '../../state/store';
+import { boardOf } from '../../state/fleetSort';
 import { Chemistry } from '../../device/contract';
 import {
   clock, latestBest, latestSettledBest, noReadingReason, restSummaryLine, settlingLine, TRUE_REST_S, type Rest,
@@ -32,7 +33,7 @@ export default function RestsScreen() {
   const { width } = useWindowDimensions();
   const fleet = useApp((s) => s.fleet);
   const summary = fleet.find((f) => f.vehicle.id === id);
-  const deviceId = summary?.device?.device_id ?? null;
+  const deviceId = boardOf(summary);
   const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const [rests, setRests] = useState<Rest[] | null>(null);
 

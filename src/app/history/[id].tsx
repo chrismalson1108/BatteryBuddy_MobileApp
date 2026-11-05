@@ -6,6 +6,7 @@ import { useRouter } from '../../ui/nav';
 import * as DB from '../../db';
 import { markCrankContext, markFrozenTemps } from '../../lib/tempHealth';
 import { useApp } from '../../state/store';
+import { boardOf } from '../../state/fleetSort';
 import { deviceTimeline } from '../../state/fleetHealth';
 import { CFlag, Chemistry, type CrankEvent } from '../../device/contract';
 import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank } from '../../domain/estimation';
@@ -52,7 +53,7 @@ export default function HistoryScreen() {
   const pushToCloud = useApp((s) => s.pushToCloud);
 
   const summary = fleet.find((f) => f.vehicle.id === id);
-  const deviceId = summary?.device?.device_id ?? null;
+  const deviceId = boardOf(summary);
   const live = activeDeviceId === deviceId && connection.phase === 'ready';
   const [cranks, setCranks] = useState<GradedCrank[]>([]);
   // The first load has finished: until then the screen says it is loading, not "No crank events yet".

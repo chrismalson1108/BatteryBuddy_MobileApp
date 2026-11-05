@@ -11,7 +11,7 @@ import { stopForReading } from '../../domain/socCharge';
 import { Body, Button, Caption, Card, Chevron, DetailsToggle, Divider, EmptyState, HealthDot, Heading, Pill, ProgressBar, Row, Screen, Sparkline, Title } from '../../ui/components';
 import { chargeColor, healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
 import { MIN_CRANKS_FOR_A_BAND, chargeFigure, displaySoh } from '../../domain/estimation';
-import { chargeEmptyHint, chargeLabelLine, headlineCcaRangeShort, gaugeView, tierReasonLine, untieredProvisionalLine, wideFigureRange } from '../../domain/vehicleView';
+import { chargeEmptyHint, chargeLabelLine, headlineCcaRangeShort, gaugeView, movedBoardText, tierReasonLine, untieredProvisionalLine, wideFigureRange } from '../../domain/vehicleView';
 import { Chemistry } from '../../device/contract';
 import { ago, lastUpdatedAt, staleSyncShort } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
@@ -162,7 +162,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
   const t = useTheme();
   // The card is the two numbers and when they are from; everything said about them is one tap away (E13).
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const { vehicle, battery, soh, socState, lastSample, worstSeverity, device } = summary;
+  const { vehicle, battery, soh, socState, lastSample, worstSeverity, device, movedBoard } = summary;
   // B4.1 (SOH-8, TEM-6(2)): the health colour and label come from the FULL
   // interval of the qualified figure, never from its point - "Replace" is not
   // printed under a range that runs above the replace line.
@@ -257,7 +257,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
             <FleetFigure
               title="State of charge" text={cv.label} fraction={cv.value01}
               color={staleRest ? t.textDim : chargeColor(t, cv.value01)}
-              hint={cv.value01 == null ? chargeEmptyHint(charge.label) : staleRest ? charge.label : null}
+              hint={movedBoard && cv.value01 == null ? 'monitor moved' : cv.value01 == null ? chargeEmptyHint(charge.label) : staleRest ? charge.label : null}
             />
             <FleetFigure
               title="State of health" text={healthText} fraction={healthFraction}
@@ -269,7 +269,8 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
 
           <View style={{ paddingHorizontal: space.lg, paddingBottom: space.lg }}>
           <Row style={{ marginTop: space.md, justifyContent: 'space-between' }}>
-            <Caption testID="fleet-card-updated">Updated {lastSeen}</Caption>
+            {/* A board that has moved on has no "updated": what is here stops at its last start on this battery. */}
+            <Caption testID="fleet-card-updated">{movedBoard ? `Last data ${new Date(movedBoard.lastCrankS * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })}` : `Updated ${lastSeen}`}</Caption>
             <DetailsToggle testID="fleet-card-details-toggle" title="Details" open={detailsOpen} onPress={() => setDetailsOpen((o) => !o)} />
           </Row>
           {stale ? <Caption style={{ marginTop: 2, color: t.watch }}>{stale}</Caption> : null}
@@ -301,6 +302,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
               {/* ⚠️ NO "~N mo" (B4.1, SOH-11). The per-crank projection it printed is gone (C4); the wear trend's
                   range belongs on the vehicle screen with its caveat, and a bare figure here would read as a date. */}
 
+              {movedBoard ? <Caption style={{ marginTop: space.sm }}>{movedBoardText(movedBoard)}</Caption> : null}
               <Caption style={{ color: t.textDim, fontWeight: '700', marginTop: space.sm }}>Battery</Caption>
               <Caption>{battery ? [battery.brand, battery.rated_cca ? `${battery.rated_cca} CCA` : null, battery.rated_ah ? `${battery.rated_ah} Ah` : null].filter(Boolean).join(' · ') || 'No rating set' : 'No battery configured'}</Caption>
             </View>

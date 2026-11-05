@@ -1980,6 +1980,18 @@ describe('the fleet card', () => {
     expect(styles.some((x: any) => x.color === lightTheme.good)).toBe(false);
   });
 
+  // Chris, 2026-11-04: a restored vehicle whose board has moved on still shows what it recorded.
+  it('a board that has moved on: when the data stops, and why no charge', async () => {
+    const { text } = await card({
+      device: null, lastSample: null, socState: null, lastRest: null, chargeInputs: { stop: null, board: null, cal: null },
+      movedBoard: { deviceId: '441d644f733a', movedToName: 'LukesmobileN16', lastCrankS: 1792967460 },
+    });
+    expect(flat(text)).toMatch(/Last data Oct \d+/);
+    expect(flat(text)).toContain('monitor moved');
+    expect(flat(text)).not.toContain('never connected');
+    expect(flat(text)).not.toContain('no reading yet');
+  });
+
   it('a verdict of Unknown prints no pill; the number stands on its own', async () => {
     const { text } = await card({ soh: null, sohProvisional: null });
     expect(flat(text)).not.toContain('Unknown');

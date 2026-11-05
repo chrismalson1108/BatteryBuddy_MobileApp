@@ -19,6 +19,24 @@ section Z for the current state.
 
 ---
 
+## E14. Asked for by Chris, 2026-11-05: a restored vehicle has to show its data
+
+- **Asked:** restored Lukesmobile, "the vehicle with the most data on the V1 PCB", and saw none of it. Archive should only take a
+  vehicle off My Vehicles; restoring should bring everything back, with nothing changed.
+- **Found: nothing was lost, and archiving was not the cause.** In the database on 2026-11-05: board 441d644f733a holds 106 starts,
+  100 traces, 399 hourly rollups and 13 resting readings. 105 of the starts carry Lukesmobile's battery (36b6a175), #1 to #105,
+  09-29 to 10-22. The board's `devices.vehicle_id` moved to LukesmobileN16 when it was paired there, and #106 (10-28) carries N16's
+  battery. The screens found a vehicle's records only through `devices.vehicle_id`, so Lukesmobile read as empty once it was on
+  screen again. N16 did not show them either: health is strict per battery, so it had one start.
+- **Fixed on branch cc/20261105-archived-history:** `DB.movedBoardForVehicle` finds the board from the starts on the vehicle's own
+  battery. A vehicle in that state is **History only**: its health, starts, resting readings, drives and export all read that board.
+  `device` stays null, so nothing connects to the board under this vehicle, raises alerts from it, or changes its pairing. No
+  charge figure ("monitor moved"). Health is judged as of its last start, or it would go blank 45 days after the board left.
+- **Not filtered:** resting readings, hourly voltage and parked current are stored per board, not per battery, so on such a vehicle
+  they can include readings from after the board moved (Lukesmobile: to 10-29). Starts and health are strict.
+- **Not changed:** Lukesmobile's board stays paired to N16, so N16 keeps its one start. To make Lukesmobile the live vehicle again,
+  archive N16 and pair the board from Lukesmobile.
+
 ## E13. Asked for by Chris, 2026-11-04 (evening): clean up the app UI, then ship app and firmware
 
 Recorded before the work. Chris's words, condensed:
