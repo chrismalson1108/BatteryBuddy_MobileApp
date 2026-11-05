@@ -19,6 +19,19 @@ section Z for the current state.
 
 ---
 
+## E18. Asked for by Chris, 2026-11-05: the merged vehicle's charts cover the full duration
+
+"Why does health say 0 to 80 %, and why did everything not transfer over? Shouldn't this show state of charge, state of health and
+internal resistance over time for the full duration, V1 and V2? Do we have enough data for end of life?"
+
+- **0-80 %:** not a data shortage. Terms on the live data: the CCA rule-of-thumb constant -31/+25 points, soak -7/+0, temperature curve
+  +/-3.7, spread -3.4/+1.6. More starts do not narrow the first. A measured new-battery reference would.
+- **End of life:** not enough data. A trend needs 20 rested days over 90 days on one monitor and one capture. It stays that way: pooling two
+  rulers would draw a slope through a change of instrument.
+- **Built:** the vehicle screen's charge, health and voltage charts, and a new internal resistance chart, span every board, each board's
+  series built from its own rows with a break between boards. Headline, wear fit and alerts stay on the live board. Bench hours leave the
+  voltage chart. The "Monitor update available" row asks the 16 MB channel until the board has been asked; it named v0.41.0, a 4 MB release.
+
 ## E16. Asked for by Chris, 2026-11-05: one vehicle for Luke's car, and bad data out of the way. SHIPPED in JS build 71
 
 - **Asked:** Lukesmobile (V1 PCB) and Luke v2.2 (V2 PCB) are one car. Merge them so the data is not redundant, keep nothing out by

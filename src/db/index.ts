@@ -672,6 +672,10 @@ export async function isKnownInstallDate(epochS: number, vehicleId: Id, deviceId
   return row != null;
 }
 
+export async function batteryById(id: Id): Promise<BatteryRow | null> {
+  return (await db()).getFirstAsync<BatteryRow>('SELECT * FROM batteries WHERE id = ?', [id]);
+}
+
 export async function batteryHistory(vehicleId: Id): Promise<BatteryRow[]> {
   return (await db()).getAllAsync<BatteryRow>(
     'SELECT * FROM batteries WHERE vehicle_id = ? ORDER BY installed_at DESC', [vehicleId]

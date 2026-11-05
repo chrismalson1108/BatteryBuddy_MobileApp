@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { RefreshControl, ScrollView, View, Text, useWindowDimensions, Pressable, Alert } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
 import { useRouter } from '../../ui/nav';
@@ -38,7 +38,8 @@ import { projectionsForRests } from '../../domain/ocvProjection';
 import { buildRests, clock, hoursText, latestBest, latestSettledBest, LOG_GAP_S, mainReading65, settlingLine, unsettledHint } from '../../domain/restReadings';
 import { ocvEma, restEma } from '../../domain/ocvEma';
 import {
-  rebootSpansFrom, socAnchorsFrom, sohHistory, socHistory, socHistoryCaption, socHistoryHours, sohHistoryCaption, sohTempGaps,
+  boardResistancePoints, joinBoardPoints, joinSocHistory, rebootSpansFrom, resistanceChartSeries, socAnchorsFrom, sohHistory, socHistory,
+  socHistoryCaption, socHistoryHours, sohHistoryCaption, sohTempGaps,
   type SocAnchorRead, type SocHour,
 } from '../../domain/history';
 import { deviceTimeline } from '../../state/fleetHealth';
@@ -56,6 +57,8 @@ import { ArcGauge, Body, Button, Caption, Card, DetailsToggle, Divider, Heading,
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { chargeColor, healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
 import { checkForUpdate, firmwareChannelFor, type UpdateCheck } from '../../lib/firmwareUpdate';
+import { loadEarlierHistory, type EarlierHistory } from '../../lib/earlierBoardHistory';
+import { ResistanceChart } from '../../ui/ResistanceChart';
 import { fetchDeviceLive } from '../../lib/deviceUplink';
 import { showWifiPromptCard, viaWifiView, type DeviceLiveSnapshot, type ViaWifiView } from '../../domain/wifiUplink';
 import { dismissWifiPrompt, rememberBoardWifi, useBoardWifi, wifiPromptDismissed } from '../../state/boardWifi';
@@ -133,6 +136,11 @@ export default function VehicleScreen() {
   const [historyCranks, setHistoryCranks] = useState<GradedCrank[]>([]);
   const [hourlySoc, setHourlySoc] = useState<{ hour_s: number; soc: number }[]>([]);
   const [socRollups, setSocRollups] = useState<DB.RollupRow[]>([]);
+  // Earlier monitors merged into this vehicle (OPEN_WORK E18): each board's finished series, joined with a break below.
+  const [earlierHistory, setEarlierHistory] = useState<EarlierHistory[]>([]);
+  const [earlierHistoryFailed, setEarlierHistoryFailed] = useState(false);
+  // Where the charge and voltage charts begin: 30 days back, or the first earlier monitor's first start.
+  const [chartSinceS, setChartSinceS] = useState<number | null>(null);
   // The count's band inputs (history.ts, B4.2 hand-off): the log summarised per hour with each row's temperature
   // verdict and 'charge' exclusion (null until read, or when the read failed: no band, the refusing side), the
   // board's calibration with when each part took effect, and the re-anchors with their readings.
@@ -266,7 +274,9 @@ export default function VehicleScreen() {
   // offered stable-wifi16; everything else stable, exactly as before. This
   // only decides the "Update" pill; /firmware asks the board again.
   const wifiVariant = boardWifi.asked ? boardWifi.variant : wifiSnap?.variant ?? null;
-  const fwChannel = firmwareChannelFor({ wifiLink: wifiVariant != null ? { variant: wifiVariant } : null });
+  // Not asked yet: every board in the field now is a 16 MB V2, and /firmware asks before it installs anything. The
+  // 4 MB channel stopped at the last V1 release, so this named a version the board would never be offered.
+  const fwChannel = boardWifi.asked || wifiSnap ? firmwareChannelFor({ wifiLink: wifiVariant != null ? { variant: wifiVariant } : null }) : 'stable-wifi16';
   const fwSlotBytes = boardWifi.appSlotBytes;
   useEffect(() => {
     let cancelled = false;
@@ -279,6 +289,9 @@ export default function VehicleScreen() {
   // unbounded this screen read the other car's rests, parks and log as this vehicle's. Starts strictly by battery: listCranks
   // also takes unassigned ones, which on a board that has moved on could be the other car's.
   const untilS = movedBoard?.lastCrankS ?? null;
+  const earlierRef = useRef(summary?.earlierBoards);
+  earlierRef.current = summary?.earlierBoards;
+  const earlierKey = (summary?.earlierBoards ?? []).map((b) => `${b.deviceId}@${b.untilS}@${b.lastCrankS}`).join('|');
   const load = useCallback(async () => {
     if (!deviceId) return;
     const batteryCranks = (limit: number) => (untilS != null && summary?.battery
@@ -392,7 +405,9 @@ export default function VehicleScreen() {
     setBoardOcv(boardRows);
     setBoardReads(readRows);
     setTempInvalidAt(() => invalidAt);
-    const since = loadNowS - 30 * 86400;
+    const earlierBoards = (earlierRef.current ?? []).filter((b) => b.deviceId !== deviceId);
+    const since = Math.min(loadNowS - 30 * 86400, ...earlierBoards.map((b) => b.firstCrankS - 86400));
+    setChartSinceS(since);
     const rollups = (await DB.listRollups(deviceId, since)).filter((r) => untilS == null || r.hour_s <= untilS);
     // B5.4 (D8): the rollups alone until the raw log below is read (then the recent hours join them).
     let trendHours: TrendPoint[] = rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max }));
@@ -454,7 +469,14 @@ export default function VehicleScreen() {
     setHistoryRestClock(() => histClock);
     setHistoryAnchorRows(anchorRows);
     setHistoryCranks(allMarked);
-  }, [deviceId, summary?.battery?.id, untilS]);
+    const past: EarlierHistory[] = [];
+    let pastFailed = false;
+    for (const b of earlierBoards) {
+      try { past.push(await loadEarlierHistory(b, Math.floor(Date.now() / 1000))); } catch { pastFailed = true; }
+    }
+    setEarlierHistory(past);
+    setEarlierHistoryFailed(pastFailed);
+  }, [deviceId, summary?.battery?.id, untilS, earlierKey]);
 
   // ⚠️ RELOAD WHEN THE STORE CHANGES, NOT ONLY ON MOUNT. `load` only changes
   // identity when deviceId or the battery id does, so this ran once and the
@@ -604,12 +626,26 @@ export default function VehicleScreen() {
   const socSeries = useMemo(() => socHistory({
     raw: hourlySoc, rollups: socRollups, anchors: historyAnchorRows, chemistry: hbChem,
     // The window load() read: on a vehicle whose board has moved on, the 30 days before its last start.
-    sinceS: (untilS ?? Math.floor(Date.now() / 1000)) - 30 * 86400,
+    sinceS: chartSinceS ?? (untilS ?? Math.floor(Date.now() / 1000)) - 30 * 86400,
     countAnchors, ...(socHours ? { hours: socHours } : {}), rebootSpans,
     ratedAh: hbAh, ratedCca: hbCca, zeroed: zeroedFlag, cal: historyCal, deviceId,
     voltsCalibratedAt: (e) => voltsCalibratedAt(historyCalV, e), annotations,
-  }), [untilS, hourlySoc, socRollups, historyAnchorRows, hbChem, countAnchors, socHours, rebootSpans, hbAh, hbCca, zeroedFlag, historyCal, deviceId, historyCalV, annotations]);
-  const frozenLeftOut = useMemo(() => historyCranks.filter((c) => c.tempFrozen).length, [historyCranks]);
+  }), [untilS, hourlySoc, socRollups, historyAnchorRows, hbChem, countAnchors, socHours, rebootSpans, hbAh, hbCca, zeroedFlag, historyCal, chartSinceS, deviceId, historyCalV, annotations]);
+  const frozenLeftOut = useMemo(() => historyCranks.filter((c) => c.tempFrozen).length
+    + earlierHistory.reduce((n, h) => n + h.frozenLeftOut, 0), [historyCranks, earlierHistory]);
+  // ⚠️ THE CHARTS ONLY. Each is the board's own finished series with a break between boards; nothing here reaches the
+  // headline, the wear fit or an alert, which stay on the live board (fleetHealth).
+  const socShown = useMemo(() => (earlierHistory.length ? joinSocHistory(earlierHistory.map((h) => h.soc), socSeries) : socSeries), [earlierHistory, socSeries]);
+  const sohShown = useMemo(() => (earlierHistory.length ? joinBoardPoints([...earlierHistory.map((h) => h.soh), sohSeries]) : sohSeries), [earlierHistory, sohSeries]);
+  const sohGapsShown = useMemo(() => [...earlierHistory.flatMap((h) => h.gaps), ...sohGaps], [earlierHistory, sohGaps]);
+  const trendShown = useMemo(() => (earlierHistory.length ? joinBoardPoints([...earlierHistory.map((h) => h.terminal), trend]) : trend), [earlierHistory, trend]);
+  const resistanceChart = useMemo(() => resistanceChartSeries([
+    ...earlierHistory.flatMap((h) => h.resistance),
+    ...(deviceId ? boardResistancePoints(deviceId, historyCranks, hbChem, historyAnchorRows) : []),
+  ]), [earlierHistory, deviceId, historyCranks, hbChem, historyAnchorRows]);
+  const boardNote = earlierHistory.length ? ' The line breaks where the monitor changed: two monitors are two rulers.' : '';
+  const earlierRestedDays = earlierHistory.reduce((n, h) => n + h.restedDays, 0);
+  const earlierRestedSpan = earlierHistory.reduce((n, h) => Math.max(n, h.restedSpanDays), 0);
 
   if (!summary) {
     return <Screen><View style={{ padding: space.xl }}><Body dim>Vehicle not found.</Body></View></Screen>;
@@ -1578,20 +1614,21 @@ export default function VehicleScreen() {
          * would have given a band; the charge line is the board's own count,
          * with the settled resting readings as separate dots - the check on a
          * count that drifts with the unzeroed current channel. */}
-        {socSeries.counted.length + socSeries.rested.length >= 2 ? (
+        {earlierHistoryFailed ? <Caption style={{ color: t.watch, marginBottom: space.sm }}>The earlier monitor's history could not be read, so these charts show this monitor only.</Caption> : null}
+        {socShown.counted.length + socShown.rested.length >= 2 ? (
           <>
             <SectionRow testID="vehicle-soc-history-toggle" title="State of charge over time" open={isOpen('socHistory')} onToggle={() => toggleSection('socHistory')} />
             {isOpen('socHistory') ? (
             <Card>
               <TrendChart
-                data={socSeries.counted}
+                data={socShown.counted}
                 width={width - space.lg * 2 - space.lg * 2}
                 color={t.accent}
                 unit="%"
                 yMin={0}
                 yMax={100}
                 gapS={3 * 3600}
-                marks={socSeries.rested.map((r) => ({ t: r.t, v: r.v, color: t.text, ...(r.settled ? { fill: t.text } : {}) }))}
+                marks={socShown.rested.map((r) => ({ t: r.t, v: r.v, color: t.text, ...(r.settled ? { fill: t.text } : {}) }))}
               />
               <Row gap={space.md} style={{ marginTop: space.xs, flexWrap: 'wrap' }}>
                 <Row gap={6} style={{ alignItems: 'center' }}>
@@ -1608,19 +1645,19 @@ export default function VehicleScreen() {
                 </Row>
               </Row>
               <MoreText testID="vehicle-soc-history-about-toggle" style={{ marginTop: space.sm }}>
-                <Caption>{socHistoryCaption(socSeries, zeroedFlag)}</Caption>
+                <Caption>{socHistoryCaption(socShown, zeroedFlag) + boardNote}</Caption>
               </MoreText>
             </Card>
             ) : null}
           </>
         ) : null}
-        {sohSeries.length >= 2 ? (
+        {sohShown.length >= 2 ? (
           <>
             <SectionRow testID="vehicle-soh-history-toggle" title="State of health over time" open={isOpen('sohHistory')} onToggle={() => toggleSection('sohHistory')} />
             {isOpen('sohHistory') ? (
             <Card>
               <TrendChart
-                data={sohSeries.map((p) => ({
+                data={sohShown.map((p) => ({
                   t: p.t, v: p.soh * 100,
                   // B4.2 hand-off: the full interval (rated basis, temperature curve) as the lighter ribbon, the
                   // median's own precision - what the band is judged on - as the darker one, and the line broken
@@ -1633,14 +1670,28 @@ export default function VehicleScreen() {
                 color={hc}
                 unit="%"
                 yMin={0}
-                yMax={Math.max(100, ...sohSeries.map((p) => Math.max(p.soh, p.hi ?? 0, p.precisionHi ?? 0) * 100))}
+                yMax={Math.max(100, ...sohShown.map((p) => Math.max(p.soh, p.hi ?? 0, p.precisionHi ?? 0) * 100))}
                 bands={[
                   { from: 0, to: SOH_REPLACE_BELOW * 100, color: t.bad },
                   { from: SOH_REPLACE_BELOW * 100, to: SOH_WATCH_BELOW * 100, color: t.watch },
                 ]}
               />
               <MoreText testID="vehicle-soh-history-about-toggle" style={{ marginTop: space.sm }}>
-                <Caption>{sohHistoryCaption(sohSeries, { frozenLeftOut, gaps: sohGaps })}</Caption>
+                <Caption>{sohHistoryCaption(sohShown, { frozenLeftOut, gaps: sohGapsShown }) + boardNote}</Caption>
+              </MoreText>
+            </Card>
+            ) : null}
+          </>
+        ) : null}
+        {resistanceChart.points.length >= 2 ? (
+          <>
+            <SectionRow testID="vehicle-resistance-history-toggle" title="Internal resistance over time" open={isOpen('resistanceHistory')} onToggle={() => toggleSection('resistanceHistory')} />
+            {isOpen('resistanceHistory') ? (
+            <Card>
+              <ResistanceChart points={resistanceChart.points} width={width - space.lg * 2 - space.lg * 2} color={t.watch} />
+              <MoreText testID="vehicle-resistance-history-about-toggle" style={{ marginTop: space.sm }}>
+                <Caption>{'Each point is one start that passes the health checks, normalised to 25 °C. Filled points follow 8 h or more of rest. '
+                  + 'The line breaks where the monitor or its crank capture changed.'}</Caption>
               </MoreText>
             </Card>
             ) : null}
@@ -1648,7 +1699,7 @@ export default function VehicleScreen() {
         ) : null}
 
         {/* ---------------- voltage trend ---------------- */}
-        {trend.length > 2 ? (
+        {trendShown.length > 2 ? (
           <>
             {/* ⚠️ THIS IS NOT THE RESTING VOLTAGE, AND CALLING IT THAT WAS
                 WRONG TWICE OVER. It is the hourly AVERAGE of every logged
@@ -1664,7 +1715,7 @@ export default function VehicleScreen() {
             {isOpen('voltageHistory') ? (
             <Card>
               <TrendChart
-                data={trend}
+                data={trendShown}
                 width={width - space.lg * 2 - space.lg * 2}
                 color={t.accent}
                 // Fixed to the range that actually means something for a 12 V
@@ -1863,6 +1914,12 @@ export default function VehicleScreen() {
             baselineResistance: battery?.baseline_resistance ?? null,
           })}
         />
+        {earlierRestedDays > 0 ? (
+          <Caption style={{ marginBottom: space.md }}>
+            {`The earlier monitor had ${earlierRestedDays} day${earlierRestedDays === 1 ? '' : 's'} of rested starts over ${earlierRestedSpan} days. `
+              + 'A trend stays on one monitor and one capture, so they do not count toward this one.'}
+          </Caption>
+        ) : null}
         </>
         ) : null}
 
