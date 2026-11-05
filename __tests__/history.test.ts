@@ -141,7 +141,8 @@ describe('sohHistory on Lukesmobile\'s real cranks (2026-09-29..10-02)', () => {
     expect(sohHistoryCaption(tiny)).not.toContain('1 days');
     expect(sohHistoryCaption(series)).not.toMatch(/Arrhenius|spread/);
     expect(sohHistoryCaption(series)).toContain('Firmware 0.29 changed how starts are captured');
-    expect(sohHistoryCaption(series)).toContain("The darker ribbon is each median's own precision");
+    expect(sohHistoryCaption(series)).toContain("The ribbon is each median's own precision");
+    expect(sohHistoryCaption(series)).not.toContain('lighter');   // E21: the ribbon that drew the health range is gone
     expect(sohHistoryCaption(series, { frozenLeftOut: 9 })).toContain("9 starts are left out: the monitor's temperature reading was stuck");
     expect(sohHistoryCaption(series, { frozenLeftOut: 0 })).not.toContain('left out');
     const broken = series.map((p, i) => ({ ...p, breakBefore: i === 1 }));

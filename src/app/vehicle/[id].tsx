@@ -15,7 +15,7 @@ import { tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { excludedAt, type DqAnnotation } from '../../domain/dataQuality';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { chargeFigure, displaySoh, internalResistance, notAStart, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedOcvForDisplay, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
+import { chargeFigure, displaySoh, internalResistance, notAStart, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedOcvForDisplay, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
 import { ALTERNATOR_OK, isChemistry } from '../../domain/chemistry';
 import { alternatorLowFloorV } from '../../domain/alerts';
 import { parkedDraw, type ParkedDraw, type ParkTempRow } from '../../domain/parasitic';
@@ -38,11 +38,11 @@ import { projectionsForRests } from '../../domain/ocvProjection';
 import { buildRests, clock, hoursText, latestBest, latestSettledBest, LOG_GAP_S, mainReading65, settlingLine, unsettledHint } from '../../domain/restReadings';
 import { ocvEma, restEma } from '../../domain/ocvEma';
 import {
-  boardResistancePoints, joinBoardPoints, joinSocHistory, rebootSpansFrom, resistanceChartSeries, socAnchorsFrom, sohHistory, socHistory,
+  joinBoardPoints, joinSocHistory, rebootSpansFrom, resistanceChartSeries, socAnchorsFrom, sohHistory, socHistory,
   socHistoryCaption, socHistoryHours, sohHistoryCaption, sohTempGaps,
   type SocAnchorRead, type SocHour,
 } from '../../domain/history';
-import { deviceTimeline } from '../../state/fleetHealth';
+import { deviceTimeline, earlierBoardsMarked, POOLED_SEQ_STEP } from '../../state/fleetHealth';
 import { offsetCalFrom } from '../../lib/tripParkData';
 import type { TripCal } from '../../domain/tripBands';
 import { findGroup } from '../../domain/batteryCatalog';
@@ -51,14 +51,15 @@ import {
   chargeEmptyHint, movedBoardText, plainFigure, wideFigureRange, closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, restLogWindowFromS, rowsBackToLastDrive, REST_LOG_LOOKBACK_S, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
   staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
-  earlierBoardsText,
 } from '../../domain/vehicleView';
+import { eolAboutText, eolHeading, eolStrengthText, eolTrendText } from '../../domain/eolPreliminary';
 import { ArcGauge, Body, Button, Caption, Card, DetailsToggle, Divider, Heading, KeyValue, MoreText, SectionRow, Pill, ProgressBar, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { chargeColor, healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
 import { checkForUpdate, firmwareChannelFor, type UpdateCheck } from '../../lib/firmwareUpdate';
 import { loadEarlierHistory, type EarlierHistory } from '../../lib/earlierBoardHistory';
 import { ResistanceChart } from '../../ui/ResistanceChart';
+import { ReplaceLineBar } from '../../ui/ReplaceLineBar';
 import { fetchDeviceLive } from '../../lib/deviceUplink';
 import { showWifiPromptCard, viaWifiView, type DeviceLiveSnapshot, type ViaWifiView } from '../../domain/wifiUplink';
 import { dismissWifiPrompt, rememberBoardWifi, useBoardWifi, wifiPromptDismissed } from '../../state/boardWifi';
@@ -136,7 +137,9 @@ export default function VehicleScreen() {
   const [historyCranks, setHistoryCranks] = useState<GradedCrank[]>([]);
   const [hourlySoc, setHourlySoc] = useState<{ hour_s: number; soc: number }[]>([]);
   const [socRollups, setSocRollups] = useState<DB.RollupRow[]>([]);
-  // Earlier monitors merged into this vehicle (OPEN_WORK E18): each board's finished series, joined with a break below.
+  // Earlier monitors merged into this vehicle (OPEN_WORK E18, E20): each board's charge and voltage series, joined below.
+  // pooledAnchorRows grades every board's starts; historyAnchorRows stays this board's, for the charge dots of its own count.
+  const [pooledAnchorRows, setPooledAnchorRows] = useState<RestedAnchor[]>([]);
   const [earlierHistory, setEarlierHistory] = useState<EarlierHistory[]>([]);
   const [earlierHistoryFailed, setEarlierHistoryFailed] = useState(false);
   // Where the charge and voltage charts begin: 30 days back, or the first earlier monitor's first start.
@@ -471,9 +474,19 @@ export default function VehicleScreen() {
     setHistoryTempInvalidAt(() => histInvalid);
     setHistoryRestClock(() => histClock);
     setHistoryAnchorRows(anchorRows);
-    setHistoryCranks(allMarked);
     const past: EarlierHistory[] = [];
     let pastFailed = false;
+    let pooledCranks: GradedCrank[] = allMarked;
+    let pooledAnchors: RestedAnchor[] = anchorRows;
+    if (earlierBoards.length) {
+      try {
+        const e = await earlierBoardsMarked(earlierBoards, Math.max(summary?.battery?.installed_at ?? 0, startS ?? 0));
+        pooledCranks = [...allMarked, ...e.cranks].sort((a, b) => ((b.epochS ?? 0) - (a.epochS ?? 0)) || (b.seq - a.seq));
+        pooledAnchors = [...anchorRows, ...e.anchors];
+      } catch { pastFailed = true; }
+    }
+    setPooledAnchorRows(pooledAnchors);
+    setHistoryCranks(pooledCranks);
     for (const b of earlierBoards) {
       try { past.push(await loadEarlierHistory(b, Math.floor(Date.now() / 1000))); } catch { pastFailed = true; }
     }
@@ -596,13 +609,13 @@ export default function VehicleScreen() {
     const group = hbGroup ? findGroup(hbGroup) : null;
     return sohHistory({
       cranks: historyCranks, ratedCca: hbCca, chemistry: hbChem,
-      baselineResistance: hbBaseline, installedAt: hbInstalled, restedOcv: historyAnchorRows,
+      baselineResistance: hbBaseline, installedAt: hbInstalled, restedOcv: pooledAnchorRows,
       ratedCcaSource: hbCcaSource, groupRange: group ? { ccaMin: group.ccaMin, ccaMax: group.ccaMax } : null,
       ratedAh: hbAh, deviceId, ratingStandard: hbStandard, legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA,
     });
-  }, [hbId, hbCca, hbChem, hbBaseline, hbInstalled, historyCranks, historyAnchorRows, hbCcaSource, hbGroup, hbAh, deviceId, hbStandard]);
+  }, [hbId, hbCca, hbChem, hbBaseline, hbInstalled, historyCranks, pooledAnchorRows, hbCcaSource, hbGroup, hbAh, deviceId, hbStandard]);
   // The stretches where starts were refused because the temperature was not a measurement (caption marks them).
-  const sohGaps = useMemo(() => sohTempGaps(historyCranks, hbChem, historyAnchorRows), [historyCranks, hbChem, historyAnchorRows]);
+  const sohGaps = useMemo(() => sohTempGaps(historyCranks, hbChem, pooledAnchorRows), [historyCranks, hbChem, pooledAnchorRows]);
   // ⚠️ ONE ZERO FLAG FOR EVERY CURRENT FIGURE ON THIS SCREEN (B4.1 review round 3): the charge inputs, then
   // the newest Config snapshot, then the devices row (which can lag it) - the order the live card and the
   // parked card use (offsetCal below). The history band took devices.zeroed alone, so a stale
@@ -634,21 +647,16 @@ export default function VehicleScreen() {
     ratedAh: hbAh, ratedCca: hbCca, zeroed: zeroedFlag, cal: historyCal, deviceId,
     voltsCalibratedAt: (e) => voltsCalibratedAt(historyCalV, e), annotations,
   }), [untilS, hourlySoc, socRollups, historyAnchorRows, hbChem, countAnchors, socHours, rebootSpans, hbAh, hbCca, zeroedFlag, historyCal, chartSinceS, deviceId, historyCalV, annotations]);
-  const frozenLeftOut = useMemo(() => historyCranks.filter((c) => c.tempFrozen).length
-    + earlierHistory.reduce((n, h) => n + h.frozenLeftOut, 0), [historyCranks, earlierHistory]);
-  // ⚠️ THE CHARTS ONLY. Each is the board's own finished series with a break between boards; nothing here reaches the
-  // headline, the wear fit or an alert, which stay on the live board (fleetHealth).
+  const frozenLeftOut = useMemo(() => historyCranks.filter((c) => c.tempFrozen).length, [historyCranks]);
+  // The charge and voltage lines are each board's own, joined; every start-based figure is already pooled in historyCranks.
   const socShown = useMemo(() => (earlierHistory.length ? joinSocHistory(earlierHistory.map((h) => h.soc), socSeries) : socSeries), [earlierHistory, socSeries]);
-  const sohShown = useMemo(() => (earlierHistory.length ? joinBoardPoints([...earlierHistory.map((h) => h.soh), sohSeries]) : sohSeries), [earlierHistory, sohSeries]);
-  const sohGapsShown = useMemo(() => [...earlierHistory.flatMap((h) => h.gaps), ...sohGaps], [earlierHistory, sohGaps]);
   const trendShown = useMemo(() => (earlierHistory.length ? joinBoardPoints([...earlierHistory.map((h) => h.terminal), trend]) : trend), [earlierHistory, trend]);
-  const resistanceChart = useMemo(() => resistanceChartSeries([
-    ...earlierHistory.flatMap((h) => h.resistance),
-    ...(deviceId ? boardResistancePoints(deviceId, historyCranks, hbChem, historyAnchorRows) : []),
-  ]), [earlierHistory, deviceId, historyCranks, hbChem, historyAnchorRows]);
-  const boardNote = earlierHistory.length ? ' The line breaks where the monitor changed: two monitors are two rulers.' : '';
-  const earlierRestedDays = earlierHistory.reduce((n, h) => n + h.restedDays, 0);
-  const earlierRestedSpan = earlierHistory.reduce((n, h) => Math.max(n, h.restedSpanDays), 0);
+  const resistanceChart = useMemo(() => resistanceChartSeries(
+    resistanceTrendPoints(historyCranks, { chemistry: hbChem, anchors: pooledAnchorRows })), [historyCranks, hbChem, pooledAnchorRows]);
+  // ⚠️ THE ONE PLACE THE CAR'S TWO MONITORS ARE STILL SAID: for the final report, where a reading came from is the claim.
+  const earlierLastS = summary?.earlierBoards?.length ? Math.max(...summary.earlierBoards.map((b) => b.lastCrankS)) : null;
+  const earlierNote = earlierLastS != null
+    ? ` Readings up to ${new Date(earlierLastS * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })} came from this car's earlier monitor.` : '';
 
   if (!summary) {
     return <Screen><View style={{ padding: space.xl }}><Body dim>Vehicle not found.</Body></View></Screen>;
@@ -852,7 +860,8 @@ export default function VehicleScreen() {
   const rinJump = rinJumpCard({
     firmware: device?.firmware ?? null, rawFlags: rawState?.flags ?? null,
     liveFlags: isLive && telemetry ? telemetry.flags : null,
-    cranks: historyCranks.length ? historyCranks : cranks,
+    // This board's starts only: the card names one by its seq, and it is about this board's firmware.
+    cranks: historyCranks.length ? historyCranks.filter((c) => c.seq < POOLED_SEQ_STEP) : cranks,
     partial: historyCranks.length ? historyCranks.length >= HISTORY_CRANK_LIMIT : cranks.length >= CRANK_LIST_N,
   });
   // SOH-6 / SOH-8: the headline's own starts (their temperatures), its as-of date, and why it is stale.
@@ -1153,7 +1162,6 @@ export default function VehicleScreen() {
               <ArcGauge
                 testID="gauge-health"
                 value={hq ? hv.value01 : prov ? (pv ? pv.value01 : prov.soh) : null}
-                band={(hq ? hv.band : pv?.band) ?? undefined}
                 showBandEdges={false}
                 color={prov ? t.unknown : hc}
                 label={plainFigure(hq ? hv.label : prov ? (pv ? pv.label : `${Math.round(prov.soh * 100)}%`) : '—')}
@@ -1161,8 +1169,6 @@ export default function VehicleScreen() {
               />
               {hq && healthLabel(hq) !== 'Unknown' ? <View style={{ marginTop: 4 }}><Pill label={healthLabel(hq)} color={hc} /></View> : null}
               {prov ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>Provisional</Caption> : null}
-              {/* E12's condition: a figure past the Rough bar keeps its range beside it. */}
-              {wideFigureRange(shownHv) ? <Caption testID="gauge-health-range" style={{ textAlign: 'center', marginTop: 2 }}>{`Range ${wideFigureRange(shownHv)}`}</Caption> : null}
               {hq && hv.value01 == null ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>withheld</Caption> : null}
               {/* With nothing on the dial these short lines are all that says why. */}
               {!hq && !prov ? (
@@ -1211,7 +1217,6 @@ export default function VehicleScreen() {
                   <Text style={[T.label, { color: t.text }]}>State of health</Text>
                   {shownHv ? <Pill label={TIER_LABEL[shownHv.tier]} color={tierColor(t, shownHv.tier)} /> : null}
                 </Row>
-                {shownHv?.range ? <Caption style={{ marginTop: 2 }}>{`Range ${shownHv.range}`}</Caption> : null}
                 <Caption style={{ marginTop: 2 }}>
                   {prov ? prov.reason
                     : hq ? [headlineCcaRangeText(soh), soh?.caption].filter(Boolean).join(' · ') || hv.tierSentence
@@ -1352,7 +1357,6 @@ export default function VehicleScreen() {
         <>
         {/* ⚠️ NOT `> 1`. With a single stored crank the only way into the history was absent, so a board holding
             one event looked like a board with no history at all. */}
-        {summary?.earlierBoards?.length ? <Caption style={{ marginBottom: space.xs }}>{earlierBoardsText(summary.earlierBoards)}</Caption> : null}
         {cranks.length > 0 || summary?.earlierBoards?.length ? (
           <Pressable onPress={() => router.push(`/history/${vehicle.id}`)} hitSlop={8} accessibilityRole="button" style={{ alignSelf: 'flex-end' }}>
             {/* ⚠️ THE LIST IS CAPPED AT 40 BY THE QUERY, so this printed "See all 40" on a device with 200 stored -
@@ -1538,7 +1542,7 @@ export default function VehicleScreen() {
             staleLine,
             soh?.factors.find((f) => factorMark(f).tone === 'watch')?.label != null
               ? `${soh!.factors.find((f) => factorMark(f).tone === 'watch')!.label}: check` : null,
-          ].filter(Boolean).join(' · ') || (hq ? [hv.range ? `Range ${hv.range}` : null, wear?.heading].filter(Boolean).join(' · ') : wear?.heading ?? 'No health figure yet')}
+          ].filter(Boolean).join(' · ') || (hq ? wear?.heading ?? '' : wear?.heading ?? 'No health figure yet')}
           summaryColor={wear?.atLine || staleLine || soh?.factors.some((f) => factorMark(f).tone === 'watch') ? t.watch : undefined}
           open={isOpen('health')} onToggle={() => toggleSection('health')} />
         {isOpen('health') ? (
@@ -1569,7 +1573,7 @@ export default function VehicleScreen() {
               <Pill label={TIER_LABEL[hv.tier]} color={tierColor(t, hv.tier)} />
             </Row>
             <Caption style={{ marginTop: 2 }}>
-              {`${hv.range ? `Range ${hv.range} · ` : ''}${healthLabel(hq)}${soh.caption ? ` · ${soh.caption}` : ''}`}
+              {[wideFigureRange(hv) ? null : healthLabel(hq), soh.caption].filter(Boolean).join(' · ')}
             </Caption>
             {/* ⚠️ THE TERMS, NOT A SECOND POINT ESTIMATE. The range is the sum of
                 these, and each says what it is and how big. The Arrhenius curve
@@ -1603,7 +1607,7 @@ export default function VehicleScreen() {
                 <Divider />
                 {/* ⚠️ THE REFERENCE IS A TEXTBOOK CONSTANT, AND THE CAPTION SAYS SO
                     (W2-139). Its plausible spread is a term of the range above, when one is shown. */}
-                <Caption>{ratedBasisCaption(battery?.rated_cca, hv.tier !== 'withheld' && !!hv.range)}</Caption>
+                <Caption>{ratedBasisCaption(battery?.rated_cca, false)}</Caption>
               </>
             ) : null}
           </Card>
@@ -1617,6 +1621,29 @@ export default function VehicleScreen() {
          * would have given a band; the charge line is the board's own count,
          * with the settled resting readings as separate dots - the check on a
          * count that drifts with the unzeroed current channel. */}
+        {/* E19: end of life to the best of the data, without a date the data cannot support. */}
+        {summary.eol ? (
+          <>
+            <SectionRow testID="vehicle-eol-toggle" title="End of life"
+              summary={`${eolHeading(summary.eol)} · Preliminary`}
+              summaryColor={summary.eol.position === 'below' ? undefined : summary.eol.position === 'at' ? t.watch : t.bad}
+              open={isOpen('eol')} onToggle={() => toggleSection('eol')} />
+            {isOpen('eol') ? (
+              <Card>
+                <Row style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={[T.body, { color: t.text, fontWeight: '600', flexShrink: 1 }]}>{eolHeading(summary.eol)}</Text>
+                  <Pill label="Preliminary" color={t.watch} />
+                </Row>
+                <ReplaceLineBar eol={summary.eol} />
+                <Caption>{eolStrengthText(summary.eol)}</Caption>
+                <Caption style={{ marginTop: space.xs }}>{eolTrendText(summary.eol.trend, summary.wear?.status === 'published')}</Caption>
+                <MoreText testID="vehicle-eol-about-toggle" title="What the replace line means" style={{ marginTop: space.sm }}>
+                  <Caption>{eolAboutText(summary.eol) + earlierNote}</Caption>
+                </MoreText>
+              </Card>
+            ) : null}
+          </>
+        ) : null}
         {earlierHistoryFailed ? <Caption style={{ color: t.watch, marginBottom: space.sm }}>The earlier monitor's history could not be read, so these charts show this monitor only.</Caption> : null}
         {socShown.counted.length + socShown.rested.length >= 2 ? (
           <>
@@ -1648,24 +1675,23 @@ export default function VehicleScreen() {
                 </Row>
               </Row>
               <MoreText testID="vehicle-soc-history-about-toggle" style={{ marginTop: space.sm }}>
-                <Caption>{socHistoryCaption(socShown, zeroedFlag) + boardNote}</Caption>
+                <Caption>{socHistoryCaption(socShown, zeroedFlag) + earlierNote}</Caption>
               </MoreText>
             </Card>
             ) : null}
           </>
         ) : null}
-        {sohShown.length >= 2 ? (
+        {sohSeries.length >= 2 ? (
           <>
             <SectionRow testID="vehicle-soh-history-toggle" title="State of health over time" open={isOpen('sohHistory')} onToggle={() => toggleSection('sohHistory')} />
             {isOpen('sohHistory') ? (
             <Card>
               <TrendChart
-                data={sohShown.map((p) => ({
+                data={sohSeries.map((p) => ({
                   t: p.t, v: p.soh * 100,
-                  // B4.2 hand-off: the full interval (rated basis, temperature curve) as the lighter ribbon, the
-                  // median's own precision - what the band is judged on - as the darker one, and the line broken
+                  // The median's own precision - what the band is judged on - as the ribbon, and the line broken. The
+                  // full interval's lighter ribbon drew the health range, which is off the screen (E21). The line is broken
                   // where the capture segment changes. The caption describes exactly these.
-                  ...(p.lo != null && p.hi != null ? { lo: p.lo * 100, hi: p.hi * 100 } : {}),
                   ...(p.precisionLo != null && p.precisionHi != null ? { ilo: p.precisionLo * 100, ihi: p.precisionHi * 100 } : {}),
                   ...(p.breakBefore ? { breakBefore: true } : {}),
                 }))}
@@ -1673,14 +1699,14 @@ export default function VehicleScreen() {
                 color={hc}
                 unit="%"
                 yMin={0}
-                yMax={Math.max(100, ...sohShown.map((p) => Math.max(p.soh, p.hi ?? 0, p.precisionHi ?? 0) * 100))}
+                yMax={Math.max(100, ...sohSeries.map((p) => Math.max(p.soh, p.hi ?? 0, p.precisionHi ?? 0) * 100))}
                 bands={[
                   { from: 0, to: SOH_REPLACE_BELOW * 100, color: t.bad },
                   { from: SOH_REPLACE_BELOW * 100, to: SOH_WATCH_BELOW * 100, color: t.watch },
                 ]}
               />
               <MoreText testID="vehicle-soh-history-about-toggle" style={{ marginTop: space.sm }}>
-                <Caption>{sohHistoryCaption(sohShown, { frozenLeftOut, gaps: sohGapsShown }) + boardNote}</Caption>
+                <Caption>{sohHistoryCaption(sohSeries, { frozenLeftOut, gaps: sohGaps }) + earlierNote}</Caption>
               </MoreText>
             </Card>
             ) : null}
@@ -1694,7 +1720,7 @@ export default function VehicleScreen() {
               <ResistanceChart points={resistanceChart.points} width={width - space.lg * 2 - space.lg * 2} color={t.watch} />
               <MoreText testID="vehicle-resistance-history-about-toggle" style={{ marginTop: space.sm }}>
                 <Caption>{'Each point is one start that passes the health checks, normalised to 25 °C. Filled points follow 8 h or more of rest. '
-                  + 'The line breaks where the monitor or its crank capture changed.'}</Caption>
+                  + `The line breaks where the monitor's crank capture changed.${earlierNote}`}</Caption>
               </MoreText>
             </Card>
             ) : null}
@@ -1919,12 +1945,6 @@ export default function VehicleScreen() {
             baselineResistance: battery?.baseline_resistance ?? null,
           })}
         />
-        {earlierRestedDays > 0 ? (
-          <Caption style={{ marginBottom: space.md }}>
-            {`The earlier monitor had ${earlierRestedDays} day${earlierRestedDays === 1 ? '' : 's'} of rested starts over ${earlierRestedSpan} days. `
-              + 'A trend stays on one monitor and one capture, so they do not count toward this one.'}
-          </Caption>
-        ) : null}
         </>
         ) : null}
 

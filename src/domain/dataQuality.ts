@@ -338,6 +338,15 @@ export function boundaries(anns: readonly DqAnnotation[], deviceId: string): num
   return [...out].sort((x, y) => x - y);
 }
 
+/**
+ * boundaries without CAPTURE_CHANGE, for a fit that already gives each capture segment its own offset. Revisions 2 and 3
+ * are one segment because the app's resistance does not change between them, so a split there only cuts the data
+ * into stretches short enough for a season's drift to read as a steep, confident slope (+124 %/yr on 733a).
+ */
+export function setupBoundaries(anns: readonly DqAnnotation[], deviceId: string): number[] {
+  return boundaries(anns.filter((a) => a.kind !== 'CAPTURE_CHANGE'), deviceId);
+}
+
 /* ------------------------------------------------------------------------ *
  * Known faults, seeded once as source='analysis' (retractable).
  *

@@ -1,8 +1,8 @@
 -- One car recorded as several vehicles (OPEN_WORK E16).
 --
 -- !! THE MERGE IS DATA AND MOVES NO ROW. merged_into names the vehicle this one's records now show under. Cranks keep
--- their board and battery, batteries keep their vehicle, devices keep their pairing. A board's readings stay that
--- board's: two boards are two rulers, so the health figure stays on the live board (20260925130000).
+-- their board and battery, batteries keep their vehicle, devices keep their pairing. The app reads the merged records
+-- as one car (OPEN_WORK E20).
 --
 -- !! NO PHONE WRITES THIS. The vehicle push names its columns and this is not one of them, so an upsert leaves it
 -- alone and a stale copy cannot roll it back. Moving batteries.vehicle_id or devices.vehicle_id instead does not

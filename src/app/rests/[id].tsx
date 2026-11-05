@@ -37,7 +37,7 @@ export default function RestsScreen() {
   const deviceId = boardOf(summary);
   const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const [rests, setRests] = useState<Rest[] | null>(null);
-  // Rests of the earlier monitors merged into this vehicle. Listed and charted; "the reading that counts now" is never one.
+  // Rests of the earlier monitors merged into this vehicle (OPEN_WORK E20): one list, one chart, one newest reading.
   const [earlierRests, setEarlierRests] = useState<(Rest & { boardId: string })[]>([]);
   const earlierBoards = summary?.earlierBoards;
   const earlierKey = (earlierBoards ?? []).map((b) => `${b.deviceId}@${b.untilS}`).join('|');
@@ -80,8 +80,8 @@ export default function RestsScreen() {
   // ⚠️ THE HEADER QUOTES A SETTLED READING (R2), like the rows below that
   // mute a settling one: after a drive the newest rest is surface charge. A
   // newer rest still settling is named under the header instead.
-  const newest = latestBest(rests);
-  const now = latestSettledBest(rests) ?? newest;
+  const newest = latestBest(listed);
+  const now = latestSettledBest(listed) ?? newest;
   // Not on a vehicle whose board has moved on: there is no "now" there, and the board has parked elsewhere since.
   const settlingNow = !summary?.movedBoard && newest && now && newest.rest.id !== now.rest.id && newest.best.kind === 'settling' ? newest : null;
   const nowSettling = now?.best.kind === 'settling';
@@ -89,17 +89,13 @@ export default function RestsScreen() {
   // none for a temperature that was not measured (B1.6 - the qualifier refuses those too).
   const nowCharge = now ? restChargeText(now.best) : null;
   const nowHint = now ? restChargeHint(now.best) : null;
-  const pointsOf = (rows: readonly Rest[]): TrendPoint[] => rows
+  const trend: TrendPoint[] = listed
     .filter((r) => r.best)
     .map((r) => ({ t: r.best!.atS, v: r.best!.volts }))
     .sort((a, b) => a.t - b.t);
-  const trend = pointsOf(rests);
-  // Two boards are two rulers: each earlier monitor gets its own chart, never one line through both.
-  const earlierTrends = [...new Set(earlierRests.map((r) => r.boardId))]
-    .map((boardId) => ({ boardId, data: pointsOf(earlierRests.filter((r) => r.boardId === boardId)) }));
   // The 65-minute prediction against a reading at 12 hours: the board's own
   // accuracy, measured on this battery.
-  const at12 = rests.map((r) => r.check)
+  const at12 = listed.map((r) => r.check)
     .filter((c): c is NonNullable<Rest['check']> => !!c && (c.against.parkedS ?? c.against.quietS ?? 0) >= TRUE_REST_S - 300);
   const avg12 = at12.length ? at12.reduce((s, c) => s + c.deltaMv, 0) / at12.length : null;
 
@@ -156,12 +152,6 @@ export default function RestsScreen() {
                 <TrendChart data={trend} width={width - space.lg * 4} color={t.good} unit="V" />
               </Card>
             ) : null}
-            {earlierTrends.filter((e) => e.data.length >= 3).map((e) => (
-              <Card key={e.boardId}>
-                <Caption style={{ marginBottom: space.sm }}>The reading that counted on an earlier monitor</Caption>
-                <TrendChart data={e.data} width={width - space.lg * 4} color={t.textDim} unit="V" />
-              </Card>
-            ))}
             <SectionHeader title={`${listed.length} rest${listed.length === 1 ? '' : 's'}`} />
           </View>
         }

@@ -19,6 +19,38 @@ section Z for the current state.
 
 ---
 
+## E21. Asked for by Chris, 2026-11-05: no health range on screen
+
+"Can you also remove the 0-80 %? We are still testing internal resistance, so we don't know exactly what the new resistance would be for that
+exact battery." His call, and it reverses E12's "a figure past the Rough bar keeps its range beside it". The range leaves My Vehicles, the gauge, Details
+and Health evidence, and the arc and chart ribbon that drew it go too, as does the alert's "the reference alone moves it" sentence. Nothing is computed
+differently: the qualifier, its tier and `wideRangeFigure` are unchanged, the terms stay listed under Health evidence, the alert keeps the much narrower
+spread of the starts, and the range stays in the export. The charge range stays. For the final report: the shown figure is 45 % on a 2-76 % range, most of it
+the new-battery rule of thumb, so a written health figure should carry that range.
+
+## E20. Asked for by Chris, 2026-11-05: Luke's car works as if it never had two monitors
+
+"Completely merge the V1 and V2 of Luke's car so it works as if all the data was recorded on V2. New cars will strictly use V2." His call, and
+it replaces E16's and E18's "two rulers" rule for vehicles with `merged_into`. Every start joins one graded list: headline, health chart,
+resistance chart, grades and anchors. Charge, voltage and rests are one line and one list. No row moves: the rows still name their board,
+and the export still writes each under its own name. The evidence: the same battery reads 5.465 mOhm on V1's last capture and 5.420 on V2, 0.8 %
+apart. Capture-revision breaks stay: those are firmware changes, and 0.29 moved readings about 5 %. One line under "About" says which dates came
+from the earlier monitor, for the final report. A vehicle with no `merged_into` is unchanged. The dated wear fit still stays inside one capture and
+after the last setup change, so on this car it counts from V2's install: the End of life row under "How this is calculated" says 1 day. The new card's
+trend is the one that uses both monitors. An earlier board's starts leave the pool once the car has a newer battery.
+
+## E19. Asked for by Chris, 2026-11-05: show some end of life at the UTD expo, Dec 10. BUILT
+
+"We need to show some sort of EOL. Should we lower the requirements? Can we use V1 and V2 data?" New cars will be V2 only, so mixing boards
+is only this car's question.
+
+- **Measured, 76 usable starts, 09-29 to 11-05, one offset per capture and board, day means:** +19 +/- 23 %/yr with a temperature term,
+  95 % -27 to +64 %/yr, t 0.82. Rested only: +45 +/- 40 %/yr, t 1.14. Nothing is distinguishable from zero. Boards agree: V1's last capture 5.465 mOhm,
+  V2 5.420, 0.8 % apart with 1.5 % scatter per start. So the limit is time, not measurement quality.
+- **Against the replace line, no trend needed:** 5.434 mOhm is 99.7 % of 5.452 at the 0.42 constant. At 0.35 it is 16 % past the line; at 0.50, 19 % short.
+- **His call:** build the card. The date's gate stays at 20 days over 90. The card gives the line position and the trend with its range, from both
+  boards, labelled Preliminary, with no date. Still to do by hand: a store battery test against the implied CCA, and one new-battery measurement.
+
 ## E18. Asked for by Chris, 2026-11-05: the merged vehicle's charts cover the full duration
 
 "Why does health say 0 to 80 %, and why did everything not transfer over? Shouldn't this show state of charge, state of health and

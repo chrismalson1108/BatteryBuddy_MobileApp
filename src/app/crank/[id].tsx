@@ -4,7 +4,7 @@ import { useLocalSearchParams } from 'expo-router';
 
 import * as DB from '../../db';
 import { markCrankContext, markFrozenTemps } from '../../lib/tempHealth';
-import { deviceTimeline, earlierBoardAnchors } from '../../state/fleetHealth';
+import { deviceTimeline } from '../../state/fleetHealth';
 import { fetchCloudWaveform } from '../../lib/sync';
 import { resolveCrankTrace } from '../../lib/crankTrace';
 import { useApp } from '../../state/store';
@@ -13,7 +13,7 @@ import { exportCrank } from '../../lib/export';
 import { CFlag, Chemistry, type CrankEvent, type WaveformPoint } from '../../device/contract';
 import {
   CRANK_R_UNCERTAINTY, internalResistance, measurementRefusal, measurementRefusalHint, notAStart, NOT_A_START_TEXT,
-  resistanceAt25C_Cdr, restedAnchorBefore, type GradedCrank, type MeasurementRefusal, type RestedAnchor } from '../../domain/estimation';
+  resistanceAt25C_Cdr, restedAnchorBefore, type GradedCrank, type MeasurementRefusal } from '../../domain/estimation';
 import { isWeakCrank } from '../../domain/crankQuality';
 import { CRANK_FLOOR_V } from '../../domain/chemistry';
 import { crankRTerms, impliedCcaRange } from '../../domain/bands';
@@ -45,24 +45,10 @@ export default function CrankDetailScreen() {
   // The vehicle it was opened from when there is one: a board that has moved on has starts graded by each car's own anchors.
   const summary = fleet.find((f) => f.vehicle.id === vehicle) ?? summaryForBoard(fleet, deviceId);
   const summaryName = summary?.vehicle.name ?? deviceId;
-  // A start from an earlier monitor is graded by that board's own anchors, as the start list does.
   const earlier = summary?.earlierBoards?.find((b) => b.deviceId === deviceId && deviceId !== summary?.device?.device_id) ?? null;
   const chem = (earlier?.chemistry ?? summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
-  const [earlierAnchors, setEarlierAnchors] = useState<RestedAnchor[] | null>(null);
-  const [earlierAnchorsFailed, setEarlierAnchorsFailed] = useState(false);
-  const crankAnchors = earlier ? earlierAnchors : summary?.crankAnchors;
-  const earlierKey = earlier ? `${earlier.deviceId}@${earlier.batteryIds.join(',')}` : null;
-  useEffect(() => {
-    if (!earlier) return undefined;
-    let cancelled = false;
-    void (async () => {
-      const all = await DB.listCranksForBatteries(earlier.deviceId, earlier.batteryIds, 100_000);
-      const anchors = await earlierBoardAnchors(earlier.deviceId, all, earlier.chemistry as Chemistry);
-      if (!cancelled) setEarlierAnchors(anchors);
-    })().catch(() => { if (!cancelled) { setEarlierAnchors([]); setEarlierAnchorsFailed(true); } });
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [earlierKey]);
+  // Every board's, on a merged vehicle (fleetHealth): the store grades the start with these too.
+  const crankAnchors = summary?.crankAnchors;
 
   const [event, setEvent] = useState<GradedCrank | null>(null);
   // Plan B4.2 (PRE-4, TEM-9): the gate's verdict on this crank, graded exactly as the health figure
@@ -75,8 +61,7 @@ export default function CrankDetailScreen() {
   const [exporting, setExporting] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   // The data-quality marks could not be read (markCrankContext threw): fail closed - no R, R tier or CCA.
-  const [marksUnread, setMarksFailed] = useState(false);
-  const marksFailed = marksUnread || earlierAnchorsFailed;
+  const [marksFailed, setMarksFailed] = useState(false);
 
   // ⚠️ WHICH CRANK HAD A MONITOR DOWNLOAD START AND NOT RETURN A TRACE. A
   // link drop cancels the run that was downloading (its error goes with it)
@@ -154,9 +139,8 @@ export default function CrankDetailScreen() {
   // chemistry or the store's anchors change) - kept out of the effect above so
   // a fleet refresh never re-runs a trace download.
   useEffect(() => {
-    if (!event || (earlier && crankAnchors == null)) return;
+    if (!event) return;
     setRefusal(measurementRefusal(event, chem, restedAnchorBefore(crankAnchors ?? [], event.epochS)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [event, chem, crankAnchors]);
 
   // The lagged temperature, keyed on the crank's time only (B4.2 review round 4): `crankAnchors` is a

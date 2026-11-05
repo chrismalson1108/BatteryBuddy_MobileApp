@@ -223,11 +223,8 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
   // it is, driven since or not. It stays muted with its age beside it, whatever the number: a green 100 % beside
   // "Updated just now" would read as the battery now.
   const staleRest = charge.kind === 'last-rest';
-  const healthHint = prov
-    ? `provisional${wideFigureRange(pv) ? ` · ${wideFigureRange(pv)}` : ''}`
-    : wideFigureRange(hv)
-      ? wideFigureRange(hv)
-      : healthFraction == null ? (hq ? 'withheld' : noHealthWhy) : null;
+  // ⚠️ NO HEALTH RANGE ON SCREEN (Chris, 2026-11-05, OPEN_WORK E21): what a new battery reads is still being tested.
+  const healthHint = prov ? 'provisional' : healthFraction == null ? (hq ? 'withheld' : noHealthWhy) : null;
 
   return (
     <Card style={{ padding: 0, overflow: 'hidden' }}>
@@ -294,10 +291,10 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
               )}
 
               <Caption style={{ color: t.textDim, fontWeight: '700', marginTop: space.sm }}>State of health</Caption>
-              {/* ⚠️ THE RANGE AND THE TIER ARE PART OF THE NUMBER (B4.1, PRE-4). */}
-              {hq ? <Caption>{hv.range ? `${hv.range} · ${hv.tierWord}` : `${hv.tierWord} · ${hv.reason}`}</Caption> : null}
+              {/* No range (E21), and no tier word beside a number shown past the Rough bar: it would read "Unknown". */}
+              {hq && !wideFigureRange(hv) ? <Caption>{hv.range ? hv.tierWord : `${hv.tierWord} · ${hv.reason}`}</Caption> : null}
               {prov
-                ? <Caption>{`provisional${pv ? ` · ${pv.range ? `${pv.range} · ` : ''}${pv.tierWord}` : ''} · ${prov.reason}${untieredProvisionalLine(prov) ? ` · ${untieredProvisionalLine(prov)}` : ''}`}</Caption>
+                ? <Caption>{`provisional${pv ? ` · ${pv.tierWord}` : ''} · ${prov.reason}${untieredProvisionalLine(prov) ? ` · ${untieredProvisionalLine(prov)}` : ''}`}</Caption>
                 : hq && headlineCcaRangeShort(soh)
                 ? <Caption>{headlineCcaRangeShort(soh)}</Caption>
                 : hq

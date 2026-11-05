@@ -138,7 +138,8 @@ function qualifiedLine(m: MethodResult, plain = false): string | null {
   const q = m.qualified;
   if (!q) return null;
   if (q.tier === 'withheld' || q.value == null) return `No qualified figure: ${withheldReason(m)}.`;
-  const r = displayRange(q);
+  // No health range on screen (E21).
+  const r = q.quantity === 'health_pct' ? null : displayRange(q);
   const v = plain ? plainFigure(displayText(q)) : displayText(q);
   return `${v}${r ? `, ${r}` : ''} · ${q.tier[0].toUpperCase()}${q.tier.slice(1)}. ${tierText(q)}`;
 }

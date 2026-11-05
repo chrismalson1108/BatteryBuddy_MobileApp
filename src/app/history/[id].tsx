@@ -7,9 +7,9 @@ import * as DB from '../../db';
 import { markCrankContext, markFrozenTemps } from '../../lib/tempHealth';
 import { useApp } from '../../state/store';
 import { boardOf } from '../../state/fleetSort';
-import { deviceTimeline, earlierBoardAnchors } from '../../state/fleetHealth';
+import { deviceTimeline } from '../../state/fleetHealth';
 import { CFlag, Chemistry, type CrankEvent } from '../../device/contract';
-import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank, type RestedAnchor, type ResistanceTrendPoint } from '../../domain/estimation';
+import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank, type ResistanceTrendPoint } from '../../domain/estimation';
 import { crankDqExcludedBy, crankRExcludedBy, dqWindowWords, resistanceChartSeries } from '../../domain/history';
 import { crankShown, crankTierHint } from '../../domain/crankShown';
 import { recordIsNotAStart } from '../../domain/looseStarts';
@@ -66,7 +66,6 @@ export default function HistoryScreen() {
   const earlierRef = useRef(earlierBoards);
   earlierRef.current = earlierBoards;
   const [cranks, setCranks] = useState<BoardCrank[]>([]);
-  const [earlierAnchors, setEarlierAnchors] = useState<Map<string, RestedAnchor[]>>(new Map());
   // The first load has finished: until then the screen says it is loading, not "No crank events yet".
   const [loaded, setLoaded] = useState(false);
   // The data-quality marks could not be read: fail closed - no chart and no R on any row (review round 5).
@@ -112,11 +111,13 @@ export default function HistoryScreen() {
         : await DB.listCranks(deviceId, HISTORY_LIMIT, summary?.battery?.id ?? null));
     }
     for (const b of earlier) {
-      byBoard.set(b.deviceId, [...(byBoard.get(b.deviceId) ?? []), ...await DB.listCranksForBatteries(b.deviceId, b.batteryIds, HISTORY_LIMIT)]);
+      // Not the old battery's starts, once this car has a new one: the same rule as the headline (fleetHealth).
+      const fromS = summary?.battery?.installed_at ?? 0;
+      byBoard.set(b.deviceId, [...(byBoard.get(b.deviceId) ?? []),
+        ...(await DB.listCranksForBatteries(b.deviceId, b.batteryIds, HISTORY_LIMIT)).filter((c) => (c.epochS ?? 0) >= fromS)]);
     }
     let failed = false;
     let rows: BoardCrank[] = [];
-    const anchors = new Map<string, RestedAnchor[]>();
     for (const [board, listed] of byBoard) {
       const frozen = await markFrozenTemps(board, listed);
       // Plan B4.2 (SOH-14, B3.3 hand-off): the chart grades each crank exactly as the health figure does, so it
@@ -131,17 +132,12 @@ export default function HistoryScreen() {
         marked = await markCrankContext(board, frozen, { timeline, deviceCranks });
       } catch { marked = frozen; failed = true; }
       rows.push(...marked.map((c) => ({ ...c, deviceId: board })));
-      const past = earlier.find((b) => b.deviceId === board);
-      if (past && board !== deviceId) {
-        try { anchors.set(board, await earlierBoardAnchors(board, listed, past.chemistry as Chemistry)); } catch { failed = true; }
-      }
     }
     if (earlier.length) rows = rows.sort((x, y) => (y.epochS ?? 0) - (x.epochS ?? 0) || y.seq - x.seq).slice(0, HISTORY_LIMIT);
     // ⚠️ UNMARKED CRANKS HAVE NO dqKinds, SO EVERY WINDOW CHECK WOULD PASS THEM (B4.2 review round 5): the chart
     // would plot ground-test starts and the rows would print their R. Withhold both instead.
     setMarksFailed(failed);
     setCranks(rows);
-    setEarlierAnchors(anchors);
     setLoaded(true);
     const have = new Set<string>();
     const weak = new Map<string, boolean | null>();
@@ -189,13 +185,12 @@ export default function HistoryScreen() {
     let refusedN = 0;
     let noRN = 0;
     for (const board of new Set(cranks.map((c) => c.deviceId))) {
-      const own = board === deviceId;
+      // seq is only unique per board, so each is counted on its own. summary.crankAnchors already holds every board's.
       const rows = cranks.filter((c) => c.deviceId === board);
-      const anchors = (own ? crankAnchors : earlierAnchors.get(board)) ?? [];
-      const boardChem = (own ? chem : earlierBoards?.find((b) => b.deviceId === board)?.chemistry ?? chem) as Chemistry;
+      const anchors = crankAnchors ?? [];
+      const boardChem = (board === deviceId ? chem : earlierBoards?.find((b) => b.deviceId === board)?.chemistry ?? chem) as Chemistry;
       const pts = marksFailed ? [] : resistanceTrendPoints(rows, { chemistry: boardChem, anchors });
-      // Two boards are two rulers: the line breaks between them, as it does at a capture change.
-      points.push(...(own ? pts : pts.map((p) => ({ ...p, segment: `${board}:${p.segment}` }))));
+      points.push(...pts);
       const starts = rows.filter((c) => c.epochS != null && !notAStart(c));
       const plotted = new Set(pts.map((p) => p.seq));
       const refused = starts.filter((c) => !plotted.has(c.seq)
@@ -206,7 +201,7 @@ export default function HistoryScreen() {
     const chart = resistanceChartSeries(points);
     const trend = chart.points;
     return { chart, trend, refusedN, noRN, restedN: trend.filter((p) => p.rested).length };
-  }, [cranks, marksFailed, chem, crankAnchors, earlierAnchors, earlierBoards, deviceId]);
+  }, [cranks, marksFailed, chem, crankAnchors, earlierBoards, deviceId]);
 
   // ⚠️ HIDDEN, NOT DELETED (Chris, 2026-11-05). A record that was never a start (733a #79-84) stays in the database
   // and one tap away; it just does not sit in the list of starts or inflate its count.
@@ -283,20 +278,16 @@ export default function HistoryScreen() {
                 {/* ⚠️ NOT BEHIND THE TOGGLE: a start missing from the chart is not something the line can say. */}
                 {refusedN > 0 || noRN > 0 ? (
                   <Caption style={{ marginTop: space.sm }}>
-                    {(refusedN > 0 ? `${refusedN} start${refusedN === 1 ? ' is' : 's are'} not plotted: ${earlierBoards?.length
-                      ? `${refusedN === 1 ? 'it fails' : 'they fail'} the health figure's checks`
-                      : `the health figure refuses ${refusedN === 1 ? 'it' : 'them'}`} (open one for why). ` : '')
+                    {(refusedN > 0 ? `${refusedN} start${refusedN === 1 ? ' is' : 's are'} not plotted: the health figure refuses ${refusedN === 1 ? 'it' : 'them'} (open one for why). ` : '')
                       + (noRN > 0 ? `${noRN} start${noRN === 1 ? ' is' : 's are'} not plotted: no internal resistance was measured on ${noRN === 1 ? 'it' : 'them'}. ` : '')}
                   </Caption>
                 ) : null}
                 <MoreText testID="history-chart-about-toggle" style={{ marginTop: space.sm }}>
                 <Caption>
-                  {`${earlierBoards?.length
-                    ? "Each point is one start that passes the health figure's checks, though the figure itself uses only this monitor's starts"
-                    : 'Each point is one start the health figure uses'}, normalised to 25 °C on the CDR temperature curve; its whisker is `
+                  {`Each point is one start the health figure uses, normalised to 25 °C on the CDR temperature curve; its whisker is `
                     + `twice the 1.2 % back-to-back repeatability plus the cold-curve width below 21 °C. `
                     + (restedN ? `Filled points (${restedN}) are starts after 8 h or more of rest. ` : '')
-                    + (earlierBoards?.length ? 'The line also breaks where the monitor itself changed: two boards are two rulers. ' : '')
+                    + (earlierBoards?.length ? `Readings up to ${new Date(Math.max(...earlierBoards.map((b) => b.lastCrankS)) * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })} came from this car's earlier monitor. ` : '')
                     + (chart.segments.length > 1
                       ? `The line breaks where the monitor's crank capture changed - firmware 0.29 moved readings about 5 % - so a step across a break is not the battery. `
                       : 'Firmware 0.29 changed how starts are captured and moved readings about 5 %: a step across that update is not the battery. ')}

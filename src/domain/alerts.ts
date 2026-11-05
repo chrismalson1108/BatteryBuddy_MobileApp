@@ -478,23 +478,12 @@ function captionSuffix(s: SohResult): string {
   return s.caption ? `, ${s.caption}` : '';
 }
 
-/**
- * "The rule-of-thumb reference alone moves it A-B %": the health with the
- * derate term alone at its edges (bands.sohTerms 'derate', CCA derate
- * 0.35-0.50). Only on the rated basis, where that term exists.
- */
-function referenceSpread(s: SohResult): string {
-  const d = s.q?.terms.find((t) => t.id === 'derate');
-  if (!d || !Number.isFinite(d.lo) || !Number.isFinite(d.hi)) return '';
-  return ` The rule-of-thumb reference alone moves it ${edgePct(s.soh - d.lo / 100, 'down')}-${edgePct(s.soh + d.hi / 100, 'up')} %.`;
-}
-
 function sohReplaceQualified(v: string, s: SohResult): Candidate {
   if (s.band === 'threshold') {
     return {
       kind: 'soh_replace', severity: 'critical',
       title: `${v}: battery is at the replace threshold`,
-      body: `${healthWithRange(s)}${captionSuffix(s)}: on the replacement line within measurement uncertainty.${referenceSpread(s)}`,
+      body: `${healthWithRange(s)}${captionSuffix(s)}: on the replacement line within measurement uncertainty.`,
     };
   }
   return {

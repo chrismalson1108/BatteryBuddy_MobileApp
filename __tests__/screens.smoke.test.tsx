@@ -713,14 +713,15 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).toMatch(/State of health \d+% Watch or replace - undetermined/);
     expect(flat).not.toContain('At replace line');
     // E8: the h = 0.70 figure's range is shown "40–95%" on the 5-point grid (the ratio 0.64 showed "50–80%").
-    expect(flat).toContain('Range 40–95%');
-    expect(flat).toMatch(/Range \d+–\d+%/);
+    // E21 (Chris, 2026-11-05): no health range on screen. The tier stays.
+    expect(flat).not.toContain('40–95%');
+    expect(flat).not.toMatch(/State of health[^%]{0,40}Range \d+–\d+%/);
     expect(flat).toMatch(/cranks like \d+–\d+ CCA/);
     expect(flat).toMatch(/Why \d+%/);
     expect(flat).toContain('CCA rule-of-thumb constant 0.35-0.50:');
-    // B4.1 review round 2: the rated-basis caption reads the constants and, with a range shown, points at it.
+    // B4.1 review round 2: the rated-basis caption reads the constants. E21: with no range shown, it points at none.
     expect(flat).toContain("rule-of-thumb derate (0.42) never calibrated on this hardware");
-    expect(flat).toContain("The range above includes that constant's plausible 0.35-0.50.");
+    expect(flat).toContain("That constant's plausible spread is 0.35-0.50.");
     expect(flat).toContain('temperature curve: ±');
     expect(flat).toContain('spread of the newest 10 overnight starts');
     expect(flat).toMatch(/As of the start on /);
@@ -728,8 +729,9 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).not.toMatch(/\d+% confident/);
     expect(flat).not.toContain('depending on the temperature curve');
     expect(flat).not.toContain('Confirmed');
-    // The arc carries the band.
-    expect(tree.root.findAll((n) => n.props?.testID === 'arc-band').length).toBeGreaterThanOrEqual(1);
+    // E21: the health gauge's arc no longer draws the range.
+    const healthArc = tree.root.findAll((n) => n.props?.testID === 'gauge-health')[0];
+    expect(healthArc.findAll((n) => n.props?.testID === 'arc-band')).toHaveLength(0);
   });
 
   it('health: the temperature caption is read off the headline\'s own starts - two at 18 °C are said, never hidden', async () => {
@@ -820,9 +822,10 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     // label judged on the shown range (was 'At replace line' beside a range reaching the watch line).
     expect(home).toContain('Watch or replace - undetermined');
     expect(home).not.toContain('At replace line');
-    expect(home).toContain('40–95% · Rough');   // E8, as the vehicle screen
+    expect(home).not.toContain('40–95%');   // E21, as the vehicle screen
+    expect(home).toContain('Rough');
     expect(home).toMatch(/State of health \d+%/);
-    expect(home).toMatch(/\d+–\d+% · Rough/);
+    expect(home).not.toMatch(/\d+–\d+% · Rough/);
     expect(home).toMatch(/\d+–\d+ CCA/);
     expect(home).not.toMatch(/≈\d+ CCA/);
   });
@@ -1013,15 +1016,17 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     const { text, tree } = await render(<Vs />);
     const flat = flatOf(text);
     expect(flat).toContain(`State of health ${pv.label.replace(/^≈/, '')} Provisional`);
-    expect(flat).toContain(`State of health Rough Range ${pv.range}`);
+    // E21: the tier stays, the range does not.
+    expect(flat).toContain('State of health Rough');
+    expect(flat).not.toContain(`Range ${pv.range}`);
     expect(flat).toContain(sohProvisional.reason);
     expect(flat).toContain('Rough: outside the range this method was checked on.');
     const arc = tree.root.findAll((n) => n.props?.testID === 'gauge-health')[0];
-    expect(arc.props.band).toEqual(pv.band);
+    expect(arc.props.band).toBeUndefined();   // E21: the arc drew the same range
     // The fleet card: the same figure with its range and tier word.
     const Fs = F();
     const home = flatOf((await render(<Fs />)).text);
-    expect(home).toContain(`provisional · ${pv.range} · Rough · ${sohProvisional.reason}`);
+    expect(home).toContain(`provisional · Rough · ${sohProvisional.reason}`);
   });
 
   // RE-PINNED by B5.3 (closing the OPEN_WORK E4 item B4.1 tracked to closure): a 'rested-few' provisional health
@@ -1047,11 +1052,13 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).toContain(sohProvisional.reason);
     expect(flat).not.toContain(UNTIERED_PROVISIONAL_TEXT);
     expect(flat).toContain(`State of health ${pv.label.replace(/^≈/, '')} Provisional`);
-    expect(flat).toContain(`State of health Rough Range ${pv.range}`);
+    // E21: the tier stays, the range does not.
+    expect(flat).toContain('State of health Rough');
+    expect(flat).not.toContain(`Range ${pv.range}`);
     const Fs = F();
     const home = flatOf((await render(<Fs />)).text);
     expect(home).not.toContain(UNTIERED_PROVISIONAL_TEXT);
-    expect(home).toContain(`provisional · ${pv.range} · Rough · ${sohProvisional.reason}`);
+    expect(home).toContain(`provisional · Rough · ${sohProvisional.reason}`);
   });
 
   it('B4.1 review: a shown charge figure says WHY it has its tier (the parked reading 14 h after the stop)', async () => {

@@ -20,17 +20,18 @@
  *  - capture revisions are written back to crank_events (backfill, TEM-8).
  */
 
-import { Chemistry, type CrankEvent } from '../device/contract';
+import { Chemistry } from '../device/contract';
 import * as DB from '../db';
 import {
   HEADLINE_CRANK_WINDOW, LEGACY_ASSUMED_RATED_CCA, changeSinceMonitoringBegan, computeSoh, headlineWindow, provisionalSoh, qualifiedRestedAnchors,
   type ChangeSinceStart, type GradedCrank, type ProvisionalSoh, type RestedAnchor, type SohResult,
 } from '../domain/estimation';
-import { boundaries, type DqAnnotation } from '../domain/dataQuality';
+import { boundaries, setupBoundaries, type DqAnnotation } from '../domain/dataQuality';
 import { firmwareTimeline, type FirmwareSpan } from '../domain/firmwareTimeline';
 import { findGroup } from '../domain/batteryCatalog';
 import { wearTrend, type WearTrend } from '../domain/wearTrend';
-import { preCrankLogAnchors } from '../lib/crankAnchors';
+import { preliminaryEol, type PreliminaryEol } from '../domain/eolPreliminary';
+import { historyAnchors, preCrankLogAnchors } from '../lib/crankAnchors';
 import { backfillCaptureRevs, markCrankContext, markFrozenAnchors, markFrozenTemps } from '../lib/tempHealth';
 
 export interface VehicleHealthArgs {
@@ -47,6 +48,8 @@ export interface VehicleHealth {
   crankAnchors: RestedAnchor[];
   /** SOH-11: the wear trend over every marked crank of the battery (null without a battery). */
   wear: WearTrend | null;
+  /** E19: where the battery stands against the replace line now, and the trend so far. Never a date. */
+  eol: PreliminaryEol | null;
   /** SOH-9: the newest 10 overnight starts against the first 10 (relative, not health). */
   changeSinceStart: ChangeSinceStart | null;
   /** Read here and handed to vehicleCharge, which used them in the same pass before the split. */
@@ -78,13 +81,50 @@ async function annotationsOf(deviceId: string): Promise<DqAnnotation[]> {
   try { return await DB.listAnnotations(deviceId); } catch { return []; }
 }
 
+/** seq is unique per board, so a merged list offsets each earlier board's to keep every start distinct. */
+export const POOLED_SEQ_STEP = 10_000_000;
+const earlierMarked = new Map<string, { cranks: GradedCrank[]; anchors: RestedAnchor[] }>();
+
 /**
- * The rested anchors of an earlier monitor's starts, read as vehicleHealth reads the live board's. Each board grades
- * by its own: another board's reading is another ruler.
+ * The starts and rested anchors of the boards merged into a vehicle, marked as the live board's are (Chris, 2026-11-05:
+ * Luke's car reads as if it had one monitor, OPEN_WORK E20). A retired board's rows rarely change, and this runs on
+ * every fleet refresh, so each is marked once per what it was marked from: a sync lands a board's starts before its
+ * log, and a mark taken in between would otherwise stand until the next launch.
+ *
+ * ⚠️ fromS IS THE CURRENT BATTERY'S START. A merged car can still get a new battery, and the old battery's starts are
+ * no part of its health.
  */
-export async function earlierBoardAnchors(deviceId: string, cranks: CrankEvent[], chem: Chemistry): Promise<RestedAnchor[]> {
-  const rested = qualifiedRestedAnchors(await DB.listOcv(deviceId, 0, 50), null);
-  return markFrozenAnchors(deviceId, [...rested, ...await preCrankLogAnchors(deviceId, cranks, chem, rested, Infinity)]);
+export async function earlierBoardsMarked(
+  boards: readonly DB.EarlierBoard[], fromS: number | null = null,
+): Promise<{ cranks: GradedCrank[]; anchors: RestedAnchor[]; boundaries: number[]; setups: number[] }> {
+  const cranks: GradedCrank[] = [];
+  const anchors: RestedAnchor[] = [];
+  const bounds: number[] = [];
+  const setups: number[] = [];
+  for (const [i, b] of boards.entries()) {
+    const listed = await DB.listCranksForBatteries(b.deviceId, b.batteryIds, 100_000);
+    const anns = await DB.listAnnotations(b.deviceId);
+    bounds.push(...boundaries(anns, b.deviceId));
+    setups.push(...setupBoundaries(anns, b.deviceId));
+    const key = [b.deviceId, b.untilS, listed.length, anns.length, anns.reduce((m, a) => Math.max(m, a.updated_at ?? 0), 0),
+      await DB.boardEvidenceStamp(b.deviceId)].join('|');
+    let one = earlierMarked.get(key);
+    if (!one) {
+      const frozen = await markFrozenTemps(b.deviceId, listed);
+      const timeline = await deviceTimeline(b.deviceId, Math.floor(Date.now() / 1000));
+      const deviceCranks = (await DB.listCranks(b.deviceId, 100_000)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
+      one = {
+        cranks: await markCrankContext(b.deviceId, frozen, { timeline, deviceCranks }),
+        anchors: await markFrozenAnchors(b.deviceId, (await historyAnchors(b.deviceId, frozen, b.chemistry as Chemistry, null))
+          .filter((a) => b.untilS == null || a.epochS <= b.untilS)),
+      };
+      earlierMarked.set(key, one);
+    }
+    const current = (t: number | null | undefined) => fromS == null || (t != null && t >= fromS);
+    cranks.push(...one.cranks.filter((c) => current(c.epochS)).map((c) => ({ ...c, seq: c.seq + (i + 1) * POOLED_SEQ_STEP })));
+    anchors.push(...one.anchors.filter((a) => current(a.epochS)));
+  }
+  return { cranks, anchors, boundaries: bounds, setups };
 }
 
 export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHealth> {
@@ -93,6 +133,7 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
   let sohProvisional: ProvisionalSoh | null = null;
   let wear: WearTrend | null = null;
   let changeSinceStart: ChangeSinceStart | null = null;
+  let eol: PreliminaryEol | null = null;
   // A battery row's chemistry is NOT NULL DEFAULT 0, so this default only
   // covers the no-battery case; a row carrying a value outside 0-3 is
   // refused downstream (computeSoh, seedSocFromOcv, and the telemetry
@@ -122,17 +163,28 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
   // the vehicle screen's 40 as before.
   // SOH-5: the gate converts each anchor at its own temperature, so each
   // carries the B1.6 verdict (markFrozenAnchors: the log and the annotations).
-  const crankAnchors = await markFrozenAnchors(device.device_id, [...restedOcv, ...(battery
+  const ownAnchors = await markFrozenAnchors(device.device_id, [...restedOcv, ...(battery
     ? await preCrankLogAnchors(device.device_id, all, chem, restedOcv, Infinity)
     : await preCrankLogAnchors(device.device_id, await DB.listCranks(device.device_id, 40, null), chem, restedOcv))]);
+  // ⚠️ MERGED VEHICLES ARE ONE CAR (Chris, 2026-11-05, OPEN_WORK E20): their starts and anchors join this one's, in the
+  // headline, the trend and every grade. The same battery reads within 0.8 % on the two boards. A read that fails
+  // leaves this board's own figures, never a partial pool.
+  const earlierBoards = battery
+    ? (await DB.earlierBoardsForVehicle(vehicle.id).catch(() => [])).filter((b) => b.deviceId !== device.device_id) : [];
+  const earlier = earlierBoards.length
+    ? await earlierBoardsMarked(earlierBoards, Math.max(battery?.installed_at ?? 0, batteryStartS ?? 0)).catch(() => null) : null;
+  const crankAnchors = earlier ? [...ownAnchors, ...earlier.anchors] : ownAnchors;
   if (battery) {
     // Real now, whatever atS is: it stamps the firmware the board runs today, which is not what it ran at atS.
     const timeline = await deviceTimeline(device.device_id, Math.floor(Date.now() / 1000));
     const deviceCranks = (await DB.listCranks(device.device_id, 100_000)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
     // markFrozenTemps: a crank whose temperature the log shows stuck is
     // refused, not normalised with it (data review 2026-10-20 5.1).
-    const marked: GradedCrank[] = await markCrankContext(device.device_id,
+    const ownMarked: GradedCrank[] = await markCrankContext(device.device_id,
       await markFrozenTemps(device.device_id, all), { timeline, deviceCranks });
+    const marked: GradedCrank[] = earlier
+      ? [...ownMarked, ...earlier.cranks].sort((a, b) => ((b.epochS ?? 0) - (a.epochS ?? 0)) || (b.seq - a.seq))
+      : ownMarked;
     const cranks = headlineWindow(marked, nowS);
     const group = battery.group_size ? findGroup(battery.group_size) : null;
     const sohInput = {
@@ -156,12 +208,20 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
     };
     soh = computeSoh(sohInput);
     sohProvisional = provisionalSoh(sohInput, soh);
+    const trendBoundaries = [...boundaries(await annotationsOf(device.device_id), device.device_id), ...(earlier?.boundaries ?? [])];
     wear = wearTrend(marked, {
       rRef: battery.baseline_resistance, ratedCca: battery.rated_cca, chemistry: chem, anchors: crankAnchors, nowS,
-      boundaries: boundaries(await annotationsOf(device.device_id), device.device_id),
+      boundaries: trendBoundaries,
+    });
+    // ⚠️ ONLY BESIDE A HEADLINE. computeSoh fills resistance even when it refuses one (a single start, an unknown capture),
+    // and this card must not give a verdict the health figure above it withheld.
+    eol = soh.band === 'unknown' ? null : preliminaryEol({
+      rNowOhm: soh.resistance, rRef: battery.baseline_resistance, ratedCca: battery.rated_cca, chemistry: chem, cranks: marked,
+      anchors: crankAnchors, boundaries: [...setupBoundaries(await annotationsOf(device.device_id), device.device_id), ...(earlier?.setups ?? [])],
+      band: soh.band,
     });
     changeSinceStart = changeSinceMonitoringBegan(marked, chem, crankAnchors);
     try { await backfillCaptureRevs(device.device_id, all, timeline); } catch { /* retried next refresh */ }
   }
-  return { soh, sohProvisional, crankAnchors, wear, changeSinceStart, chem, ocv, nowS };
+  return { soh, sohProvisional, crankAnchors, wear, eol, changeSinceStart, chem, ocv, nowS };
 }

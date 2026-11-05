@@ -1,6 +1,7 @@
 /**
- * OPEN_WORK E18, on the committed 733a fixture through the real src/db and the real refreshFleet: an earlier monitor's
- * charts are built from its own rows, a bench session stays out of them, and the live vehicle's figures do not move.
+ * OPEN_WORK E18, E20, on the committed 733a fixture through the real src/db and the real refreshFleet: the merged vehicle
+ * reads as one car. Its health, trend and card take every board's starts, and each board's charge and voltage lines are
+ * built from its own rows with a bench session left out.
  */
 import { loadStore, type StoreHarness } from '../test-utils/storeHarness';
 import { fixtureClockS, seedFixture } from '../test-utils/fixtureDb';
@@ -22,7 +23,7 @@ async function merged() {
   h = loadStore();
   const s = await seedFixture(h, NAME);
   const target = await h.DB.createVehicle({ name: 'New car' });
-  await h.DB.createBattery({ vehicle_id: target, chemistry: 0, rated_cca: 640, rated_ah: 50 });
+  await h.DB.createBattery({ vehicle_id: target, chemistry: 0, rated_cca: 640, rated_ah: 50, installed_at: nowS - 400 * 86400 });
   await h.DB.upsertDevice({ device_id: 'cccccccccccc', vehicle_id: target, transport: 'ble', last_seen_at: nowS });
   await h.useApp.getState().refreshFleet();
   const before = h.useApp.getState().fleet.find((f) => f.vehicle.id === s.vehicleId)!;
@@ -41,29 +42,13 @@ describe('an earlier monitor\'s charts', () => {
     expect(h!.useApp.getState().fleet.some((f) => f.vehicle.id === s.vehicleId)).toBe(false);
   });
 
-  it('are built over its whole span from its own rows', async () => {
-    const { board, nowS, DB } = await merged();
+  it('charge and voltage are built over its whole span from its own rows', async () => {
+    const { board, nowS } = await merged();
     const out = await loader().loadEarlierHistory(board, nowS);
     expect(out.deviceId).toBe(BOARD);
     expect(out.terminal.length).toBeGreaterThan(100);
     expect(out.soc.counted.length).toBeGreaterThan(50);
-    expect(out.soh.length).toBeGreaterThan(5);
-    expect(out.resistance.length).toBeGreaterThan(20);
-    expect(out.resistance.every((p) => p.segment.startsWith(`${BOARD}:`))).toBe(true);
-    expect(out.restedDays).toBeGreaterThan(3);
-    expect(out.restedSpanDays).toBeGreaterThan(3);
-    // Its first starts are on the charts: the window opens at the board's first start, not 30 days back.
-    const first = Math.min(...out.resistance.map((p) => p.t));
-    expect(first).toBeLessThan(board.firstCrankS + 7 * 86400);
-    expect((await DB.listCranks(BOARD, 1000)).length).toBeGreaterThan(50);
-  });
-
-  it('a frozen sensor\'s starts are counted out, not corrected with it', async () => {
-    const { board, nowS } = await merged();
-    const out = await loader().loadEarlierHistory(board, nowS);
-    expect(out.frozenLeftOut).toBeGreaterThan(0);
-    const frozenFrom = 1792300000;
-    expect(out.resistance.filter((p) => p.t > frozenFrom).length).toBe(0);
+    expect(Math.min(...out.terminal.map((p) => p.t))).toBeLessThan(board.firstCrankS + 2 * 86400);
   });
 
   it('a bench session leaves the voltage chart, and is built once for the same rows', async () => {
@@ -94,10 +79,52 @@ describe('an earlier monitor\'s charts', () => {
     expect(Math.max(...out.soc.counted.map((p) => p.t))).toBeLessThanOrEqual(cut.untilS);
   });
 
-  it('do not touch the live vehicle\'s figures', async () => {
-    const { after } = await merged();
-    expect(after.soh?.cranksSeen ?? 0).toBe(0);
-    expect(after.wear?.nDays ?? 0).toBe(0);
-    expect(after.changeSinceStart ?? null).toBeNull();
+  it('its starts join the live vehicle\'s health and card, with every start kept distinct', async () => {
+    const { after, before } = await merged();
+    expect(after.soh?.cranksSeen).toBe(before.soh?.cranksSeen);
+    expect(after.soh?.resistance).toBe(before.soh?.resistance);
+    const seqs = after.soh?.subsets?.all.seqs ?? [];
+    expect(seqs.length).toBeGreaterThan(0);
+    expect(new Set(seqs).size).toBe(seqs.length);
+    expect(seqs.every((q) => q > 10_000_000)).toBe(true);
+    expect(after.crankAnchors?.length).toBeGreaterThan(0);
+    expect(after.eol?.rNowOhm).toBe(after.soh?.resistance);
+    expect(after.eol?.trend?.nStarts).toBeGreaterThan(20);
+  });
+
+  it('a frozen sensor\'s starts are marked and refused in the pool, as they are for a live board', async () => {
+    const { after, board } = await merged();
+    const { earlierBoardsMarked } = require('../src/state/fleetHealth') as typeof import('../src/state/fleetHealth');
+    const { measurementRefusal, restedAnchorBefore } = require('../src/domain/sohEstimation') as typeof import('../src/domain/sohEstimation');
+    const { cranks, anchors } = await earlierBoardsMarked([board]);
+    const frozen = cranks.filter((c) => c.tempFrozen);
+    expect(frozen.length).toBeGreaterThan(5);
+    for (const c of frozen) expect(measurementRefusal(c, 0 as any, restedAnchorBefore(anchors, c.epochS))?.reason).toMatch(/temp-frozen|dq-temperature/);
+    const admitted = cranks.filter((c) => measurementRefusal(c, 0 as any, restedAnchorBefore(anchors, c.epochS)) == null);
+    expect(after.eol?.trend?.nStarts).toBe(admitted.length);
+    expect(admitted.some((c) => c.tempFrozen)).toBe(false);
+  });
+
+  it('a new battery on the merged car starts clean: the old battery\'s starts leave its health and card', async () => {
+    const { target, DB } = await merged();
+    const nowS = fixtureClockS(NAME);
+    await DB.replaceBattery(target, { chemistry: 0, rated_cca: 640, rated_ah: 50, installed_at: nowS - 60 } as any);
+    await h!.useApp.getState().refreshFleet();
+    const f = h!.useApp.getState().fleet.find((v) => v.vehicle.id === target)!;
+    expect(f.soh?.subsets?.all.seqs ?? []).toEqual([]);
+    expect(f.eol ?? null).toBeNull();
+  });
+
+  it('a mark taken before a board\'s log landed does not stand once it has', async () => {
+    const { board, nowS, DB } = await merged();
+    const th = require('../src/lib/tempHealth');
+    const { earlierBoardsMarked } = require('../src/state/fleetHealth') as typeof import('../src/state/fleetHealth');
+    await earlierBoardsMarked([board]);
+    const spy = jest.spyOn(th, 'markCrankContext');
+    await earlierBoardsMarked([board]);
+    expect(spy).not.toHaveBeenCalled();
+    await DB.insertSamples(BOARD, [{ epochS: nowS - 100, volts: 12.6, amps: -0.02, tempC: 25, soc: null }] as any);
+    await earlierBoardsMarked([board]);
+    expect(spy).toHaveBeenCalled();
   });
 });
