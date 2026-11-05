@@ -487,6 +487,16 @@ export async function setVehicleMergedInto(vehicleId: Id, mergedInto: Id | null)
   return res.changes > 0;
 }
 
+/** Changes when a sync adds rows a board's marks and series are read from: its log, hourly rollups and rested readings. */
+export async function boardEvidenceStamp(deviceId: string): Promise<string> {
+  const r = await (await db()).getFirstAsync<{ s: number; r: number; o: number }>(
+    `SELECT (SELECT COUNT(*) FROM samples WHERE device_id = ?) AS s,
+            (SELECT COUNT(*) FROM sample_rollups WHERE device_id = ?) AS r,
+            (SELECT COUNT(*) FROM ocv_readings WHERE device_id = ?) AS o`,
+    [deviceId, deviceId, deviceId]);
+  return `${r?.s ?? 0}|${r?.r ?? 0}|${r?.o ?? 0}`;
+}
+
 /** The vehicles whose records show under this one. */
 export async function vehiclesMergedInto(vehicleId: Id): Promise<VehicleRow[]> {
   return (await db()).getAllAsync<VehicleRow>('SELECT * FROM vehicles WHERE merged_into = ?', [vehicleId]);

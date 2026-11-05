@@ -1017,8 +1017,7 @@ export function sohHistoryCaption(
     `Health as the headline stood after each usable crank: ${series.length} points, ${day(first.t)} to ${day(last.t)}, each the median of up to ten cranks of the last 45 days on the CDR temperature curve, fed the monitor's board temperature (engine-bay air), not the battery's.`,
   ];
   if (series.some((p) => p.precisionLo != null && p.precisionHi != null)) {
-    const tier = last.q && last.q.tier !== 'withheld' ? tierWord(last.q.tier) : null;
-    parts.push(`The darker ribbon is each median's own precision (the band is judged on it); the lighter one adds the rated-basis and temperature-curve terms${tier ? ` (${tier} at the newest point)` : ''}.`);
+    parts.push("The ribbon is each median's own precision (the band is judged on it).");
   }
   const breaks = series.filter((p) => p.breakBefore).length;
   parts.push(breaks

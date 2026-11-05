@@ -23,18 +23,21 @@ section Z for the current state.
 
 "Can you also remove the 0-80 %? We are still testing internal resistance, so we don't know exactly what the new resistance would be for that
 exact battery." His call, and it reverses E12's "a figure past the Rough bar keeps its range beside it". The range leaves My Vehicles, the gauge, Details
-and Health evidence. Nothing is computed differently: the qualifier, its tier and `wideRangeFigure` are unchanged, the terms stay listed under
-Health evidence, and the range stays in the export. The charge range stays. For the final report: the shown figure is 45 % on a 2-76 % range, most of it
+and Health evidence, and the arc and chart ribbon that drew it go too, as does the alert's "the reference alone moves it" sentence. Nothing is computed
+differently: the qualifier, its tier and `wideRangeFigure` are unchanged, the terms stay listed under Health evidence, the alert keeps the much narrower
+spread of the starts, and the range stays in the export. The charge range stays. For the final report: the shown figure is 45 % on a 2-76 % range, most of it
 the new-battery rule of thumb, so a written health figure should carry that range.
 
 ## E20. Asked for by Chris, 2026-11-05: Luke's car works as if it never had two monitors
 
 "Completely merge the V1 and V2 of Luke's car so it works as if all the data was recorded on V2. New cars will strictly use V2." His call, and
 it replaces E16's and E18's "two rulers" rule for vehicles with `merged_into`. Every start joins one graded list: headline, health chart,
-resistance chart, wear, grades and anchors. Charge, voltage and rests are one line and one list. No row moves: the rows still name their board,
+resistance chart, grades and anchors. Charge, voltage and rests are one line and one list. No row moves: the rows still name their board,
 and the export still writes each under its own name. The evidence: the same battery reads 5.465 mOhm on V1's last capture and 5.420 on V2, 0.8 %
 apart. Capture-revision breaks stay: those are firmware changes, and 0.29 moved readings about 5 %. One line under "About" says which dates came
-from the earlier monitor, for the final report. A vehicle with no `merged_into` is unchanged.
+from the earlier monitor, for the final report. A vehicle with no `merged_into` is unchanged. The dated wear fit still stays inside one capture and
+after the last setup change, so on this car it counts from V2's install: the End of life row under "How this is calculated" says 1 day. The new card's
+trend is the one that uses both monitors. An earlier board's starts leave the pool once the car has a newer battery.
 
 ## E19. Asked for by Chris, 2026-11-05: show some end of life at the UTD expo, Dec 10. BUILT
 

@@ -40,6 +40,10 @@ export interface PreliminaryEol {
 export function preliminaryEol(i: {
   rNowOhm: number | null | undefined; rRef: number | null | undefined; ratedCca: number | null | undefined; chemistry: Chemistry;
   cranks: readonly GradedCrank[]; anchors: readonly RestedAnchor[]; tzOffsetS?: number;
+  /** The fit splits here (dataQuality.setupBoundaries): a calibration or setup change is a step, not wear. */
+  boundaries?: readonly number[];
+  /** The headline's band: a figure whose precision straddles the line is at it, wherever its median falls. */
+  band?: string;
 }): PreliminaryEol | null {
   const rNow = i.rNowOhm;
   if (rNow == null || !Number.isFinite(rNow) || rNow <= 0) return null;
@@ -53,22 +57,23 @@ export function preliminaryEol(i: {
     rNowOhm: rNow, rNewOhm: rNew, rLineOhm: rLine,
     rLineLoOhm: baseline ? null : condemnResistance(null, rated, i.chemistry, CCA_DERATE_PLAUSIBLE.lo),
     rLineHiOhm: baseline ? null : condemnResistance(null, rated, i.chemistry, CCA_DERATE_PLAUSIBLE.hi),
-    position: ratio > 1 + CRANK_R_UNCERTAINTY ? 'past' : ratio < 1 - CRANK_R_UNCERTAINTY ? 'below' : 'at',
+    position: ratio > 1 + CRANK_R_UNCERTAINTY ? 'past' : ratio < 1 - CRANK_R_UNCERTAINTY && i.band !== 'threshold' ? 'below' : 'at',
     pctOfLine: ratio * 100,
     ratedCca: rated,
     impliedCca: rated != null ? rated * (rNew / rNow) : null,
     lineCca: rated != null ? rated * SOH_REPLACE_RATIO : null,
-    trend: resistanceTrendSoFar(i.cranks, i.chemistry, i.anchors, i.tzOffsetS),
+    trend: resistanceTrendSoFar(i.cranks, i.chemistry, i.anchors, i.tzOffsetS, i.boundaries),
   };
 }
 
 /**
- * ln R25 per year over day means, so same-day starts do not count as independent. One offset per capture revision,
- * because a capture change steps the reading and is not wear; a term for rested starts, which read higher than
- * restarts; and one for temperature.
+ * ln R25 per year over day means, so same-day starts do not count as independent. One offset per capture segment and
+ * per stretch between setup changes, because a capture, calibration or setup change steps the reading and is not wear;
+ * a term for rested starts, which read higher than restarts; and one for temperature.
  */
 export function resistanceTrendSoFar(
   cranks: readonly GradedCrank[], chemistry: Chemistry, anchors: readonly RestedAnchor[], tzOffsetS?: number,
+  boundaries: readonly number[] = [],
 ): PrelimTrend | null {
   const groups = new Map<string, { day: number; seg: string; rested: boolean; lnR: number[]; T: number[] }>();
   let nStarts = 0;
@@ -78,7 +83,7 @@ export function resistanceTrendSoFar(
     if (r == null || !(r > 0)) continue;
     nStarts += 1;
     const day = localDay(c.epochS, tzOffsetS);
-    const seg = crankSegmentKey(c);
+    const seg = `${crankSegmentKey(c)}|${boundaries.filter((b) => b <= c.epochS!).length}`;
     const rested = c.restClass === 'rested';
     const key = `${day}|${seg}|${rested}`;
     const g = groups.get(key) ?? { day, seg, rested, lnR: [], T: [] };
@@ -128,7 +133,9 @@ export function eolTrendText(t: PrelimTrend | null, datePublished = false): stri
   const dateNote = datePublished ? '' : ` A replacement date takes ${WEAR_MIN_DAYS} days of overnight starts over ${WEAR_MIN_SPAN_DAYS} days.`;
   if (!t) return `Not enough starts for a trend yet.${dateNote}`;
   const so = `Resistance trend so far: ${signed(t.slopePctPerYr)} % a year, range ${signed(t.lo)} to ${signed(t.hi)}, from ${t.nStarts} starts over ${t.spanDays} days.`;
-  const clear = t.lo > 0 ? ' It is rising.' : t.hi < 0 ? ' It is falling.' : ' The range still includes no change.';
+  // ⚠️ NEVER "WEAR" ON WEEKS. Season and soak move R25 by more than weeks of wear do (OPEN_WORK E19), so a range clear of
+  // zero over a short span says the reading moved, not why.
+  const clear = t.lo > 0 || t.hi < 0 ? ' Over weeks that can be the season rather than wear.' : ' The range still includes no change.';
   return `${so}${clear}${dateNote}`;
 }
 

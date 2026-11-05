@@ -23,7 +23,7 @@ async function merged() {
   h = loadStore();
   const s = await seedFixture(h, NAME);
   const target = await h.DB.createVehicle({ name: 'New car' });
-  await h.DB.createBattery({ vehicle_id: target, chemistry: 0, rated_cca: 640, rated_ah: 50 });
+  await h.DB.createBattery({ vehicle_id: target, chemistry: 0, rated_cca: 640, rated_ah: 50, installed_at: nowS - 400 * 86400 });
   await h.DB.upsertDevice({ device_id: 'cccccccccccc', vehicle_id: target, transport: 'ble', last_seen_at: nowS });
   await h.useApp.getState().refreshFleet();
   const before = h.useApp.getState().fleet.find((f) => f.vehicle.id === s.vehicleId)!;
@@ -92,12 +92,39 @@ describe('an earlier monitor\'s charts', () => {
     expect(after.eol?.trend?.nStarts).toBeGreaterThan(20);
   });
 
-  it('a frozen sensor\'s starts stay out of the pool, as they do for a live board', async () => {
-    const { after } = await merged();
-    const frozenFrom = 1792300000;
-    expect((after.soh?.asOfEpochS ?? 0) < frozenFrom || (after.soh?.resistance ?? 0) > 0).toBe(true);
-    expect(after.eol?.trend).not.toBeNull();
-    const { before } = await merged();
-    expect(after.eol?.trend?.nStarts).toBeLessThan(before.soh?.cranksSeen ?? Infinity);
+  it('a frozen sensor\'s starts are marked and refused in the pool, as they are for a live board', async () => {
+    const { after, board } = await merged();
+    const { earlierBoardsMarked } = require('../src/state/fleetHealth') as typeof import('../src/state/fleetHealth');
+    const { measurementRefusal, restedAnchorBefore } = require('../src/domain/sohEstimation') as typeof import('../src/domain/sohEstimation');
+    const { cranks, anchors } = await earlierBoardsMarked([board]);
+    const frozen = cranks.filter((c) => c.tempFrozen);
+    expect(frozen.length).toBeGreaterThan(5);
+    for (const c of frozen) expect(measurementRefusal(c, 0 as any, restedAnchorBefore(anchors, c.epochS))?.reason).toMatch(/temp-frozen|dq-temperature/);
+    const admitted = cranks.filter((c) => measurementRefusal(c, 0 as any, restedAnchorBefore(anchors, c.epochS)) == null);
+    expect(after.eol?.trend?.nStarts).toBe(admitted.length);
+    expect(admitted.some((c) => c.tempFrozen)).toBe(false);
+  });
+
+  it('a new battery on the merged car starts clean: the old battery\'s starts leave its health and card', async () => {
+    const { target, DB } = await merged();
+    const nowS = fixtureClockS(NAME);
+    await DB.replaceBattery(target, { chemistry: 0, rated_cca: 640, rated_ah: 50, installed_at: nowS - 60 } as any);
+    await h!.useApp.getState().refreshFleet();
+    const f = h!.useApp.getState().fleet.find((v) => v.vehicle.id === target)!;
+    expect(f.soh?.subsets?.all.seqs ?? []).toEqual([]);
+    expect(f.eol ?? null).toBeNull();
+  });
+
+  it('a mark taken before a board\'s log landed does not stand once it has', async () => {
+    const { board, nowS, DB } = await merged();
+    const th = require('../src/lib/tempHealth');
+    const { earlierBoardsMarked } = require('../src/state/fleetHealth') as typeof import('../src/state/fleetHealth');
+    await earlierBoardsMarked([board]);
+    const spy = jest.spyOn(th, 'markCrankContext');
+    await earlierBoardsMarked([board]);
+    expect(spy).not.toHaveBeenCalled();
+    await DB.insertSamples(BOARD, [{ epochS: nowS - 100, volts: 12.6, amps: -0.02, tempC: 25, soc: null }] as any);
+    await earlierBoardsMarked([board]);
+    expect(spy).toHaveBeenCalled();
   });
 });

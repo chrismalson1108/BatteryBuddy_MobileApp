@@ -47,6 +47,10 @@ describe('the replace line', () => {
     expect(eolHeading(line({ rNowOhm: 0.006 }))).toBe('Past the replace line');
     expect(eolHeading(line({ rNowOhm: 0.004 }))).toBe('27 % below the replace line');
   });
+  it('a headline whose precision straddles the line is at it, wherever its median falls', () => {
+    expect(line({ rNowOhm: 0.0045 }).position).toBe('below');
+    expect(line({ rNowOhm: 0.0045, band: 'threshold' }).position).toBe('at');
+  });
   it('has no card without a resistance, or with nothing to compare it to', () => {
     expect(preliminaryEol({ rNowOhm: null, rRef: null, ratedCca: 640, chemistry: Chemistry.Flooded, cranks: [], anchors: [] })).toBeNull();
     expect(preliminaryEol({ rNowOhm: 0, rRef: null, ratedCca: 640, chemistry: Chemistry.Flooded, cranks: [], anchors: [] })).toBeNull();
@@ -73,7 +77,8 @@ describe('the trend so far', () => {
     expect(t.lo).toBeGreaterThan(0);
     expect(t.spanDays).toBe(45);
     expect(t.nStarts).toBe(16);
-    expect(eolTrendText(t)).toContain('It is rising.');
+    expect(eolTrendText(t)).toContain('Over weeks that can be the season rather than wear.');
+    expect(eolTrendText(t)).not.toMatch(/It is rising/);
   });
   it('a flat battery\'s range includes zero, and says so', () => {
     const t = resistanceTrendSoFar(days(0), Chemistry.Flooded, [])!;
@@ -90,6 +95,18 @@ describe('the trend so far', () => {
     const t = resistanceTrendSoFar(stepped, Chemistry.Flooded, [])!;
     expect(t.lo).toBeLessThan(0);
     expect(t.hi).toBeGreaterThan(0);
+  });
+  it('a calibration change is a step too: flat resistance across one is no rise', () => {
+    const boundaryDay = 24;
+    const stepped = noise.map((n, i) => {
+      const day = i * 3;
+      return start(i + 1, day, 0.0054 * (day >= boundaryDay ? 1.06 : 1) * (1 + n / 100));
+    });
+    const blind = resistanceTrendSoFar(stepped, Chemistry.Flooded, [])!;
+    expect(blind.lo).toBeGreaterThan(0);
+    const split = resistanceTrendSoFar(stepped, Chemistry.Flooded, [], undefined, [T0 + boundaryDay * DAY - 1])!;
+    expect(split.lo).toBeLessThan(0);
+    expect(split.hi).toBeGreaterThan(0);
   });
   it('same-day starts count once toward the days, but all toward the starts', () => {
     const twice = [...days(0), ...days(0).map((c) => ({ ...c, seq: c.seq + 100, epochS: c.epochS! + 600 }))];

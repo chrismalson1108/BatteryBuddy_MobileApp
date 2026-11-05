@@ -10,6 +10,7 @@ export function ReplaceLineBar({ eol }: { eol: PreliminaryEol }) {
   const from = eol.rNewOhm * 0.9;
   const to = Math.max(eol.rLineHiOhm ?? eol.rLineOhm, eol.rNowOhm) * 1.05;
   const at = (r: number) => `${Math.max(0, Math.min(100, ((r - from) / (to - from)) * 100))}%` as const;
+  const lineLabel = `Replace line ${(eol.rLineOhm * 1000).toFixed(2)} mΩ`;
   const color = eol.position === 'below' ? t.good : eol.position === 'at' ? t.watch : t.bad;
   return (
     <View testID="eol-replace-line-bar" style={{ marginTop: space.md, marginBottom: space.sm }}>
@@ -23,7 +24,9 @@ export function ReplaceLineBar({ eol }: { eol: PreliminaryEol }) {
       <View style={{ height: 16, marginTop: space.xs }}>
         <Text style={[T.caption, { color: t.textDim, position: 'absolute', left: 0 }]}>{`New ${(eol.rNewOhm * 1000).toFixed(1)} mΩ`}</Text>
         {/* Under the line itself, not at the end of the bar. */}
-        <Text style={[T.caption, { color: t.textDim, position: 'absolute', left: at(eol.rLineOhm), width: 110, marginLeft: -55, textAlign: 'center' }]}>{`Replace line ${(eol.rLineOhm * 1000).toFixed(2)} mΩ`}</Text>
+        {parseFloat(at(eol.rLineOhm)) > 70
+          ? <Text style={[T.caption, { color: t.textDim, position: 'absolute', right: 0 }]}>{lineLabel}</Text>
+          : <Text style={[T.caption, { color: t.textDim, position: 'absolute', left: at(eol.rLineOhm), width: 160, marginLeft: -80, textAlign: 'center' }]}>{lineLabel}</Text>}
       </View>
     </View>
   );

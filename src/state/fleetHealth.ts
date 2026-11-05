@@ -26,7 +26,7 @@ import {
   HEADLINE_CRANK_WINDOW, LEGACY_ASSUMED_RATED_CCA, changeSinceMonitoringBegan, computeSoh, headlineWindow, provisionalSoh, qualifiedRestedAnchors,
   type ChangeSinceStart, type GradedCrank, type ProvisionalSoh, type RestedAnchor, type SohResult,
 } from '../domain/estimation';
-import { boundaries, type DqAnnotation } from '../domain/dataQuality';
+import { boundaries, setupBoundaries, type DqAnnotation } from '../domain/dataQuality';
 import { firmwareTimeline, type FirmwareSpan } from '../domain/firmwareTimeline';
 import { findGroup } from '../domain/batteryCatalog';
 import { wearTrend, type WearTrend } from '../domain/wearTrend';
@@ -82,23 +82,32 @@ async function annotationsOf(deviceId: string): Promise<DqAnnotation[]> {
 }
 
 /** seq is unique per board, so a merged list offsets each earlier board's to keep every start distinct. */
-const POOLED_SEQ_STEP = 10_000_000;
+export const POOLED_SEQ_STEP = 10_000_000;
 const earlierMarked = new Map<string, { cranks: GradedCrank[]; anchors: RestedAnchor[] }>();
 
 /**
  * The starts and rested anchors of the boards merged into a vehicle, marked as the live board's are (Chris, 2026-11-05:
  * Luke's car reads as if it had one monitor, OPEN_WORK E20). A retired board's rows rarely change, and this runs on
- * every fleet refresh, so each is marked once per what it was marked from.
+ * every fleet refresh, so each is marked once per what it was marked from: a sync lands a board's starts before its
+ * log, and a mark taken in between would otherwise stand until the next launch.
+ *
+ * ⚠️ fromS IS THE CURRENT BATTERY'S START. A merged car can still get a new battery, and the old battery's starts are
+ * no part of its health.
  */
-export async function earlierBoardsMarked(boards: readonly DB.EarlierBoard[]): Promise<{ cranks: GradedCrank[]; anchors: RestedAnchor[]; boundaries: number[] }> {
+export async function earlierBoardsMarked(
+  boards: readonly DB.EarlierBoard[], fromS: number | null = null,
+): Promise<{ cranks: GradedCrank[]; anchors: RestedAnchor[]; boundaries: number[]; setups: number[] }> {
   const cranks: GradedCrank[] = [];
   const anchors: RestedAnchor[] = [];
   const bounds: number[] = [];
+  const setups: number[] = [];
   for (const [i, b] of boards.entries()) {
     const listed = await DB.listCranksForBatteries(b.deviceId, b.batteryIds, 100_000);
     const anns = await DB.listAnnotations(b.deviceId);
     bounds.push(...boundaries(anns, b.deviceId));
-    const key = [b.deviceId, b.untilS, listed.length, anns.length, anns.reduce((m, a) => Math.max(m, a.updated_at ?? 0), 0)].join('|');
+    setups.push(...setupBoundaries(anns, b.deviceId));
+    const key = [b.deviceId, b.untilS, listed.length, anns.length, anns.reduce((m, a) => Math.max(m, a.updated_at ?? 0), 0),
+      await DB.boardEvidenceStamp(b.deviceId)].join('|');
     let one = earlierMarked.get(key);
     if (!one) {
       const frozen = await markFrozenTemps(b.deviceId, listed);
@@ -111,10 +120,11 @@ export async function earlierBoardsMarked(boards: readonly DB.EarlierBoard[]): P
       };
       earlierMarked.set(key, one);
     }
-    cranks.push(...one.cranks.map((c) => ({ ...c, seq: c.seq + (i + 1) * POOLED_SEQ_STEP })));
-    anchors.push(...one.anchors);
+    const current = (t: number | null | undefined) => fromS == null || (t != null && t >= fromS);
+    cranks.push(...one.cranks.filter((c) => current(c.epochS)).map((c) => ({ ...c, seq: c.seq + (i + 1) * POOLED_SEQ_STEP })));
+    anchors.push(...one.anchors.filter((a) => current(a.epochS)));
   }
-  return { cranks, anchors, boundaries: bounds };
+  return { cranks, anchors, boundaries: bounds, setups };
 }
 
 export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHealth> {
@@ -161,7 +171,8 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
   // leaves this board's own figures, never a partial pool.
   const earlierBoards = battery
     ? (await DB.earlierBoardsForVehicle(vehicle.id).catch(() => [])).filter((b) => b.deviceId !== device.device_id) : [];
-  const earlier = earlierBoards.length ? await earlierBoardsMarked(earlierBoards).catch(() => null) : null;
+  const earlier = earlierBoards.length
+    ? await earlierBoardsMarked(earlierBoards, Math.max(battery?.installed_at ?? 0, batteryStartS ?? 0)).catch(() => null) : null;
   const crankAnchors = earlier ? [...ownAnchors, ...earlier.anchors] : ownAnchors;
   if (battery) {
     // Real now, whatever atS is: it stamps the firmware the board runs today, which is not what it ran at atS.
@@ -197,12 +208,17 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
     };
     soh = computeSoh(sohInput);
     sohProvisional = provisionalSoh(sohInput, soh);
+    const trendBoundaries = [...boundaries(await annotationsOf(device.device_id), device.device_id), ...(earlier?.boundaries ?? [])];
     wear = wearTrend(marked, {
       rRef: battery.baseline_resistance, ratedCca: battery.rated_cca, chemistry: chem, anchors: crankAnchors, nowS,
-      boundaries: [...boundaries(await annotationsOf(device.device_id), device.device_id), ...(earlier?.boundaries ?? [])],
+      boundaries: trendBoundaries,
     });
-    eol = preliminaryEol({
-      rNowOhm: soh.resistance, rRef: battery.baseline_resistance, ratedCca: battery.rated_cca, chemistry: chem, cranks: marked, anchors: crankAnchors,
+    // ⚠️ ONLY BESIDE A HEADLINE. computeSoh fills resistance even when it refuses one (a single start, an unknown capture),
+    // and this card must not give a verdict the health figure above it withheld.
+    eol = soh.band === 'unknown' ? null : preliminaryEol({
+      rNowOhm: soh.resistance, rRef: battery.baseline_resistance, ratedCca: battery.rated_cca, chemistry: chem, cranks: marked,
+      anchors: crankAnchors, boundaries: [...setupBoundaries(await annotationsOf(device.device_id), device.device_id), ...(earlier?.setups ?? [])],
+      band: soh.band,
     });
     changeSinceStart = changeSinceMonitoringBegan(marked, chem, crankAnchors);
     try { await backfillCaptureRevs(device.device_id, all, timeline); } catch { /* retried next refresh */ }

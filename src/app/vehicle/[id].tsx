@@ -42,7 +42,7 @@ import {
   socHistoryCaption, socHistoryHours, sohHistoryCaption, sohTempGaps,
   type SocAnchorRead, type SocHour,
 } from '../../domain/history';
-import { deviceTimeline, earlierBoardsMarked } from '../../state/fleetHealth';
+import { deviceTimeline, earlierBoardsMarked, POOLED_SEQ_STEP } from '../../state/fleetHealth';
 import { offsetCalFrom } from '../../lib/tripParkData';
 import type { TripCal } from '../../domain/tripBands';
 import { findGroup } from '../../domain/batteryCatalog';
@@ -480,7 +480,7 @@ export default function VehicleScreen() {
     let pooledAnchors: RestedAnchor[] = anchorRows;
     if (earlierBoards.length) {
       try {
-        const e = await earlierBoardsMarked(earlierBoards);
+        const e = await earlierBoardsMarked(earlierBoards, Math.max(summary?.battery?.installed_at ?? 0, startS ?? 0));
         pooledCranks = [...allMarked, ...e.cranks].sort((a, b) => ((b.epochS ?? 0) - (a.epochS ?? 0)) || (b.seq - a.seq));
         pooledAnchors = [...anchorRows, ...e.anchors];
       } catch { pastFailed = true; }
@@ -860,7 +860,8 @@ export default function VehicleScreen() {
   const rinJump = rinJumpCard({
     firmware: device?.firmware ?? null, rawFlags: rawState?.flags ?? null,
     liveFlags: isLive && telemetry ? telemetry.flags : null,
-    cranks: historyCranks.length ? historyCranks : cranks,
+    // This board's starts only: the card names one by its seq, and it is about this board's firmware.
+    cranks: historyCranks.length ? historyCranks.filter((c) => c.seq < POOLED_SEQ_STEP) : cranks,
     partial: historyCranks.length ? historyCranks.length >= HISTORY_CRANK_LIMIT : cranks.length >= CRANK_LIST_N,
   });
   // SOH-6 / SOH-8: the headline's own starts (their temperatures), its as-of date, and why it is stale.
@@ -1688,10 +1689,9 @@ export default function VehicleScreen() {
               <TrendChart
                 data={sohSeries.map((p) => ({
                   t: p.t, v: p.soh * 100,
-                  // B4.2 hand-off: the full interval (rated basis, temperature curve) as the lighter ribbon, the
-                  // median's own precision - what the band is judged on - as the darker one, and the line broken
+                  // The median's own precision - what the band is judged on - as the ribbon, and the line broken. The
+                  // full interval's lighter ribbon drew the health range, which is off the screen (E21). The line is broken
                   // where the capture segment changes. The caption describes exactly these.
-                  ...(p.lo != null && p.hi != null ? { lo: p.lo * 100, hi: p.hi * 100 } : {}),
                   ...(p.precisionLo != null && p.precisionHi != null ? { ilo: p.precisionLo * 100, ihi: p.precisionHi * 100 } : {}),
                   ...(p.breakBefore ? { breakBefore: true } : {}),
                 }))}

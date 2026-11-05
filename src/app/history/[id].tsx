@@ -111,7 +111,10 @@ export default function HistoryScreen() {
         : await DB.listCranks(deviceId, HISTORY_LIMIT, summary?.battery?.id ?? null));
     }
     for (const b of earlier) {
-      byBoard.set(b.deviceId, [...(byBoard.get(b.deviceId) ?? []), ...await DB.listCranksForBatteries(b.deviceId, b.batteryIds, HISTORY_LIMIT)]);
+      // Not the old battery's starts, once this car has a new one: the same rule as the headline (fleetHealth).
+      const fromS = summary?.battery?.installed_at ?? 0;
+      byBoard.set(b.deviceId, [...(byBoard.get(b.deviceId) ?? []),
+        ...(await DB.listCranksForBatteries(b.deviceId, b.batteryIds, HISTORY_LIMIT)).filter((c) => (c.epochS ?? 0) >= fromS)]);
     }
     let failed = false;
     let rows: BoardCrank[] = [];

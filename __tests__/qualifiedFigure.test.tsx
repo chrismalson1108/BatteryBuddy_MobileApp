@@ -74,7 +74,7 @@ describe('QualifiedFigure', () => {
     expect(t).toMatch(/≈60%/);
     // E21 (Chris, 2026-11-05): the number stays, the range does not.
     expect(t).not.toMatch(/25–65%/);
-    expect(t).toMatch(/Shown anyway/);
+    expect(t).toMatch(/An estimate: what a new battery reads has not been measured/);
     // Still pilled "Withheld": the tier itself did not change, only the number's visibility.
     expect(t).toMatch(/Withheld/);
     act(() => tree!.unmount());

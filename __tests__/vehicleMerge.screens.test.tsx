@@ -743,6 +743,16 @@ describe('the export', () => {
   });
 });
 
+describe('the End of life card waits for a headline', () => {
+  it('a single start fills a resistance and no band: no verdict from it', async () => {
+    const c = await mergedCar('eolg0001', { merged: false });
+    await DB.insertCranks(c.dev, { id: c.bid, startEpoch: null }, [crankAt(1, NOW - 20 * H, { vMin: 6.5, rInt: 0.0075, tempC: 33 })] as any);
+    const h = await vehicleHealth({ vehicle: (await DB.getVehicle(c.vid))!, battery: await DB.currentBattery(c.vid), device: (await DB.getDeviceForVehicle(c.vid))! });
+    expect(h.soh?.band).toBe('unknown');
+    expect(h.eol).toBeNull();
+  });
+});
+
 describe('no health range on screen (E21)', () => {
   const wideQ = (value: number, lo: number, hi: number) => ({
     quantity: 'health_pct', value: null, lo: null, hi: null, tier: 'withheld', caps: [], terms: [], reason: 'range wider than the Rough bar',

@@ -68,7 +68,8 @@ describe('SOH-10: soh alert bodies follow the qualified figure; months never sin
     const q = qualify('health_pct', 66, [{ id: 'derate', label: 'd', lo: 66 * (1 - 0.35 / 0.42), hi: 66 * (0.5 / 0.42 - 1), resolved: true } as never]);
     const a = one(ctx({ soh: sohR({ soh: 0.66, band: 'threshold', precisionLo: 0.64, precisionHi: 0.68, q }) }), 'soh_replace')!;
     expect(a.title).toBe('Car: battery is at the replace threshold');
-    expect(a.body).toBe('Health ≈66% (range 64-68 %): on the replacement line within measurement uncertainty. The rule-of-thumb reference alone moves it 55-79 %.');
+    expect(a.body).toBe('Health ≈66% (range 64-68 %): on the replacement line within measurement uncertainty.');
+    expect(a.body).not.toContain('rule-of-thumb');   // E21: no health range on screen, in an alert either
   });
   test('watch band: the range, and no months figure (monthsRemaining is always null now)', () => {
     const a = one(ctx({ soh: sohR({ soh: 0.72, band: 'watch', monthsRemaining: 14 }) }), 'soh_watch')!;

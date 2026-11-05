@@ -44,6 +44,16 @@ describe('joinSocHistory', () => {
   });
 });
 
+describe('setupBoundaries', () => {
+  const at = (kind: string, from_s: number) => ({ ...bench(from_s, from_s), id: `d:${kind}:${from_s}`, kind, to_s: null }) as any;
+  it('keeps calibration and setup changes, and leaves capture changes to the segment offset', () => {
+    const { setupBoundaries, boundaries } = require('../src/domain/dataQuality') as typeof import('../src/domain/dataQuality');
+    const anns = [at('CAPTURE_CHANGE', 100), at('CALIBRATION_CHANGE', 200)];
+    expect(boundaries(anns, 'd')).toEqual([100, 200]);
+    expect(setupBoundaries(anns, 'd')).toEqual([200]);
+  });
+});
+
 describe('the voltage chart leaves a bench session out', () => {
   const H = 3600;
   const T0 = 1_793_000_000 - (1_793_000_000 % H);
