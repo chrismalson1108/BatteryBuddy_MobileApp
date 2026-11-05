@@ -30,7 +30,12 @@ internal resistance over time for the full duration, V1 and V2? Do we have enoug
   rulers would draw a slope through a change of instrument.
 - **Built:** the vehicle screen's charge, health and voltage charts, and a new internal resistance chart, span every board, each board's
   series built from its own rows with a break between boards. Headline, wear fit and alerts stay on the live board. Bench hours leave the
-  voltage chart. The "Monitor update available" row asks the 16 MB channel until the board has been asked; it named v0.41.0, a 4 MB release.
+  voltage chart, which no longer draws a line across a hole. The "Monitor update available" row asks the 16 MB channel until the board has been
+  asked; it named v0.41.0, a 4 MB release.
+- **Backfilled in the cloud:** 733a's `sample_rollups` stopped at 10-15 16:00 while its raw `samples` run to 10-29. A phone pulls only 14 days of raw
+  rows, so those hours were a hole. The missing hours were inserted from the raw rows under `rollupAndPrune`'s rules, with `on conflict do nothing`.
+- **The dash rows stay:** "Overnight starts" has 1 start and needs 3. "All measurement-grade starts" and "Restarts" withhold the figure when its
+  range is wider than the Rough bar (B3.3 review). E12 relaxed only the gauge, by Chris's decision; these rows are his call too.
 
 ## E16. Asked for by Chris, 2026-11-05: one vehicle for Luke's car, and bad data out of the way. SHIPPED in JS build 71
 

@@ -1718,6 +1718,8 @@ export default function VehicleScreen() {
                 data={trendShown}
                 width={width - space.lg * 2 - space.lg * 2}
                 color={t.accent}
+                // Hourly points: a longer hole is hours nobody logged, not a straight line between its ends.
+                gapS={3 * 3600}
                 // Fixed to the range that actually means something for a 12 V
                 // lead-acid battery. Auto-scaling to the data made a tenth of a
                 // volt of sensor noise fill the frame and pushed the
