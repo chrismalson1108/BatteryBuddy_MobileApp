@@ -27,6 +27,9 @@ section Z for the current state.
 - Stage B, 0.45.2: A plus `BB_WIFI=1`.
 - Stage C: A and B plus OSR 512. Proposed, not built. 0.44.0 with OSR 512 never ran `loop()` on `cfae`.
 - An upload guard refuses a 16 MB build on a chip that reads smaller. A 4 MB DevKit plugged in by mistake cost most of 2026-11-05.
+- Built and pushed: stage A (PR #52, `test/16mb-a-nowifi`) and stage B (PR #53, `test/16mb-b-wifi`, stacked on A). An Opus xhigh review said flash both, with B only after A reaches `loop()`. Its fixes are in bdc3b77/8ade1fd. On Luke's laptop the guard refused COM3 at "4 MB" before writing anything, and it now names the board by Device ID.
+- Data rule from the review: a board that only ever had the 4 MB table has no store at 0x610000. A 16 MB flash formats it there, and crank numbering restarts at #1, so the phone drops new cranks up to its old maximum. Sync, then `crank clear`, then flash. `733a` (0.44.3, 107 cranks) is the case to watch. `cfae`'s old store at 0x610000 is intact.
+- Stage C plan (review): arm the task watchdog before `Sampler.begin()`; measure the sampler's busy time and its never-blocked passes, first on B at OSR 1024; bound the sampler with a `vTaskDelay(1)` after about 2 ms without blocking, counted as lost conversions; no CLOCK read or reinit on the sampler task; deliver C by OTA from B so the rollback can catch it.
 
 ## E22. Asked for by Chris, 2026-11-05: remove the ADC clock change to test a dark board. TEST BUILD UP, NOT FLASHED
 
