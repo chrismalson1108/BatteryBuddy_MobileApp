@@ -456,7 +456,7 @@ describe('the vehicle screen\'s charts', () => {
     expect(text).toContain('At the replace line · Preliminary');
     expect(text).toContain('Now 5.54 mΩ. Replace at 5.45 mΩ.');
     expect(text).toContain('It cranks like about 409 CCA. The line is 416 CCA, 65 % of its 640 rating.');
-    expect(text).toContain('+32 % a year, range -5 to +69, from 78 starts over 37 days. The range still includes no change.');
+    expect(text).toContain('No clear change in resistance yet: somewhere between -5 and +69 % a year, from 78 starts over 37 days.');
     expect(text).toContain('A replacement date takes 20 days of overnight starts over 90 days.');
     expect(text).toContain('anywhere from 4.54 to 6.49 mΩ');
   });

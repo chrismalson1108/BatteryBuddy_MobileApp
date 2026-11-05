@@ -77,7 +77,7 @@ export function preliminaryEol(i: {
 export function resistanceTrendSoFar(
   cranks: readonly GradedCrank[], chemistry: Chemistry, anchors: readonly RestedAnchor[], boundaries: readonly number[] = [],
 ): PrelimTrend | null {
-  const groups = new Map<string, { day: number; seg: string; rested: boolean; lnR: number[]; T: number[] }>();
+  const groups = new Map<string, { day: number; seg: string; rest: 'rested' | 'restart' | 'unknown'; lnR: number[]; T: number[] }>();
   let nStarts = 0;
   for (const c of cranks) {
     if (c.epochS == null || c.tempC == null || !isMeasurementGrade(c, chemistry, restedAnchorBefore(anchors, c.epochS))) continue;
@@ -86,9 +86,11 @@ export function resistanceTrendSoFar(
     nStarts += 1;
     const day = Math.floor(c.epochS / 86400);
     const seg = `${crankSegmentKey(c)}|${boundaries.filter((b) => b <= c.epochS!).length}`;
-    const rested = c.restClass === 'rested';
-    const key = `${day}|${seg}|${rested}`;
-    const g = groups.get(key) ?? { day, seg, rested, lnR: [], T: [] };
+    // ⚠️ UNKNOWN IS NOT RESTART. A phone that has pruned the raw log around an old start cannot classify it, and counting
+    // those as restarts read the same battery -8 % a year on one phone and +29 % on another.
+    const rest = c.restClass === 'rested' ? 'rested' : c.restClass === 'restart' ? 'restart' : 'unknown';
+    const key = `${day}|${seg}|${rest}`;
+    const g = groups.get(key) ?? { day, seg, rest, lnR: [], T: [] };
     g.lnR.push(Math.log(resistanceAt25C_Cdr(r, c.tempC)));
     g.T.push(c.tempC);
     groups.set(key, g);
@@ -101,12 +103,15 @@ export function resistanceTrendSoFar(
   const spanDays = Math.max(...days) - d0;
   if (spanDays < PRELIM_TREND_MIN_SPAN_DAYS) return null;
   const segs = [...new Set(pts.map((p) => p.seg))].slice(1);
-  const bothClasses = pts.some((p) => p.rested) && pts.some((p) => !p.rested);
+  const hasRested = pts.some((p) => p.rest === 'rested') && pts.some((p) => p.rest !== 'rested');
+  // A segment that is all unknown already has its own offset, so this term would be the same column.
+  const unknownSegs = new Set(pts.filter((p) => p.rest === 'unknown').map((p) => p.seg));
+  const hasUnknown = [...unknownSegs].some((seg) => pts.some((p) => p.seg === seg && p.rest !== 'unknown'));
   // A temperature term needs temperatures that differ, or it cannot be told from the intercept.
   const temps = pts.map((p) => p.t);
   const useTemp = Math.max(...temps) - Math.min(...temps) >= 3;
   // olsFit reads the slope and its standard error from column 1.
-  const X = pts.map((p) => [1, (p.day - d0) / 365, ...segs.map((s) => (p.seg === s ? 1 : 0)), ...(bothClasses ? [p.rested ? 1 : 0] : []), ...(useTemp ? [p.t - 30] : [])]);
+  const X = pts.map((p) => [1, (p.day - d0) / 365, ...segs.map((s) => (p.seg === s ? 1 : 0)), ...(hasRested ? [p.rest === 'rested' ? 1 : 0] : []), ...(hasUnknown ? [p.rest === 'unknown' ? 1 : 0] : []), ...(useTemp ? [p.t - 30] : [])]);
   if (X.length - X[0].length < 3) return null;
   const fit = olsFit(X, pts.map((p) => p.y));
   if (!fit || !Number.isFinite(fit.seSlope)) return null;
@@ -134,11 +139,14 @@ export function eolStrengthText(e: PreliminaryEol): string {
 export function eolTrendText(t: PrelimTrend | null, datePublished = false): string {
   const dateNote = datePublished ? '' : ` A replacement date takes ${WEAR_MIN_DAYS} days of overnight starts over ${WEAR_MIN_SPAN_DAYS} days.`;
   if (!t) return `Not enough starts for a trend yet.${dateNote}`;
-  const so = `Resistance trend so far: ${signed(t.slopePctPerYr)} % a year, range ${signed(t.lo)} to ${signed(t.hi)}, from ${t.nStarts} starts over ${t.spanDays} days.`;
+  // ⚠️ THE RANGE, NOT A POINT, WHILE THE RANGE INCLUDES NO CHANGE. Over weeks the point moves with how the same starts are
+  // grouped; only the range is a fair statement of what they show.
+  if (t.lo <= 0 && t.hi >= 0) {
+    return `No clear change in resistance yet: somewhere between ${signed(t.lo)} and ${signed(t.hi)} % a year, from ${t.nStarts} starts over ${t.spanDays} days.${dateNote}`;
+  }
   // ⚠️ NEVER "WEAR" ON WEEKS. Season and soak move R25 by more than weeks of wear do (OPEN_WORK E19), so a range clear of
   // zero over a short span says the reading moved, not why.
-  const clear = t.lo > 0 || t.hi < 0 ? ' Over weeks that can be the season rather than wear.' : ' The range still includes no change.';
-  return `${so}${clear}${dateNote}`;
+  return `Resistance so far: ${signed(t.slopePctPerYr)} % a year, range ${signed(t.lo)} to ${signed(t.hi)}, from ${t.nStarts} starts over ${t.spanDays} days. Over weeks that can be the season rather than wear.${dateNote}`;
 }
 
 export function eolAboutText(e: PreliminaryEol): string {

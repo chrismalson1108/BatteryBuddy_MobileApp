@@ -84,7 +84,21 @@ describe('the trend so far', () => {
     const t = resistanceTrendSoFar(days(0), Chemistry.Flooded, [])!;
     expect(t.lo).toBeLessThan(0);
     expect(t.hi).toBeGreaterThan(0);
-    expect(eolTrendText(t)).toContain('The range still includes no change.');
+    expect(eolTrendText(t)).toMatch(/^No clear change in resistance yet: somewhere between -\d+ and \+\d+ % a year, from 16 starts over 45 days\./);
+  });
+  it('a start nobody could classify is not counted as a restart', () => {
+    // Rested starts read 3 % higher. Early ones lose their class on a phone that has pruned the log around them.
+    const classed = noise.map((n, i) => {
+      const rested = i % 2 === 0;
+      return start(i + 1, i * 3, 0.0054 * (rested ? 1.03 : 1) * (1 + n / 200), { restClass: rested ? 'rested' : 'restart' } as any);
+    });
+    const pruned = classed.map((c, i) => (i < 8 ? { ...c, restClass: 'unknown' } : c)) as GradedCrank[];
+    const full = resistanceTrendSoFar(classed, Chemistry.Flooded, [])!;
+    const phone = resistanceTrendSoFar(pruned, Chemistry.Flooded, [])!;
+    expect(full.lo).toBeLessThan(0);
+    expect(full.hi).toBeGreaterThan(0);
+    expect(phone.lo).toBeLessThan(0);
+    expect(phone.hi).toBeGreaterThan(0);
   });
   it('a capture change is a step, not wear', () => {
     const stepped = noise.map((n, i) => {
