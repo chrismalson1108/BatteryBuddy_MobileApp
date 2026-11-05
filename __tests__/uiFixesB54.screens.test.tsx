@@ -710,6 +710,7 @@ describe('History only: a vehicle whose board has moved on', () => {
     const L = require('../src/app/rests/[id]').default;
     const text = await render(<L />);
     expect(text).not.toContain('The reading that counts now');
+    expect(text).not.toMatch(/Parked \d+ h now/);
     expect(text).not.toMatch(/\b17\.\d h\b/);
   });
 });

@@ -1419,7 +1419,7 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     const row = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
       && textOf((n as any).children ?? null).includes('Parked'))[0];
     await act(async () => { row.props.onPress(); });
-    expect(require('expo-router').__router.push).toHaveBeenCalledWith(`/rest/${FIX.deviceId}:${rest0}`);
+    expect(require('expo-router').__router.push).toHaveBeenCalledWith(`/rest/${FIX.deviceId}:${rest0}?vehicle=${FIX.vehicleId}`);
   });
 
   it('the detail page shows every reading, the board\'s workings and the curve', async () => {
@@ -1533,7 +1533,7 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     // Audit #8: the reading's own time travels with the windowed id, so the
     // detail screen (built from the whole log) can find it either way.
     expect(require('expo-router').__router.push).toHaveBeenCalledWith({
-      pathname: '/rest/[id]', params: { id: `${FIX.deviceId}:${rest0}`, at: expect.stringMatching(/^\d+$/) },
+      pathname: '/rest/[id]', params: { vehicle: FIX.vehicleId, id: `${FIX.deviceId}:${rest0}`, at: expect.stringMatching(/^\d+$/) },
     });
   });
 

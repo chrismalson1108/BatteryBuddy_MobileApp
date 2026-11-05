@@ -69,7 +69,8 @@ export default function RestsScreen() {
   // newer rest still settling is named under the header instead.
   const newest = latestBest(rests);
   const now = latestSettledBest(rests) ?? newest;
-  const settlingNow = newest && now && newest.rest.id !== now.rest.id && newest.best.kind === 'settling' ? newest : null;
+  // Not on a vehicle whose board has moved on: there is no "now" there, and the board has parked elsewhere since.
+  const settlingNow = !summary?.movedBoard && newest && now && newest.rest.id !== now.rest.id && newest.best.kind === 'settling' ? newest : null;
   const nowSettling = now?.best.kind === 'settling';
   // A Best's charge is its qualified figure (plan B4.2, OCV-1): none where the qualifier withholds one, and
   // none for a temperature that was not measured (B1.6 - the qualifier refuses those too).

@@ -905,7 +905,8 @@ export default function VehicleScreen() {
   const crankingOpen = isOpen('cranking') || (!lastCrank && isLive && (telemetry?.crankCount ?? 0) > 0);
   const cacheLine = fleetCacheLine({ fleetCachedAt, fleetRefreshError }, Date.now());
   const shownRest = settledRest ?? newestRest;
-  const settlingNow = newestRest && shownRest && newestRest.rest.id !== shownRest.rest.id
+  // Not on a vehicle whose board has moved on: there is no "now" there, and the board has parked elsewhere since.
+  const settlingNow = !movedBoard && newestRest && shownRest && newestRest.rest.id !== shownRest.rest.id
     && newestRest.best.kind === 'settling' ? newestRest : null;
 
   // ⚠️ THE PROMPT USED TO COUNT WHAT WOULD BE LOST, BECAUSE THINGS WERE LOST.
