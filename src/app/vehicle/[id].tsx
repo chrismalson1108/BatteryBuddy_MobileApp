@@ -55,7 +55,7 @@ import {
 import { eolAboutText, eolHeading, eolStrengthText, eolTrendText } from '../../domain/eolPreliminary';
 import { ArcGauge, Body, Button, Caption, Card, DetailsToggle, Divider, Heading, KeyValue, MoreText, SectionRow, Pill, ProgressBar, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
-import { chargeColor, healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
+import { chargeColor, chargeWords, healthColor, healthFigureColor, healthFigureWords, healthLabel, shownFraction, radius, space, type as T, useTheme } from '../../ui/theme';
 import { checkForUpdate, firmwareChannelFor, type UpdateCheck } from '../../lib/firmwareUpdate';
 import { loadEarlierHistory, type EarlierHistory } from '../../lib/earlierBoardHistory';
 import { ResistanceChart } from '../../ui/ResistanceChart';
@@ -90,6 +90,8 @@ export default function VehicleScreen() {
   const router = useRouter();
   const nav = useNavigation();
   const { width } = useWindowDimensions();
+  // The Technical details group's inset: marginLeft + paddingLeft + its 2 px rule.
+  const techInset = space.xs + space.md + 2;
 
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09). The bare hook subscribes to
   // the whole store, so every telemetry frame - twice a second while
@@ -771,6 +773,13 @@ export default function VehicleScreen() {
   // (untieredProvisionalLine).
   const shownHv = hq ? hv : pv;
   const healthReason = shownHv ? tierReasonLine(shownHv, [prov?.reason, soh?.caption]) : null;
+  // The health number on the dial, and whether it is an early one: provisional, or a withheld qualifier shown anyway
+  // as its wide range (gaugeView's wideRangeFigure). Its plain-English line says "(early estimate)" then.
+  const healthShown01 = hq ? hv.value01 : prov ? (pv ? pv.value01 : prov.soh) : null;
+  const healthEarly = !!prov || (hq != null && hv.tier === 'withheld');
+  // E24: what the dial PRINTS, and the colour and words follow it (shownFraction): 46.3 % prints "45%".
+  const healthShownText = plainFigure(hq ? hv.label : prov ? (pv ? pv.label : `${Math.round(prov.soh * 100)}%`) : '—');
+  const healthPrinted01 = shownFraction(healthShownText, healthShown01);
   // B4.1 (PRE-3): the charge gauge shows the qualifier's own text, band and tier; '—' when withheld, and Details gives the reason and
   // what would unlock it when withheld. The board's count names its anchor kind and age.
   const cgv = gaugeView(charge.q);
@@ -885,6 +894,16 @@ export default function VehicleScreen() {
     : null;
   // SOH-11: the projected-life card from the wear trend.
   const wear = wearCard(summary.wear ?? null, soh?.band ?? null);
+  // ⚠️ THE HEALTH EVIDENCE WARNINGS, WORKED OUT ONCE FOR THE TWO CLOSED ROWS THAT CARRY THEM: the Health evidence
+  // row, and the Technical details group it sits in since Chris's 2026-11-05 redesign. At the threshold, no new
+  // start, a factor marked for checking - each was on the default view until a row closed over it.
+  const watchFactor = soh?.factors.find((f) => factorMark(f).tone === 'watch');
+  const healthWarnings = [
+    wear?.atLine ? wear.heading : null,
+    staleLine,
+    watchFactor?.label != null ? `${watchFactor.label}: check` : null,
+  ].filter((w): w is string => !!w);
+  const healthWarned = !!(wear?.atLine || staleLine || soh?.factors.some((f) => factorMark(f).tone === 'watch'));
   // Oldest-first so a decline reads left to right, and only settled readings -
   // a half-hour reading sits high and would look like a recovery.
   // ⚠️ MEASUREMENT-GRADE CRANKS ONLY. isMeasurementGrade exists because a crank
@@ -1146,13 +1165,18 @@ export default function VehicleScreen() {
                 value={cgv.value01}
                 band={cgv.band ?? undefined}
                 showBandEdges={false}
-                // ⚠️ A REST OF ANY AGE IS NOT A CURRENT CHARGE: muted with its age under it (see the fleet card).
-                color={charge.kind === 'last-rest' ? t.unknown : chargeColor(t, cgv.value01)}
+                // E24 (Chris, 2026-11-05): coloured by the number, a last rest too. Its age stays printed under it.
+                color={chargeColor(t, shownFraction(plainFigure(cgv.label), cgv.value01))}
                 label={plainFigure(cgv.label)}
                 size={gaugeSize}
               />
               {cgv.value01 == null ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{movedBoard ? 'monitor moved' : chargeEmptyHint(charge.label)}</Caption>
                 : charge.kind === 'last-rest' ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{charge.label}</Caption> : null}
+              {/* Chris, 2026-11-05: one plain line a customer can read, on the same lines as the number's colour, under the
+                  existing pill and captions (which keep their place). */}
+              {chargeWords(shownFraction(plainFigure(cgv.label), cgv.value01)) ? (
+                <Caption testID="gauge-charge-words" style={{ textAlign: 'center', marginTop: space.xs, color: t.textDim }}>{chargeWords(shownFraction(plainFigure(cgv.label), cgv.value01))}</Caption>
+              ) : null}
             </View>
 
             <View style={{ alignItems: 'center', flex: 1 }}>
@@ -1161,10 +1185,11 @@ export default function VehicleScreen() {
               <Text style={[T.label, { color: t.textDim, marginBottom: space.sm }]}>State of health</Text>
               <ArcGauge
                 testID="gauge-health"
-                value={hq ? hv.value01 : prov ? (pv ? pv.value01 : prov.soh) : null}
+                value={healthShown01}
                 showBandEdges={false}
-                color={prov ? t.unknown : hc}
-                label={plainFigure(hq ? hv.label : prov ? (pv ? pv.label : `${Math.round(prov.soh * 100)}%`) : '—')}
+                // E24: by the number on the replace and watch lines; the pill below still judges the whole interval.
+                color={healthFigureColor(t, healthPrinted01)}
+                label={healthShownText}
                 size={gaugeSize}
               />
               {hq && healthLabel(hq) !== 'Unknown' ? <View style={{ marginTop: 4 }}><Pill label={healthLabel(hq)} color={hc} /></View> : null}
@@ -1178,6 +1203,9 @@ export default function VehicleScreen() {
               ) : null}
               {untieredProvisionalLine(prov) ? (
                 <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.watch }}>{`Provisional, ${untieredProvisionalLine(prov)}.`}</Caption>
+              ) : null}
+              {healthFigureWords(healthPrinted01, healthEarly) ? (
+                <Caption testID="gauge-health-words" style={{ textAlign: 'center', marginTop: space.xs, color: t.textDim }}>{healthFigureWords(healthPrinted01, healthEarly)}</Caption>
               ) : null}
             </View>
           </Row>
@@ -1343,6 +1371,87 @@ export default function VehicleScreen() {
         <ViaWifiCard view={viaWifiView({ bleLive: isLive, snapshot: wifiSnap, nowMs: Date.now() })}
           refreshError={wifiSnapError} cal={offsetCal} tempStuck={stuckByBoard || stuckByLog} />
 
+        {/* ---------------- charge and health over time (history.ts) ------- *
+         * ⚠️ RE-RUNS OF THE FIGURES ABOVE, NOT NEW ONES. The health line is
+         * computeSoh as it stood after each usable crank, drawn only where it
+         * would have given a band; the charge line is the board's own count,
+         * with the settled resting readings as separate dots - the check on a
+         * count that drifts with the unzeroed current channel. */}
+        {/* Chris, 2026-11-05: "what do you think is the best graphs ... clean and easy to read for customers that know
+            nothing about batteries". These two answer the questions a customer has (how full, how worn) and are open by
+            default; the testers' charts and every method sit under Technical details below. Each chart keeps its
+            "About this chart" note, and a chart with too few points says so in the chart's own empty words. */}
+        <Card testID="vehicle-history-card">
+          <Heading>Charge and health over time</Heading>
+          {earlierHistoryFailed ? <Caption style={{ color: t.watch, marginTop: space.xs }}>The earlier monitor's history could not be read, so these charts show this monitor only.</Caption> : null}
+          <View testID="vehicle-soc-history" style={{ marginTop: space.md }}>
+            {socShown.counted.length + socShown.rested.length >= 2 ? (
+              <>
+                <Text style={[T.label, { color: t.text }]}>State of charge over time</Text>
+                <Caption style={{ marginTop: 2, marginBottom: space.sm }}>How full the battery has been, day by day.</Caption>
+                <TrendChart
+                  data={socShown.counted}
+                  width={width - space.lg * 2 - space.lg * 2}
+                  color={t.accent}
+                  unit="%"
+                  yMin={0}
+                  yMax={100}
+                  gapS={3 * 3600}
+                  marks={socShown.rested.map((r) => ({ t: r.t, v: r.v, color: t.text, ...(r.settled ? { fill: t.text } : {}) }))}
+                />
+                <Row gap={space.md} style={{ marginTop: space.xs, flexWrap: 'wrap' }}>
+                  <Row gap={6} style={{ alignItems: 'center' }}>
+                    <View style={{ width: 14, height: 3, borderRadius: 2, backgroundColor: t.accent }} />
+                    <Caption>monitor's count (estimate)</Caption>
+                  </Row>
+                  <Row gap={6} style={{ alignItems: 'center' }}>
+                    <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: t.text }} />
+                    <Caption>resting reading, Good or better</Caption>
+                  </Row>
+                  <Row gap={6} style={{ alignItems: 'center' }}>
+                    <View style={{ width: 9, height: 9, borderRadius: 5, borderWidth: 2, borderColor: t.text }} />
+                    <Caption>resting reading, Estimated or Rough</Caption>
+                  </Row>
+                </Row>
+                <MoreText testID="vehicle-soc-history-about-toggle" style={{ marginTop: space.sm }}>
+                  <Caption>{socHistoryCaption(socShown, zeroedFlag) + earlierNote}</Caption>
+                </MoreText>
+              </>
+            ) : <Caption>State of charge: not enough history yet</Caption>}
+          </View>
+          <Divider />
+          <View testID="vehicle-soh-history">
+            {sohSeries.length >= 2 ? (
+              <>
+                <Text style={[T.label, { color: t.text }]}>State of health over time</Text>
+                <Caption style={{ marginTop: 2, marginBottom: space.sm }}>How healthy the battery measured at each engine start.</Caption>
+                <TrendChart
+                  data={sohSeries.map((p) => ({
+                    t: p.t, v: p.soh * 100,
+                    // The median's own precision - what the band is judged on - as the ribbon, and the line broken. The
+                    // full interval's lighter ribbon drew the health range, which is off the screen (E21). The line is broken
+                    // where the capture segment changes. The caption describes exactly these.
+                    ...(p.precisionLo != null && p.precisionHi != null ? { ilo: p.precisionLo * 100, ihi: p.precisionHi * 100 } : {}),
+                    ...(p.breakBefore ? { breakBefore: true } : {}),
+                  }))}
+                  width={width - space.lg * 2 - space.lg * 2}
+                  color={hc}
+                  unit="%"
+                  yMin={0}
+                  yMax={Math.max(100, ...sohSeries.map((p) => Math.max(p.soh, p.hi ?? 0, p.precisionHi ?? 0) * 100))}
+                  bands={[
+                    { from: 0, to: SOH_REPLACE_BELOW * 100, color: t.bad },
+                    { from: SOH_REPLACE_BELOW * 100, to: SOH_WATCH_BELOW * 100, color: t.watch },
+                  ]}
+                />
+                <MoreText testID="vehicle-soh-history-about-toggle" style={{ marginTop: space.sm }}>
+                  <Caption>{sohHistoryCaption(sohSeries, { frozenLeftOut, gaps: sohGaps }) + earlierNote}</Caption>
+                </MoreText>
+              </>
+            ) : <Caption>State of health: not enough history yet</Caption>}
+          </View>
+        </Card>
+
         {/* ---------------- last crank ---------------- */}
         {/* ⚠️ A CLOSED ROW STILL SAYS THE BAD NEWS. Closing a section hides the explanation, never the verdict: the
             card's own "Not a start" and "Weak" pills are repeated here, in their colours. */}
@@ -1396,134 +1505,6 @@ export default function VehicleScreen() {
         </>
         ) : null}
 
-        {/* ---------------- resting voltage ---------------- */}
-        {/* ⚠️ OCV ANSWERS A QUESTION THE CRANK TEST CANNOT. Internal resistance
-            catches plate degradation; resting voltage drifting down over months
-            catches sulfation and self-discharge, which a healthy-looking crank
-            hides completely. The app has always derived charge from OCV to correct
-            its coulomb counter and then thrown the reading away. */}
-        {/* ⚠️ THE READING THAT COUNTS, NOT THE NEWEST ROW (build 47). The board
-            measures once at 65 minutes and the voltage keeps sliding for hours -
-            20 to 115 mV on every real rest so far - so once the car has sat 4
-            hours the latest reading off the battery replaces the prediction.
-            Every reading, and how each was worked out, is one tap away. */}
-        <SectionRow testID="vehicle-resting-toggle" title="Resting voltage"
-          summary={shownRest ? `${shownRest.best.volts.toFixed(2)} V · ${shownRest.best.restedS != null ? `rested ${hoursText(shownRest.best.restedS)}` : 'still settling'} · ${clock(shownRest.best.atS)}` : 'No readings yet'}
-          open={isOpen('resting')} onToggle={() => toggleSection('resting')} />
-        {isOpen('resting') ? (
-        <>
-        <Pressable onPress={() => router.push(`/rests/${vehicle.id}`)} hitSlop={8} accessibilityRole="button" style={{ alignSelf: 'flex-end' }}>
-          <Caption style={{ color: t.accent, fontWeight: '600' }}>See all</Caption>
-        </Pressable>
-        <Card onPress={shownRest && deviceId ? () => router.push({ pathname: '/rest/[id]', params: { vehicle: vehicle.id, id: `${deviceId}:${shownRest.rest.id}`, at: String(shownRest.best.atS) } }) : undefined}>
-          {shownRest ? (
-            <>
-              {(() => {
-                // OCV-1 (B4.1): what the headline is at this reading's time since the engine stopped, then its
-                // qualifier. The reading is re-qualified with its own domain (rating, chemistry, device, its
-                // temperature), so a battery outside what the bounds were derived on is capped as such.
-                const b = shownRest.best;
-                const src: ReadingSource = b.readingSource ?? (b.kind === 'prediction' ? 'board-65' : 'log');
-                const qr = qualifiedReading(b.volts, {
-                  source: src, parkedS: b.parkedS ?? null, quietS: b.quietS ?? null, restedS: b.restedS,
-                  tempValid: b.tempValid, tempC: b.tempC, voltsCalibrated: restVoltsCalibrated(ci?.cal ?? null, shownRest.rest),
-                  chemistry: chemOk ? chem : null, isEma: src === 'log', own: ownSettling,
-                  domain: {
-                    tempC: b.tempValid ? b.tempC : null, cca: battery?.rated_cca ?? null, ah: battery?.rated_ah ?? null,
-                    chem: chemOk ? chem : null, device: deviceId,
-                  },
-                });
-                const rc = restCard({
-                  kind: b.kind, volts: b.volts, clockS: qr.clockS, ongoing: shownRest.rest.ongoing,
-                  stopObserved: shownRest.rest.engineOff, voltsQ: qr.voltsQ, socQ: qr.socQ,
-                  // readingCaps' clock: the log's parkedS when there is one, else the board's own rested_s.
-                  clockFrom: b.parkedS != null && Number.isFinite(b.parkedS) ? 'log' : 'board',
-                });
-                // ⚠️ DERIVED AT DISPLAY TIME FROM volts/temp_c, NEVER READ FROM A STORED soc (A08), and only
-                // through the guarded helpers: impliedSocPct is the isChemistry() boundary and the temperature
-                // verdict; the percentage itself is the qualified one (socQ, through socFromVoltsBand).
-                // B4.5 hand-off: no percentage for a reading whose rest lies under a window excluding 'ocv'
-                // (MULTISTREAM_WINDOW, CLOCK_UNRELIABLE, INTERLEAVED, BOOT_BURST, BENCH), as the export does.
-                // B5.5 (NEW-1): the one rule (restChargeExclusion: 'ocv', then 'charge'), the same the gauge, the SoC
-                // panel, the home card and the rest screens apply to this reading.
-                const ocvExcluded = restChargeExclusion(annotations, deviceId, b.atS, b.restedS, qr.clockS);
-                const guard = chemOk && rc.phase !== 'settling' && !ocvExcluded ? impliedSocPct(b.volts, chem, b.tempC, b.tempValid) : null;
-                const pctText = guard != null ? plainFigure(rc.pct.text) : '—';
-                // A board reading on a clock under 65 min (restCard names it, B4.1 review round 4) is withheld for
-                // its own reason, not "it reads high until it settles".
-                const pctHint = rc.phase === 'settling'
-                  ? (b.kind === 'settling' ? 'not yet - it reads high until it settles' : `withheld - ${rc.pct.reason}`)
-                  : !chemOk ? 'chemistry unknown'
-                    // B5.5 (review round 6): an excluded rest at an unmeasured temperature names both causes, as the gauge does.
-                    : ocvExcluded ? `withheld - ${ocvExcluded}${b.tempValid === false ? '; the temperature was not measured either' : ''}`
-                    : guard == null ? (b.pctWithheld ?? 'temperature not measured')
-                      : rc.pct.tier === 'withheld' ? `withheld - ${rc.pct.reason}`
-                        : `${rc.pct.range ? `${rc.pct.range} · ` : ''}${TIER_LABEL[rc.pct.tier]}${rc.pct.reason ? ` - ${rc.pct.reason}` : ''}`;
-                return (
-                  <>
-                    <Row gap={space.lg}>
-                      <Stat label="Latest" value={b.volts.toFixed(3)} unit="V" />
-                      <Stat label="Implies" value={pctText} hint={pctHint} />
-                      <Stat
-                        label="Rested"
-                        value={b.restedS != null ? hoursText(b.restedS).replace(' h', '') : '—'}
-                        unit={b.restedS != null ? 'h' : undefined}
-                        hint={rc.phase === 'settled' ? 'rested 12 h+'
-                          : b.kind === 'direct' ? unsettledHint(b)
-                          : b.kind === 'prediction' ? '65-min reading' : 'still settling'}
-                      />
-                    </Row>
-                    <Caption style={{ marginTop: space.sm }}>{`${rc.headline}: ${rc.voltsLine}`}</Caption>
-                  </>
-                );
-              })()}
-              <Caption style={{ marginTop: space.sm }}>{shownRest.best.label} · {clock(shownRest.best.atS)}</Caption>
-              {settlingNow ? (
-                <Caption style={{ marginTop: 2 }}>
-                  {settlingLine(settlingNow.rest, settlingNow.best, nowS)
-                    + (settlingNow.rest.ongoing
-                      ? ': a battery reads high for a few hours after a drive, so the last reading that counts stays here until this one has rested 4 hours.'
-                      : '. The last reading that counts stays here.')}
-                </Caption>
-              ) : null}
-              {shownRest.rest.check ? (
-                <Caption style={{ marginTop: 2 }}>
-                  {`The 65-minute reading was ${shownRest.rest.check.predicted.volts!.toFixed(3)} V; the battery read `
-                    + `${Math.abs(shownRest.rest.check.deltaMv).toFixed(0)} mV ${shownRest.rest.check.deltaMv < 0 ? 'lower' : 'higher'} later.`}
-                </Caption>
-              ) : null}
-              <Caption style={{ marginTop: space.sm, color: t.accent }}>Every reading in this rest, and how it was worked out ›</Caption>
-            </>
-          ) : terminalNow ? null : (
-            <Body dim>
-              No resting readings yet. The monitor measures one on its own once the car has been parked for an hour,
-              and keeps reading the battery for as long as it sits; they arrive with the next sync.
-            </Body>
-          )}
-          {terminalNow ? (
-            <Caption style={{ marginTop: shownRest ? space.sm : 0 }}>
-              {`${terminalNow.headline}: ${terminalNow.voltsLine}. No percentage until it has rested: a battery reads high for hours after a drive.`}
-            </Caption>
-          ) : null}
-        </Card>
-
-        {/* ⚠️ BESIDE THE CARD, NOT IN IT. The card's headline is the reading
-            that counts (restReadings.ts) and stays so; this sets the board's
-            frozen 65-minute number next to the tracking average of the same
-            rest, labelled, without picking one (ocvEma.ts). */}
-        {restTwoWays && (restTwoWays.r65?.volts != null || restTwoWays.ema) ? (
-          <MethodComparison
-            plain
-            title="Resting voltage, two ways"
-            methods={restVoltageMethods(restTwoWays.r65, restTwoWays.ema, restTwoWays.proj, { voltsCalibrated: restTwoWays.voltsCalibrated, chem: chemOk ? chem : null })}
-            hint={restTwoWays.ema
-              ? `Same rest as above. The tracking average is as of ${clock(restTwoWays.ema.atS)}; the 65-minute reading never changes after it is taken. Tap a row for how each is worked out.`
-              : 'Same rest as above. No tracking average: this phone holds no quiet logged readings for this rest.'}
-          />
-        ) : null}
-        </>
-        ) : null}
-
         {/* ---------------- what it draws while parked ---------------- *
          * ⚠️ READ FROM THE STORED ROW, NOT FROM A LIVE CONNECTION. The whole
          * point of this number is checking it while you are away from the car;
@@ -1534,93 +1515,6 @@ export default function VehicleScreen() {
           open={isOpen('parked')} onToggle={() => toggleSection('parked')} />
         {isOpen('parked') ? <ParkedDrawCard parked={parked} raw={rawState} zeroed={offsetCal.zeroed} cal={offsetCal} /> : null}
 
-        <SectionRow testID="vehicle-health-toggle" title="Health evidence"
-          // ⚠️ THE WARNINGS FIRST, THEN THE ONE LINE: at the threshold, no new start, a factor marked for checking. Each
-          // was on the default view until this row closed over it.
-          summary={[
-            wear?.atLine ? wear.heading : null,
-            staleLine,
-            soh?.factors.find((f) => factorMark(f).tone === 'watch')?.label != null
-              ? `${soh!.factors.find((f) => factorMark(f).tone === 'watch')!.label}: check` : null,
-          ].filter(Boolean).join(' · ') || (hq ? wear?.heading ?? '' : wear?.heading ?? 'No health figure yet')}
-          summaryColor={wear?.atLine || staleLine || soh?.factors.some((f) => factorMark(f).tone === 'watch') ? t.watch : undefined}
-          open={isOpen('health')} onToggle={() => toggleSection('health')} />
-        {isOpen('health') ? (
-        <>
-        {/* ---------------- projected life (SOH-11) ---------------- */}
-        {/* ⚠️ A RANGE OF A MEASURED TREND, OR WHY THERE IS NONE - NEVER A DATE.
-            The old card printed "About N months of service left" from a
-            per-crank line fitted across capture breaks (C4). The wear trend's
-            months go through the same qualifier as the methods row. */}
-        {wear ? (
-          <Card>
-            <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
-              <Heading style={{ flex: 1 }}>{wear.heading}</Heading>
-              {wear.tier ? <Pill label={TIER_LABEL[wear.tier]} color={tierColor(t, wear.tier)} /> : null}
-            </Row>
-            <Caption style={{ marginTop: space.sm }}>{wear.caption}</Caption>
-          </Card>
-        ) : null}
-
-        {/* ---------------- why this health number (PRE-4, SOH-6, SOH-8) ---------------- */}
-        {soh && hq ? (
-          <Card>
-            <Row style={{ justifyContent: 'space-between' }}>
-              {/* A width-withheld figure does show a number (E12), so "no health figure" would contradict the dial. */}
-              <Heading>{hv.value01 == null ? 'Why there is no health figure' : `Why ${plainFigure(hv.label)}`}</Heading>
-              {/* ⚠️ THE TIER, NOT "N% confident" (B4.1). The confidence heuristic
-                  is the alert path's (D51); what the figure can claim is its tier. */}
-              <Pill label={TIER_LABEL[hv.tier]} color={tierColor(t, hv.tier)} />
-            </Row>
-            <Caption style={{ marginTop: 2 }}>
-              {[wideFigureRange(hv) ? null : healthLabel(hq), soh.caption].filter(Boolean).join(' · ')}
-            </Caption>
-            {/* ⚠️ THE TERMS, NOT A SECOND POINT ESTIMATE. The range is the sum of
-                these, and each says what it is and how big. The Arrhenius curve
-                is a rejected comparison row (methods), not a range under the
-                headline (SOH-6, D14). */}
-            <View style={{ marginTop: space.sm }}>
-              {healthTermLines(hq, hSub).map((line, i) => <Caption key={i}>{line}</Caption>)}
-            </View>
-            {tempCaption ? <Caption style={{ marginTop: space.xs }}>{tempCaption}</Caption> : null}
-            {healthAsOfText(soh.asOfEpochS) ? <Caption style={{ marginTop: space.xs }}>{healthAsOfText(soh.asOfEpochS)}</Caption> : null}
-            {staleLine ? <Caption style={{ marginTop: 2, color: t.watch }}>{staleLine}</Caption> : null}
-            <View style={{ marginTop: space.sm }}>
-              {soh.factors.map((f, i) => (
-                <View key={i} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6 }}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[T.body, { color: t.text }]}>{f.label}</Text>
-                    <Caption>{f.value}</Caption>
-                  </View>
-                  {/* ⚠️ B5.4 (D5): "ok" ONLY FOR A FACTOR THAT REPORTS NOTHING WRONG. A green "ok" sat beside
-                      "dips to 7.65 V — below the 9.6 V floor": impact 0 means the dip is not counted twice in the
-                      score, not that it passed (factorMark). */}
-                  {(() => {
-                    const m = factorMark(f);
-                    return <Text style={[T.label, { color: m.tone === 'watch' ? t.watch : m.tone === 'good' ? t.good : t.textFaint }]}>{m.text}</Text>;
-                  })()}
-                </View>
-              ))}
-            </View>
-            {soh.basis === 'rated' ? (
-              <>
-                <Divider />
-                {/* ⚠️ THE REFERENCE IS A TEXTBOOK CONSTANT, AND THE CAPTION SAYS SO
-                    (W2-139). Its plausible spread is a term of the range above, when one is shown. */}
-                <Caption>{ratedBasisCaption(battery?.rated_cca, false)}</Caption>
-              </>
-            ) : null}
-          </Card>
-        ) : null}
-        </>
-        ) : null}
-
-        {/* ---------------- charge and health over time (history.ts) ------- *
-         * ⚠️ RE-RUNS OF THE FIGURES ABOVE, NOT NEW ONES. The health line is
-         * computeSoh as it stood after each usable crank, drawn only where it
-         * would have given a band; the charge line is the board's own count,
-         * with the settled resting readings as separate dots - the check on a
-         * count that drifts with the unzeroed current channel. */}
         {/* E19: end of life to the best of the data, without a date the data cannot support. */}
         {summary.eol ? (
           <>
@@ -1643,309 +1537,6 @@ export default function VehicleScreen() {
               </Card>
             ) : null}
           </>
-        ) : null}
-        {earlierHistoryFailed ? <Caption style={{ color: t.watch, marginBottom: space.sm }}>The earlier monitor's history could not be read, so these charts show this monitor only.</Caption> : null}
-        {socShown.counted.length + socShown.rested.length >= 2 ? (
-          <>
-            <SectionRow testID="vehicle-soc-history-toggle" title="State of charge over time" open={isOpen('socHistory')} onToggle={() => toggleSection('socHistory')} />
-            {isOpen('socHistory') ? (
-            <Card>
-              <TrendChart
-                data={socShown.counted}
-                width={width - space.lg * 2 - space.lg * 2}
-                color={t.accent}
-                unit="%"
-                yMin={0}
-                yMax={100}
-                gapS={3 * 3600}
-                marks={socShown.rested.map((r) => ({ t: r.t, v: r.v, color: t.text, ...(r.settled ? { fill: t.text } : {}) }))}
-              />
-              <Row gap={space.md} style={{ marginTop: space.xs, flexWrap: 'wrap' }}>
-                <Row gap={6} style={{ alignItems: 'center' }}>
-                  <View style={{ width: 14, height: 3, borderRadius: 2, backgroundColor: t.accent }} />
-                  <Caption>monitor's count (estimate)</Caption>
-                </Row>
-                <Row gap={6} style={{ alignItems: 'center' }}>
-                  <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: t.text }} />
-                  <Caption>resting reading, Good or better</Caption>
-                </Row>
-                <Row gap={6} style={{ alignItems: 'center' }}>
-                  <View style={{ width: 9, height: 9, borderRadius: 5, borderWidth: 2, borderColor: t.text }} />
-                  <Caption>resting reading, Estimated or Rough</Caption>
-                </Row>
-              </Row>
-              <MoreText testID="vehicle-soc-history-about-toggle" style={{ marginTop: space.sm }}>
-                <Caption>{socHistoryCaption(socShown, zeroedFlag) + earlierNote}</Caption>
-              </MoreText>
-            </Card>
-            ) : null}
-          </>
-        ) : null}
-        {sohSeries.length >= 2 ? (
-          <>
-            <SectionRow testID="vehicle-soh-history-toggle" title="State of health over time" open={isOpen('sohHistory')} onToggle={() => toggleSection('sohHistory')} />
-            {isOpen('sohHistory') ? (
-            <Card>
-              <TrendChart
-                data={sohSeries.map((p) => ({
-                  t: p.t, v: p.soh * 100,
-                  // The median's own precision - what the band is judged on - as the ribbon, and the line broken. The
-                  // full interval's lighter ribbon drew the health range, which is off the screen (E21). The line is broken
-                  // where the capture segment changes. The caption describes exactly these.
-                  ...(p.precisionLo != null && p.precisionHi != null ? { ilo: p.precisionLo * 100, ihi: p.precisionHi * 100 } : {}),
-                  ...(p.breakBefore ? { breakBefore: true } : {}),
-                }))}
-                width={width - space.lg * 2 - space.lg * 2}
-                color={hc}
-                unit="%"
-                yMin={0}
-                yMax={Math.max(100, ...sohSeries.map((p) => Math.max(p.soh, p.hi ?? 0, p.precisionHi ?? 0) * 100))}
-                bands={[
-                  { from: 0, to: SOH_REPLACE_BELOW * 100, color: t.bad },
-                  { from: SOH_REPLACE_BELOW * 100, to: SOH_WATCH_BELOW * 100, color: t.watch },
-                ]}
-              />
-              <MoreText testID="vehicle-soh-history-about-toggle" style={{ marginTop: space.sm }}>
-                <Caption>{sohHistoryCaption(sohSeries, { frozenLeftOut, gaps: sohGaps }) + earlierNote}</Caption>
-              </MoreText>
-            </Card>
-            ) : null}
-          </>
-        ) : null}
-        {resistanceChart.points.length >= 2 ? (
-          <>
-            <SectionRow testID="vehicle-resistance-history-toggle" title="Internal resistance over time" open={isOpen('resistanceHistory')} onToggle={() => toggleSection('resistanceHistory')} />
-            {isOpen('resistanceHistory') ? (
-            <Card>
-              <ResistanceChart points={resistanceChart.points} width={width - space.lg * 2 - space.lg * 2} color={t.watch} />
-              <MoreText testID="vehicle-resistance-history-about-toggle" style={{ marginTop: space.sm }}>
-                <Caption>{'Each point is one start that passes the health checks, normalised to 25 °C. Filled points follow 8 h or more of rest. '
-                  + `The line breaks where the monitor's crank capture changed.${earlierNote}`}</Caption>
-              </MoreText>
-            </Card>
-            ) : null}
-          </>
-        ) : null}
-
-        {/* ---------------- voltage trend ---------------- */}
-        {trendShown.length > 2 ? (
-          <>
-            {/* ⚠️ THIS IS NOT THE RESTING VOLTAGE, AND CALLING IT THAT WAS
-                WRONG TWICE OVER. It is the hourly AVERAGE of every logged
-                sample - driving, charging and parked alike - so alternator
-                hours sit in it at 14 V and pull the line up. The resting
-                voltage has its own section above, built from OCV rows taken
-                only after the battery has actually rested, and conflating the
-                two makes a car that is driven daily look healthier than one
-                that sits. The window was invented too: the query applies a
-                30-day filter to the ROLLUPS, which is where that came from,
-                but the heading said "resting voltage". */}
-            <SectionRow testID="vehicle-voltage-history-toggle" title="Terminal voltage, hourly average" open={isOpen('voltageHistory')} onToggle={() => toggleSection('voltageHistory')} />
-            {isOpen('voltageHistory') ? (
-            <Card>
-              <TrendChart
-                data={trendShown}
-                width={width - space.lg * 2 - space.lg * 2}
-                color={t.accent}
-                // Hourly points: a longer hole is hours nobody logged, not a straight line between its ends.
-                gapS={3 * 3600}
-                // Fixed to the range that actually means something for a 12 V
-                // lead-acid battery. Auto-scaling to the data made a tenth of a
-                // volt of sensor noise fill the frame and pushed the
-                // discharged-battery thresholds off the chart entirely.
-                yMin={11.6}
-                yMax={CHARGING_VOLTS}
-                bands={[
-                  { from: 11.6, to: 12.0, color: t.bad },
-                  { from: 12.0, to: 12.4, color: t.watch },
-                ]}
-              />
-              {/* ⚠️ NOT BEHIND THE TOGGLE: this says the chart stops 14 days early, which the line itself cannot (D8). */}
-              {trendRecent === 'unread' ? (
-                <Caption style={{ marginTop: space.sm, color: t.watch }}>
-                  The last 14 days are not shown: only older hours are kept as hourly summaries, and the raw readings for the recent ones could not be read.
-                </Caption>
-              ) : null}
-              <MoreText testID="vehicle-voltage-history-about-toggle" style={{ marginTop: space.sm }}>
-              <Caption>
-                Shaded band is the average; the lighter fill spans the minimum and maximum in each hour.
-                Below 12.4 V at rest is a partly discharged battery; below 12.0 V it is deeply discharged.
-                {trendRecent === 'raw'
-                  ? ' Hours from the last 14 days are averaged on this phone from the raw readings; older hours come from the stored hourly summaries.'
-                  : ''}
-              </Caption>
-              </MoreText>
-            </Card>
-            ) : null}
-          </>
-        ) : null}
-
-        {/* The evidence for the numbers at the top of the screen, so it stays next to them, above the charts.
-            Opt-in since 2026-11-04 (Chris). Nothing here is computed until it is opened. */}
-        <SectionRow testID="vehicle-how-calculated-toggle" title="How this is calculated" summary="Every method, side by side" open={howCalculatedOpen}
-          onToggle={() => setHowCalculatedOpen((o) => !o)} />
-        {howCalculatedOpen ? (
-        <>
-        <MethodComparison
-          plain
-          title="State of charge"
-          methods={socMethods({
-            // ⚠️ PROVENANCE, OR NOTHING (W1-069). telemetry.soc is already gated
-            // on the board's anchor (main.cpp writes est.socPct only when
-            // g_soc.anchored(), since before 0.22). The app-side fallback was
-            // not: an unanchored placeholder printed as the primary "State of
-            // charge" directly under a gauge correctly reading '—'.
-            // ⚠️ THE PHONE'S ROW IS THE SOC-7 COUNT, NEVER THE LEGACY FIELDS (B3.2 review). Those keep the
-            // 30-minute pull, any settled seed and the 60 Ah fallback for the alert path only (D51); the
-            // count is what the gauge qualifies, and its row carries the same qualifier.
-            // ⚠️ AND NOT ITS VALUE BEFORE ITS GAP HAS BEEN CHECKED (review round 3): the gauge withholds a connect
-            // count until recheckCountGap has looked at the log of the gap (C5), so this row does too.
-            // ⚠️ BOTH COUNTS, NEVER ONE INSTEAD OF THE OTHER (B3.2 review round 4; B3.2 Risk line, section 1
-            // rule 2). The monitor's row is its live count (this vehicle's board only, review round 5), or -
-            // otherwise - the logged count chargeFigure made the headline; the phone's SOC-7 count goes under it
-            // as its own row with its own qualifier.
-            // ⚠️ B5.4 (D1/D3): THE TRUE REASON WHEN NEITHER COUNT IS SHOWN. With no live frame and no phone count the
-            // row said "Not anchored yet - the battery has not rested long enough" while 12 rested readings and the
-            // board's logged count existed. coulombRows gives each count's real reason (the board's logged count
-            // not the headline, or not bandable on this firmware; the phone's count with no 12-hour anchor) and
-            // keeps both counts and B3.2's isLive gates: no value is shown that was not shown before.
-            ...coulombRows({
-              boardPanelSoc, phoneCountRow, charge, boardIn,
-              boardLogged: newestRow?.soc != null && Number.isFinite(newestRow.soc),
-              restTempValid: restedForDisplay ? restedForDisplay.tempValid === true : null,
-              firmware: device?.firmware ?? null,
-            }),
-            restedOcvRestedS: restedForDisplay?.restedS ?? null,
-            // ⚠️ THE NEWEST SETTLED READING, NOT ocv[ocv.length - 1] - which on a
-            // DESC list is the OLDEST row in the window (W1-070).
-            restedOcv: restedForDisplay?.volts ?? null,
-            restedOcvTempC: restedForDisplay?.tempC ?? null,
-            // ⚠️ THE VERDICT TRAVELS WITH THE TEMPERATURE (B1.6 review round
-            // 2): a stuck value is still a finite number, and this panel
-            // printed "88.4 %" from one while the gauge withheld it.
-            restedOcvTempValid: restedForDisplay?.tempValid === true,
-            restedOcvAgeS: restedForDisplay?.ageS ?? null,
-            // B5.5 (NEW-1): the resting card's exclusion, so this row cannot print what the card withholds.
-            restedOcvExcluded: restedForDisplay?.excluded ?? null,
-            // ⚠️ THIS VEHICLE'S BOARD ONLY (B3.2 review round 5 note, a leak older than B3.2): ungated, the
-            // terminal row converted another connected board's voltage with this vehicle's temperature verdict.
-            liveVolts: isLive ? telemetry?.volts ?? null : null,
-            liveTempC: isLive ? telemetry?.tempC ?? null : null,
-            liveTempValid: liveTempOk,
-            chemistry: chem,
-          })}
-        />
-        <MethodComparison
-          plain
-          title="State of health"
-          methods={hideArrhenius(sohMethods({
-            // SOH-14 / C4: the crank itself (marked: frozen, data quality), so every row reads the app's own
-            // dV/|I| on the CDR curve and a refused temperature voids the normalised rows; the board's r_int
-            // gets its own row. The deprecated normalised inputs are not passed.
-            crank: lastMeasurableCrank,
-            // B5.4 review round 1: with the marks unread its windows are unknown - no resistance row (fail closed).
-            marksFailed: cranksMarksFailed,
-            r0At25: null,
-            ratedCca: battery?.rated_cca ?? null,
-            // The board's cca_est is (v_rest - 7.2) / r_int: with no r_int it
-            // packs 0, which is "not computed", not a 0-CCA battery.
-            measuredCca: lastMeasurableCrank?.rInt != null && lastMeasurableCrank.ccaEst > 0 ? lastMeasurableCrank.ccaEst : null,
-            baselineResistance: battery?.baseline_resistance ?? null,
-            chemistry: chem,
-            // SOH-7 / SOH-9: the headline's three labelled sets and the change since monitoring began.
-            subsets: soh?.subsets ?? null,
-            changeSinceStart: summary.changeSinceStart ?? null,
-            // B5.4 (D2): the single-crank rows are qualified with the headline's own reference terms.
-            ratedCcaSource: hbCcaSource as Parameters<typeof sohMethods>[0]['ratedCcaSource'],
-            groupRange: (() => { const g = hbGroup ? findGroup(hbGroup) : null; return g ? { ccaMin: g.ccaMin, ccaMax: g.ccaMax } : null; })(),
-            ratedAh: hbAh, deviceId,
-          }))}
-          hint={
-            /* ⚠️ THESE ARE ONE CRANK, AND THE HEADLINE DELIBERATELY IS NOT.
-               computeSoh takes a median of up to ten and refuses a band under
-               MIN_CRANKS_FOR_A_BAND, because a single cold-soaked start should
-               not condemn a battery and a single warm one should not exonerate
-               it. This panel compares METHODS on the latest crank, so with too
-               few cranks it printed a confident-looking percentage directly
-               below a headline reading Unknown - the same battery answered two
-               ways on one screen. Saying so is the fix; widening the gate to
-               make them agree would be publishing the number the gate exists
-               to withhold. */
-            /* ⚠️ THE CAVEAT LEADS, because the numbers below are percentages
-               and a percentage is read as a verdict whatever sits under it.
-               Two different reasons the health figure above may be absent, and
-               they are not interchangeable: too FEW qualifying cranks, or a
-               crank that does not qualify - and WHY it does not qualify (flat,
-               no temperature, a sampler flag, an unknown chemistry) is said
-               per reason by measurementRefusalHint, not with one template. */
-            comparisonRefusal
-              ? measurementRefusalHint(comparisonRefusal)
-              : gradeCranks.length < MIN_CRANKS_FOR_A_BAND
-                ? `From the latest crank alone — ${gradeCranks.length} usable of ${MIN_CRANKS_FOR_A_BAND} needed before health is reported above. Shown to compare the methods, not as this battery's health. Tap a row to see what it measures and where it is weak.`
-                : 'From the latest crank; the health figure above is a median of up to ten. Tap a row to see what it measures and where it is weak.'
-          }
-        />
-        {/* ⚠️ Chris, 2026-10-22: the Arrhenius row is hidden here too (methodsSoh.ts' temp-arrhenius, same
-            HIDDEN_METHOD_IDS filter as the SoH panel above) - the one-sided case against it (SOH-6, D14)
-            reverses the 2026-09-25 "show both" call. The CDR curve is what normalises the headline; this
-            panel is now the raw figure and the lagged-temperature estimate shown beside it, never chosen
-            over it. Only rendered when there is a real crank behind it - an empty comparison teaches nothing. */}
-        {lastMeasurableCrank?.rInt != null ? (
-          <MethodComparison
-            plain
-            title="Temperature normalisation"
-            methods={hideArrhenius(tempMethods({
-              r0Raw: lastMeasurableCrank.rInt,
-              // A stuck sensor is no temperature (frozenTemp.ts), and neither is one under a temperature-purpose
-              // annotation (TEMP_INVALID, ...; sohMethods voids its rows the same way): no correction from it.
-              tempC: lastCrankTempVoid ? null : lastMeasurableCrank.tempC ?? null,
-              // B5.4 review round 1: the same R-refusal rule as the SoH panel above and the crank card (a ground
-              // test, an interleaved window, no start, rest uncertain, clipped, marks unread): no mΩ row then.
-              rRefused: crankRRefusal(lastMeasurableCrank, { marksFailed: cranksMarksFailed }),
-            }))}
-            hint={crankRRefusal(lastMeasurableCrank, { marksFailed: cranksMarksFailed })
-              ? `The newest crank's resistance is not a measurement (${crankRRefusal(lastMeasurableCrank, { marksFailed: cranksMarksFailed })}), so no curve is applied to it.`
-              : lastCrankTempVoid
-              ? "The monitor's temperature reading for this crank is not a measurement (stuck, or marked invalid), so the curve cannot correct it to 25 °C."
-              : `Measured at ${lastMeasurableCrank.tempC != null ? `${lastMeasurableCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}.`}
-          />
-        ) : null}
-        {/* ---------------- how the OCV is arrived at ---------------- *
-         * ⚠️ SIX METHODS, NO WINNER PICKED. Chris, 2026-09-27: "include many
-         * different methods that we could read for the open circuit voltage,
-         * since we're just now testing... we can then compare and contrast all
-         * of the different algorithms to see which one is more accurate." The
-         * CDR's own is marked primary because it is the one the rest of this
-         * screen uses - not because it is the best, which it measurably is
-         * not on the data so far. */}
-        {restCurve.length >= 20 && restCurveExcluded ? (
-          <Card>
-            <Caption>Open-circuit voltage</Caption>
-            <Body dim style={{ marginTop: 2 }}>—</Body>
-            <Caption style={{ marginTop: space.xs, color: t.watch }}>
-              {`Withheld: this rest is ${restCurveExcluded}, so no open-circuit voltage is estimated from it.`}
-            </Caption>
-          </Card>
-        ) : restCurve.length >= 20 ? (
-          <MethodComparison
-            plain
-            title="Open-circuit voltage"
-            methods={ocvMethods(restCurve, { ongoing: restCurveOngoing, voltsCalibrated: restVoltsCal, chem: chemOk ? chem : null })}
-            hint={`Each predicts the voltage 12 hours after ${ocvHorizonText(restStop?.stopObserved === true)} - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest${restCurveOngoing ? ' so far' : ', where its log ends'}. Compare each only with the measured row in its own space; the flooded curve runs about 8 mV per 1% charge. Tap a row for what each assumes.`}
-          />
-        ) : null}
-
-        <MethodComparison
-          plain
-          title="End of life"
-          methods={eolMethods({
-            // SOH-11 / C4: the wear trend fleetHealth fitted; its qualifier decides whether months are shown.
-            wear: summary.wear ?? null,
-            ratedCca: battery?.rated_cca ?? null,
-            baselineResistance: battery?.baseline_resistance ?? null,
-          })}
-        />
-        </>
         ) : null}
 
         {/* ---------------- battery ---------------- */}
@@ -2035,6 +1626,461 @@ export default function VehicleScreen() {
           {device?.device_id ? <KeyValue k="Monitor ID" v={device.label ?? device.device_id} /> : null}
         </Card>
         </>
+        ) : null}
+
+        {/* ---------------- technical details ---------------- *
+         * Chris, 2026-11-05: "allow for detail that is for us testers". Everything that was its own row here is still
+         * here, each with its own toggle, one tap further in. ⚠️ A CLOSED ROW STILL SAYS THE BAD NEWS: the Health
+         * evidence warnings ride on this group's summary in their colour, so closing the group hides none of them. */}
+        <SectionRow testID="vehicle-technical-toggle" title="Technical details"
+          summary={healthWarnings[0] ?? 'Resting voltage, health evidence, charts, method'}
+          summaryColor={healthWarnings.length ? t.watch : undefined}
+          open={isOpen('technical')} onToggle={() => toggleSection('technical')} />
+        {isOpen('technical') ? (
+          // Inset with a rule so the rows read as inside Technical details; its charts lose the same width (techInset).
+          <View testID="vehicle-technical" style={{ gap: space.md, marginLeft: space.xs, paddingLeft: space.md, borderLeftWidth: 2, borderLeftColor: t.border }}>
+            {/* ---------------- resting voltage ---------------- */}
+            {/* ⚠️ OCV ANSWERS A QUESTION THE CRANK TEST CANNOT. Internal resistance
+                catches plate degradation; resting voltage drifting down over months
+                catches sulfation and self-discharge, which a healthy-looking crank
+                hides completely. The app has always derived charge from OCV to correct
+                its coulomb counter and then thrown the reading away. */}
+            {/* ⚠️ THE READING THAT COUNTS, NOT THE NEWEST ROW (build 47). The board
+                measures once at 65 minutes and the voltage keeps sliding for hours -
+                20 to 115 mV on every real rest so far - so once the car has sat 4
+                hours the latest reading off the battery replaces the prediction.
+                Every reading, and how each was worked out, is one tap away. */}
+            <SectionRow testID="vehicle-resting-toggle" title="Resting voltage"
+              summary={shownRest ? `${shownRest.best.volts.toFixed(2)} V · ${shownRest.best.restedS != null ? `rested ${hoursText(shownRest.best.restedS)}` : 'still settling'} · ${clock(shownRest.best.atS)}` : 'No readings yet'}
+              open={isOpen('resting')} onToggle={() => toggleSection('resting')} />
+            {isOpen('resting') ? (
+            <>
+            <Pressable onPress={() => router.push(`/rests/${vehicle.id}`)} hitSlop={8} accessibilityRole="button" style={{ alignSelf: 'flex-end' }}>
+              <Caption style={{ color: t.accent, fontWeight: '600' }}>See all</Caption>
+            </Pressable>
+            <Card onPress={shownRest && deviceId ? () => router.push({ pathname: '/rest/[id]', params: { vehicle: vehicle.id, id: `${deviceId}:${shownRest.rest.id}`, at: String(shownRest.best.atS) } }) : undefined}>
+              {shownRest ? (
+                <>
+                  {(() => {
+                    // OCV-1 (B4.1): what the headline is at this reading's time since the engine stopped, then its
+                    // qualifier. The reading is re-qualified with its own domain (rating, chemistry, device, its
+                    // temperature), so a battery outside what the bounds were derived on is capped as such.
+                    const b = shownRest.best;
+                    const src: ReadingSource = b.readingSource ?? (b.kind === 'prediction' ? 'board-65' : 'log');
+                    const qr = qualifiedReading(b.volts, {
+                      source: src, parkedS: b.parkedS ?? null, quietS: b.quietS ?? null, restedS: b.restedS,
+                      tempValid: b.tempValid, tempC: b.tempC, voltsCalibrated: restVoltsCalibrated(ci?.cal ?? null, shownRest.rest),
+                      chemistry: chemOk ? chem : null, isEma: src === 'log', own: ownSettling,
+                      domain: {
+                        tempC: b.tempValid ? b.tempC : null, cca: battery?.rated_cca ?? null, ah: battery?.rated_ah ?? null,
+                        chem: chemOk ? chem : null, device: deviceId,
+                      },
+                    });
+                    const rc = restCard({
+                      kind: b.kind, volts: b.volts, clockS: qr.clockS, ongoing: shownRest.rest.ongoing,
+                      stopObserved: shownRest.rest.engineOff, voltsQ: qr.voltsQ, socQ: qr.socQ,
+                      // readingCaps' clock: the log's parkedS when there is one, else the board's own rested_s.
+                      clockFrom: b.parkedS != null && Number.isFinite(b.parkedS) ? 'log' : 'board',
+                    });
+                    // ⚠️ DERIVED AT DISPLAY TIME FROM volts/temp_c, NEVER READ FROM A STORED soc (A08), and only
+                    // through the guarded helpers: impliedSocPct is the isChemistry() boundary and the temperature
+                    // verdict; the percentage itself is the qualified one (socQ, through socFromVoltsBand).
+                    // B4.5 hand-off: no percentage for a reading whose rest lies under a window excluding 'ocv'
+                    // (MULTISTREAM_WINDOW, CLOCK_UNRELIABLE, INTERLEAVED, BOOT_BURST, BENCH), as the export does.
+                    // B5.5 (NEW-1): the one rule (restChargeExclusion: 'ocv', then 'charge'), the same the gauge, the SoC
+                    // panel, the home card and the rest screens apply to this reading.
+                    const ocvExcluded = restChargeExclusion(annotations, deviceId, b.atS, b.restedS, qr.clockS);
+                    const guard = chemOk && rc.phase !== 'settling' && !ocvExcluded ? impliedSocPct(b.volts, chem, b.tempC, b.tempValid) : null;
+                    const pctText = guard != null ? plainFigure(rc.pct.text) : '—';
+                    // A board reading on a clock under 65 min (restCard names it, B4.1 review round 4) is withheld for
+                    // its own reason, not "it reads high until it settles".
+                    const pctHint = rc.phase === 'settling'
+                      ? (b.kind === 'settling' ? 'not yet - it reads high until it settles' : `withheld - ${rc.pct.reason}`)
+                      : !chemOk ? 'chemistry unknown'
+                        // B5.5 (review round 6): an excluded rest at an unmeasured temperature names both causes, as the gauge does.
+                        : ocvExcluded ? `withheld - ${ocvExcluded}${b.tempValid === false ? '; the temperature was not measured either' : ''}`
+                        : guard == null ? (b.pctWithheld ?? 'temperature not measured')
+                          : rc.pct.tier === 'withheld' ? `withheld - ${rc.pct.reason}`
+                            : `${rc.pct.range ? `${rc.pct.range} · ` : ''}${TIER_LABEL[rc.pct.tier]}${rc.pct.reason ? ` - ${rc.pct.reason}` : ''}`;
+                    return (
+                      <>
+                        <Row gap={space.lg}>
+                          <Stat label="Latest" value={b.volts.toFixed(3)} unit="V" />
+                          <Stat label="Implies" value={pctText} hint={pctHint} />
+                          <Stat
+                            label="Rested"
+                            value={b.restedS != null ? hoursText(b.restedS).replace(' h', '') : '—'}
+                            unit={b.restedS != null ? 'h' : undefined}
+                            hint={rc.phase === 'settled' ? 'rested 12 h+'
+                              : b.kind === 'direct' ? unsettledHint(b)
+                              : b.kind === 'prediction' ? '65-min reading' : 'still settling'}
+                          />
+                        </Row>
+                        <Caption style={{ marginTop: space.sm }}>{`${rc.headline}: ${rc.voltsLine}`}</Caption>
+                      </>
+                    );
+                  })()}
+                  <Caption style={{ marginTop: space.sm }}>{shownRest.best.label} · {clock(shownRest.best.atS)}</Caption>
+                  {settlingNow ? (
+                    <Caption style={{ marginTop: 2 }}>
+                      {settlingLine(settlingNow.rest, settlingNow.best, nowS)
+                        + (settlingNow.rest.ongoing
+                          ? ': a battery reads high for a few hours after a drive, so the last reading that counts stays here until this one has rested 4 hours.'
+                          : '. The last reading that counts stays here.')}
+                    </Caption>
+                  ) : null}
+                  {shownRest.rest.check ? (
+                    <Caption style={{ marginTop: 2 }}>
+                      {`The 65-minute reading was ${shownRest.rest.check.predicted.volts!.toFixed(3)} V; the battery read `
+                        + `${Math.abs(shownRest.rest.check.deltaMv).toFixed(0)} mV ${shownRest.rest.check.deltaMv < 0 ? 'lower' : 'higher'} later.`}
+                    </Caption>
+                  ) : null}
+                  <Caption style={{ marginTop: space.sm, color: t.accent }}>Every reading in this rest, and how it was worked out ›</Caption>
+                </>
+              ) : terminalNow ? null : (
+                <Body dim>
+                  No resting readings yet. The monitor measures one on its own once the car has been parked for an hour,
+                  and keeps reading the battery for as long as it sits; they arrive with the next sync.
+                </Body>
+              )}
+              {terminalNow ? (
+                <Caption style={{ marginTop: shownRest ? space.sm : 0 }}>
+                  {`${terminalNow.headline}: ${terminalNow.voltsLine}. No percentage until it has rested: a battery reads high for hours after a drive.`}
+                </Caption>
+              ) : null}
+            </Card>
+
+            {/* ⚠️ BESIDE THE CARD, NOT IN IT. The card's headline is the reading
+                that counts (restReadings.ts) and stays so; this sets the board's
+                frozen 65-minute number next to the tracking average of the same
+                rest, labelled, without picking one (ocvEma.ts). */}
+            {restTwoWays && (restTwoWays.r65?.volts != null || restTwoWays.ema) ? (
+              <MethodComparison
+                plain
+                title="Resting voltage, two ways"
+                methods={restVoltageMethods(restTwoWays.r65, restTwoWays.ema, restTwoWays.proj, { voltsCalibrated: restTwoWays.voltsCalibrated, chem: chemOk ? chem : null })}
+                hint={restTwoWays.ema
+                  ? `Same rest as above. The tracking average is as of ${clock(restTwoWays.ema.atS)}; the 65-minute reading never changes after it is taken. Tap a row for how each is worked out.`
+                  : 'Same rest as above. No tracking average: this phone holds no quiet logged readings for this rest.'}
+              />
+            ) : null}
+            </>
+            ) : null}
+
+            <SectionRow testID="vehicle-health-toggle" title="Health evidence"
+              // ⚠️ THE WARNINGS FIRST, THEN THE ONE LINE: at the threshold, no new start, a factor marked for checking. Each
+              // was on the default view until this row closed over it.
+              summary={healthWarnings.join(' · ') || (hq ? wear?.heading ?? '' : wear?.heading ?? 'No health figure yet')}
+              summaryColor={healthWarned ? t.watch : undefined}
+              open={isOpen('health')} onToggle={() => toggleSection('health')} />
+            {isOpen('health') ? (
+            <>
+            {/* ---------------- projected life (SOH-11) ---------------- */}
+            {/* ⚠️ A RANGE OF A MEASURED TREND, OR WHY THERE IS NONE - NEVER A DATE.
+                The old card printed "About N months of service left" from a
+                per-crank line fitted across capture breaks (C4). The wear trend's
+                months go through the same qualifier as the methods row. */}
+            {wear ? (
+              <Card>
+                <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                  <Heading style={{ flex: 1 }}>{wear.heading}</Heading>
+                  {wear.tier ? <Pill label={TIER_LABEL[wear.tier]} color={tierColor(t, wear.tier)} /> : null}
+                </Row>
+                <Caption style={{ marginTop: space.sm }}>{wear.caption}</Caption>
+              </Card>
+            ) : null}
+
+            {/* ---------------- why this health number (PRE-4, SOH-6, SOH-8) ---------------- */}
+            {soh && hq ? (
+              <Card>
+                <Row style={{ justifyContent: 'space-between' }}>
+                  {/* A width-withheld figure does show a number (E12), so "no health figure" would contradict the dial. */}
+                  <Heading>{hv.value01 == null ? 'Why there is no health figure' : `Why ${plainFigure(hv.label)}`}</Heading>
+                  {/* ⚠️ THE TIER, NOT "N% confident" (B4.1). The confidence heuristic
+                      is the alert path's (D51); what the figure can claim is its tier. */}
+                  <Pill label={TIER_LABEL[hv.tier]} color={tierColor(t, hv.tier)} />
+                </Row>
+                <Caption style={{ marginTop: 2 }}>
+                  {[wideFigureRange(hv) ? null : healthLabel(hq), soh.caption].filter(Boolean).join(' · ')}
+                </Caption>
+                {/* ⚠️ THE TERMS, NOT A SECOND POINT ESTIMATE. The range is the sum of
+                    these, and each says what it is and how big. The Arrhenius curve
+                    is a rejected comparison row (methods), not a range under the
+                    headline (SOH-6, D14). */}
+                <View style={{ marginTop: space.sm }}>
+                  {healthTermLines(hq, hSub).map((line, i) => <Caption key={i}>{line}</Caption>)}
+                </View>
+                {tempCaption ? <Caption style={{ marginTop: space.xs }}>{tempCaption}</Caption> : null}
+                {healthAsOfText(soh.asOfEpochS) ? <Caption style={{ marginTop: space.xs }}>{healthAsOfText(soh.asOfEpochS)}</Caption> : null}
+                {staleLine ? <Caption style={{ marginTop: 2, color: t.watch }}>{staleLine}</Caption> : null}
+                <View style={{ marginTop: space.sm }}>
+                  {soh.factors.map((f, i) => (
+                    <View key={i} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6 }}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[T.body, { color: t.text }]}>{f.label}</Text>
+                        <Caption>{f.value}</Caption>
+                      </View>
+                      {/* ⚠️ B5.4 (D5): "ok" ONLY FOR A FACTOR THAT REPORTS NOTHING WRONG. A green "ok" sat beside
+                          "dips to 7.65 V — below the 9.6 V floor": impact 0 means the dip is not counted twice in the
+                          score, not that it passed (factorMark). */}
+                      {(() => {
+                        const m = factorMark(f);
+                        return <Text style={[T.label, { color: m.tone === 'watch' ? t.watch : m.tone === 'good' ? t.good : t.textFaint }]}>{m.text}</Text>;
+                      })()}
+                    </View>
+                  ))}
+                </View>
+                {soh.basis === 'rated' ? (
+                  <>
+                    <Divider />
+                    {/* ⚠️ THE REFERENCE IS A TEXTBOOK CONSTANT, AND THE CAPTION SAYS SO
+                        (W2-139). Its plausible spread is a term of the range above, when one is shown. */}
+                    <Caption>{ratedBasisCaption(battery?.rated_cca, false)}</Caption>
+                  </>
+                ) : null}
+              </Card>
+            ) : null}
+            </>
+            ) : null}
+
+            {/* The same caveat as the history card's, beside the two charts that also join the earlier monitor's history. */}
+            {earlierHistoryFailed ? <Caption style={{ color: t.watch }}>The earlier monitor's history could not be read, so these charts show this monitor only.</Caption> : null}
+            {resistanceChart.points.length >= 2 ? (
+              <>
+                <SectionRow testID="vehicle-resistance-history-toggle" title="Internal resistance over time" open={isOpen('resistanceHistory')} onToggle={() => toggleSection('resistanceHistory')} />
+                {isOpen('resistanceHistory') ? (
+                <Card>
+                  <ResistanceChart points={resistanceChart.points} width={width - space.lg * 2 - space.lg * 2 - techInset} color={t.watch} />
+                  <MoreText testID="vehicle-resistance-history-about-toggle" style={{ marginTop: space.sm }}>
+                    <Caption>{'Each point is one start that passes the health checks, normalised to 25 °C. Filled points follow 8 h or more of rest. '
+                      + `The line breaks where the monitor's crank capture changed.${earlierNote}`}</Caption>
+                  </MoreText>
+                </Card>
+                ) : null}
+              </>
+            ) : null}
+
+            {/* ---------------- voltage trend ---------------- */}
+            {trendShown.length > 2 ? (
+              <>
+                {/* ⚠️ THIS IS NOT THE RESTING VOLTAGE, AND CALLING IT THAT WAS
+                    WRONG TWICE OVER. It is the hourly AVERAGE of every logged
+                    sample - driving, charging and parked alike - so alternator
+                    hours sit in it at 14 V and pull the line up. The resting
+                    voltage has its own section above, built from OCV rows taken
+                    only after the battery has actually rested, and conflating the
+                    two makes a car that is driven daily look healthier than one
+                    that sits. The window was invented too: the query applies a
+                    30-day filter to the ROLLUPS, which is where that came from,
+                    but the heading said "resting voltage". */}
+                <SectionRow testID="vehicle-voltage-history-toggle" title="Terminal voltage, hourly average" open={isOpen('voltageHistory')} onToggle={() => toggleSection('voltageHistory')} />
+                {isOpen('voltageHistory') ? (
+                <Card>
+                  <TrendChart
+                    data={trendShown}
+                    width={width - space.lg * 2 - space.lg * 2 - techInset}
+                    color={t.accent}
+                    // Hourly points: a longer hole is hours nobody logged, not a straight line between its ends.
+                    gapS={3 * 3600}
+                    // Fixed to the range that actually means something for a 12 V
+                    // lead-acid battery. Auto-scaling to the data made a tenth of a
+                    // volt of sensor noise fill the frame and pushed the
+                    // discharged-battery thresholds off the chart entirely.
+                    yMin={11.6}
+                    yMax={CHARGING_VOLTS}
+                    bands={[
+                      { from: 11.6, to: 12.0, color: t.bad },
+                      { from: 12.0, to: 12.4, color: t.watch },
+                    ]}
+                  />
+                  {/* ⚠️ NOT BEHIND THE TOGGLE: this says the chart stops 14 days early, which the line itself cannot (D8). */}
+                  {trendRecent === 'unread' ? (
+                    <Caption style={{ marginTop: space.sm, color: t.watch }}>
+                      The last 14 days are not shown: only older hours are kept as hourly summaries, and the raw readings for the recent ones could not be read.
+                    </Caption>
+                  ) : null}
+                  <MoreText testID="vehicle-voltage-history-about-toggle" style={{ marginTop: space.sm }}>
+                  <Caption>
+                    Shaded band is the average; the lighter fill spans the minimum and maximum in each hour.
+                    Below 12.4 V at rest is a partly discharged battery; below 12.0 V it is deeply discharged.
+                    {trendRecent === 'raw'
+                      ? ' Hours from the last 14 days are averaged on this phone from the raw readings; older hours come from the stored hourly summaries.'
+                      : ''}
+                  </Caption>
+                  </MoreText>
+                </Card>
+                ) : null}
+              </>
+            ) : null}
+
+            {/* The evidence for the numbers at the top of the screen. Opt-in since 2026-11-04 (Chris), and inside
+                Technical details since 2026-11-05. Nothing here is computed until it is opened. */}
+            <SectionRow testID="vehicle-how-calculated-toggle" title="How this is calculated" summary="Every method, side by side" open={howCalculatedOpen}
+              onToggle={() => setHowCalculatedOpen((o) => !o)} />
+            {howCalculatedOpen ? (
+            <>
+            <MethodComparison
+              plain
+              title="State of charge"
+              methods={socMethods({
+                // ⚠️ PROVENANCE, OR NOTHING (W1-069). telemetry.soc is already gated
+                // on the board's anchor (main.cpp writes est.socPct only when
+                // g_soc.anchored(), since before 0.22). The app-side fallback was
+                // not: an unanchored placeholder printed as the primary "State of
+                // charge" directly under a gauge correctly reading '—'.
+                // ⚠️ THE PHONE'S ROW IS THE SOC-7 COUNT, NEVER THE LEGACY FIELDS (B3.2 review). Those keep the
+                // 30-minute pull, any settled seed and the 60 Ah fallback for the alert path only (D51); the
+                // count is what the gauge qualifies, and its row carries the same qualifier.
+                // ⚠️ AND NOT ITS VALUE BEFORE ITS GAP HAS BEEN CHECKED (review round 3): the gauge withholds a connect
+                // count until recheckCountGap has looked at the log of the gap (C5), so this row does too.
+                // ⚠️ BOTH COUNTS, NEVER ONE INSTEAD OF THE OTHER (B3.2 review round 4; B3.2 Risk line, section 1
+                // rule 2). The monitor's row is its live count (this vehicle's board only, review round 5), or -
+                // otherwise - the logged count chargeFigure made the headline; the phone's SOC-7 count goes under it
+                // as its own row with its own qualifier.
+                // ⚠️ B5.4 (D1/D3): THE TRUE REASON WHEN NEITHER COUNT IS SHOWN. With no live frame and no phone count the
+                // row said "Not anchored yet - the battery has not rested long enough" while 12 rested readings and the
+                // board's logged count existed. coulombRows gives each count's real reason (the board's logged count
+                // not the headline, or not bandable on this firmware; the phone's count with no 12-hour anchor) and
+                // keeps both counts and B3.2's isLive gates: no value is shown that was not shown before.
+                ...coulombRows({
+                  boardPanelSoc, phoneCountRow, charge, boardIn,
+                  boardLogged: newestRow?.soc != null && Number.isFinite(newestRow.soc),
+                  restTempValid: restedForDisplay ? restedForDisplay.tempValid === true : null,
+                  firmware: device?.firmware ?? null,
+                }),
+                restedOcvRestedS: restedForDisplay?.restedS ?? null,
+                // ⚠️ THE NEWEST SETTLED READING, NOT ocv[ocv.length - 1] - which on a
+                // DESC list is the OLDEST row in the window (W1-070).
+                restedOcv: restedForDisplay?.volts ?? null,
+                restedOcvTempC: restedForDisplay?.tempC ?? null,
+                // ⚠️ THE VERDICT TRAVELS WITH THE TEMPERATURE (B1.6 review round
+                // 2): a stuck value is still a finite number, and this panel
+                // printed "88.4 %" from one while the gauge withheld it.
+                restedOcvTempValid: restedForDisplay?.tempValid === true,
+                restedOcvAgeS: restedForDisplay?.ageS ?? null,
+                // B5.5 (NEW-1): the resting card's exclusion, so this row cannot print what the card withholds.
+                restedOcvExcluded: restedForDisplay?.excluded ?? null,
+                // ⚠️ THIS VEHICLE'S BOARD ONLY (B3.2 review round 5 note, a leak older than B3.2): ungated, the
+                // terminal row converted another connected board's voltage with this vehicle's temperature verdict.
+                liveVolts: isLive ? telemetry?.volts ?? null : null,
+                liveTempC: isLive ? telemetry?.tempC ?? null : null,
+                liveTempValid: liveTempOk,
+                chemistry: chem,
+              })}
+            />
+            <MethodComparison
+              plain
+              title="State of health"
+              methods={hideArrhenius(sohMethods({
+                // SOH-14 / C4: the crank itself (marked: frozen, data quality), so every row reads the app's own
+                // dV/|I| on the CDR curve and a refused temperature voids the normalised rows; the board's r_int
+                // gets its own row. The deprecated normalised inputs are not passed.
+                crank: lastMeasurableCrank,
+                // B5.4 review round 1: with the marks unread its windows are unknown - no resistance row (fail closed).
+                marksFailed: cranksMarksFailed,
+                r0At25: null,
+                ratedCca: battery?.rated_cca ?? null,
+                // The board's cca_est is (v_rest - 7.2) / r_int: with no r_int it
+                // packs 0, which is "not computed", not a 0-CCA battery.
+                measuredCca: lastMeasurableCrank?.rInt != null && lastMeasurableCrank.ccaEst > 0 ? lastMeasurableCrank.ccaEst : null,
+                baselineResistance: battery?.baseline_resistance ?? null,
+                chemistry: chem,
+                // SOH-7 / SOH-9: the headline's three labelled sets and the change since monitoring began.
+                subsets: soh?.subsets ?? null,
+                changeSinceStart: summary.changeSinceStart ?? null,
+                // B5.4 (D2): the single-crank rows are qualified with the headline's own reference terms.
+                ratedCcaSource: hbCcaSource as Parameters<typeof sohMethods>[0]['ratedCcaSource'],
+                groupRange: (() => { const g = hbGroup ? findGroup(hbGroup) : null; return g ? { ccaMin: g.ccaMin, ccaMax: g.ccaMax } : null; })(),
+                ratedAh: hbAh, deviceId,
+              }))}
+              hint={
+                /* ⚠️ THESE ARE ONE CRANK, AND THE HEADLINE DELIBERATELY IS NOT.
+                   computeSoh takes a median of up to ten and refuses a band under
+                   MIN_CRANKS_FOR_A_BAND, because a single cold-soaked start should
+                   not condemn a battery and a single warm one should not exonerate
+                   it. This panel compares METHODS on the latest crank, so with too
+                   few cranks it printed a confident-looking percentage directly
+                   below a headline reading Unknown - the same battery answered two
+                   ways on one screen. Saying so is the fix; widening the gate to
+                   make them agree would be publishing the number the gate exists
+                   to withhold. */
+                /* ⚠️ THE CAVEAT LEADS, because the numbers below are percentages
+                   and a percentage is read as a verdict whatever sits under it.
+                   Two different reasons the health figure above may be absent, and
+                   they are not interchangeable: too FEW qualifying cranks, or a
+                   crank that does not qualify - and WHY it does not qualify (flat,
+                   no temperature, a sampler flag, an unknown chemistry) is said
+                   per reason by measurementRefusalHint, not with one template. */
+                comparisonRefusal
+                  ? measurementRefusalHint(comparisonRefusal)
+                  : gradeCranks.length < MIN_CRANKS_FOR_A_BAND
+                    ? `From the latest crank alone — ${gradeCranks.length} usable of ${MIN_CRANKS_FOR_A_BAND} needed before health is reported above. Shown to compare the methods, not as this battery's health. Tap a row to see what it measures and where it is weak.`
+                    : 'From the latest crank; the health figure above is a median of up to ten. Tap a row to see what it measures and where it is weak.'
+              }
+            />
+            {/* ⚠️ Chris, 2026-10-22: the Arrhenius row is hidden here too (methodsSoh.ts' temp-arrhenius, same
+                HIDDEN_METHOD_IDS filter as the SoH panel above) - the one-sided case against it (SOH-6, D14)
+                reverses the 2026-09-25 "show both" call. The CDR curve is what normalises the headline; this
+                panel is now the raw figure and the lagged-temperature estimate shown beside it, never chosen
+                over it. Only rendered when there is a real crank behind it - an empty comparison teaches nothing. */}
+            {lastMeasurableCrank?.rInt != null ? (
+              <MethodComparison
+                plain
+                title="Temperature normalisation"
+                methods={hideArrhenius(tempMethods({
+                  r0Raw: lastMeasurableCrank.rInt,
+                  // A stuck sensor is no temperature (frozenTemp.ts), and neither is one under a temperature-purpose
+                  // annotation (TEMP_INVALID, ...; sohMethods voids its rows the same way): no correction from it.
+                  tempC: lastCrankTempVoid ? null : lastMeasurableCrank.tempC ?? null,
+                  // B5.4 review round 1: the same R-refusal rule as the SoH panel above and the crank card (a ground
+                  // test, an interleaved window, no start, rest uncertain, clipped, marks unread): no mΩ row then.
+                  rRefused: crankRRefusal(lastMeasurableCrank, { marksFailed: cranksMarksFailed }),
+                }))}
+                hint={crankRRefusal(lastMeasurableCrank, { marksFailed: cranksMarksFailed })
+                  ? `The newest crank's resistance is not a measurement (${crankRRefusal(lastMeasurableCrank, { marksFailed: cranksMarksFailed })}), so no curve is applied to it.`
+                  : lastCrankTempVoid
+                  ? "The monitor's temperature reading for this crank is not a measurement (stuck, or marked invalid), so the curve cannot correct it to 25 °C."
+                  : `Measured at ${lastMeasurableCrank.tempC != null ? `${lastMeasurableCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}.`}
+              />
+            ) : null}
+            {/* ---------------- how the OCV is arrived at ---------------- *
+             * ⚠️ SIX METHODS, NO WINNER PICKED. Chris, 2026-09-27: "include many
+             * different methods that we could read for the open circuit voltage,
+             * since we're just now testing... we can then compare and contrast all
+             * of the different algorithms to see which one is more accurate." The
+             * CDR's own is marked primary because it is the one the rest of this
+             * screen uses - not because it is the best, which it measurably is
+             * not on the data so far. */}
+            {restCurve.length >= 20 && restCurveExcluded ? (
+              <Card>
+                <Caption>Open-circuit voltage</Caption>
+                <Body dim style={{ marginTop: 2 }}>—</Body>
+                <Caption style={{ marginTop: space.xs, color: t.watch }}>
+                  {`Withheld: this rest is ${restCurveExcluded}, so no open-circuit voltage is estimated from it.`}
+                </Caption>
+              </Card>
+            ) : restCurve.length >= 20 ? (
+              <MethodComparison
+                plain
+                title="Open-circuit voltage"
+                methods={ocvMethods(restCurve, { ongoing: restCurveOngoing, voltsCalibrated: restVoltsCal, chem: chemOk ? chem : null })}
+                hint={`Each predicts the voltage 12 hours after ${ocvHorizonText(restStop?.stopObserved === true)} - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest${restCurveOngoing ? ' so far' : ', where its log ends'}. Compare each only with the measured row in its own space; the flooded curve runs about 8 mV per 1% charge. Tap a row for what each assumes.`}
+              />
+            ) : null}
+
+            <MethodComparison
+              plain
+              title="End of life"
+              methods={eolMethods({
+                // SOH-11 / C4: the wear trend fleetHealth fitted; its qualifier decides whether months are shown.
+                wear: summary.wear ?? null,
+                ratedCca: battery?.rated_cca ?? null,
+                baselineResistance: battery?.baseline_resistance ?? null,
+              })}
+            />
+            </>
+            ) : null}
+          </View>
         ) : null}
 
         {/* ---------------- actions ---------------- */}

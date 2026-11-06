@@ -208,10 +208,10 @@ export function TrendChart({
         if (bottom <= top) return null;
         return <Rect key={i} x={padL} y={top} width={w} height={bottom - top} fill={b.color} opacity={0.1} />;
       })}
-      {gridTicks(lo, hi, 3).map((v) => (
+      {gridTicks(lo, hi, unit === '%' ? 4 : 3).map((v) => (
         <React.Fragment key={v}>
           <Line x1={padL} y1={y(v)} x2={padL + w} y2={y(v)} stroke={t.chartGrid} strokeWidth={1} />
-          <SvgText x={padL - 5} y={y(v) + 3.5} fontSize="9" fill={t.textFaint} textAnchor="end">{fmtTick(v, hi - lo)}</SvgText>
+          <SvgText x={padL - 5} y={y(v) + 3.5} fontSize="9" fill={t.textFaint} textAnchor="end">{unit === '%' ? `${Math.round(v)}` : fmtTick(v, hi - lo)}</SvgText>
         </React.Fragment>
       ))}
       {band ? <Path d={band} fill={stroke} opacity={0.14} /> : null}

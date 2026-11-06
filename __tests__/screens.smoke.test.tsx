@@ -783,6 +783,80 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).not.toContain('No start after 8 h of rest');
   });
 
+  // Chris, 2026-11-05: Health evidence moved into the closed Technical details group, so the group's own closed
+  // summary carries its first warning, in the same colour - a closed row still says the bad news.
+  it('Technical details, closed, carries the Health evidence warning in its colour', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    withSummary({ soh: sohAt(0.85, nowS - 30 * 86400) });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const { tree, text } = await render(<Vs />, { collapsed: true });
+    expect(flatOf(text)).not.toContain('Health evidence');
+    const row = () => tree.root.findAll((n) => n.props?.testID === 'vehicle-technical-toggle' && typeof n.props?.summary === 'string')[0];
+    const warning = row().props.summary as string;
+    expect(warning).toMatch(/^No (measurement-grade start|start known to follow 8 h of rest) since [^:]+: .*refused, mostly /);
+    const { lightTheme, darkTheme } = require('../src/ui/theme');
+    expect([lightTheme.watch, darkTheme.watch]).toContain(row().props.summaryColor);
+    expect(flatOf(text)).toContain(warning.replace(/\s+/g, ' '));
+    // The same text the Health evidence row leads with, once the group is open.
+    const toggle = vehicleToggle(tree, 'vehicle-technical-toggle');
+    await act(async () => { toggle.props.onPress(); });
+    const health = tree.root.findAll((n) => n.props?.testID === 'vehicle-health-toggle' && typeof n.props?.summary === 'string')[0];
+    expect((health.props.summary as string).startsWith(warning)).toBe(true);
+    expect(health.props.summaryColor).toBe(row().props.summaryColor);
+  });
+
+  it('control: with no health warning the Technical details summary is neutral and uncoloured', async () => {
+    withSummary({ soh: null, sohProvisional: null, wear: null });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const { tree } = await render(<Vs />, { collapsed: true });
+    const row = tree.root.findAll((n) => n.props?.testID === 'vehicle-technical-toggle' && typeof n.props?.summary === 'string')[0];
+    expect(row.props.summary).toBe('Resting voltage, health evidence, charts, method');
+    expect(row.props.summaryColor).toBeUndefined();
+  });
+
+  // Chris, 2026-11-05: one plain line under each gauge on the default view, chosen by the number on the colour lines.
+  it('collapsed: a plain-English line under each gauge, by the number shown', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const soh = sohAt(0.85, nowS - 3600);
+    fixtureStore.setState({
+      liveSoc: { ...(fixtureStore.getState().liveSoc as object), anchored: false, soc: 0.5 } as any,
+      telemetry: { ...(fixtureStore.getState().telemetry as object), volts: 12.61, amps: -0.097, tempC: 21 } as any,
+    });
+    withSummary({ soh, tempValid: true, chargeInputs: { stop: { stopS: nowS - 14 * 3600, asOfS: nowS - 60 }, board: null, cal: null } as any });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const { tree } = await render(<Vs />, { collapsed: true });
+    const { chargeWords, healthFigureWords } = require('../src/ui/theme');
+    const textOfId = (id: string) => tree.root.findAll((n) => n.props?.testID === id && typeof n.props?.children === 'string')[0]?.props.children;
+    const chargeArc = tree.root.findAll((n) => n.props?.testID === 'gauge-charge' && n.props?.value !== undefined)[0];
+    const healthArc = tree.root.findAll((n) => n.props?.testID === 'gauge-health' && n.props?.value !== undefined)[0];
+    expect(chargeArc.props.value).not.toBeNull();
+    expect(healthArc.props.value).not.toBeNull();
+    expect(textOfId('gauge-charge-words')).toBe(chargeWords(chargeArc.props.value));
+    expect(textOfId('gauge-health-words')).toBe(healthFigureWords(healthArc.props.value, soh.q?.tier === 'withheld'));
+    expect(['Well charged', 'Partly charged', 'Low - drive or charge it soon']).toContain(textOfId('gauge-charge-words'));
+    expect(textOfId('gauge-health-words')).toMatch(/^(Healthy|Wearing - keep an eye on it|Worn - plan to replace it)( \(early estimate\))?$/);
+  });
+
+  it('a provisional health figure says "(early estimate)"; no number, no line', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const input = { cranks: cranksAt(0.95, nowS - 3600, { vRest: 12.3 }), ratedCca: FIX.ratedCca, chemistry: 0, ratedAh: 60, deviceId: FIX.deviceId, now: nowS } as any;
+    const soh = SE().computeSoh(input);
+    const sohProvisional = SE().provisionalSoh(input, soh)!;
+    withSummary({ soh, sohProvisional });
+    setParams({ id: FIX.vehicleId });
+    let Vs = V();
+    let tree = (await render(<Vs />, { collapsed: true })).tree;
+    const words = tree.root.findAll((n) => n.props?.testID === 'gauge-health-words' && typeof n.props?.children === 'string')[0];
+    expect(words.props.children).toMatch(/ \(early estimate\)$/);
+    withSummary({ soh: null, sohProvisional: null });
+    Vs = V();
+    tree = (await render(<Vs />, { collapsed: true })).tree;
+    expect(tree.root.findAll((n) => n.props?.testID === 'gauge-health-words')).toHaveLength(0);
+  });
+
   it('projected life: accepted range, at-the-line, refused with days left; the fleet card never shows "~N mo"', async () => {
     const nowS = Math.floor(Date.now() / 1000);
     const wear = {
@@ -2004,7 +2078,8 @@ describe('the fleet card', () => {
     expect(flat(text)).toContain('no reading yet');
   });
 
-  it('a rest of any age stays muted with its age beside it, never a green current charge', async () => {
+  // E24 (Chris, 2026-11-05: "just color by the number anyways"): this used to stay muted. The age stays beside it.
+  it('a rest of any age keeps its age beside it and is coloured by its number', async () => {
     const nowS = NOW();
     const { text, tree } = await card({
       tempValid: true,
@@ -2017,8 +2092,9 @@ describe('the fleet card', () => {
     const num = tree.root.findAll((n) => (n.type as unknown as string) === 'Text' && /^\d+%$/.test(String(n.props.children)))[0];
     expect(num).toBeDefined();
     const styles = [num.props.style].flat(5).filter(Boolean);
-    expect(styles.some((x: any) => x.color === lightTheme.textDim)).toBe(true);
-    expect(styles.some((x: any) => x.color === lightTheme.good)).toBe(false);
+    // 12.78 V rested reads full, so the number is green, and the age line is still there to say it is a rest.
+    expect(styles.some((x: any) => x.color === lightTheme.good)).toBe(true);
+    expect(styles.some((x: any) => x.color === lightTheme.textDim)).toBe(false);
   });
 
   // Chris, 2026-11-05: "it's obviously rough, just say 95 %". The number loses its sign; its tier and range stay in Details.
@@ -2231,12 +2307,29 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     expect(tree.root.findAll((n) => n.props?.testID === 'gauge-charge' && n.props?.value !== undefined).length).toBeGreaterThan(0);
     expect(tree.root.findAll((n) => n.props?.testID === 'gauge-health' && n.props?.value !== undefined).length).toBeGreaterThan(0);
     expect(flat).toContain('Details');
-    for (const row of ['Last start', 'Resting voltage', 'Parked current', 'Health evidence', 'Battery and monitor', 'Manage this vehicle']) expect(flat).toContain(row);
+    // Chris, 2026-11-05 ("easy to read for customers ... but also allow for detail that is for us testers"): Resting
+    // voltage, Health evidence and How this is calculated moved into one closed Technical details group, deliberately.
+    for (const row of ['Last start', 'Parked current', 'Technical details', 'Battery and monitor', 'Manage this vehicle']) expect(flat).toContain(row);
+    const rowTitled = (title: string) => tree.root.findAll((n) => n.props?.title === title && typeof n.props?.testID === 'string' && typeof n.props?.onToggle === 'function');
+    for (const row of ['Resting voltage', 'Health evidence', 'How this is calculated']) expect(rowTitled(row)).toHaveLength(0);
+    expect(flat).not.toContain('Health evidence');
+    expect(flat).not.toContain('How this is calculated');
+    // The customer's view stays on the default screen: the history card and the plain line under the charge gauge.
+    expect(flat).toContain('Charge and health over time');
+    expect(tree.root.findAll((n) => n.props?.testID === 'vehicle-history-card').length).toBeGreaterThan(0);
+    expect(tree.root.findAll((n) => n.props?.testID === 'vehicle-soc-history').length).toBeGreaterThan(0);
+    expect(tree.root.findAll((n) => n.props?.testID === 'vehicle-soh-history').length).toBeGreaterThan(0);
     expect(flat).not.toContain('Archive this vehicle');
     expect(flat).not.toContain('Rated cold cranking amps');
-    expect(flat).toContain('How this is calculated');
     expect(flat).not.toContain(DEFINITION);
     expect(flat).not.toContain('Resistance-jump check');
+    expect(tree.root.findAll((n) => n.props?.title === 'State of charge' && Array.isArray(n.props?.methods))).toHaveLength(0);
+    // Opening only Technical details shows the three rows it holds, each still closed.
+    const technical = await press(tree, 'vehicle-technical-toggle');
+    for (const row of ['Resting voltage', 'Health evidence', 'How this is calculated']) {
+      expect(technical).toContain(row);
+      expect(rowTitled(row)).toHaveLength(1);
+    }
     expect(tree.root.findAll((n) => n.props?.title === 'State of charge' && Array.isArray(n.props?.methods))).toHaveLength(0);
   });
 
@@ -2258,6 +2351,8 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     setParams({ id: FIX.vehicleId });
     const V = require('../src/app/vehicle/[id]').default;
     const { tree } = await render(<V />, { collapsed: true });
+    // Inside Technical details since Chris's 2026-11-05 redesign: open the group, then the row.
+    await press(tree, 'vehicle-technical-toggle');
     await press(tree, 'vehicle-how-calculated-toggle');
     for (const title of ['State of charge', 'State of health', 'End of life']) {
       expect(tree.root.findAll((n) => n.props?.title === title && Array.isArray(n.props?.methods)).length).toBeGreaterThan(0);

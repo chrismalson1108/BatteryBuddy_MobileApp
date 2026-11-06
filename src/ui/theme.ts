@@ -176,6 +176,54 @@ export function chargeColor(t: Theme, value01: number | null | undefined): strin
   return pct < SOC_GOOD_FROM_PCT ? t.watch : t.good;
 }
 
+/**
+ * The colour of a health FIGURE, from its point on the replace and watch lines (Chris, 2026-11-05, OPEN_WORK E24:
+ * "just color by the number anyways").
+ * ⚠️ THIS IS NOT healthColor. healthColor judges the whole interval and stays grey when the interval spans a line;
+ * it still drives the verdict pill, the fleet card's edge bar and anything that claims a side of a line. This
+ * colours the big number and its bar only, by the number shown, however wide its range.
+ */
+/**
+ * The fraction of the number the screen PRINTS, e.g. "45%" -> 0.45, else the fallback. E24 colours "by the number",
+ * and a Rough figure prints on a 5-point grid: 46.3 % prints "45%", and coloured from 46.3 it would sit amber beside
+ * a printed 45 under a 46 % replace line. So the colour and the words follow the printed number.
+ */
+export function shownFraction(label: string | null | undefined, fallback01: number | null | undefined): number | null {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*%/.exec(label ?? '');
+  if (m) return Number(m[1]) / 100;
+  return fallback01 == null || !Number.isFinite(fallback01) ? null : fallback01;
+}
+
+export function healthFigureColor(t: Theme, value01: number | null | undefined): string {
+  if (value01 == null || !Number.isFinite(value01)) return t.unknown;
+  if (value01 < SOH_REPLACE_BELOW) return t.bad;
+  return value01 < SOH_WATCH_BELOW ? t.watch : t.good;
+}
+
+/**
+ * The one plain-English line under the charge gauge (Chris, 2026-11-05: "easy to read for customers that know
+ * nothing about batteries"). ⚠️ THE SAME LINES AS chargeColor, so the words and the colour never disagree. No
+ * number, no line: a dash on the dial is explained by the captions already under it.
+ */
+export function chargeWords(value01: number | null | undefined): string | null {
+  if (value01 == null || !Number.isFinite(value01)) return null;
+  const pct = value01 * 100;
+  if (pct < SOC_LOW_PCT) return 'Low - drive or charge it soon';
+  return pct < SOC_GOOD_FROM_PCT ? 'Partly charged' : 'Well charged';
+}
+
+/**
+ * The plain-English line under the health gauge, by the number shown on the same replace and watch lines as
+ * healthFigureColor. `early` (a provisional figure, or one whose qualifier is withheld and is shown anyway as a
+ * wide range) says so in the words too, so the line never reads firmer than the figure it describes.
+ */
+export function healthFigureWords(value01: number | null | undefined, early: boolean): string | null {
+  if (value01 == null || !Number.isFinite(value01)) return null;
+  const words = value01 < SOH_REPLACE_BELOW ? 'Worn - plan to replace it'
+    : value01 < SOH_WATCH_BELOW ? 'Wearing - keep an eye on it' : 'Healthy';
+  return early ? `${words} (early estimate)` : words;
+}
+
 export function severityColor(t: Theme, s: 'info' | 'warn' | 'critical' | null): string {
   return s === 'critical' ? t.bad : s === 'warn' ? t.watch : s === 'info' ? t.accent : t.unknown;
 }
