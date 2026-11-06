@@ -19,6 +19,16 @@ section Z for the current state.
 
 ---
 
+## E26. Asked for by Chris, 2026-11-06: did V2's ground (S- isolated, GND on B-) change the readings vs V1 (GND on S-)? ANSWERED, data only
+
+Same battery, Luke's Camry. V1 `441d644f733a` 10-02 to 10-29, excluding the ground test. V2 `1c8f5733cfae` 11-03 to 11-05, excluding bench and install windows. Analysis and scripts are in the session scratchpad, `v1v2/`.
+- R25 through the app's gate: V1 5.415 mOhm (n=58, robust CV 1.7 %), V2 5.434 (n=7, 1.1 %). The difference is +0.3 %, 95 % CI [-0.8, +2.1] %. No level shift, and "more consistent" is not significant at n=7.
+- V2's starts drew 2.6 % more current and dipped 4.1 % deeper at matched rest voltage and temperature, with R unchanged. That is not a ground effect (no crank current flows in the board ground). Cause unknown: install or cables, engine state, or current scale.
+- Parked current is not trustworthy on either board. V1 was never zeroed (-143 mA, +9.6 mA/C). V2 reads +125 mA while parked because its forced zero (712 counts) was taken with the car awake.
+- Rest voltage, the charging plateau and the drive V-I slope agree within scatter. Resets: V1 8 in 25 days, V2 0 in 2 days (too short to compare).
+- Premise: V1's PCB keeps SHUNT- and GND as separate nets; the S--GND short was a V2.2 schematic error that V2.8 removed. V1's tie was in the harness, so the only expected effect is the lug-to-post contact, 0 to -1 % on R.
+- Settling test: a DMM between the S- lug and the ground point during cranks; an ABAB ground swap, 4 cranks each; a clamp meter on the cable for the current scale.
+
 ## E25. Asked for by Chris, 2026-11-05 (evening): a cleaner car detail screen. SHIPPED in JS build 74 (PR #103, 2026-11-05 19:16 UTC)
 
 "Can you make the car detail UI better? I like the numbers and the scale ... the best graphs, data and show that is clean and easy to read for customers that know nothing about batteries ... dont get rid of any information ... put X graph first easy to read and digest then put a drop down for more detail ... allow for detail that is for us testers."
