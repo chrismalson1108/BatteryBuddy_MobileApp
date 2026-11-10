@@ -61,10 +61,13 @@ export interface ProblemEntry {
  * Deliberately narrow: a failure PARTWAY through connecting to a board that
  * did answer (service discovery, a GATT error, an app-timeout on a step) is
  * NOT routine, and a drop of a link that was up is a link event, not this.
+ *
+ * "Bluetooth is turned off" (16 of the 300 newest app_events, 2026-11-10) is
+ * the phone's own radio being off: nothing about the board, so routine too.
  */
 export function isRoutineAttempt(code: string, message: string): boolean {
   if (code !== 'connect.failed') return false;
-  return /operation timed out|unknown state|powered ?off|unauthori[sz]ed|resetting|not found|could not find/i.test(message);
+  return /operation timed out|unknown state|powered ?off|turned off|unauthori[sz]ed|resetting|not found|could not find/i.test(message);
 }
 
 export const BOOT_SAME_S = 10;
@@ -78,6 +81,24 @@ export const DROP_AFTER_BOOT_S = 300;
 /** This many drops of one board inside RAPID_WINDOW_S is a fault pattern. */
 export const RAPID_DROPS = 3;
 export const RAPID_WINDOW_S = 600;
+/** A failed reconnect this soon after a routine drop is the tail of the same walk-away. */
+export const DROP_TAIL_S = 15;
+
+/**
+ * Is this app_event the automatic reconnect failing right after a routine
+ * drop? On 2026-11-05..11-08 every connect.failed "...was disconnected" came
+ * 5-9 s after a plain drop (22:35:15 -> 22:35:24, 23:43:55 -> 23:44:04,
+ * 00:46:52 -> 00:46:57, 23:56:15 -> 23:56:22): the phone reached the board
+ * once more on its way out of range. Hidden with the drop, under "Show lost
+ * connections", only when it is that code and message, for the same board,
+ * 0..DROP_TAIL_S after a 'down' routineDrops hid. After a visible drop, or
+ * with no board named, it stays.
+ */
+export function isDropTail(e: AppEventRow, hiddenDowns: readonly LinkRowWithDevice[]): boolean {
+  if (e.code !== 'connect.failed' || !/was disconnected/i.test(e.message) || !e.device_id) return false;
+  const s = e.epoch_ms / 1000;
+  return hiddenDowns.some((d) => d.device_id === e.device_id && s - d.epoch_s >= 0 && s - d.epoch_s <= DROP_TAIL_S);
+}
 
 /**
  * Which link rows are ORDINARY drops (and the plain reconnects after them),
@@ -111,7 +132,8 @@ export const RAPID_WINDOW_S = 600;
  *
  * A non-boot 'up' ("Reconnected to the board") is routine only when the row
  * just before it, for that board, is a routine 'down' - so a kept drop keeps
- * its reconnect beside it. App events are never hidden by this switch.
+ * its reconnect beside it. The one app event this switch hides is the failed
+ * reconnect right after a hidden drop (isDropTail).
  *
  * Pure; returns the routine rows by identity.
  */
@@ -177,7 +199,7 @@ export const CATEGORY_LABELS: Readonly<Record<ProblemCategory, string>> = {
 
 export type LinkRowWithDevice = LinkEventRow & { device_id: string };
 
-function appEntry(e: AppEventRow, names: ReadonlyMap<string, string>): ProblemEntry {
+function appEntry(e: AppEventRow, names: ReadonlyMap<string, string>, dropTail = false): ProblemEntry {
   const detail: string[] = [];
   if (e.detail) detail.push(...e.detail.split('\n').filter((l) => l.trim() !== ''));
   const ctx = [`code ${e.code}`];
@@ -196,6 +218,7 @@ function appEntry(e: AppEventRow, names: ReadonlyMap<string, string>): ProblemEn
     deviceId: e.device_id,
     deviceName: e.device_id ? names.get(e.device_id) ?? null : null,
     ...(isRoutineAttempt(e.code, e.message) ? { routine: true } : {}),
+    ...(dropTail ? { routineDrop: true } : {}),
   };
 }
 
@@ -264,7 +287,9 @@ export function buildTimeline(
   firmware: ReadonlyMap<string, string | null> = new Map(),
   rebootRows: readonly RebootReading[] = [],
 ): ProblemEntry[] {
-  const out: ProblemEntry[] = appEvents.map((e) => appEntry(e, names));
+  const routine = routineDrops(linkRows, appEvents);
+  const hiddenDowns = [...routine].filter((r) => r.event === 'down');
+  const out: ProblemEntry[] = appEvents.map((e) => appEntry(e, names, isDropTail(e, hiddenDowns)));
 
   // Boots are found oldest-first per device, so the first row of a boot is
   // the one that carries it.
@@ -291,7 +316,6 @@ export function buildTimeline(
 
   // Every 'down', and every 'up' that is NOT a fresh boot (a radio drop and
   // recovery). An 'up' that is part of a boot is already said by the restart.
-  const routine = routineDrops(linkRows, appEvents);
   for (const r of linkRows) {
     if (r.event === 'up' && bootRows.has(r)) continue;
     out.push(linkEntry(r, names, routine.has(r)));
@@ -384,12 +408,19 @@ export function countNew(entries: readonly ProblemEntry[], seenMs: number): numb
  * there are none.
  */
 export function routineDropSummary(entries: readonly ProblemEntry[]): string | null {
-  const drops = entries.filter((e) => e.routineDrop && e.key.endsWith(':down')).length;
-  const ups = entries.filter((e) => e.routineDrop).length - drops;
-  if (!drops && !ups) return null;
-  const d = `${drops} routine disconnect${drops === 1 ? '' : 's'}`;
-  const u = `${ups} reconnect${ups === 1 ? '' : 's'}`;
-  return `${drops && ups ? `${d} and ${u}` : drops ? d : u} hidden`;
+  const hidden = entries.filter((e) => e.routineDrop);
+  const drops = hidden.filter((e) => e.key.startsWith('link:') && e.key.endsWith(':down')).length;
+  const ups = hidden.filter((e) => e.key.startsWith('link:') && e.key.endsWith(':up')).length;
+  const tails = hidden.length - drops - ups;
+  const n = (k: number, one: string) => `${k} ${one}${k === 1 ? '' : 's'}`;
+  const parts = [
+    ...(drops ? [n(drops, 'routine disconnect')] : []),
+    ...(ups ? [n(ups, 'reconnect')] : []),
+    ...(tails ? [n(tails, 'failed reconnect')] : []),
+  ];
+  if (!parts.length) return null;
+  const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+  return `${list} hidden`;
 }
 
 /** Plain text for Share: newest first, one block per entry. */

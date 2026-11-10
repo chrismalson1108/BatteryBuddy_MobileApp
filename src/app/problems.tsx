@@ -135,8 +135,8 @@ export default function ProblemsScreen() {
         <View style={{ flex: 1 }}>
           <Text style={[T.body, { color: t.text }]}>Show connection attempts</Text>
           <Caption>
-            The app tries every board when it opens. Attempts to reach one that was not nearby
-            {routineCount ? ` (${routineCount} recorded)` : ''} are hidden unless this is on.
+            The app tries every board when it opens. Attempts to reach one that was not nearby, or made while
+            the phone's Bluetooth was off{routineCount ? ` (${routineCount} recorded)` : ''}, are hidden unless this is on.
           </Caption>
         </View>
         <Switch testID="problems-show-routine" value={routineOn} onValueChange={toggleRoutine}
@@ -147,7 +147,7 @@ export default function ProblemsScreen() {
           <Text style={[T.body, { color: t.text }]}>Show lost connections</Text>
           <Caption testID="problems-link-lost-caption">
             The connection drops every time the phone leaves the car. Those ordinary drops, and the reconnects
-            after them, are hidden unless this is on. A drop during a download or firmware update, around a board
+            (or failed reconnects) right after them, are hidden unless this is on. A drop during a download or firmware update, around a board
             restart, in a quick run of drops, or with an error is always shown.
             {dropSummary ? (dropsOn ? ` (${dropSummary.replace(/ hidden$/, '')} shown.)` : ` ${dropSummary}.`) : ''}
           </Caption>

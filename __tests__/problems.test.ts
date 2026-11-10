@@ -393,6 +393,22 @@ describe('automatic attempts to reach a board that was not nearby are hidden by 
     expect(isRoutineAttempt('connect.failed', early.message)).toBe(true);
     expect(isRoutineAttempt('connect.failed', partway.message)).toBe(false);
     expect(isRoutineAttempt('sync.failed', 'Downloading history timed out')).toBe(false);
+    // 16 of the 300 newest rows on 2026-11-10: the phone's radio, not the board.
+    expect(isRoutineAttempt('connect.failed', 'Could not connect to the board: Bluetooth is turned off')).toBe(true);
+    // A board that answered and then dropped mid-connect is not this switch's.
+    expect(isRoutineAttempt('connect.failed',
+      'Could not connect to the board: Device 68C4B0D5-8F10-FE43-FFA9-73876FC79364 was disconnected')).toBe(false);
+  });
+
+  test('"Bluetooth is turned off" is hidden with the attempts, and counted with them', () => {
+    const off = appRow({ id: 'bt', category: 'connection', severity: 'warning', code: 'connect.failed',
+      message: 'Could not connect to the board: Bluetooth is turned off' });
+    const t = buildTimeline([off, real], []);
+    expect(t.find((e) => e.key === 'app:bt')!.routine).toBe(true);
+    expect(visibleEntries(t).map((e) => e.key)).toEqual(['app:s1']);
+    expect(visibleEntries(t, true).map((e) => e.key)).toContain('app:bt');
+    expect(t.filter((e) => e.routine)).toHaveLength(1);   // the switch's "(N recorded)" count
+    expect(countNew(t, 0)).toBe(1);
   });
 
   test('hidden unless asked for; everything else unchanged', () => {
@@ -520,6 +536,46 @@ describe('ordinary lost connections are hidden by default; a drop that looks lik
     const d2 = lost(T + 9 * H), c = up(T + 10 * H, 3_600_000 + 10 * H * 1000);
     expect(routineDropSummary(buildTimeline([], [a, d, b, d2, c]))).toBe('2 routine disconnects and 2 reconnects hidden');
     expect(routineDropSummary(buildTimeline([], [walkUp, walkDown]))).toBeNull();
+  });
+
+  test('a failed reconnect right after a hidden drop goes with it (11-05 22:35:15 down, 22:35:24 connect.failed)', () => {
+    const msg = 'Could not connect to the board: Device 68C4B0D5-8F10-FE43-FFA9-73876FC79364 was disconnected';
+    const tail = appRow({ id: 'tail', category: 'connection', severity: 'warning', code: 'connect.failed',
+      message: msg, epoch_ms: (walkDown.epoch_s + 9) * 1000 });
+    const t = buildTimeline([tail], [walkUp, walkDown, walkBack]);
+    expect(t.find((e) => e.key === 'app:tail')!.routineDrop).toBe(true);
+    // Only the boot entry from walkUp's crash report is left; nothing in Connection.
+    expect(filterTimeline(t, 'connection')).toHaveLength(0);
+    expect(visibleEntries(t, false, true).map((e) => e.key)).toEqual(expect.arrayContaining(['app:tail', keyOf(walkDown)]));
+    expect(visibleEntries(t, true).map((e) => e.key)).not.toContain('app:tail');   // not the attempts switch's
+    expect(countNew(t, 0)).toBe(0);
+    expect(routineDropSummary(t)).toBe('1 routine disconnect and 1 failed reconnect hidden');
+  });
+
+  test('a "was disconnected" with no hidden drop just before it stays', () => {
+    const msg = 'Could not connect to the board: Device 68C4B0D5-8F10-FE43-FFA9-73876FC79364 was disconnected';
+    const at = (id: string, s: number, over: Partial<AppEventRow> = {}) => appRow({ id, category: 'connection',
+      severity: 'warning', code: 'connect.failed', message: msg, epoch_ms: s * 1000, ...over });
+    const keptDrop = down(T + 1044, PLAIN_LINK_LOST);
+    const brownout = up(T + 1054, 4_508, { reset_reason: 9, crash_flags: 5 });
+    const cases: [string, ReturnType<typeof buildTimeline>][] = [
+      // After a VISIBLE drop (the board browned out): kept.
+      ['after a kept drop', buildTimeline([at('k1', keptDrop.epoch_s + 7)], [walkUp, keptDrop, brownout])],
+      // No drop at all.
+      ['no drop', buildTimeline([at('k2', T + 500)], [walkUp, walkBack])],
+      // Too long after the hidden drop.
+      ['16 s later', buildTimeline([at('k3', walkDown.epoch_s + 16)], [walkUp, walkDown, walkBack])],
+      // Before the drop.
+      ['before it', buildTimeline([at('k4', walkDown.epoch_s - 2)], [walkUp, walkDown, walkBack])],
+      // Another board, or none named.
+      ['other board', buildTimeline([at('k5', walkDown.epoch_s + 5, { device_id: 'aaaaaaaaaaaa' })], [walkUp, walkDown, walkBack])],
+      ['no board', buildTimeline([at('k6', walkDown.epoch_s + 5, { device_id: null })], [walkUp, walkDown, walkBack])],
+    ];
+    for (const [why, t] of cases) {
+      const e = t.find((x) => x.key.startsWith('app:'))!;
+      expect([why, e.routineDrop ?? false]).toEqual([why, false]);
+      expect([why, visibleEntries(t).includes(e)]).toEqual([why, true]);
+    }
   });
 
   test('the routine-attempts switch and the lost-connections switch are independent', () => {
