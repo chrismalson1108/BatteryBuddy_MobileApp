@@ -8,7 +8,7 @@
 import * as DB from '../db';
 import { CHARGING_VOLTS, type Chemistry, type CrankEvent } from '../device/contract';
 import { rebootSpansFrom, socAnchorsFrom, socHistory, socHistoryHours, type SocHistory } from '../domain/history';
-import { excludedAt } from '../domain/dataQuality';
+import { exclusionIndex } from '../domain/dataQuality';
 import { chargeCalFromSnapshots, voltsCalibratedAt } from '../domain/socCharge';
 import type { RestedAnchor } from '../domain/sohEstimation';
 import { terminalTrend } from '../domain/terminalTrend';
@@ -50,9 +50,10 @@ export async function loadEarlierHistory(board: DB.EarlierBoard, nowS: number): 
   const chargeCal = snaps.length ? chargeCalFromSnapshots(snaps, id) : null;
   const judge = await tempInvalidAtFor(id, log);
   const tempInvalid = (e: number, t: number | null) => (t == null || !Number.isFinite(t) ? true : judge(e, t));
+  const chargeExcluded = exclusionIndex(annotations, id, 'charge');   // excludedAt's answer, indexed once
   const hours = socHistoryHours(log.map((r) => ({
     epoch_s: r.epoch_s, volts: r.volts, amps: r.amps, temp_c: r.temp_c,
-    tempValid: !tempInvalid(r.epoch_s, r.temp_c), excluded: excludedAt(annotations, id, r.epoch_s, 'charge'),
+    tempValid: !tempInvalid(r.epoch_s, r.temp_c), excluded: chargeExcluded(r.epoch_s, r.epoch_s),
   })), rollups, { shuntMicroOhm: cal?.shuntMicroOhm ?? null });
   const terminal = terminalTrend(rollups, log, { nowS: untilS ?? nowS, sinceS, annotations, deviceId: id })
     .map((h) => ({ t: h.t, v: h.v, lo: h.lo, hi: h.hi }));

@@ -11,7 +11,7 @@ import {
   boardCountFromEstimator, chargeCalFromSnapshots, engineStopFromLog, gapShowsActivity, type ChargeInputs,
 } from '../domain/socCharge';
 import { rawStateMeaning } from '../domain/rawState';
-import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
+import { exclusionIndex, type DqAnnotation } from '../domain/dataQuality';
 import { countSeedExclusion, restChargeExclusion } from '../domain/vehicleView';
 import { CHARGING_VOLTS } from '../device/contract';
 import { loadPersistedSocState, unverifiedGapFrom } from './socPersist';
@@ -278,12 +278,13 @@ async function chargeInputsFor(
       const anns = await DB.listAnnotations(id);
       let invalidAt = tempInvalidAt;
       try { invalidAt = await tempInvalidAtFor(id, rows); } catch { /* the 26 h verdict stands */ }
+      const chargeExcluded = exclusionIndex(anns, id, 'charge');   // excludedAt's answer, indexed once
       board = boardCountFromEstimator({
         row: est, firmware: fw,
         rows: rows.map((r) => ({
           ...r,
           tempValid: !(invalidAt?.(r.epoch_s, r.temp_c) ?? false),
-          excluded: excludedAt(anns, id, r.epoch_s, 'charge'),
+          excluded: chargeExcluded(r.epoch_s, r.epoch_s),
         })),
         shuntMicroOhm: cal?.shuntMicroOhm ?? null,
         anchorTempInvalid: invalidAt,

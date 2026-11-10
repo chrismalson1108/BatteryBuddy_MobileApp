@@ -19,6 +19,35 @@ section Z for the current state.
 
 ---
 
+## E28. Asked for by Chris, 2026-11-10: "the mobile app feels pretty slow" (Trips, a large drive, vehicle -> Last start). BUILT, branch `perf/smooth-screens` (not merged, not published)
+
+Chris: "If I go to trips, sometimes it'll take a second to load. If I go to a larger trip, the phone will freeze until it
+updates. When I go to vehicle details and then to last start, it lags ... Is it data stored on the phone versus the cloud?"
+
+**Not the cloud.** Every slow screen reads only the phone's SQLite; sync runs behind it and no screen awaits the network
+(the crank screen fetches a trace from the cloud only when the phone holds none). The time was JS on the phone's one JS
+thread. Measured in node on a phone database pulled through the real sync.ts from production rows (1c8f5733cfae: 31,485
+samples, 33,256 location fixes; 441d644f733a and 1cc3abf50692 merged in; `__tests__/screenLoads.bench.test.ts`, opt-in):
+- Per-row annotation filtering: `ocvTempValid` and `coveringAnnotations`/`excludedAt` re-filtered all ~185 annotations
+  for every logged row (Trips tab, drive, vehicle screen, refreshFleet). Now indexed once (`spanIndex`, `exclusionIndex`,
+  `tempValidityJudge`), equivalence pinned on random inputs (`annotationIndex.test.ts`).
+- A 5 h 43 min drive drew 14,403 native map polylines (one per pair of fixes) and ~3,000 SVG paths. Now 867 runs of one
+  colour and 2 paths, same lines and colours (`routeRuns.test.ts`).
+- The drive screen reloaded the whole log on every refreshFleet; now on its board's owner, battery, zeroed flag or newest
+  sample, on any change to the inputs key its load stamps, and on every refresh while in progress
+  (`tripDetailReload.test.ts`). Ship-gate fix: the key (`lib/boardInputs.ts`, shared with the Trips tab) is the log's
+  content stamp, cranks, calibration, annotations, estimator reads, rollups, and the fixes and link events in the drive's
+  windows, so an annotation or calibration edit with no new sample no longer leaves the old verdict on screen.
+- The Trips tab re-derived every board's drives on every focus; now kept per board until the log (content stamp), cranks,
+  annotations, calibration or zeroed flag change (`lib/tripsData.ts`, `tripsData.test.ts`), and it says "Loading drives..."
+  instead of "No drives yet" before its first load.
+Node, before -> after (same data, every screen's text identical with all sections open): refreshFleet warm 872 -> 166 ms;
+Trips 475-565 -> 200 first / ~32 ms after; largest drive 480-540 -> ~125 ms (38,023 -> 1,999 rendered nodes); vehicle
+2.5-2.7 s -> 0.33-0.48 s; crank 50-61 -> 23-33 ms. A phone is slower (Hermes, no JIT); not measured on one.
+
+Not done: the vehicle screen still re-runs its whole load (~0.35 s node) on every refreshFleet; the trip, vehicle and
+history loads are still recomputed from raw rows on open (not persisted); no InteractionManager deferral. JS only: ships by OTA.
+
 ## E27. Asked for by Chris, 2026-11-10: a renumbered board never loses a start; "Recover missing starts". BUILT, branch `fix/crank-seq-reuse` (not merged, not published)
 
 The fault: 1c8f5733cfae was USB-flashed on 11-05 with a build that formatted LittleFS, so its crank numbering restarted at #1 while the

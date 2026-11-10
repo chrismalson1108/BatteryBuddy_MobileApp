@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, View, Pressable } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { useRouter } from '../../ui/nav';
@@ -12,11 +12,12 @@ import type { CrankEvent } from '../../device/contract';
 import { humanDuration, whenLabel } from '../(tabs)/trips';
 import { joinRoute, routeDistanceM, type RoutePoint } from '../../domain/route';
 import { pairLinkGaps, gapOverlaps, type LinkGap } from '../../domain/link';
-import { signSegments, currentTicks } from '../../domain/trace';
+import { signSegments, signPathData, currentTicks } from '../../domain/trace';
 import { RouteMap } from '../../ui/RouteMap';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { bandText, tripBands, tripCalAt, type TripBands } from '../../domain/tripBands';
 import { tripBoardContext } from '../../lib/tripParkData';
+import { driveBoardKey, driveInputsKey, driveKey, driveWindowKey, type DriveWindows } from '../../lib/boardInputs';
 import { markFrozenTemps } from '../../lib/tempHealth';
 import { crankTempText } from '../../domain/history';
 import type { DqAnnotation } from '../../domain/dataQuality';
@@ -66,6 +67,17 @@ function altCurrentClause(meanA: number | null, offsetA: number | null): string 
   return `with the battery's mean current ${meanA.toFixed(2)} A${band} not clearly above ${line}, so no charge into the battery can be shown.`;
 }
 
+/** What a load of the drive read, as the reload check needs it (lib/boardInputs.ts). */
+interface DriveLoad {
+  deviceId: string;
+  /** The inputs key, stamped before the load read them; null = unreadable, so the next republish reloads. */
+  key: string | null;
+  /** The windows the fixes and link events were read over; null when the drive was not found. */
+  windows: DriveWindows | null;
+  /** The drive's end is still open: it reloads on every republish, as before. */
+  inProgress: boolean;
+}
+
 function CurrentTrace({ points, t0, t1 }: { points: LogPoint[]; t0: number; t1: number }) {
   const t = useTheme();
   // ⚠️ A LEFT GUTTER, BECAUSE THE PLOT HAD NO AXIS AT ALL. It drew a bare zero
@@ -91,10 +103,9 @@ function CurrentTrace({ points, t0, t1 }: { points: LogPoint[]; t0: number; t1: 
    * problem, a segment that spans both sides and is only allowed one colour.
    * Splitting at the crossing gives each piece its own side and its own colour,
    * and the divider becomes a real boundary rather than a line things cross. */
-  const segs = signSegments(points).map((g) => ({
-    d: `M${x(g.x1).toFixed(1)} ${y(g.y1).toFixed(1)} L${x(g.x2).toFixed(1)} ${y(g.y2).toFixed(1)}`,
-    charging: g.charging,
-  }));
+  // One path per colour, each piece its own subpath (signPathData): the same lines as a <Path> per piece, which
+  // was 2,000+ native SVG views on a long drive (perf/smooth-screens).
+  const paths = signPathData(signSegments(points), x, y);
 
   // Ticks the reader can actually use: the two extremes and zero. Zero is
   // always present because lo/hi are clamped through it above.
@@ -120,9 +131,8 @@ function CurrentTrace({ points, t0, t1 }: { points: LogPoint[]; t0: number; t1: 
             >{`${k.v.toFixed(0)}`}</SvgText>
           </React.Fragment>
         ))}
-        {segs.map((s, i) => (
-          <Path key={i} d={s.d} stroke={s.charging ? t.good : t.bad} strokeWidth={1.8} fill="none" />
-        ))}
+        {paths.drawing ? <Path d={paths.drawing} stroke={t.bad} strokeWidth={1.8} fill="none" /> : null}
+        {paths.charging ? <Path d={paths.charging} stroke={t.good} strokeWidth={1.8} fill="none" /> : null}
         <SvgText x={2} y={11} fontSize={9} fill={t.textFaint}>A</SvgText>
       </Svg>
       <Row style={{ justifyContent: 'space-between' }}>
@@ -139,6 +149,27 @@ export default function TripScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
   const fleet = useApp((s) => s.fleet);
+  // ⚠️ KEYED ON WHAT THIS DRIVE READS, NOT ON THE ARRAY (perf/smooth-screens; the Trips tab's W2-127).
+  // The store republishes `fleet` on every refreshFleet, and this screen re-read the board's whole log, re-derived
+  // every drive and rebuilt the story, route and bands each time - about 0.5 s of node time on 1c8f5733cfae's
+  // 5 h 43 min drive, so a phone stalled on every sync while it was open. From the fleet it reads the board's
+  // owner (name, battery size, zeroed flag), here, and its newest sample; the fleet itself is read through the
+  // ref when a load runs. Everything it reads from the phone's database is in the inputs key its load stamps
+  // (lib/boardInputs.ts), checked on every republish by the effect below. A drive still in progress reloads on
+  // every refresh as before, so its "in progress" never outlives the drive.
+  const fleetRef = useRef(fleet);
+  fleetRef.current = fleet;
+  const tripDevice = useMemo(() => {
+    const raw = decodeURIComponent(String(id ?? ''));
+    const sep = raw.lastIndexOf(':');
+    return sep < 0 ? null : raw.slice(0, sep);
+  }, [id]);
+  const fleetKey = useMemo(() => {
+    const owner = summaryForBoard(fleet, tripDevice);
+    const b = boardsOf(owner).find((x) => x.deviceId === tripDevice);
+    return JSON.stringify([owner?.vehicle.id ?? null, owner?.vehicle.name ?? null, b?.ratedAh ?? null, owner?.battery?.rated_ah ?? null,
+      b?.zeroed ?? null, owner?.lastSample?.epoch_s ?? null]);
+  }, [fleet, tripDevice]);
 
   const [trip, setTrip] = useState<Trip | null>(null);
   const [gaps, setGaps] = useState<LinkGap[]>([]);
@@ -166,17 +197,24 @@ export default function TripScreen() {
     setCrankTemps(m);
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<DriveLoad | null> => {
     // The id is deviceId:startedAt — stable across recomputation, because the
     // trip is derived rather than stored and a row id would not survive.
     const raw = decodeURIComponent(String(id ?? ''));
     const sep = raw.lastIndexOf(':');
-    if (sep < 0) return;
+    if (sep < 0) return null;
     const deviceId = raw.slice(0, sep);
     const startedAt = Number(raw.slice(sep + 1));
 
+    // ⚠️ STAMPED BEFORE ANYTHING IS READ (lib/boardInputs.ts): a write that lands while this load runs changes the
+    // next check's key and reloads again, rather than being missed by a key taken after the reads.
+    const boardKey = await driveBoardKey(deviceId, Math.floor(Date.now() / 1000));
+    let windows: DriveWindows | null = null;
+    let windowKey: string | null = '-';
+    let inProgress = false;
     const log = await DB.listSamples(deviceId, 0);
     const all = await DB.listCranks(deviceId, 500, null);
+    const fleet = fleetRef.current;
     // The board's park reads, calibration, annotations and temperature verdicts (B3.4 hand-off): the
     // parked draw comes from its park accumulator through parkedDraw, and every amp figure carries its band.
     const boardOwner = summaryForBoard(fleet, deviceId);
@@ -216,7 +254,10 @@ export default function TripScreen() {
       // precedes the board's last charging sample (second review).
       const from = Math.max((prevEnd ?? -Infinity) - 600, found.startedAt - PARKED_MAX_AGE_S);
       const to = Math.min(nextStart ?? Infinity, found.endedAt + END_FIX_AFTER_S + 300);
-      const fixes = await DB.listLocations(deviceId, Math.floor(from), Math.floor(to));
+      // The link-event window runs past the drive's end on purpose (see its read below).
+      windows = { fixes: [Math.floor(from), Math.floor(to)], links: [found.startedAt - 60, found.endedAt + 6 * 3600] };
+      windowKey = await driveWindowKey(deviceId, windows);   // before the two reads, as boardKey
+      const fixes = await DB.listLocations(deviceId, windows.fixes[0], windows.fixes[1]);
       // The route is matched to the log by TIME, not by index - the two streams
       // run at different rates (see domain/route.ts).
       setRoute(joinRoute(fixes.filter((f) => f.epoch_s >= found.startedAt - 120 && f.epoch_s <= found.endedAt + 120), inTrip));
@@ -225,8 +266,10 @@ export default function TripScreen() {
       // ⚠️ THE CALIBRATION THE DRIVE AND ITS PARK WERE MEASURED UNDER, NOT TODAY'S (B4.2 review): a zero made
       // after the drive does not narrow its band or its park's (tripCalAt; the park from the drive's end, the
       // earlier and so wider side).
-      setStory(tripStory(found, log, first ? { seq: first.seq, vMin: first.vMin, epochS: first.epochS ?? null } : null,
-        fixes, prevEnd, nextStart, undefined, { ...board.park, cal: tripCalAt(board.cal, found.endedAt, deviceZeroed) }));
+      const st = tripStory(found, log, first ? { seq: first.seq, vMin: first.vMin, epochS: first.epochS ?? null } : null,
+        fixes, prevEnd, nextStart, undefined, { ...board.park, cal: tripCalAt(board.cal, found.endedAt, deviceZeroed) });
+      setStory(st);
+      inProgress = st.end.inProgress;
       // The caption's temperature: the drive's newest logged one that is a measurement (else unknown: the wider band).
       const lastValid = [...inTrip].reverse().find((p) => board.tempValidAt(p.epoch_s, p.temp_c));
       setTempNow(lastValid?.temp_c ?? null);
@@ -237,13 +280,41 @@ export default function TripScreen() {
       // mid-drive the derived end is just where the data stopped - it reads as
       // an arrival. The reconnect that proves otherwise lands after that
       // apparent end, so a window clipped to the trip would never see it.
-      const events = await DB.listLinkEvents(deviceId, found.startedAt - 60, found.endedAt + 6 * 3600);
+      const events = await DB.listLinkEvents(deviceId, windows.links[0], windows.links[1]);
       setGaps(pairLinkGaps(events).filter((g) => gapOverlaps(g, found.startedAt, found.endedAt + 60)));
     }
     setVehicleName(summaryForBoard(fleet, deviceId)?.vehicle.name ?? deviceId);
-  }, [id, fleet, markTemps]);
+    return { deviceId, key: driveKey(boardKey, windowKey), windows, inProgress };
+    // fleetKey is the dependency by design: see the comment where it is made.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, fleetKey, markTemps]);
 
-  useEffect(() => { void load(); }, [load]);
+  // ⚠️ ON EVERY FLEET REPUBLISH, RELOADED WHEN ANYTHING THE DRIVE WAS COMPUTED FROM HAS CHANGED (ship-gate review of
+  // PR #108: keyed on the newest sample alone, an annotation or a calibration edit with no new sample left the old
+  // verdict on screen). A new drive or fleetKey, and a drive still in progress, load as before. Otherwise the key the
+  // last load stamped is taken again (aggregate stamps and the board's cranks, calibration and annotations; no log
+  // read, no drive derived) and any difference reloads. One at a time, so a check never compares against a load
+  // that is still running.
+  const lastLoad = useRef<(DriveLoad & { load: typeof load }) | null>(null);
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    queue.current = queue.current.then(async () => {
+      if (!mounted.current) return;
+      const last = lastLoad.current;
+      if (last && last.load === load && !last.inProgress && last.key != null
+          && (await driveInputsKey(last.deviceId, last.windows)) === last.key) {
+        // Nothing it read has changed. The location permission is the phone's setting, not stored data: it is
+        // asked again, as every refresh did before.
+        routePermission().then(setPerm).catch(() => setPerm(null));
+        return;
+      }
+      lastLoad.current = null;   // a load that throws keeps nothing: the next republish loads again
+      const done = await load();
+      lastLoad.current = done ? { ...done, load } : null;
+    }).catch(() => { /* already cleared */ });
+  }, [load, fleet]);
 
   if (!trip) {
     return (

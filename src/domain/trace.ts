@@ -45,6 +45,24 @@ export function signSegments(points: TracePoint[]): TraceSegment[] {
 }
 
 /**
+ * The SVG path data for signSegments' pieces, one path per colour: each piece is its own `M x1 y1 L x2 y2`
+ * subpath, exactly the string a per-piece <Path> drew, so the strokes are the same lines (pinned by
+ * routeRuns.test.ts).
+ *
+ * ⚠️ WHY (perf/smooth-screens): one <Path> per piece was 2,000+ native SVG views on a long drive; two are enough.
+ */
+export function signPathData(
+  segments: readonly TraceSegment[], x: (t: number) => number, y: (a: number) => number,
+): { charging: string; drawing: string } {
+  const up: string[] = [];
+  const down: string[] = [];
+  for (const g of segments) {
+    (g.charging ? up : down).push(`M${x(g.x1).toFixed(1)} ${y(g.y1).toFixed(1)} L${x(g.x2).toFixed(1)} ${y(g.y2).toFixed(1)}`);
+  }
+  return { charging: up.join(' '), drawing: down.join(' ') };
+}
+
+/**
  * The axis values to label: both extremes and zero, always including zero.
  *
  * ⚠️ ZERO IS ALWAYS IN RANGE EVEN WHEN NO SAMPLE IS NEGATIVE. A drive that only

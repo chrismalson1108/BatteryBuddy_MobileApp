@@ -12,7 +12,7 @@
  * after it is folded. An hour still in progress is left out: the chart is of
  * whole hours.
  */
-import { coveringAnnotations, type DqAnnotation } from './dataQuality';
+import { exclusionIndex, type DqAnnotation } from './dataQuality';
 import { MIN_PLAUSIBLE_VOLTS, PLAUSIBLE_EPOCH_FLOOR } from './plausibility';
 
 export interface TrendHour { t: number; v: number; lo: number; hi: number; fromRaw?: boolean }
@@ -27,8 +27,11 @@ export function terminalTrend(
   const out = new Map<number, TrendHour>();
   const anns = o.annotations ?? [];
   // A bench supply's voltage is not this battery's: no hour touching a bench session is drawn from its rollup.
-  const benchAt = (from: number, to: number) => !!o.deviceId && anns.length > 0
-    && coveringAnnotations(anns, o.deviceId, from, to, 'time').some((a) => a.kind === 'BENCH');
+  // Indexed once (exclusionIndex: the same answer as coveringAnnotations(...).some(kind)), not filtered per row:
+  // this loop runs over every raw row of the chart's window (perf/smooth-screens).
+  const benchIdx = o.deviceId && anns.length ? exclusionIndex(anns, o.deviceId, 'time', 'BENCH') : null;
+  const interIdx = o.deviceId && anns.length ? exclusionIndex(anns, o.deviceId, 'time', 'INTERLEAVED') : null;
+  const benchAt = (from: number, to: number) => benchIdx != null && benchIdx(from, to);
   for (const r of rollups) {
     if (!finite(r.hour_s) || r.hour_s < o.sinceS || !finite(r.v_avg)) continue;
     if (benchAt(r.hour_s, r.hour_s + 3599)) continue;
@@ -42,8 +45,7 @@ export function terminalTrend(
     const h = Math.floor(s.epoch_s / 3600) * 3600;
     if (h >= nowHour || out.has(h)) continue;
     if (benchAt(s.epoch_s, s.epoch_s)) continue;
-    if (o.deviceId && anns.length
-      && coveringAnnotations(anns, o.deviceId, s.epoch_s, s.epoch_s, 'time').some((a) => a.kind === 'INTERLEAVED')) continue;
+    if (interIdx != null && interIdx(s.epoch_s, s.epoch_s)) continue;
     const a = acc.get(h);
     if (a) { a.sum += s.volts; a.n += 1; a.lo = Math.min(a.lo, s.volts); a.hi = Math.max(a.hi, s.volts); }
     else acc.set(h, { sum: s.volts, n: 1, lo: s.volts, hi: s.volts });

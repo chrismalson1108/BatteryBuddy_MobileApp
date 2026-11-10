@@ -43,7 +43,7 @@ import {
 
 export { dqKindsAt, preCrankTemp, timeFaultsOf };
 import {
-  FROZEN_LOOK_S, TEMP_FAULT_KINDS, frozenHoursAround, frozenRunAround, frozenRuns, ocvTempValid,
+  FROZEN_LOOK_S, TEMP_FAULT_KINDS, frozenHoursAround, frozenRunAround, frozenRuns, ocvTempValid, tempValidityJudge,
   type TempHour, type TempInvalidReason, type TempRow,
 } from '../domain/frozenTemp';
 
@@ -227,8 +227,9 @@ export async function tempInvalidAtFor(
   deviceId: string, rows?: readonly TempRow[] | null,
 ): Promise<(epochS: number, tempC: number | null) => boolean> {
   const anns = await liveAnnotations(deviceId);
-  const runs = rows?.length ? frozenRuns(rows) : [];
-  return (epochS, tempC) => !ocvTempValid({ tempC, atS: epochS, runs, annotations: anns, deviceId }).valid;
+  // One judge for every row the caller asks about (tempValidityJudge: ocvTempValid's answer, indexed).
+  const judge = tempValidityJudge({ runs: rows?.length ? frozenRuns(rows) : [], annotations: anns, deviceId });
+  return (epochS, tempC) => !judge(tempC, epochS).valid;
 }
 
 export interface TempValidityAt { valid: boolean; reason: TempInvalidReason | null }
