@@ -19,6 +19,16 @@ section Z for the current state.
 
 ---
 
+## E29. Asked for by Chris, 2026-11-10: hide routine connection losses on Problems and events. IN PROGRESS
+
+"Have a button for the lost connections to the board, because anytime you walk away from the vehicle, it's going to lose connection ... like you do show connection attempts, so that we're actually seeing real problems and events and not just standard use."
+
+## E28. Asked for by Chris, 2026-11-10: the app feels slow. IN PROGRESS
+
+Trips sometimes takes a second to load, a large trip freezes the phone until it renders, and vehicle -> Last start lags. "Can you see what we do and if it's the correct way ... what's the proper fix?" Profile on real data volumes first; fix by keeping SQLite local-first, precomputing or caching derived data off the render path, and paging. Measure before and after.
+
+## E27. Asked for by Chris, 2026-11-10: a renumbered board never loses a start; "Recover missing starts". SHIPPED (PR #105, JS build 74, published 2026-11-10 20:55Z; the build number repeats the 11-06 publish). Full entry on main.
+
 ## E26. Asked for by Chris, 2026-11-06: did V2's ground (S- isolated, GND on B-) change the readings vs V1 (GND on S-)? ANSWERED, data only
 
 Same battery, Luke's Camry. V1 `441d644f733a` 10-02 to 10-29, excluding the ground test. V2 `1c8f5733cfae` 11-03 to 11-05, excluding bench and install windows. Analysis and scripts are in the session scratchpad, `v1v2/`.
