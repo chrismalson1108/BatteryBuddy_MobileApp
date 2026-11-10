@@ -19,6 +19,12 @@ section Z for the current state.
 
 ---
 
+## E30. Asked for by Chris, 2026-11-10: a cleaner Trips page, like the car screen (E25). QUEUED: start only after E28, E29 and the interleave fix are done
+
+"Update it like we did the vehicles so that it is cleaner, easier to read. We can still see all the information we want, but with a nice drop-down ... professional and clean and modern and easy to use for a normal individual. But if someone wants to see more detail, then they certainly can. Don't do this until everything else is done."
+
+Same approach as E25: the simple view first, everything else behind drop-downs, nothing removed, checked on the simulator with real data. Coordinate with E28, which touches the trips screens for speed.
+
 ## E29. Asked for by Chris, 2026-11-10: hide routine connection losses on Problems and events. IN PROGRESS
 
 "Have a button for the lost connections to the board, because anytime you walk away from the vehicle, it's going to lose connection ... like you do show connection attempts, so that we're actually seeing real problems and events and not just standard use."
