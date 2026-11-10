@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, View, Pressable } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { useRouter } from '../../ui/nav';
@@ -12,7 +12,7 @@ import type { CrankEvent } from '../../device/contract';
 import { humanDuration, whenLabel } from '../(tabs)/trips';
 import { joinRoute, routeDistanceM, type RoutePoint } from '../../domain/route';
 import { pairLinkGaps, gapOverlaps, type LinkGap } from '../../domain/link';
-import { signSegments, currentTicks } from '../../domain/trace';
+import { signSegments, signPathData, currentTicks } from '../../domain/trace';
 import { RouteMap } from '../../ui/RouteMap';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { bandText, tripBands, tripCalAt, type TripBands } from '../../domain/tripBands';
@@ -91,10 +91,9 @@ function CurrentTrace({ points, t0, t1 }: { points: LogPoint[]; t0: number; t1: 
    * problem, a segment that spans both sides and is only allowed one colour.
    * Splitting at the crossing gives each piece its own side and its own colour,
    * and the divider becomes a real boundary rather than a line things cross. */
-  const segs = signSegments(points).map((g) => ({
-    d: `M${x(g.x1).toFixed(1)} ${y(g.y1).toFixed(1)} L${x(g.x2).toFixed(1)} ${y(g.y2).toFixed(1)}`,
-    charging: g.charging,
-  }));
+  // One path per colour, each piece its own subpath (signPathData): the same lines as a <Path> per piece, which
+  // was 2,000+ native SVG views on a long drive (perf/smooth-screens).
+  const paths = signPathData(signSegments(points), x, y);
 
   // Ticks the reader can actually use: the two extremes and zero. Zero is
   // always present because lo/hi are clamped through it above.
@@ -120,9 +119,8 @@ function CurrentTrace({ points, t0, t1 }: { points: LogPoint[]; t0: number; t1: 
             >{`${k.v.toFixed(0)}`}</SvgText>
           </React.Fragment>
         ))}
-        {segs.map((s, i) => (
-          <Path key={i} d={s.d} stroke={s.charging ? t.good : t.bad} strokeWidth={1.8} fill="none" />
-        ))}
+        {paths.drawing ? <Path d={paths.drawing} stroke={t.bad} strokeWidth={1.8} fill="none" /> : null}
+        {paths.charging ? <Path d={paths.charging} stroke={t.good} strokeWidth={1.8} fill="none" /> : null}
         <SvgText x={2} y={11} fontSize={9} fill={t.textFaint}>A</SvgText>
       </Svg>
       <Row style={{ justifyContent: 'space-between' }}>
@@ -139,6 +137,26 @@ export default function TripScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
   const fleet = useApp((s) => s.fleet);
+  // ⚠️ KEYED ON WHAT THIS DRIVE READS FROM THE FLEET, NOT ON THE ARRAY (perf/smooth-screens; the Trips tab's W2-127).
+  // The store republishes `fleet` on every refreshFleet, and this screen re-read the board's whole log, re-derived
+  // every drive and rebuilt the story, route and bands each time - about 0.5 s of node time on 1c8f5733cfae's
+  // 5 h 43 min drive, so a phone stalled on every sync while it was open. What it depends on is the board's
+  // owner (name, battery size, zeroed flag) and whether the board has logged anything new (its newest sample);
+  // the fleet itself is read through the ref when a load runs. A drive still in progress reloads on every
+  // refresh as before (the effect below), so its "in progress" never outlives the drive.
+  const fleetRef = useRef(fleet);
+  fleetRef.current = fleet;
+  const tripDevice = useMemo(() => {
+    const raw = decodeURIComponent(String(id ?? ''));
+    const sep = raw.lastIndexOf(':');
+    return sep < 0 ? null : raw.slice(0, sep);
+  }, [id]);
+  const fleetKey = useMemo(() => {
+    const owner = summaryForBoard(fleet, tripDevice);
+    const b = boardsOf(owner).find((x) => x.deviceId === tripDevice);
+    return JSON.stringify([owner?.vehicle.id ?? null, owner?.vehicle.name ?? null, b?.ratedAh ?? null, owner?.battery?.rated_ah ?? null,
+      b?.zeroed ?? null, owner?.lastSample?.epoch_s ?? null]);
+  }, [fleet, tripDevice]);
 
   const [trip, setTrip] = useState<Trip | null>(null);
   const [gaps, setGaps] = useState<LinkGap[]>([]);
@@ -177,6 +195,7 @@ export default function TripScreen() {
 
     const log = await DB.listSamples(deviceId, 0);
     const all = await DB.listCranks(deviceId, 500, null);
+    const fleet = fleetRef.current;
     // The board's park reads, calibration, annotations and temperature verdicts (B3.4 hand-off): the
     // parked draw comes from its park accumulator through parkedDraw, and every amp figure carries its band.
     const boardOwner = summaryForBoard(fleet, deviceId);
@@ -241,9 +260,20 @@ export default function TripScreen() {
       setGaps(pairLinkGaps(events).filter((g) => gapOverlaps(g, found.startedAt, found.endedAt + 60)));
     }
     setVehicleName(summaryForBoard(fleet, deviceId)?.vehicle.name ?? deviceId);
-  }, [id, fleet, markTemps]);
+    // fleetKey is the dependency by design: see the comment where it is made.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, fleetKey, markTemps]);
 
-  useEffect(() => { void load(); }, [load]);
+  // Once per drive and fleetKey; a drive still in progress follows every refresh, exactly as before, so its end and
+  // its "in progress" move with it.
+  const inProgressRef = useRef(false);
+  inProgressRef.current = story?.end.inProgress === true;
+  const loadedWith = useRef<typeof load | null>(null);
+  useEffect(() => {
+    if (loadedWith.current === load && !inProgressRef.current) return;
+    loadedWith.current = load;
+    void load();
+  }, [load, fleet]);
 
   if (!trip) {
     return (
