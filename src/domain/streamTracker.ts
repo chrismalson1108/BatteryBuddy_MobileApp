@@ -31,6 +31,16 @@
  *      voltage sits more than 12 mV from both on the same side (neighbours
  *      within 6 mV); both neighbour gaps at most 120 s. A step is never
  *      flagged.
+ *   4. (detectInterleave v2, 2026-11-10 - NOT in the dataset's tracker) the
+ *      quiet-voltage branch of step 3 never flags a SAME-STREAM STEP: a row
+ *      whose temperature is a measurement continuous with both neighbours
+ *      (inside their range widened by SPIKE_PASS_SAME_STREAM_TEMP_C, the
+ *      neighbours within TRACKER_TEMP_TOL_C of each other) AND whose timing is
+ *      the board's own sequence (one cadence, +/- SPIKE_PASS_SAME_STREAM_CADENCE_S,
+ *      from either neighbour). See "SAME-STREAM STEPS" below.
+ *   5. (detectInterleave v3 - NOT in the dataset's tracker) an overlap whose
+ *      rows together are one firmware sequence with edge rows is not two
+ *      streams: nothing in it is dropped. See "SAME-STREAM STEPS" below.
  *
  * ⚠️ THE PLAN TEXT SAYS 1 °C AND 20 mV; THE DATASET'S TRACKER USES 1.5 °C AND
  * 30 mV. The acceptance is the dataset's drop set (227 rows on 733a, 2,062 on
@@ -39,6 +49,84 @@
  * 1 °C / 20 mV gives 228 / 2,070 but misses 7 / 1 reference rows and adds
  * 8 / 9 others (measured with this code, undecided rule included; B4.6 build
  * notes). The constants are therefore the dataset's.
+ *
+ * ⚠️ SAME-STREAM STEPS ARE NOT A SECOND STREAM (rules 4 and 5; OPEN_WORK.md E31).
+ * Since firmware 0.34.0 (B5.2, FW-LOG, src/LogTrigger.h) the board writes an
+ * extra row at every parked load edge, >= 1.1 s after the row before it, and
+ * restarts its cadence from that row (edges rate-limited to one per 10 s); its
+ * classifier calls a dip of 0.20 V below the rest level a load
+ * (CarState.h keyOnDipVolts) even when the shunt sees none of the current. On
+ * Luke's car (1c8f5733cfae, 0.44.3, and on a bench supply) step 3's voltage
+ * branch read 38 such rows, 12-110 mV off both neighbours, at the board's 10 s
+ * cadence or its cadence restart, temperature within 0.07 C of the neighbours'
+ * range, as interlopers (16 INTERLEAVED windows, up to 28 minutes clustered);
+ * and step 2 read a flapping load's edge rows as a second stream (11-06 06:47,
+ * 12 rows 'undecided', all 12.553 V).
+ *
+ * Rule 4 (spike pass, voltage branch only): a row is a same-stream step when
+ * its temperature is a measurement within SPIKE_PASS_SAME_STREAM_TEMP_C of both
+ * neighbours' range AND it is one cadence (+/- SPIKE_PASS_SAME_STREAM_CADENCE_S)
+ * from a neighbour. Evidence on the reference sets (733a 25, 7402 64 reference
+ * spike rows; __tests__/interleaveSameStream.test.ts): the real interloper with
+ * the board's timing nearest in temperature is 1.12 C out (7402 09-27 14:44:36),
+ * and the one nearest a cadence within 0.5 C is 2 s off (09-27 14:44:57).
+ * WHAT THAT DOES NOT SAY:
+ *   - the 1.12 C margin is among interlopers that are ALREADY on the cadence.
+ *     A randomly timed interloper passes the timing test by chance about 2 in 9
+ *     times at the 10 s cadence (a 2 s window either side of either
+ *     neighbour's cadence) and about 8 in 59 at 60 s; the temperature test is
+ *     then its only guard;
+ *   - a +/-1 s SetTime step between two rows can put a row on the cadence;
+ *   - a frozen sensor not yet annotated reads as perfectly continuous: the
+ *     caller blanks only temperatures under a STORED TEMP_FROZEN /
+ *     TEMP_STUCK_REPORTED / BOOT_BURST, and detectFrozen runs after
+ *     detectInterleave in the same pass;
+ *   - only isolated 1-2-row interlopers reach the spike pass at all; a stream
+ *     of 3 rows or more goes through step 2.
+ *
+ * Rule 5 (step 2): an overlap is not two streams when every tracked row inside
+ * it, together, is ONE firmware sequence - each gap one cadence (+/- 1 s), or
+ * a short gap (an edge row) followed at once by one cadence from that row
+ * (the restart); every temperature a measurement, consecutive rows within
+ * SPIKE_PASS_SAME_STREAM_TEMP_C and TRACKER_QUIET_V_TOL; and edge rows at most
+ * ONE_STREAM_MAX_EDGE_SHARE of the rows. That is four legs ANDed: a measured
+ * temperature on every row, continuity (temperature and voltage), the cadence,
+ * and the edge share. A real second stream is rejected by whichever leg it
+ * happens to fail; it is not rejected by all of them. What the production
+ * history (every device, to 2026-11-10) shows:
+ *   - Rule 5 decides exactly one overlap: cfae 11-06 06:47:43-06:49:20, 13
+ *     rows, 3 of them edge rows (share 0.231; 4 of the stored interval's 14,
+ *     0.286), 0.07 C and 0 mV between consecutive rows. Nothing else changes
+ *     (733a 229 and 7402 2,068 dropped rows, as before).
+ *   - A real second stream does NOT reliably double the row rate or sit 2-8 s
+ *     off the cadence. 733a 10-01 01:57:23-01:58:34 is a real stream (12.715 V,
+ *     44-45 C, against the main stream's 12.76-12.80 V, 47 C) 1 s BEFORE the
+ *     main stream: 3 of the overlap's 11 rows are edge rows (share 0.273), every
+ *     other gap is on the cadence, so it passes the cadence and share legs.
+ *     Only continuity rejects it: 3.06 C and 82 mV between consecutive rows.
+ *   - 7402 09-26 00:33:58-00:34:23 is a real stream that is continuous in
+ *     temperature and voltage: 0.12 C (the limit is 0.13) and 18 mV (30)
+ *     between consecutive rows. Only its 5 s phase rejects it (the cadence
+ *     leg: six rows, every gap 5 s).
+ *   - The share limit is fitted to that one overlap. 1/3 sits over cfae's
+ *     0.231; it is not a measured boundary between one stream and two. 733a
+ *     10-22 01:14 (real, every temperature null) is exactly 2 of 6 = 1/3 and
+ *     passes the share leg. The real overlaps above 1/3 - 733a 09-29 17:36
+ *     (0.492), 7402 09-27 14:48 (0.467), 733a 10-21 01:43 (0.455, every
+ *     temperature null), 7402 09-26 01:01-01:26 (0.34-0.38) - all also fail on
+ *     temperature, voltage or a null temperature: no real second stream has
+ *     been rejected by the share leg alone.
+ * RESIDUAL RISK. Each half of the blind spot has occurred separately on real
+ * boards - a sparse stream 1 s off the main one (733a 10-01) and a stream
+ * continuous in temperature and voltage (7402 09-26) - and rule 5 would accept
+ * a stream with both. A second stream that is +/- 1 s off the cadence AND
+ * within 0.13 C and 30 mV of its neighbours, with at most 1/3 of the rows
+ * edge rows, is read as one stream and nothing in it is dropped. By these rows
+ * it cannot be told from a load flapping at the edge rate limit. None has
+ * been seen; the two real streams above were each stopped by a single leg, so
+ * the legs are separate filters, not a margin. (Tests:
+ * __tests__/interleaveSameStream.test.ts, 'rule 5: which leg rejects a real
+ * second stream'.)
  *
  * ⚠️ NO DECISION ON FEWER THAN 20 ROWS (plan B4.6 refusals). Fewer than
  * TRACKER_MIN_ROWS rows in the input: nothing is judged. An overlap whose two
@@ -91,6 +179,33 @@ export const SPIKE_PASS_NEIGHBOUR_V = 0.006;
 export const SPIKE_PASS_GAP_S = 120;
 /** Spike pass: at most this many rounds. */
 export const SPIKE_PASS_ROUNDS = 3;
+/**
+ * Rule 4 (same-stream step): the row's temperature lies within the neighbours' range widened by this, °C.
+ * Two LSBs of the board's sensor (0.0625 °C). Luke's 38 same-stream rows: at most 0.07; the nearest real
+ * interloper whose timing matches the board's sequence: 1.12 (7402 09-27 14:44:36).
+ */
+export const SPIKE_PASS_SAME_STREAM_TEMP_C = 0.13;
+/**
+ * Rule 4: the row is one cadence (TRACKER_CADENCES_S) from a neighbour to within this, s. The firmware's
+ * rows land 9-11 s apart at the 10 s cadence; the nearest real interloper within 0.5 C of its neighbours'
+ * range sits 2 s from a cadence (7402 09-27 14:44:57, 2 s / 8 s), so every one of them fails this alone.
+ */
+export const SPIKE_PASS_SAME_STREAM_CADENCE_S = 1;
+
+/**
+ * Rule 5: at most this share of an overlap's rows may be edge rows (a short gap, then the cadence restarted).
+ * FITTED TO ONE CASE: the one stream with edge rows, cfae 11-06 06:47:43-06:49:20, has 3 edge rows of the overlap's 13
+ * (0.231; 4 of the stored interval's 14, 0.286), and 1/3 is a limit above it, not a measured boundary between one
+ * stream and two. A real second stream does not reliably double the rows: 733a 10-01 01:57:23-01:58:34 (1 s before
+ * the main stream) has 3 of 11 (0.273) and passes this leg; 733a 10-22 01:14 sits at exactly 2 of 6 = 1/3 and passes
+ * it. The real overlaps above 1/3 (0.34-0.49) all fail on temperature, voltage or a null temperature too (header).
+ */
+export const ONE_STREAM_MAX_EDGE_SHARE = 1 / 3;
+
+/** Rules 4 and 5's constants, as one value for the guard ratchet ('any-change': wider exempts more rows). */
+export const TRACKER_SAME_STREAM = Object.freeze({
+  SPIKE_PASS_SAME_STREAM_TEMP_C, SPIKE_PASS_SAME_STREAM_CADENCE_S, ONE_STREAM_MAX_EDGE_SHARE,
+});
 
 /**
  * The tracker's structural constants (which streams and overlaps count, the
@@ -149,6 +264,50 @@ const tracked = (r: TrackRow) => r.volts != null && Number.isFinite(r.volts) && 
 const tempOf = (r: TrackRow) => (r.temp_c != null && Number.isFinite(r.temp_c) ? r.temp_c : null);
 /** Resting: below charging voltage and under the rest current (REST.currentThresholdA). */
 const quiet = (r: TrackRow) => r.volts! < CHARGING_VOLTS && (r.amps == null || Math.abs(r.amps) < REST.currentThresholdA);
+
+/**
+ * Rule 4 of the header: is r, between its live neighbours p and n, a step of the board's own stream rather
+ * than a row of another one? Its temperature is a measurement continuous with both neighbours, and it is one
+ * board cadence from either of them. Exported for the tests; the spike pass's voltage branch is its only caller.
+ */
+export function sameStreamStep(p: TrackRow, r: TrackRow, n: TrackRow): boolean {
+  const tp = tempOf(p);
+  const tr = tempOf(r);
+  const tn = tempOf(n);
+  if (tp == null || tr == null || tn == null) return false;
+  if (Math.abs(tp - tn) > TRACKER_TEMP_TOL_C) return false;
+  if (tr < Math.min(tp, tn) - SPIKE_PASS_SAME_STREAM_TEMP_C || tr > Math.max(tp, tn) + SPIKE_PASS_SAME_STREAM_TEMP_C) return false;
+  const onCadence = (dt: number) => TRACKER_CADENCES_S.some((c) => Math.abs(dt - c) <= SPIKE_PASS_SAME_STREAM_CADENCE_S);
+  return onCadence(r.epoch_s - p.epoch_s) || onCadence(n.epoch_s - r.epoch_s);
+}
+
+/**
+ * Rule 5 of the header: are the tracked rows of [lo, hi] (every stream's) one firmware sequence with edge rows,
+ * rather than two streams? `rows` ascending by epoch_s. Exported for the tests; step 2 is its only caller.
+ */
+export function oneStreamOverlap(rows: readonly TrackRow[], lo: number, hi: number): boolean {
+  const u = rows.filter((r) => tracked(r) && r.epoch_s >= lo && r.epoch_s <= hi);
+  if (u.length < 2 || u.some((r) => tempOf(r) == null)) return false;
+  const tol = SPIKE_PASS_SAME_STREAM_CADENCE_S;
+  const onCadence = (dt: number) => TRACKER_CADENCES_S.some((c) => Math.abs(dt - c) <= tol);
+  let edges = 0;
+  for (let k = 1; k < u.length; k++) {
+    const p = u[k - 1];
+    const r = u[k];
+    if (Math.abs(tempOf(r)! - tempOf(p)!) > SPIKE_PASS_SAME_STREAM_TEMP_C) return false;
+    if (Math.abs(r.volts! - p.volts!) > TRACKER_QUIET_V_TOL) return false;
+    const g = r.epoch_s - p.epoch_s;
+    if (onCadence(g)) continue;
+    // An edge row: at least a second after the row before it, and the next row one cadence after IT.
+    const n = u[k + 1];
+    if (g >= 1 && n != null && TRACKER_CADENCES_S.some((c) => g < c - tol && Math.abs(n.epoch_s - r.epoch_s - c) <= tol)) {
+      edges++;
+      continue;
+    }
+    return false;
+  }
+  return edges <= ONE_STREAM_MAX_EDGE_SHARE * u.length;
+}
 
 /**
  * Assign every plausible row (volts >= MIN_PLAUSIBLE_VOLTS) to a stream, step 1
@@ -218,6 +377,8 @@ export function trackInterleave(rows: readonly TrackRow[]): TrackResult {
       const na = A.s.filter((k) => t(k) >= lo && t(k) <= hi).length;
       const nb = B.s.filter((k) => t(k) >= lo && t(k) <= hi).length;
       if (na < TRACKER_MIN_OVERLAP_ROWS || nb < TRACKER_MIN_OVERLAP_ROWS) continue;
+      // Rule 5: one stream that edge rows split in two is not an overlap.
+      if (oneStreamOverlap(rows, lo, hi)) continue;
       const n = A.s.length + B.s.length;
       let keep: number | null;
       let drop: number | null;
@@ -262,7 +423,7 @@ export function trackInterleave(rows: readonly TrackRow[]): TrackResult {
         const d1 = r.volts! - p.volts!;
         const d2 = r.volts! - n.volts!;
         if (Math.abs(d1) > SPIKE_PASS_V && Math.abs(d2) > SPIKE_PASS_V && (d1 > 0) === (d2 > 0)
-          && Math.abs(p.volts! - n.volts!) < SPIKE_PASS_NEIGHBOUR_V) spike = true;
+          && Math.abs(p.volts! - n.volts!) < SPIKE_PASS_NEIGHBOUR_V && !sameStreamStep(p, r, n)) spike = true;
       }
       if (spike) hit.push(live[k]);
     }
