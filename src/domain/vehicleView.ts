@@ -473,6 +473,7 @@ export const REFUSAL_SHORT: Readonly<Record<MeasurementRefusal['reason'], string
   'chemistry-unknown': 'battery chemistry unknown',
   'dq-temperature': 'temperature not a measurement',
   'temp-frozen': 'temperature sensor stuck',
+  'partly-recorded': 'partly recorded by the monitor',
   'no-start': 'the engine did not start',
   'rest-uncertain': 'rest before the start uncertain',
   'current-clipped': 'current past the sensor\'s range',

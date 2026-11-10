@@ -542,6 +542,9 @@ const REFUSAL_PROBES: Record<string, [CrankEvent, unknown]> = {
   'dq-rail': [crank({ dqKinds: ['RAIL'] } as Partial<CrankEvent>), Chemistry.Flooded],
   'dq-setup': [crank({ dqKinds: ['GROUND_TEST'] } as Partial<CrankEvent>), Chemistry.Flooded],
   'dq-boot': [crank({ dqKinds: ['BOOT_BURST'] } as Partial<CrankEvent>), Chemistry.Flooded],
+  // Appended (partly recorded, 2026-11-10): capture rev 4 and LOST_LOG2 class 13 - the stamp on 1c8f5733cfae #13
+  // (flags 0xd44e) - on an otherwise admitted crank, without that record's REST_UNCERTAIN.
+  'partly-recorded': [crank({ flags: CFlag.TEMP_VALID | CFlag.SAMPLES_LOST | 0x0400 | 0xd000 }), Chemistry.Flooded],
 };
 
 /**

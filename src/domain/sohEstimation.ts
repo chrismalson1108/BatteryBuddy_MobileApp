@@ -17,6 +17,7 @@
 
 import { CFlag, Chemistry, measuredRInt } from '../device/contract';
 import type { CrankEvent } from '../device/contract';
+import { lostClassFromFlags } from '../device/codec';
 import {
   CRANK_FLOOR_V,
   isChemistry,
@@ -94,8 +95,12 @@ export const WEAR_TREND_MIN_DAYS = 30;
  * current) is shown as its own labelled row, never in its place.
  */
 export function internalResistance(
-  e: Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin'>>,
+  e: Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin' | 'flags'>>,
 ): number | null {
+  // ⚠️ A PARTLY RECORDED RECORD HOLDS NO DIP OF ITS OWN (partlyRecorded): its v_rest and v_min were read
+  // part-way through the event, so dV / dI is not this battery's resistance (1c8f5733cfae, 2026-11-10 15:50,
+  // gave 0.44 mOhm against the 5.2 mOhm of the start 2.25 s before it).
+  if (partlyRecorded(e)) return null;
   const dV = e.vRest - e.vMin;
   // ⚠️ iAtVmin, NOT iPeak, WHENEVER THE DEVICE REPORTS IT. dV is the sag AT THE
   // VOLTAGE MINIMUM; iPeak is the largest draw of the whole crank, latched by a
@@ -138,6 +143,39 @@ export function notAStart(e: Pick<CrankEvent, 'iPeak'> & Partial<Pick<CrankEvent
 /** What a screen says about one (notAStart). */
 export const NOT_A_START_TEXT =
   'Not a start: the current sensor read current flowing into the battery, not out of it - a fault in the monitor, so no resistance is taken from it.';
+
+/**
+ * The LOST_LOG2 class (crank flags bits 12-15, codec.lostClassFromFlags) from which a record is PARTLY
+ * RECORDED: class 10 is 512-1023 lost conversions, about 0.13 s at the shipping 3906 SPS, and a start's
+ * whole fall to its minimum takes about 0.05-0.1 s, so a record missing that much may not hold its dip at all.
+ *
+ * ⚠️ MEASURED, NOT CHOSEN. Across every stamped crank in the database (2026-11-10): every real start is
+ * class 3-5 (4-31 lost) except 733a #106 (2026-10-28, flags 0x84c6, class 8: 128-255 lost), which is a
+ * complete, normal start (976 pre-trigger points, v_min 8.02 V, -862 A) and the worst complete record.
+ * 1c8f5733cfae's 2026-11-10 15:50 #13 (flags 0xd44e) is class 13 (4096-8191 lost) and the only record at
+ * class 9 or above. The firmware's sampler task writes each finished crank to flash itself (finishCrank,
+ * then Store.saveCrank) and takes no conversions for about 1.6 s after every start; a second starter-size
+ * draw 2.25 s after #12 fell inside that blind window, so #13 holds only the tail of the event and its
+ * catch: "rest" 11.44 V at -133 A, a "dip" of 11.38 V, -146 A. 10 sits between the worst complete record
+ * and that one. A HIGHER VALUE IS LOOSER (fixtures/guardRatchet.lock.json).
+ */
+export const PARTLY_RECORDED_MIN_LOST_CLASS = 10;
+
+/**
+ * A record the monitor captured only part of (PARTLY_RECORDED_MIN_LOST_CLASS): its rest, dip, current,
+ * resistance and CCA are not measurements of the event it recorded. It was still a starter-size draw, so it
+ * stays listed and is shown as "Partly recorded", never graded. Only a stamped record (capture revision
+ * non-zero, firmware 0.34.0+) reports LOST_LOG2: an unstamped record or one with no flags is never partly
+ * recorded on this evidence.
+ */
+export function partlyRecorded(e: { flags?: number | null }): boolean {
+  const cls = lostClassFromFlags(e.flags);
+  return cls != null && cls >= PARTLY_RECORDED_MIN_LOST_CLASS;
+}
+
+/** What a screen says about one (partlyRecorded). */
+export const PARTLY_RECORDED_TEXT =
+  'Partly recorded: the monitor missed part of this event, most likely because it was still saving the previous start, so its dip, current and resistance are not measurements of this start.';
 
 /**
  * Internal resistance falls as a battery warms, so a resistance measured on a
@@ -440,6 +478,7 @@ export type MeasurementRefusal =
   | { reason: 'chemistry-unknown' }
   | { reason: 'dq-temperature'; kinds: DqKind[] }
   | { reason: 'temp-frozen' }
+  | { reason: 'partly-recorded' }
   | { reason: 'no-start' }
   | { reason: 'rest-uncertain' }
   | { reason: 'current-clipped' }
@@ -635,6 +674,12 @@ function refusalCore(
   // nine of the headline's ten cranks. lib/tempHealth.ts marks such cranks
   // from the log too, so a phone whose detectors have not run still refuses.
   if (c.tempFrozen) return { reason: 'temp-frozen' };
+  // ⚠️ A PARTLY RECORDED RECORD IS NOT A MEASUREMENT OF ITS START (partlyRecorded): HARD, AND BEFORE THE SOFT
+  // GATES. 1c8f5733cfae #13 (2026-11-10 15:50) also carries REST_UNCERTAIN, which provisionalSoh reads past
+  // (skipSoft): with no banded figure to show, it could have published that record's 0.44 mOhm - a dip read
+  // part-way through the event - as a 100 % battery (__tests__/partlyRecorded.test.ts pins the control). After
+  // the two temperature refusals, so their first-reason meaning (history.sohTempGaps) is unchanged.
+  if (partlyRecorded(c)) return { reason: 'partly-recorded' };
   if (c.flags & CFlag.NO_START) return { reason: 'no-start' };              // never rested between attempts
   if (!skipSoft && (c.flags & CFlag.REST_UNCERTAIN)) return { reason: 'rest-uncertain' };  // firmware says R_int is soft
   // ⚠️ A CLIPPED CURRENT UNDERSTATES dI, SO R READS HIGH (data review
@@ -711,6 +756,8 @@ export function measurementRefusalHint(r: MeasurementRefusal): string {
       return `This battery's chemistry is not one the app knows (chemistry unknown), so there is no curve to grade the crank against and no health figure can be derived from it. ${tail}`;
     case 'dq-temperature':
       return `The monitor's temperature at this crank is not a measurement (${r.kinds.join(', ').toLowerCase().replace(/_/g, ' ')}), so this crank cannot be normalised to 25 °C. ${tail}`;
+    case 'partly-recorded':
+      return `The monitor missed part of this event, most likely because it was still saving the previous start, so the rest, dip and current it recorded are not this start's and no resistance is taken from them. ${tail}`;
     case 'no-start':
       return `The board flagged this crank NO_START: the engine did not catch and the battery never rested between attempts, so its rest voltage was read while already collapsed and the resistance flatters it. ${tail}`;
     case 'rest-uncertain':

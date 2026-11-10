@@ -11,7 +11,7 @@ import * as DB from '../db';
 import { ALL_CRANKS_SINCE, boardSeqOf, crankFileStem, crankRef, isRekeyed } from '../domain/crankKey';
 import { markFrozenTemps } from './tempHealth';
 import type { CrankEvent, WaveformPoint } from '../device/contract';
-import { internalResistance, notAStart } from '../domain/estimation';
+import { internalResistance, notAStart, partlyRecorded } from '../domain/estimation';
 import { buildExport, type ExportInput } from '../domain/exportBuilder';
 import { coveringAnnotations, dqFlagsFor, excludedAt, type DqAnnotation } from '../domain/dataQuality';
 import { CFlag } from '../device/contract';
@@ -356,7 +356,8 @@ export function buildCrankSvg(e: CrankEvent, pts: WaveformPoint[], title: string
 
 /**
  * Why the board's own r_int on this record is not a measurement (B4.5, the B2.2 hand-off): the record is
- * not a start (current INTO the battery at the dip), the current clipped, or a live data-quality
+ * not a start (current INTO the battery at the dip), it is partly recorded (sohEstimation.partlyRecorded: the
+ * monitor missed part of the event), the current clipped, or a live data-quality
  * annotation that excludes crank resistance covers it (the 2026-10-18 ground test, a rail, a boot burst,
  * the bench, an install change). Empty when none applies. The same reasons the archive's
  * r_int_raw_excluded column gives.
@@ -364,6 +365,7 @@ export function buildCrankSvg(e: CrankEvent, pts: WaveformPoint[], title: string
 export function rIntExclusions(e: CrankEvent, annotations: readonly DqAnnotation[] = [], deviceId?: string | null): string[] {
   const out: string[] = [];
   if (notAStart(e)) out.push('not-a-start');
+  if (partlyRecorded(e)) out.push('partly-recorded');
   if (e.flags & CFlag.CURRENT_CLIPPED) out.push('current-clipped');
   if (deviceId && e.epochS != null && Number.isFinite(e.epochS)) {
     for (const a of coveringAnnotations(annotations, deviceId, e.epochS, e.epochS, 'crank_r')) if (!out.includes(a.kind)) out.push(a.kind);

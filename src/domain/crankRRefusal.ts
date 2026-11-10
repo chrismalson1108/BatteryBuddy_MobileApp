@@ -7,6 +7,8 @@
  * temperature panel below them showed its mΩ "Estimated". This is the decision, once:
  *
  *  - not a start (the current read INTO the battery: a monitor fault, notAStart);
+ *  - partly recorded (the monitor missed part of the event, so its dip and current are not the start's:
+ *    sohEstimation.partlyRecorded);
  *  - the data-quality marks could not be read (its windows are unknown: fail closed);
  *  - inside a window excluding 'crank_r' (the 10-18 ground test, an installation change, a rail, a boot burst,
  *    the bench: D20, D40);
@@ -25,7 +27,7 @@
  */
 import { CFlag, type CrankEvent } from '../device/contract';
 import { crankDqExcludedBy, crankRExcludedBy, dqWindowWords } from './history';
-import { notAStart } from './sohEstimation';
+import { notAStart, partlyRecorded } from './sohEstimation';
 import { NO_BATTERY_BELOW_V } from './socEstimation';
 
 export type CrankRInput = Pick<CrankEvent, 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin' | 'flags' | 'vMin'>>
@@ -34,6 +36,7 @@ export type CrankRInput = Pick<CrankEvent, 'iPeak'> & Partial<Pick<CrankEvent, '
 export function crankRRefusal(c: CrankRInput, opts: { marksFailed?: boolean } = {}): string | null {
   const flags = c.flags ?? 0;
   if (notAStart(c)) return 'not a start';
+  if (partlyRecorded(c)) return 'partly recorded';
   if (opts.marksFailed === true) return 'data-quality marks unread';
   const rEx = crankRExcludedBy(c.dqKinds);
   if (rEx.length) return `${dqWindowWords(rEx)} window`;

@@ -5,6 +5,7 @@ import { useRouter } from '../../ui/nav';
 
 import { useApp } from '../../state/store';
 import { boardsOf } from '../../state/fleetSort';
+import { partlyRecorded } from '../../domain/sohEstimation';
 import { cranksWithoutTrip, type Trip } from '../../domain/trips';
 import type { CrankEvent } from '../../device/contract';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
@@ -12,7 +13,7 @@ import { currentMeasuredTempC } from '../../domain/measuredTemp';
 import { bandText, type TripBands } from '../../domain/tripBands';
 import { boardTrips } from '../../lib/tripsData';
 import { looseCrankVerdict, looseStartsCaption, NOT_STARTS_CAPTION, type LooseVerdict } from '../../domain/looseStarts';
-import { Body, Caption, Card, Divider, Heading, Row, Screen, SectionHeader, MoreText } from '../../ui/components';
+import { Body, Caption, Card, Divider, Heading, Pill, Row, Screen, SectionHeader, MoreText } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
 import { crankName } from '../../domain/crankKey';
 
@@ -150,21 +151,29 @@ export default function TripsScreen() {
   useFocusEffect(useCallback(() => { void load(false); }, [load]));
   const looseStarts = loose.filter((l) => l.verdict.start);
   const looseNot = loose.filter((l) => !l.verdict.start);
-  const looseRow = ({ crank: c, deviceId, verdict }: { crank: CrankEvent; deviceId: string; verdict: LooseVerdict }) => (
+  // A partly recorded start (sohEstimation.partlyRecorded) is still listed - it was a starter-size draw - but its
+  // lowest voltage is not the start's dip, so it gets a pill instead; its `why` says it is not a full measurement.
+  const looseRow = ({ crank: c, deviceId, verdict }: { crank: CrankEvent; deviceId: string; verdict: LooseVerdict }) => {
+    const partial = verdict.start && partlyRecorded(c);
+    return (
     <Pressable
       key={`${deviceId}:${c.seq}`}
       onPress={() => router.push(`/crank/${deviceId}:${c.seq}`)}
       accessibilityRole="button"
-      accessibilityLabel={`Crank ${crankName(c)}, ${verdict.start ? 'dipped to' : 'lowest'} ${c.vMin.toFixed(2)} volts`}>
+      accessibilityLabel={partial ? `Crank ${crankName(c)}, partly recorded`
+        : `Crank ${crankName(c)}, ${verdict.start ? 'dipped to' : 'lowest'} ${c.vMin.toFixed(2)} volts`}>
       <Card>
         <Row style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
           <Body>{c.epochS ? whenLabel(c.epochS) : `Crank ${crankName(c)}`}</Body>
-          <Caption>{`${c.vMin.toFixed(2)} V ${verdict.start ? 'dip' : 'lowest'}  ›`}</Caption>
+          {partial
+            ? <Row gap={6}><Pill label="Partly recorded" color={t.watch} /><Caption>›</Caption></Row>
+            : <Caption>{`${c.vMin.toFixed(2)} V ${verdict.start ? 'dip' : 'lowest'}  ›`}</Caption>}
         </Row>
         {verdict.why ? <Caption style={{ marginTop: 4, color: t.watch }}>{verdict.why}</Caption> : null}
       </Card>
     </Pressable>
-  );
+    );
+  };
 
   return (
     <Screen>

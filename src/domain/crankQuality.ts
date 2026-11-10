@@ -27,6 +27,7 @@
 
 import type { CrankEvent, WaveformPoint } from '../device/contract';
 import { CRANK_FLOOR_V } from './chemistry';
+import { partlyRecorded } from './sohEstimation';
 
 /** Milliseconds after vMin that inrush is considered over. */
 export const INRUSH_MS = 50;
@@ -69,10 +70,15 @@ export function crankQuality(event: CrankEvent, wave: WaveformPoint[] | null | u
  * the last 12, so an older crank legitimately has none - and warning about a
  * battery on the strength of a number known to be wrong 10 times out of 10 is
  * worse than not warning at all.
+ *
+ * ⚠️ AND NO VERDICT ON A PARTLY RECORDED RECORD (sohEstimation.partlyRecorded): its trace starts part-way
+ * through the event, so the "sustained" voltage is a mean of whatever was left, not of the start. Neither
+ * "Weak" nor "Normal" (1c8f5733cfae #13, 2026-11-10 15:50: the tail it recorded held 12.16 V, which read "Normal").
  */
 export function isWeakCrank(
   event: CrankEvent, wave: WaveformPoint[] | null | undefined,
 ): boolean | null {
+  if (partlyRecorded(event)) return null;
   const q = crankQuality(event, wave);
   if (q.sustained == null) return null;
   return q.sustained < CRANK_FLOOR_V;
