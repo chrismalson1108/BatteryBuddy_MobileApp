@@ -13,7 +13,7 @@ import { markCrankContext, markFrozenAnchors, markFrozenTemps, tempInvalidAtFor,
 import { CHARGING_VOLTS, CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import { tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
-import { excludedAt, type DqAnnotation } from '../../domain/dataQuality';
+import { exclusionIndex, type DqAnnotation } from '../../domain/dataQuality';
 import { isWeakCrank } from '../../domain/crankQuality';
 import { chargeFigure, displaySoh, internalResistance, notAStart, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedOcvForDisplay, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
 import { ALTERNATOR_OK, isChemistry } from '../../domain/chemistry';
@@ -448,9 +448,10 @@ export default function VehicleScreen() {
         if (tc == null || !Number.isFinite(tc)) return true;
         try { return judge(e, tc); } catch { return true; }
       };
+      const chargeExcluded = exclusionIndex(annRows, deviceId, 'charge');   // excludedAt's answer, indexed once
       hoursSummary = socHistoryHours(histLog.map((r) => ({
         epoch_s: r.epoch_s, volts: r.volts, amps: r.amps, temp_c: r.temp_c,
-        tempValid: !histInvalid(r.epoch_s, r.temp_c), excluded: excludedAt(annRows, deviceId, r.epoch_s, 'charge'),
+        tempValid: !histInvalid(r.epoch_s, r.temp_c), excluded: chargeExcluded(r.epoch_s, r.epoch_s),
       })), rollups, { shuntMicroOhm: histCal?.shuntMicroOhm ?? null });
     } catch { hoursSummary = null; histInvalid = () => true; }
     if (!trendRaw) setTrendRecent('unread');

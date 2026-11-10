@@ -23,7 +23,7 @@
  * Pure; __tests__/frozenTemp.test.ts. The log is read by lib/tempHealth.ts.
  */
 import { CHARGING_VOLTS } from '../device/contract';
-import { DQ_POLICY, DQ_SPIKE_C, isDqKind, type DqAnnotation, type DqKind } from './dataQuality';
+import { DQ_POLICY, DQ_SPIKE_C, isDqKind, spanIndex, type DqAnnotation, type DqKind } from './dataQuality';
 
 /** A run must last at least this long to count as frozen. */
 export const FROZEN_RUN_MIN_S = 2 * 3600;
@@ -342,6 +342,37 @@ export function ocvTempValid(a: {
 }
 
 /**
+ * ocvTempValid for MANY readings against the same frozen runs and annotations: `(tempC, atS)` returns exactly what
+ * `ocvTempValid({ tempC, atS, runs, annotations, deviceId })` returns (pinned by annotationIndex.test.ts).
+ *
+ * ⚠️ SPEED ONLY (perf/smooth-screens). The per-row form re-filtered every annotation for every row: 31k rows x 185
+ * annotations on 1c8f5733cfae, about 0.7 s of node time per Trips tab, drive and fleet refresh, several times that on
+ * a phone. Here the live 'temperature' annotations are filtered once and indexed (spanIndex).
+ */
+export function tempValidityJudge(a: {
+  runs: readonly FrozenInterval[];
+  annotations?: readonly DqAnnotation[] | null;
+  deviceId?: string;
+}): (tempC: number | null | undefined, atS: number) => TempValidity {
+  const runs = a.runs;
+  const annotated = spanIndex((a.annotations ?? [])
+    .filter((x) => x.retracted_at == null && (a.deviceId == null || x.device_id === a.deviceId)
+      && isDqKind(x.kind) && DQ_POLICY[x.kind].purposes.includes('temperature'))
+    .map((x) => ({ from: x.from_s, end: x.to_s == null ? Infinity : x.to_s })));
+  return (tempC, atS) => {
+    if (tempC == null || !Number.isFinite(tempC)) return { valid: false, reason: 'none' };
+    for (const r of runs) {
+      if (Math.abs(r.tempC - tempC) > SAME_TEMP_C) continue;
+      if (atS >= r.fromS && (r.open || atS <= r.toS)) {
+        return { valid: false, reason: r.rule === 'engine' ? 'frozen-engine' : 'frozen-parked' };
+      }
+    }
+    if (Number.isFinite(atS) && annotated(atS, atS)) return { valid: false, reason: 'annotation' };
+    return { valid: true, reason: null };
+  };
+}
+
+/**
  * Each row with `tempValid`: false when its temperature is missing, inside a
  * qualifying frozen run (either rule), or under a live annotation excluding
  * 'temperature'. Rows are never dropped.
@@ -349,10 +380,10 @@ export function ocvTempValid(a: {
 export function markRowValidity<T extends TempRow>(
   rows: readonly T[], anns: readonly DqAnnotation[] = [], deviceId?: string,
 ): (T & { tempValid: boolean })[] {
-  const runs = frozenRuns(rows);
+  const judge = tempValidityJudge({ runs: frozenRuns(rows), annotations: anns, deviceId });
   return rows.map((r) => ({
     ...r,
-    tempValid: ocvTempValid({ tempC: r.temp_c, atS: r.epoch_s, runs, annotations: anns, deviceId }).valid,
+    tempValid: judge(r.temp_c, r.epoch_s).valid,
   }));
 }
 
