@@ -19,6 +19,12 @@ section Z for the current state.
 
 ---
 
+## E32. Asked for by Chris, 2026-11-10: on the car screen, Battery and monitor is always open, below the drop-downs, and Manage this vehicle is a drop-down at the very bottom. QUEUED: after everything else
+
+"Under all the drop downs, it should have the battery and monitor part not as a drop down and there all the time. Then a manage this vehicle as a drop down at the very bottom. Make this change after everything else."
+
+Order: Last start, Parked current, End of life, Technical details (drop-downs), then Battery and monitor shown in full with no toggle, then the actions, then Manage this vehicle (drop-down, last). The collapsed-default contract test changes deliberately: "Rated cold cranking amps" becomes visible while the screen is collapsed.
+
 ## E30. Asked for by Chris, 2026-11-10: a cleaner Trips page, like the car screen (E25). QUEUED: start only after E28, E29 and the interleave fix are done
 
 "Update it like we did the vehicles so that it is cleaner, easier to read. We can still see all the information we want, but with a nice drop-down ... professional and clean and modern and easy to use for a normal individual. But if someone wants to see more detail, then they certainly can. Don't do this until everything else is done."
