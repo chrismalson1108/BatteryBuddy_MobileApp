@@ -19,6 +19,22 @@ section Z for the current state.
 
 ---
 
+## E33. Asked for by Chris, 2026-11-10: two starts recorded at 15:50 on Luke's board (0.46.0) where one was expected. Diagnosed; app fix IN PROGRESS, firmware proposal NOT BUILT
+
+"Take a look at the new starts that Luke did with version 46. It looks like there was 2 starts at 350. There's only one. And like one looks correct, one looks wrong."
+
+Board `1c8f5733cfae`, 2016 Camry. Stored as re-keyed seqs because the phone already held a #12 and a #13 from 11-08. Nothing was dropped, so the PR #105 re-key worked. The board restarted at #12 because 0.46.0's NVS floor started at 0 over the old store.
+
+- **#12, 15:50:45, a normal start.** 12.70 V to 8.163 V, -877 A, caught at 626 ms. Flags 0x4446, LOST_LOG2 class 4. The same shape as all of this car's other 12 starts.
+- **#13, 2.25 s later, the tail of a second starter-size draw.** The record opens at 11.44 V / -133 A, current reverses at +91 ms, and the voltage climbs to 13.43 V / +50 A, the same catch profile as #12's tail. Its v_rest 11.444, v_min 11.38, -146 A, r_int and cca_est are not the event's. Flags 0xd44e: REST_UNCERTAIN, SAMPLES_LOST, LOST_LOG2 class 13 (at least 4096 conversions missing). pre_points is 336, not 976.
+- **Why it was half-seen.** The sampler task writes each finished crank to flash itself (finishCrank, then Store.saveCrank) and takes no conversions meanwhile: about 1.58 s after #12 (#12 ended at uptime 132640 ms; #13's history begins at about 134220). The second draw began inside that blind window. With g_v_rest still 12.70, the trigger fired as soon as sampling resumed.
+- **What the draw was cannot be read off the data.** A second key turn after a stumble is the likeliest fit: a starter-size draw, then a catch. Ask Luke.
+- **What already protected the health figure.** REST_UNCERTAIN keeps #13 out of SOH (`measurementRefusal` 'rest-uncertain'). But the record was still listed and summarised as an ordinary start with an 11.38 V dip, and `provisionalSoh` skips soft refusals.
+- **App fix (`fix/partly-recorded-starts`).** LOST_LOG2 class >= 10 (at least 512 conversions, about 0.13 s) means "Partly recorded": a hard measurement refusal, no resistance, and a pill and sentence instead of start numbers. Across every stamped crank in the database, real starts are class 3-5 (worst complete record: 733a #106, class 8), and #13 is the only one at 9 or above.
+- **Firmware, NOT BUILT, Chris's call.** The ~1.6 s blind window follows every start, so a quick re-crank (the case that matters most for a weak battery) is half-missed. The proper fix moves the flash write off the sampler: hand the finished record to loopTask, keep sampling, and give a trigger during the save a summary-only record. That needs a second 33 KB record buffer or a waveform-less path, and flash writes still stall non-IRAM code briefly. Bump kCaptureRev if the trigger or record contents change.
+- **Separate, not new in 0.46.0.** One watchdog reset at 15:48:32 with no valid crash crumbs (reset_reason 7, crash_flags 0x01). The same kind appears on this board on 10-29, 11-03 and 11-05 under older firmware. It did not affect either start.
+- **Luke, optional.** `crank floor 21` over the console makes the next start #22, so new starts stop being re-keyed.
+
 ## E32. Asked for by Chris, 2026-11-10: on the car screen, Battery and monitor is always open, below the drop-downs, and Manage this vehicle is a drop-down at the very bottom. QUEUED: after everything else
 
 "Under all the drop downs, it should have the battery and monitor part not as a drop down and there all the time. Then a manage this vehicle as a drop down at the very bottom. Make this change after everything else."
