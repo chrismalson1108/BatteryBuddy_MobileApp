@@ -47,7 +47,7 @@
  * 8 / 9 others (measured with this code, undecided rule included; B4.6 build
  * notes). The constants are therefore the dataset's.
  *
- * ⚠️ SAME-STREAM STEPS ARE NOT A SECOND STREAM (rule 4; OPEN_WORK.md E28).
+ * ⚠️ SAME-STREAM STEPS ARE NOT A SECOND STREAM (rule 4; OPEN_WORK.md E31).
  * Since firmware 0.34.0 (B5.2, FW-LOG, src/LogTrigger.h) the board writes an
  * extra row at every parked load edge, >= 1.1 s after the row before it, and
  * restarts its cadence from that row; its classifier calls a dip of 0.20 V
@@ -74,7 +74,7 @@
  * The overlap and undecided rules (step 2) are unchanged; an edge row can
  * still split one stream into two when its cadence restart criss-crosses the
  * old phase (cfae 11-06 06:47, 12 rows 'undecided', all at 12.553 V), which is
- * recorded in OPEN_WORK.md E28, not fixed here.
+ * recorded in OPEN_WORK.md E31, not fixed here.
  *
  * ⚠️ NO DECISION ON FEWER THAN 20 ROWS (plan B4.6 refusals). Fewer than
  * TRACKER_MIN_ROWS rows in the input: nothing is judged. An overlap whose two
