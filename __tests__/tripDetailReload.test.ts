@@ -6,6 +6,11 @@
  * 1c8f5733cfae). It now reloads when what it reads from the fleet changes - the board's owner, battery size, zeroed
  * flag, or its newest sample (new data) - and on every refresh while the drive is still in progress.
  *
+ * Ship-gate review of PR #108: the newest sample is not all it reads. An annotation, a calibration snapshot, a
+ * crank, an estimator read, an older sample, a fix or a link event can land without a newer sample, and the drive
+ * kept its old verdict until it was reopened. Every refresh now compares the inputs key its last load stamped
+ * (lib/boardInputs.ts) and reloads on any difference.
+ *
  * Real store, real src/db over the real 733a fixture; the screen is rendered with react-test-renderer.
  */
 import { loadStore, type StoreHarness } from '../test-utils/storeHarness';
@@ -74,4 +79,155 @@ test('a fleet republished with the same board and data does not reload the drive
   await settle();
   expect(reads()).toBe(2);
   await TR.act(async () => { tree.unmount(); });
+});
+
+/** The drive screen on `tripId`, from the store's own registry (loadStore resets modules), and what a test reads off it. */
+async function mountDrive(tripId: string) {
+  const React = require('react') as typeof import('react');
+  const TR = require('react-test-renderer') as typeof import('react-test-renderer');
+  require('expo-router').__params.current = { id: encodeURIComponent(tripId) };
+  const listSamples = jest.spyOn(h!.DB, 'listSamples');
+  const settle = async () => { for (let i = 0; i < 40; i++) await TR.act(async () => { await new Promise<void>((r) => setImmediate(r)); }); };
+  const Trip = require('../src/app/trip/[id]').default;
+  let tree!: import('react-test-renderer').ReactTestRenderer;
+  await TR.act(async () => { tree = TR.create(React.createElement(Trip)); });
+  await settle();
+  return {
+    TR, settle,
+    text: () => JSON.stringify(tree.toJSON()),
+    /** Whole-log reads: one per load. */
+    reads: () => listSamples.mock.calls.filter((c) => c[1] === 0).length,
+    unmount: async () => { await TR.act(async () => { tree.unmount(); }); },
+  };
+}
+
+/** The fixture's drives, newest first, as the screen derives them. */
+async function fixtureTrips(dev: string) {
+  const { deriveTrips } = require('../src/domain/trips') as typeof import('../src/domain/trips');
+  return deriveTrips(dev, await h!.DB.listSamples(dev, 0), await h!.DB.listCranks(dev, 500, null), {});
+}
+
+test('an annotation or a calibration rewrite with no new sample reloads the open drive: the refusal replaces the verdict', async () => {
+  jest.spyOn(Date, 'now').mockReturnValue(fixtureClockS(NAME) * 1000);
+  h = loadStore();
+  const s = await seedFixture(h, NAME);
+  const dev = s.deviceId;
+  await h.useApp.getState().refreshFleet();
+  const trip = (await fixtureTrips(dev))[0];
+  const m = await mountDrive(trip.id);
+  const newest = () => JSON.stringify(h!.useApp.getState().fleet.map((f) => f.lastSample?.epoch_s ?? null));
+  const sampleBefore = newest();
+  expect(m.reads()).toBe(1);
+  expect(m.text()).toContain('The alternator replaced more than the drive used');
+  expect(m.text()).toContain('out by up to 795 mA either way');
+
+  // Control: refreshFleet with nothing new for the board reloads nothing and changes nothing.
+  const before = m.text();
+  await m.TR.act(async () => { await h!.useApp.getState().refreshFleet(); });
+  await m.settle();
+  expect(m.reads()).toBe(1);
+  expect(m.text()).toBe(before);
+
+  // An INTERLEAVED annotation over the drive (the detectors write these after a cloud pull), then refreshFleet: no
+  // sample came with it, so the newest sample is where it was. The verdict is refused, as on a fresh open.
+  await h.DB.insertAnnotationIfAbsent({
+    id: `${dev}:INTERLEAVED:${trip.startedAt - 60}`, device_id: dev, kind: 'INTERLEAVED', from_s: trip.startedAt - 60,
+    to_s: trip.endedAt + 60, source: 'analysis', detector: null, detector_version: null, params: null, note: null,
+    retracted_at: null, created_at: 0, updated_at: 0,
+  });
+  await m.TR.act(async () => { await h!.useApp.getState().refreshFleet(); });
+  await m.settle();
+  expect(newest()).toBe(sampleBefore);
+  expect(m.reads()).toBe(2);
+  expect(m.text()).toContain('No direction is read off this drive: its current was measured under a different setup.');
+  expect(m.text()).not.toContain('The alternator replaced more than the drive used');
+
+  // The newest calibration snapshot rewritten under its own read time (INSERT OR REPLACE on a same-second re-read)
+  // with another shunt: the offset band in amps follows it.
+  const d = await h.DB.db();
+  const snaps = await h.DB.listDeviceCalibration(dev);
+  await d.runAsync('UPDATE device_calibration SET shunt_micro_ohm = 200 WHERE device_id = ? AND read_at = ?', [dev, snaps[snaps.length - 1].read_at]);
+  await m.TR.act(async () => { await h!.useApp.getState().refreshFleet(); });
+  await m.settle();
+  expect(newest()).toBe(sampleBefore);
+  expect(m.reads()).toBe(3);
+  expect(m.text()).toContain('out by up to 398 mA either way');
+  expect(m.text()).not.toContain('795 mA');
+  await m.unmount();
+});
+
+test('a drive still in progress reloads on every republish, so "in progress" ends with its time even when no data comes', async () => {
+  // A drive after the fixture's last sample whose readings stop with the engine running (the phone lost the board).
+  const lastS = fixtureClockS(NAME) - 600;
+  const t0 = lastS + 1800;
+  const rows = Array.from({ length: 61 }, (_, i) => ({ epochS: t0 + 10 * i, volts: 14.1, amps: i < 10 ? 20 : 4, tempC: 21, soc: null }));
+  const endedAt = t0 + 600;
+  let clockS = endedAt + 60;
+  jest.spyOn(Date, 'now').mockImplementation(() => clockS * 1000);
+  h = loadStore();
+  const s = await seedFixture(h, NAME);
+  const dev = s.deviceId;
+  expect(await h.DB.insertSamples(dev, rows)).toBe(rows.length);
+  await h.useApp.getState().refreshFleet();
+  const trip = (await fixtureTrips(dev))[0];
+  expect([trip.startedAt, trip.endedAt]).toEqual([t0, endedAt]);
+  const m = await mountDrive(trip.id);
+  expect(m.reads()).toBe(1);
+  expect(m.text()).toContain('Drive in progress');
+
+  // Five minutes on and nothing new: the same fleet republished, same rows in the database. The drive reloads
+  // because it was in progress, and its end is now read as where the readings stop.
+  clockS = endedAt + 400;
+  const fleet = h.useApp.getState().fleet;
+  await m.TR.act(async () => { h!.useApp.setState({ fleet: fleet.map((f) => ({ ...f })) }); });
+  await m.settle();
+  expect(m.reads()).toBe(2);
+  expect(m.text()).not.toContain('Drive in progress');
+  expect(m.text()).toContain('The rest of this drive is not here yet');
+
+  // No longer in progress: the next republish with nothing new is a key check, not a load.
+  await m.TR.act(async () => { h!.useApp.setState({ fleet: fleet.map((f) => ({ ...f })) }); });
+  await m.settle();
+  expect(m.reads()).toBe(2);
+  await m.unmount();
+});
+
+test("the drive's key covers its estimator reads, rollups, and the fixes and link events in the windows it read", async () => {
+  jest.spyOn(Date, 'now').mockReturnValue(fixtureClockS(NAME) * 1000);
+  h = loadStore();
+  const s = await seedFixture(h, NAME);
+  const dev = s.deviceId;
+  const DB = h.DB;
+  const d = await DB.db();
+  const bi = require('../src/lib/boardInputs') as typeof import('../src/lib/boardInputs');
+  const tr = (await fixtureTrips(dev))[1];
+  const w = { fixes: [tr.startedAt - 3600, tr.endedAt + 900], links: [tr.startedAt - 60, tr.endedAt + 6 * 3600] } as const;
+  const k0 = await bi.driveInputsKey(dev, w);
+  expect(k0).not.toBeNull();
+  expect(await bi.driveInputsKey(dev, w)).toBe(k0);
+
+  // Outside what the drive read: a fix past its window, and a time sync (no link-event reader sees 'settime').
+  await DB.recordLocation(dev, { epochS: w.fixes[1] + 10, lat: 42.3, lng: -83.7 });
+  await DB.recordLinkEvent(dev, 'settime', null, tr.startedAt + 30);
+  expect(await bi.driveInputsKey(dev, w)).toBe(k0);
+
+  // Inside it, each with no new sample, changes the key.
+  const hour = Math.floor(tr.startedAt / 3600) * 3600 - 30 * 86400;
+  const writes: [string, () => Promise<unknown>][] = [
+    ['a fix in the window', () => DB.recordLocation(dev, { epochS: tr.startedAt + 30, lat: 42.3, lng: -83.7 })],
+    ['that fix rewritten under its second', () => DB.recordLocation(dev, { epochS: tr.startedAt + 30, lat: 42.31, lng: -83.7 })],
+    ['a link event in the window', () => DB.recordLinkEvent(dev, 'down', null, tr.endedAt + 120)],
+    ['the newest estimator read rewritten in place', () => d.runAsync(
+      `UPDATE estimator_state SET park_seconds = COALESCE(park_seconds, 0) + 60
+        WHERE device_id = ? AND read_at = (SELECT MAX(read_at) FROM estimator_state WHERE device_id = ?)`, [dev, dev])],
+    ['an hourly rollup', () => d.runAsync(
+      'INSERT OR REPLACE INTO sample_rollups (device_id,hour_s,v_max,temp_avg,n) VALUES (?,?,?,?,?)', [dev, hour, 12.7, 18, 60])],
+  ];
+  let prev = k0;
+  for (const [what, write] of writes) {
+    await write();
+    const k = await bi.driveInputsKey(dev, w);
+    expect([what, k != null && k !== prev]).toEqual([what, true]);
+    prev = k!;
+  }
 });

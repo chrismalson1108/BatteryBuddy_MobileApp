@@ -34,7 +34,10 @@ samples, 33,256 location fixes; 441d644f733a and 1cc3abf50692 merged in; `__test
 - A 5 h 43 min drive drew 14,403 native map polylines (one per pair of fixes) and ~3,000 SVG paths. Now 867 runs of one
   colour and 2 paths, same lines and colours (`routeRuns.test.ts`).
 - The drive screen reloaded the whole log on every refreshFleet; now on its board's owner, battery, zeroed flag or newest
-  sample, and on every refresh while in progress (`tripDetailReload.test.ts`).
+  sample, on any change to the inputs key its load stamps, and on every refresh while in progress
+  (`tripDetailReload.test.ts`). Ship-gate fix: the key (`lib/boardInputs.ts`, shared with the Trips tab) is the log's
+  content stamp, cranks, calibration, annotations, estimator reads, rollups, and the fixes and link events in the drive's
+  windows, so an annotation or calibration edit with no new sample no longer leaves the old verdict on screen.
 - The Trips tab re-derived every board's drives on every focus; now kept per board until the log (content stamp), cranks,
   annotations, calibration or zeroed flag change (`lib/tripsData.ts`, `tripsData.test.ts`), and it says "Loading drives..."
   instead of "No drives yet" before its first load.

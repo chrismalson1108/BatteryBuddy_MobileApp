@@ -6,7 +6,9 @@
  *    drive on that drive's slice of the log, under the board's calibration and temperature verdicts), on the real
  *    733a fixture through the real src/db.
  *  - A second load with nothing changed reads no log and computes nothing.
- *  - A new sample, a new annotation, a retracted one or a different zeroed flag recomputes.
+ *  - A new sample, a new annotation, a retracted one or a different zeroed flag recomputes; so do a crank stored with
+ *    no new sample, a calibration snapshot rewritten under its own read time, and a sample deleted and written back
+ *    under the same epoch with another value (the key is lib/boardInputs.ts, shared with the drive screen).
  */
 import { loadStore, type StoreHarness } from '../test-utils/storeHarness';
 import { fixtureClockS, seedFixture } from '../test-utils/fixtureDb';
@@ -24,7 +26,7 @@ async function setup() {
   const s = await seedFixture(h, NAME);
   const td = require('../src/lib/tripsData') as typeof import('../src/lib/tripsData');
   td.clearBoardTripsCache();
-  return { DB: h.DB, td, dev: s.deviceId, nowS };
+  return { DB: h.DB, td, dev: s.deviceId, nowS, batteryId: s.batteryId };
 }
 
 /** What src/app/(tabs)/trips.tsx computed per board before the cache (base 9fd7c70), inline. */
@@ -105,4 +107,53 @@ test('nothing changed: the second load reads no log and computes nothing; a chan
   expect(td.boardTripsComputeCount()).toBe(computed + 4);
   await td.boardTrips(dev, { madeUntil: t0, zeroed: 1 });
   expect(td.boardTripsComputeCount()).toBe(computed + 5);
+});
+
+test('a crank, a calibration row rewritten in place and a sample rewritten under its epoch each recompute, as the tab would', async () => {
+  const { DB, td, dev, batteryId } = await setup();
+  const first = await td.boardTrips(dev, { madeUntil: null, zeroed: 0 });
+  const computed = td.boardTripsComputeCount();
+  const tr = first.trips[2];
+  expect(tr.durationS).toBeGreaterThan(300);
+
+  // A crank stored inside a drive with no new sample (a re-listed or recovered start): the log stamp is unchanged.
+  const stamp = await DB.sampleContentStamp(dev, 0, Math.floor(Date.now() / 1000));
+  const like = first.cranks[first.cranks.length - 1];
+  const seq = Math.max(...first.cranks.map((c) => c.seq)) + 1;
+  expect(await DB.insertCranks(dev, batteryId, [{ ...like, seq, epochS: tr.startedAt + 60 }])).toBe(1);
+  const crank = await td.boardTrips(dev, { madeUntil: null, zeroed: 0 });
+  expect(await DB.sampleContentStamp(dev, 0, Math.floor(Date.now() / 1000))).toBe(stamp);
+  expect(td.boardTripsComputeCount()).toBe(computed + 1);
+  expect(crank.cranks.some((c) => c.seq === seq)).toBe(true);
+  expect(crank.trips.find((x) => x.id === tr.id)!.crankSeqs).toContain(seq);
+  expect(crank.trips).toEqual((await oldInline(dev, null, 0)).trips);
+
+  // The newest calibration snapshot rewritten under its own read_at (recordDeviceCalibration is INSERT OR REPLACE on
+  // it): the same number of rows and the same newest read, another shunt. The bands follow it.
+  const d = await DB.db();
+  const snaps = await DB.listDeviceCalibration(dev);
+  const newestCal = snaps[snaps.length - 1];
+  expect(newestCal.shunt_micro_ohm).toBe(100);
+  await d.runAsync('UPDATE device_calibration SET shunt_micro_ohm = 200 WHERE device_id = ? AND read_at = ?', [dev, newestCal.read_at]);
+  expect((await DB.listDeviceCalibration(dev)).length).toBe(snaps.length);
+  const recal = await td.boardTrips(dev, { madeUntil: null, zeroed: 0 });
+  expect(td.boardTripsComputeCount()).toBe(computed + 2);
+  const wantRecal = await oldInline(dev, null, 0);
+  expect(recal.bandBy).toEqual(wantRecal.bandBy);
+  expect(recal.bandBy[tr.id]).not.toEqual(crank.bandBy[tr.id]);
+
+  // A sample inside the drive deleted and written back under the same epoch with another current: the count, sum,
+  // first and last epoch are unchanged; the drive's amp-hours are not.
+  const rows = await DB.listSamples(dev, tr.startedAt + 1, tr.endedAt - 1);
+  const row = rows[Math.floor(rows.length / 2)];
+  const span = await DB.sampleSpanFingerprint(dev, 0, Math.floor(Date.now() / 1000));
+  await d.runAsync('DELETE FROM samples WHERE device_id = ? AND epoch_s = ?', [dev, row.epoch_s]);
+  expect(await DB.insertSamples(dev, [{ epochS: row.epoch_s, volts: row.volts, amps: row.amps + 40, tempC: row.temp_c, soc: row.soc }])).toBe(1);
+  expect(await DB.sampleSpanFingerprint(dev, 0, Math.floor(Date.now() / 1000))).toBe(span);
+  const rewritten = await td.boardTrips(dev, { madeUntil: null, zeroed: 0 });
+  expect(td.boardTripsComputeCount()).toBe(computed + 3);
+  const wantRewritten = await oldInline(dev, null, 0);
+  expect(rewritten.trips).toEqual(wantRewritten.trips);
+  expect(rewritten.bandBy).toEqual(wantRewritten.bandBy);
+  expect(rewritten.trips.find((x) => x.id === tr.id)!.netAh).not.toBe(recal.trips.find((x) => x.id === tr.id)!.netAh);
 });

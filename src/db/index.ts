@@ -1382,6 +1382,48 @@ export async function sampleContentStamp(deviceId: string, sinceEpoch: number, u
   return ['n', 's', 'a', 'b', 'v', 'i', 't', 'tn', 'c'].map((k) => r?.[k] ?? '').join(':');
 }
 
+/*
+ * Stamps of the other tables the drive screen reads (lib/boardInputs.ts driveInputsKey), made like
+ * sampleContentStamp: one aggregate row each, no rows materialised. estimator_state and location_points are
+ * INSERT OR REPLACE on their key, so a row rewritten in place under the same key changes the stamp through
+ * the totals of the columns the screen reads, not only through the count.
+ */
+
+/** The board's estimator reads: count, sum and max of read_at, and the totals of the park accumulator's columns. */
+export async function estimatorStateStamp(deviceId: string): Promise<string> {
+  const r = await (await db()).getFirstAsync<Record<string, number | null>>(
+    `SELECT COUNT(*) n, SUM(read_at) s, MAX(read_at) b, TOTAL(park_as) pa, TOTAL(park_seconds) ps,
+            TOTAL(park_rest_as) ra, TOTAL(park_rest_seconds) rs, TOTAL(park_open) po, TOTAL(park_rest_net) rn
+       FROM estimator_state WHERE device_id = ?`, [deviceId]);
+  return ['n', 's', 'b', 'pa', 'ps', 'ra', 'rs', 'po', 'rn'].map((k) => r?.[k] ?? '').join(':');
+}
+
+/** The board's hourly rollups: count, sum and max of hour_s, and the totals of what the temperature judge reads. */
+export async function rollupStamp(deviceId: string): Promise<string> {
+  const r = await (await db()).getFirstAsync<Record<string, number | null>>(
+    `SELECT COUNT(*) k, SUM(hour_s) s, MAX(hour_s) b, TOTAL(temp_avg) t, TOTAL(v_max) v, TOTAL(n) rn
+       FROM sample_rollups WHERE device_id = ?`, [deviceId]);
+  return ['k', 's', 'b', 't', 'v', 'rn'].map((k) => r?.[k] ?? '').join(':');
+}
+
+/** The fixes listLocations returns for [fromEpoch, toEpoch]: count, sum of epoch_s and the totals of every value. */
+export async function locationStamp(deviceId: string, fromEpoch: number, toEpoch: number): Promise<string> {
+  const r = await (await db()).getFirstAsync<Record<string, number | null>>(
+    `SELECT COUNT(*) n, SUM(epoch_s) s, TOTAL(lat) la, TOTAL(lng) lo, TOTAL(accuracy_m) ac, TOTAL(speed_mps) sp,
+            TOTAL(altitude_m) al
+       FROM location_points WHERE device_id = ? AND epoch_s BETWEEN ? AND ?`, [deviceId, fromEpoch, toEpoch]);
+  return ['n', 's', 'la', 'lo', 'ac', 'sp', 'al'].map((k) => r?.[k] ?? '').join(':');
+}
+
+/** The link events listLinkEvents returns for [sinceEpoch, untilEpoch] (INSERT OR IGNORE, never edited). */
+export async function linkEventStamp(deviceId: string, sinceEpoch: number, untilEpoch: number): Promise<string> {
+  const r = await (await db()).getFirstAsync<Record<string, number | null>>(
+    `SELECT COUNT(*) n, SUM(epoch_s) s, TOTAL(event = 'up') u
+       FROM link_events WHERE device_id = ? AND epoch_s BETWEEN ? AND ? AND ${LINK_ONLY}`,
+    [deviceId, sinceEpoch, untilEpoch]);
+  return ['n', 's', 'u'].map((k) => r?.[k] ?? '').join(':');
+}
+
 /**
  * How many samples lie in [sinceEpoch, untilEpoch], both inclusive: a primary-key range count, no rows
  * materialised. The alert pass's park-row cache (alertInputs.parkRowsIncremental) uses it to notice a

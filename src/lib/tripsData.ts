@@ -4,7 +4,8 @@
  * ⚠️ WHY (perf/smooth-screens, Chris 2026-11-10: "If I go to trips, sometimes it'll take a second to load").
  * Every focus of the tab re-read the board's whole log (31k rows on 1c8f5733cfae), re-judged every row's
  * temperature, re-derived every drive and re-banded each one - the same answer each time unless a sync had landed.
- * Now the expensive part is kept per board and reused while its inputs are unchanged:
+ * Now the expensive part is kept per board and reused while its inputs are unchanged (lib/boardInputs.ts, the
+ * key the drive screen shares):
  *   - the log, by sampleContentStamp over the same window listSamples(dev, 0) reads ([0, now]): rows are
  *     INSERT OR IGNORE and never edited, and the stamp also sums the values, so any insert, prune or rewrite
  *     inside the window changes it;
@@ -21,6 +22,7 @@ import type { DqAnnotation } from '../domain/dataQuality';
 import { dqKindsAt } from '../domain/sohEstimation';
 import { tripBands, type TripBands, type TripCal } from '../domain/tripBands';
 import { deriveTrips, type Trip } from '../domain/trips';
+import { boardInputs, boardInputsKey } from './boardInputs';
 import { tempInvalidAtFor } from './tempHealth';
 import { offsetCalFrom } from './tripParkData';
 
@@ -51,23 +53,21 @@ let computed = 0;
 
 /** How many times boardTrips has computed rather than reused (tests pin the reuse). */
 export function boardTripsComputeCount(): number { return computed; }
-/** Forget every kept result (tests; a reset of the phone's data). */
+/**
+ * Forget every kept result. Only tests call it: nothing else needs to, because a kept result is served only under
+ * an identical key, and deleting a board's data (deleteVehicleDeep, removeDemoData, resetAll) changes its log
+ * stamp, so what was kept for it is never served again.
+ */
 export function clearBoardTripsCache(): void { cache.clear(); }
 
 export async function boardTrips(
   dev: string, opts: { madeUntil: number | null; zeroed: number | boolean | null | undefined },
 ): Promise<BoardTrips> {
   const nowS = Math.floor(Date.now() / 1000);
-  const cranks = await DB.listCranks(dev, 500, null);
-  let snaps: DB.DeviceCalibrationRow[] | null = null;
-  try { snaps = await DB.listDeviceCalibration(dev); } catch { snaps = null; }
-  let anns: DqAnnotation[] = [];
-  let annsFailed = false;
-  try { anns = await DB.listAnnotations(dev); } catch { anns = []; annsFailed = true; }
-  // A stamp that cannot be read keeps nothing: the board is computed afresh, as it always was.
-  let stamp: string | null = null;
-  try { stamp = await DB.sampleContentStamp(dev, 0, nowS); } catch { stamp = null; }
-  const key = stamp == null ? null : JSON.stringify([opts.madeUntil, opts.zeroed ?? null, stamp, cranks, snaps, anns, annsFailed]);
+  const inputs = await boardInputs(dev, nowS);
+  const { cranks, snaps, anns, annsFailed } = inputs;
+  // A stamp that cannot be read keeps nothing (a null key): the board is computed afresh, as it always was.
+  const key = boardInputsKey(inputs, opts.madeUntil, opts.zeroed ?? null);
   const hit = cache.get(dev);
   if (key != null && hit && hit.key === key) return hit.value;
 
