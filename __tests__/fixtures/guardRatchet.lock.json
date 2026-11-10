@@ -5569,11 +5569,12 @@
    "export": "TRACKER_SAME_STREAM",
    "value": {
     "SPIKE_PASS_SAME_STREAM_TEMP_C": 0.13,
-    "SPIKE_PASS_SAME_STREAM_CADENCE_S": 1
+    "SPIKE_PASS_SAME_STREAM_CADENCE_S": 1,
+    "ONE_STREAM_MAX_EDGE_SHARE": 0.3333333333333333
    },
    "looserIs": "any-change",
-   "why": "OPEN_WORK.md E28 (detectInterleave v2): the spike pass's voltage branch exempts a same-stream step - temperature within 0.13 C of both neighbours' range AND one board cadence (+/- 1 s) from a neighbour. Wider exempts more rows: the nearest real interloper with the board's timing is 1.12 C off (7402 09-27 14:44:36) and the nearest with a continuous temperature is 2 s off a cadence (7402 09-27 14:44:57). Any change needs streamTracker.test.ts's same-stream block re-run against the 733a / 7402 reference rows and the production fixture.",
-   "addedBy": "E28"
+   "why": "OPEN_WORK.md E31 (detectInterleave v3). Rule 4: the spike pass's voltage branch exempts a row within 0.13 C of both neighbours' range AND one board cadence (+/- 1 s) from a neighbour. Rule 5: an overlap whose rows together are one firmware sequence (cadence gaps +/- 1 s, edge rows each followed by a restarted cadence, at most 1/3 of the rows), continuous in temperature (0.13 C) and voltage (30 mV), is not two streams. Wider exempts more rows. Margins (733a 25 / 7402 64 reference spike rows): among interlopers already on the cadence the nearest in temperature is 1.12 C out; among those within 0.5 C the nearest is 2 s off a cadence. That margin does NOT cover a randomly timed interloper, which passes rule 4's timing test by chance ~2 in 9 at 10 s and ~8 in 59 at 60 s, nor a +/-1 s SetTime step, nor a frozen sensor not yet annotated (detectFrozen runs after detectInterleave). Any change needs __tests__/interleaveSameStream.test.ts re-run (production windows, the reference-set margins, drop sets 229 / 2,068).",
+   "addedBy": "E31"
   },
   {
    "id": "interleave.clusterGapS",

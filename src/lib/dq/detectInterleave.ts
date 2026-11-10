@@ -44,8 +44,10 @@ export const INTERLEAVE_CLUSTER_GAP_S = 900;
  * load-edge row, or a quiet voltage step at the board's own cadence with a continuous temperature - as an
  * interloper (streamTracker rule 4). Version-1 rows written from such steps are retracted in the cloud by
  * hand, not by this code: nothing in the app retracts a row because a detector stopped finding it.
+ * 3 (2026-11-10, E31): an overlap whose rows together are one firmware sequence with edge rows - a parked load
+ * flapping at the classifier's threshold, its edge rows restarting the cadence - is one stream (rule 5).
  */
-export const DETECT_INTERLEAVE_VERSION = 2;
+export const DETECT_INTERLEAVE_VERSION = 3;
 /** Annotation kinds under which a row's temperature is not a continuity cue (garbage or stuck). */
 export const TRACKER_TEMP_BLANK_KINDS: readonly DqKind[] = Object.freeze(['TEMP_FROZEN', 'TEMP_STUCK_REPORTED', 'BOOT_BURST'] as DqKind[]);
 

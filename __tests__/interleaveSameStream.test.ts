@@ -1,11 +1,12 @@
 /**
- * detectInterleave v2 (OPEN_WORK.md E28, Chris 2026-11-10): a same-stream step is not a second stream.
+ * detectInterleave v3 (OPEN_WORK.md E31, Chris 2026-11-10): a same-stream step is not a second stream.
  *
  * Luke v2.2 (1c8f5733cfae) showed state of charge "withheld": "the last rest is inside a data-quality window
  * that excludes resting voltage (interleaved log streams)". The INTERLEAVED rows came from the spike pass's
  * voltage branch (streamTracker step 3) reading the board's OWN rows - firmware 0.34+ load-edge rows, and quiet
  * voltage steps at its 10 s cadence - as interlopers. streamTracker rule 4 exempts a row whose temperature is a
- * measurement continuous with both neighbours AND whose timing is the board's own sequence.
+ * measurement continuous with both neighbours AND whose timing is the board's own sequence. Rule 5 (v3) does the
+ * same for step 2: an overlap whose rows together are one firmware sequence with edge rows is one stream.
  *
  * LABELS.
  * - fixtures/interleaveSameStream_2026-11-10.json: PRODUCTION ROWS (bb-read, read-only), classified by hand
@@ -25,7 +26,7 @@ import {
 } from '../src/domain/dataQuality';
 import {
   SPIKE_PASS_NEIGHBOUR_V, SPIKE_PASS_SAME_STREAM_CADENCE_S, SPIKE_PASS_SAME_STREAM_TEMP_C, SPIKE_PASS_V,
-  TRACKER_CADENCES_S, sameStreamStep, trackInterleave, type TrackRow,
+  ONE_STREAM_MAX_EDGE_SHARE, TRACKER_CADENCES_S, oneStreamOverlap, sameStreamStep, trackInterleave, type TrackRow,
 } from '../src/domain/streamTracker';
 import { DETECT_INTERLEAVE_VERSION, detectInterleave, trackRowsOf } from '../src/lib/dq/detectInterleave';
 import type { DetectorInput, DqSample } from '../src/lib/dq/types';
@@ -35,16 +36,18 @@ import { loadStore, type StoreHarness } from '../test-utils/storeHarness';
 
 type Row = [number, number, number, number | null];
 interface Stored { id: string; from_s: number; to_s: number; params: Record<string, number> }
-interface Window { label: string; device_id: string; verdict: 'same-stream' | 'second-stream'; evidence: string; stored: Stored[]; rows: Row[] }
+interface Window {
+  label: string; device_id: string; verdict: 'same-stream' | 'second-stream'; path: 'spike' | 'overlap'; evidence: string;
+  stored: Stored[]; rows: Row[];
+}
 const FX = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'interleaveSameStream_2026-11-10.json'), 'utf8')) as {
   windows: Window[]; e2e: any;
 };
 
 /**
- * The v1 rows judged same-stream from the raw samples (retract.sql retracts exactly these). 16 spike-only
- * windows on cfae (v2 drops none of their rows), 733a's bench step, and cfae 11-06 06:47 - 12 'undecided'
- * rows, all 12.553 V at 31.0-31.2 C, split into two streams by edge rows' cadence restarts. v2 does NOT fix
- * that one (the overlap rules are unchanged; OPEN_WORK.md E28).
+ * The v1 rows judged same-stream from the raw samples (retract.sql retracts exactly these): 16 spike-only
+ * windows on cfae and 733a's bench step (rule 4), and cfae 11-06 06:47 - 12 'undecided' rows, all 12.553 V at
+ * 31.0-31.2 C, split into two streams by edge rows' cadence restarts (rule 5). Every one has a fixture window.
  */
 const FALSE_IDS = [
   '1c8f5733cfae:INTERLEAVED:1793294303', '1c8f5733cfae:INTERLEAVED:1793909022', '1c8f5733cfae:INTERLEAVED:1793914197',
@@ -68,7 +71,8 @@ describe('rule 4: sameStreamStep (synthetic rows, the rule as written)', () => {
   test('the constants: two sensor LSBs, one second', () => {
     expect(SPIKE_PASS_SAME_STREAM_TEMP_C).toBe(0.13);
     expect(SPIKE_PASS_SAME_STREAM_CADENCE_S).toBe(1);
-    expect(DETECT_INTERLEAVE_VERSION).toBe(2);
+    expect(DETECT_INTERLEAVE_VERSION).toBe(3);
+    expect(ONE_STREAM_MAX_EDGE_SHARE).toBeCloseTo(1 / 3, 12);
   });
 
   test('at the cadence or a cadence restart, temperature inside the neighbours\' range: a step of the stream', () => {
@@ -115,16 +119,17 @@ describe('production windows (in-sample: the rows the rule was written from)', (
   const same = FX.windows.filter((w) => w.verdict === 'same-stream');
   const real = FX.windows.filter((w) => w.verdict === 'second-stream');
 
-  test('the fixture: 7 same-stream windows, 10 second-stream windows, every stored row\'s first second present', () => {
-    expect(same).toHaveLength(7);
+  test('the fixture: 15 same-stream windows covering all 18 retracted rows, 10 second-stream windows, every stored row\'s first second present', () => {
+    expect(same).toHaveLength(15);
     expect(real).toHaveLength(10);
+    expect(same.flatMap((w) => w.stored.map((s) => s.id)).sort()).toEqual([...FALSE_IDS].sort());
     for (const w of FX.windows) for (const s of w.stored) expect(w.rows.some((x) => x[0] === s.from_s)).toBe(true);
     // every same-stream window's rows are FALSE_IDS
     for (const w of same) for (const s of w.stored) expect(FALSE_IDS).toContain(s.id);
     for (const w of real) for (const s of w.stored) expect(FALSE_IDS).not.toContain(s.id);
   });
 
-  test.each(same.map((w) => [w.label, w] as const))('same stream, %s: each stored row starts at a quiet voltage spike by step 3\'s numbers, and v2 proposes nothing', (_l, w) => {
+  test.each(same.filter((w) => w.path === 'spike').map((w) => [w.label, w] as const))('same stream, %s: each stored row starts at a quiet voltage spike by step 3\'s numbers, and v2 proposes nothing', (_l, w) => {
     const rows = trackRowsOf(input({ deviceId: w.device_id, samples: samplesOf(w.rows) }));
     for (const s of w.stored) {
       const k = rows.findIndex((x) => x.epoch_s === s.from_s);
@@ -174,6 +179,57 @@ describe('production windows (in-sample: the rows the rule was written from)', (
 });
 
 /* ----------------------------------------------------------------------- *
+ * Rule 5: an overlap that is one firmware sequence with edge rows
+ * ----------------------------------------------------------------------- */
+
+describe('rule 5: oneStreamOverlap', () => {
+  const seq = (gaps: number[], t0 = 1000, temp = 31.1, v = 12.553) => {
+    const out = [r(t0, v, temp)];
+    for (const g of gaps) out.push(r(out[out.length - 1].epoch_s + g, v, temp));
+    return out;
+  };
+
+  test('synthetic: the cadence with edge rows restarting it is one stream; a 4 s or 6 s phase, a missing row, an edge row at the end, or too many edge rows is not', () => {
+    // 10 s rows, edge rows 1 s and 6 s after a row, each followed by 10 s from it: 3 edge rows of 13
+    const one = seq([10, 1, 10, 10, 11, 10, 6, 10, 10, 1, 9, 10]);
+    expect(oneStreamOverlap(one, 0, 1e9)).toBe(true);
+    expect(oneStreamOverlap(seq([10, 4, 6, 4, 6, 10]), 0, 1e9)).toBe(false);   // a second stream 4 s off
+    expect(oneStreamOverlap(seq([10, 10, 20, 10]), 0, 1e9)).toBe(false);      // a gap of two cadences
+    expect(oneStreamOverlap(seq([10, 10, 10, 1]), 0, 1e9)).toBe(false);       // an edge row whose restart is not seen
+    // a second stream 1 s behind, every row: the edge-row share is about a half
+    expect(oneStreamOverlap(seq([1, 9, 1, 9, 1, 9, 1, 9, 1, 9]), 0, 1e9)).toBe(false);
+  });
+
+  test('synthetic: one sequence, but not continuous - a temperature step, a voltage step, or no temperature - is not one stream', () => {
+    const one = seq([10, 1, 10, 10, 10]);
+    expect(oneStreamOverlap(one.map((x, k) => (k === 3 ? { ...x, temp_c: 31.4 } : x)), 0, 1e9)).toBe(false);
+    expect(oneStreamOverlap(one.map((x, k) => (k === 3 ? { ...x, volts: 12.6 } : x)), 0, 1e9)).toBe(false);
+    expect(oneStreamOverlap(one.map((x, k) => (k === 3 ? { ...x, temp_c: null } : x)), 0, 1e9)).toBe(false);
+  });
+
+  test('cfae 11-06 06:47-06:49 (production): v3 drops none of the 12 rows v1 marked undecided, and decides no overlap there', () => {
+    const w = FX.windows.find((x) => x.path === 'overlap')!;
+    expect(w.stored.map((s) => s.id)).toEqual(['1c8f5733cfae:INTERLEAVED:1793947662']);
+    const rows = trackRowsOf(input({ samples: samplesOf(w.rows) }));
+    const s0 = w.stored[0];
+    expect(rows.filter((x) => x.epoch_s >= s0.from_s && x.epoch_s <= s0.to_s)).toHaveLength(14);   // 4 of them edge rows
+    // the whole stored interval, read as one sequence
+    expect(oneStreamOverlap(rows, s0.from_s, s0.to_s)).toBe(true);
+    const tr = trackInterleave(rows);
+    expect(tr.overlaps).toEqual([]);
+    expect(tr.dropped.size).toBe(0);
+    expect(detectInterleave(input({ samples: samplesOf(w.rows) }))).toEqual([]);
+  });
+
+  test('every real second-stream window still decides its overlaps, and no real window is one sequence', () => {
+    for (const w of FX.windows.filter((x) => x.verdict === 'second-stream')) {
+      const rows = trackRowsOf(input({ deviceId: w.device_id, samples: samplesOf(w.rows) }));
+      for (const s of w.stored) expect({ id: s.id, one: oneStreamOverlap(rows, s.from_s, s.to_s) }).toEqual({ id: s.id, one: false });
+    }
+  });
+});
+
+/* ----------------------------------------------------------------------- *
  * The backtest boards: rule 4 exempts none of the dataset tracker's interlopers
  * ----------------------------------------------------------------------- */
 
@@ -193,15 +249,26 @@ describe('733a / 7402 reference rows: rule 4 exempts none, and the margins it ha
     const live = rows.map((_, i) => i).filter((i) => tr.streamOf[i] >= 0 && tr.dropped.get(i) !== 'overlap' && tr.dropped.get(i) !== 'undecided');
     const spikes = live.map((i, k) => ({ i, k })).filter(({ i, k }) => tr.dropped.get(i) === 'spike' && k > 0 && k < live.length - 1)
       .map(({ i, k }) => ({ i, ref: ref[i], p: rows[live[k - 1]], x: rows[i], n: rows[live[k + 1]] }));
-    return { dev, spikes };
+    return { dev, spikes, dropped: tr.dropped.size, rows, ref, tr };
   });
   const cadenceMiss = (dt: number) => Math.min(...TRACKER_CADENCES_S.map((c) => Math.abs(dt - c)));
   const tempOut = (p: TrackRow, x: TrackRow, n: TrackRow) => (p.temp_c == null || x.temp_c == null || n.temp_c == null ? null
     : Math.max(0, Math.min(p.temp_c, n.temp_c) - x.temp_c, x.temp_c - Math.max(p.temp_c, n.temp_c)));
 
-  test('every spike-pass row on both boards (733a 27, 7402 64) is not a same-stream step', () => {
+  // 733a: 25 reference spike rows plus 2 the port adds (10-18 02:53, not reference rows); 7402: 64 reference rows.
+  test('every spike-pass row on both boards (733a 25 + 2 non-reference, 7402 64) is not a same-stream step', () => {
     expect(measured.map((m) => m.spikes.length)).toEqual([27, 64]);
     for (const m of measured) for (const s of m.spikes) expect(sameStreamStep(s.p, s.x, s.n)).toBe(false);
+  });
+
+  test('rule 5 decides none of their overlaps: the drop sets stay 229 / 2,068, with 7402\'s second 60 s stream (09-26 02:43-03:10, 0.00-0.31 C off, a 4-6 s phase) still dropped', () => {
+    expect(measured.map((m) => m.dropped)).toEqual([229, 2068]);
+    const f = measured[1];
+    const inWin = f.rows.map((x, i) => ({ x, i })).filter(({ x, i }) => f.ref[i] && x.epoch_s >= 1790390580 && x.epoch_s <= 1790392230);
+    expect(inWin.length).toBeGreaterThan(10);
+    expect(inWin.filter(({ i }) => !f.tr.dropped.has(i))).toEqual([]);
+    // every reference row on both boards is still dropped
+    for (const m of measured) expect(m.ref.map((x, i) => x && !m.tr.dropped.has(i)).filter(Boolean)).toEqual([]);
   });
 
   test('timing that matches the board\'s sequence: every such interloper is 1.12 C or more outside its neighbours\' range', () => {

@@ -33,24 +33,37 @@ voltage (interleaved log streams)". Classified from the raw samples, all 51 INTE
   10-22 x2, 10-29 17:52): temperature 1.5-25 C off, or two series alternating 1-8 s apart at different volts or current. **1 is unclear**
   (cfae 11-09 16:29 overlap while driving, two rows 2 s apart at the phone connect, 0.9 C apart); left live.
 
-**Built:** `streamTracker` rule 4 (`sameStreamStep`, `TRACKER_SAME_STREAM`, ratchet entry `tracker.sameStream`): the voltage branch
-never flags a row whose temperature is a measurement within 0.13 C of both neighbours' range AND which is one cadence (+/- 1 s) from
-a neighbour. `DETECT_INTERLEAVE_VERSION` 2. On 733a / 7402 it exempts none of the 91 spike-pass rows (drop sets unchanged: 229 / 2,068):
-the nearest real interloper with the board's timing is 1.12 C off, the nearest within 0.5 C is 2 s off a cadence. Tests:
-`__tests__/interleaveSameStream.test.ts` on production windows (`fixtures/interleaveSameStream_2026-11-10.json`), including an end
-to end on Luke's rows: withheld as stored; with the 18 retracted and v2 run, last rest 98 %, Rough ("only one observation").
+**Built (ship-gate review: SHIP, retract all 18):**
+- `streamTracker` rule 4 (`sameStreamStep`): the spike pass's voltage branch never flags a row whose temperature is a measurement
+  within 0.13 C of both neighbours' range AND which is one cadence (+/- 1 s) from a neighbour.
+- Rule 5 (`oneStreamOverlap`): an overlap whose tracked rows together are one firmware sequence - cadence gaps (+/- 1 s), edge rows
+  each followed by the restarted cadence, edge rows at most 1/3 of the rows, consecutive rows within 0.13 C and 30 mV, every
+  temperature measured - is not two streams. It closes the 11-06 case: v3 drops none of its rows, and nothing else on cfae changes.
+- `DETECT_INTERLEAVE_VERSION` 3; `TRACKER_SAME_STREAM` in the ratchet (`tracker.sameStream`, any-change).
+- On 733a / 7402 neither rule changes the drop sets (229 / 2,068; all 25 / 64 reference spike rows, the 2 non-reference 733a 10-18
+  rows, 7402's second 60 s stream on 09-26 02:43-03:10 at 0.00-0.31 C still dropped).
+- Tests: `__tests__/interleaveSameStream.test.ts`, on production windows covering all 18 retracted rows and 10 real ones
+  (`fixtures/interleaveSameStream_2026-11-10.json`), and an end to end on Luke's rows: withheld as stored; with the 18 retracted and
+  v3 run, last rest 98 %, Rough ("only one observation").
+
+**What rule 4's margin does not cover** (header of `streamTracker.ts`): the 1.12 C margin is among interlopers already on the
+cadence. A randomly timed interloper passes the timing test by chance about 2 in 9 at 10 s and 8 in 59 at 60 s, leaving only the
+temperature test; a +/-1 s SetTime step can put a row on the cadence; a frozen sensor not yet annotated reads as continuous
+(`detectFrozen` runs after `detectInterleave`). Only isolated 1-2-row interlopers reach rule 4. Rule 5 cannot tell a second stream
+1 s behind, at the same V and T and under half the rows, from a load flapping at the edge rate limit.
 
 **Needs Chris:**
-- Run the one-time retraction (retracted_at = now, so each row still judges its whole interval and a v1 phone writes nothing back;
-  from_s would let it) - the SQL is with the branch's PR. It needs no app release: phones pull it past `changed_at`.
-- Publish the OTA. Until then every installed build runs v1 and writes NEW false rows on new parked data; re-check
-  `detector_version = 1` INTERLEAVED rows created after the retraction and retract those the same way.
+- Run the one-time retraction, `retract.sql` (one DO block; it RAISEs and changes nothing unless exactly 18 rows match).
+  retracted_at = now, so each row still judges its whole interval and a v1 phone writes nothing back; from_s would let it.
+  Phones pull it past `changed_at`; no app release needed.
+- Optionally `bench_1105.sql`: one BENCH row for cfae 2026-11-05 17:52:44Z-21:59:05Z (USB reflash, 11.99 V supply).
+- Publish the OTA. Until then every installed build runs v1 and writes NEW false rows on new parked data. Afterwards run the
+  second pass (`second_pass.sql` / `second_pass.js`): live detector rows written since the retraction by a pre-v3 build or holding
+  'undecided' rows, re-judged with v3 over +/- 1 h. Retract only rows v3 drops nothing in and that read as one stream by hand -
+  never by version alone. Run today with no date bound, it names exactly the 18.
 
 **Open, not built:**
-- The overlap / undecided rules (step 2) are unchanged, so an edge row's cadence restart can still split one stream (the 11-06 case).
-  A rule "the union of the two streams is itself one firmware sequence, continuous in V and T" passes every known case, but on 7402
-  it is saved only by 20-40 s gaps between identical 12.179 V / 31.2 C streams, so it needs its own review against the pins.
-- `scripts/backtest/build_dataset.py`'s tracker does not have rule 4. It changes nothing on the two dataset boards, so the fixtures
+- `scripts/backtest/build_dataset.py`'s tracker has neither rule. They change nothing on the two dataset boards, so the fixtures
   stand; a dataset rebuilt from a 0.34+ board would differ from the app there.
 
 ## E27. Asked for by Chris, 2026-11-10: a renumbered board never loses a start; "Recover missing starts". BUILT, branch `fix/crank-seq-reuse` (not merged, not published)
