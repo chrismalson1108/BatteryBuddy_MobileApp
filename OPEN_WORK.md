@@ -19,6 +19,40 @@ section Z for the current state.
 
 ---
 
+## E28. Asked for by Chris, 2026-11-10: Luke's car withholds state of charge for "interleaved log streams". BUILT, branch `fix/interleave-false-positives` (not merged, not published; the cloud retraction not run)
+
+The fault: Luke v2.2 (1c8f5733cfae) showed charge withheld - "the last rest is inside a data-quality window that excludes resting
+voltage (interleaved log streams)". Classified from the raw samples, all 51 INTERLEAVED rows in the cloud:
+
+- **18 are the board's own stream** (16 spike-only on cfae, 733a's bench step 10-29 17:44:50, cfae 11-06 06:47 'undecided'). The
+  spike pass's voltage branch read quiet rows 12-110 mV off both neighbours as interlopers: every one at the board's 10 s cadence or
+  its cadence restart (firmware 0.34+ writes a row >= 1.1 s after a parked load edge, LogTrigger.h, and the classifier calls a 0.20 V
+  dip a load with no current on the shunt), temperature within 0.07 C of the neighbours' range. 11-06 06:47: 12 rows all 12.553 V,
+  31.0-31.2 C, split into two streams by edge rows' cadence restarts (current flapping at the 0.5 A threshold).
+- **32 are real** (all 15 analysis seeds; ce6a x2, cfae 10-27..11-03 on the bench and during the install, 11-05 21:58, 733a 10-21,
+  10-22 x2, 10-29 17:52): temperature 1.5-25 C off, or two series alternating 1-8 s apart at different volts or current. **1 is unclear**
+  (cfae 11-09 16:29 overlap while driving, two rows 2 s apart at the phone connect, 0.9 C apart); left live.
+
+**Built:** `streamTracker` rule 4 (`sameStreamStep`, `TRACKER_SAME_STREAM`, ratchet entry `tracker.sameStream`): the voltage branch
+never flags a row whose temperature is a measurement within 0.13 C of both neighbours' range AND which is one cadence (+/- 1 s) from
+a neighbour. `DETECT_INTERLEAVE_VERSION` 2. On 733a / 7402 it exempts none of the 91 spike-pass rows (drop sets unchanged: 229 / 2,068):
+the nearest real interloper with the board's timing is 1.12 C off, the nearest within 0.5 C is 2 s off a cadence. Tests:
+`__tests__/interleaveSameStream.test.ts` on production windows (`fixtures/interleaveSameStream_2026-11-10.json`), including an end
+to end on Luke's rows: withheld as stored; with the 18 retracted and v2 run, last rest 98 %, Rough ("only one observation").
+
+**Needs Chris:**
+- Run the one-time retraction (retracted_at = now, so each row still judges its whole interval and a v1 phone writes nothing back;
+  from_s would let it) - the SQL is with the branch's PR. It needs no app release: phones pull it past `changed_at`.
+- Publish the OTA. Until then every installed build runs v1 and writes NEW false rows on new parked data; re-check
+  `detector_version = 1` INTERLEAVED rows created after the retraction and retract those the same way.
+
+**Open, not built:**
+- The overlap / undecided rules (step 2) are unchanged, so an edge row's cadence restart can still split one stream (the 11-06 case).
+  A rule "the union of the two streams is itself one firmware sequence, continuous in V and T" passes every known case, but on 7402
+  it is saved only by 20-40 s gaps between identical 12.179 V / 31.2 C streams, so it needs its own review against the pins.
+- `scripts/backtest/build_dataset.py`'s tracker does not have rule 4. It changes nothing on the two dataset boards, so the fixtures
+  stand; a dataset rebuilt from a 0.34+ board would differ from the app there.
+
 ## E27. Asked for by Chris, 2026-11-10: a renumbered board never loses a start; "Recover missing starts". BUILT, branch `fix/crank-seq-reuse` (not merged, not published)
 
 The fault: 1c8f5733cfae was USB-flashed on 11-05 with a build that formatted LittleFS, so its crank numbering restarted at #1 while the
