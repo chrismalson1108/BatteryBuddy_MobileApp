@@ -19,7 +19,7 @@ section Z for the current state.
 
 ---
 
-## E22. Asked for by Chris, 2026-11-10: a renumbered board never loses a start; "Recover missing starts". BUILT, branch `fix/crank-seq-reuse` (not merged, not published)
+## E27. Asked for by Chris, 2026-11-10: a renumbered board never loses a start; "Recover missing starts". BUILT, branch `fix/crank-seq-reuse` (not merged, not published)
 
 The fault: 1c8f5733cfae was USB-flashed on 11-05 with a build that formatted LittleFS, so its crank numbering restarted at #1 while the
 phone and cloud held its #1-#11. Its new #1-#11 (11-05 22:16Z to 11-08, about eight drives) were dropped by `INSERT OR IGNORE` on
