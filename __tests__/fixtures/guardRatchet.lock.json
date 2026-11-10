@@ -5564,6 +5564,18 @@
    "addedBy": "B4.6"
   },
   {
+   "id": "tracker.sameStream",
+   "module": "src/domain/streamTracker",
+   "export": "TRACKER_SAME_STREAM",
+   "value": {
+    "SPIKE_PASS_SAME_STREAM_TEMP_C": 0.13,
+    "SPIKE_PASS_SAME_STREAM_CADENCE_S": 1
+   },
+   "looserIs": "any-change",
+   "why": "OPEN_WORK.md E28 (detectInterleave v2): the spike pass's voltage branch exempts a same-stream step - temperature within 0.13 C of both neighbours' range AND one board cadence (+/- 1 s) from a neighbour. Wider exempts more rows: the nearest real interloper with the board's timing is 1.12 C off (7402 09-27 14:44:36) and the nearest with a continuous temperature is 2 s off a cadence (7402 09-27 14:44:57). Any change needs streamTracker.test.ts's same-stream block re-run against the 733a / 7402 reference rows and the production fixture.",
+   "addedBy": "E28"
+  },
+  {
    "id": "interleave.clusterGapS",
    "module": "src/lib/dq/detectInterleave",
    "export": "INTERLEAVE_CLUSTER_GAP_S",

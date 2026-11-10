@@ -31,6 +31,13 @@
  *      voltage sits more than 12 mV from both on the same side (neighbours
  *      within 6 mV); both neighbour gaps at most 120 s. A step is never
  *      flagged.
+ *   4. (detectInterleave v2, 2026-11-10 - NOT in the dataset's tracker) the
+ *      quiet-voltage branch of step 3 never flags a SAME-STREAM STEP: a row
+ *      whose temperature is a measurement continuous with both neighbours
+ *      (inside their range widened by SPIKE_PASS_SAME_STREAM_TEMP_C, the
+ *      neighbours within TRACKER_TEMP_TOL_C of each other) AND whose timing is
+ *      the board's own sequence (one cadence, +/- SPIKE_PASS_SAME_STREAM_CADENCE_S,
+ *      from either neighbour). See "SAME-STREAM STEPS" below.
  *
  * ⚠️ THE PLAN TEXT SAYS 1 °C AND 20 mV; THE DATASET'S TRACKER USES 1.5 °C AND
  * 30 mV. The acceptance is the dataset's drop set (227 rows on 733a, 2,062 on
@@ -39,6 +46,35 @@
  * 1 °C / 20 mV gives 228 / 2,070 but misses 7 / 1 reference rows and adds
  * 8 / 9 others (measured with this code, undecided rule included; B4.6 build
  * notes). The constants are therefore the dataset's.
+ *
+ * ⚠️ SAME-STREAM STEPS ARE NOT A SECOND STREAM (rule 4; OPEN_WORK.md E28).
+ * Since firmware 0.34.0 (B5.2, FW-LOG, src/LogTrigger.h) the board writes an
+ * extra row at every parked load edge, >= 1.1 s after the row before it, and
+ * restarts its cadence from that row; its classifier calls a dip of 0.20 V
+ * below the rest level a load (CarState.h keyOnDipVolts) even when the shunt
+ * sees none of the current. On Luke's car (1c8f5733cfae, 0.44.3, and on a
+ * bench supply) the voltage branch of step 3 read 38 rows 12-110 mV off both
+ * neighbours - every one at the board's own 10 s cadence or its cadence
+ * restart, its temperature within 0.07 C of the neighbours' range - as
+ * interlopers: 16 INTERLEAVED windows, up to 28 minutes each once clustered,
+ * excluding the rests the car's state of charge is read from. A second stream
+ * does not look like that, on any board:
+ *   - every real interloper the spike pass found (733a 25, 7402 64 reference
+ *     rows; 733a 10-22 23:33 and 10-29 17:52, ce6a 10-26, cfae on the bench
+ *     10-27..11-03) whose timing matches the board's sequence is 1.12 C or
+ *     more off its neighbours' temperature range (7402 09-27 14:44:36, 1 s
+ *     after a row and 9 s before the next) - 8.6 x the tolerance;
+ *   - every real interloper whose temperature is within 0.5 C of its
+ *     neighbours' range (7402 09-26 02:48-03:10, a second 60 s stream as
+ *     close as 0.00 C; 09-27 14:44:57, 0.25 C) sits 2 s or more from a
+ *     cadence on both sides - never within 1 s.
+ * So the exemption needs BOTH, and a temperature that is not a measurement
+ * (null: a boot burst, a frozen or stuck sensor) exempts nothing. Only the
+ * voltage branch is exempted: a row that is a temperature spike stays one.
+ * The overlap and undecided rules (step 2) are unchanged; an edge row can
+ * still split one stream into two when its cadence restart criss-crosses the
+ * old phase (cfae 11-06 06:47, 12 rows 'undecided', all at 12.553 V), which is
+ * recorded in OPEN_WORK.md E28, not fixed here.
  *
  * ⚠️ NO DECISION ON FEWER THAN 20 ROWS (plan B4.6 refusals). Fewer than
  * TRACKER_MIN_ROWS rows in the input: nothing is judged. An overlap whose two
@@ -91,6 +127,21 @@ export const SPIKE_PASS_NEIGHBOUR_V = 0.006;
 export const SPIKE_PASS_GAP_S = 120;
 /** Spike pass: at most this many rounds. */
 export const SPIKE_PASS_ROUNDS = 3;
+/**
+ * Rule 4 (same-stream step): the row's temperature lies within the neighbours' range widened by this, °C.
+ * Two LSBs of the board's sensor (0.0625 °C). Luke's 38 same-stream rows: at most 0.07; the nearest real
+ * interloper whose timing matches the board's sequence: 1.12 (7402 09-27 14:44:36).
+ */
+export const SPIKE_PASS_SAME_STREAM_TEMP_C = 0.13;
+/**
+ * Rule 4: the row is one cadence (TRACKER_CADENCES_S) from a neighbour to within this, s. The firmware's
+ * rows land 9-11 s apart at the 10 s cadence; the nearest real interloper within 0.5 C of its neighbours'
+ * range sits 2 s from a cadence (7402 09-27 14:44:57, 2 s / 8 s), so every one of them fails this alone.
+ */
+export const SPIKE_PASS_SAME_STREAM_CADENCE_S = 1;
+
+/** Rule 4's constants, as one value for the guard ratchet ('any-change': wider exempts more rows). */
+export const TRACKER_SAME_STREAM = Object.freeze({ SPIKE_PASS_SAME_STREAM_TEMP_C, SPIKE_PASS_SAME_STREAM_CADENCE_S });
 
 /**
  * The tracker's structural constants (which streams and overlaps count, the
@@ -149,6 +200,22 @@ const tracked = (r: TrackRow) => r.volts != null && Number.isFinite(r.volts) && 
 const tempOf = (r: TrackRow) => (r.temp_c != null && Number.isFinite(r.temp_c) ? r.temp_c : null);
 /** Resting: below charging voltage and under the rest current (REST.currentThresholdA). */
 const quiet = (r: TrackRow) => r.volts! < CHARGING_VOLTS && (r.amps == null || Math.abs(r.amps) < REST.currentThresholdA);
+
+/**
+ * Rule 4 of the header: is r, between its live neighbours p and n, a step of the board's own stream rather
+ * than a row of another one? Its temperature is a measurement continuous with both neighbours, and it is one
+ * board cadence from either of them. Exported for the tests; the spike pass's voltage branch is its only caller.
+ */
+export function sameStreamStep(p: TrackRow, r: TrackRow, n: TrackRow): boolean {
+  const tp = tempOf(p);
+  const tr = tempOf(r);
+  const tn = tempOf(n);
+  if (tp == null || tr == null || tn == null) return false;
+  if (Math.abs(tp - tn) > TRACKER_TEMP_TOL_C) return false;
+  if (tr < Math.min(tp, tn) - SPIKE_PASS_SAME_STREAM_TEMP_C || tr > Math.max(tp, tn) + SPIKE_PASS_SAME_STREAM_TEMP_C) return false;
+  const onCadence = (dt: number) => TRACKER_CADENCES_S.some((c) => Math.abs(dt - c) <= SPIKE_PASS_SAME_STREAM_CADENCE_S);
+  return onCadence(r.epoch_s - p.epoch_s) || onCadence(n.epoch_s - r.epoch_s);
+}
 
 /**
  * Assign every plausible row (volts >= MIN_PLAUSIBLE_VOLTS) to a stream, step 1
@@ -262,7 +329,7 @@ export function trackInterleave(rows: readonly TrackRow[]): TrackResult {
         const d1 = r.volts! - p.volts!;
         const d2 = r.volts! - n.volts!;
         if (Math.abs(d1) > SPIKE_PASS_V && Math.abs(d2) > SPIKE_PASS_V && (d1 > 0) === (d2 > 0)
-          && Math.abs(p.volts! - n.volts!) < SPIKE_PASS_NEIGHBOUR_V) spike = true;
+          && Math.abs(p.volts! - n.volts!) < SPIKE_PASS_NEIGHBOUR_V && !sameStreamStep(p, r, n)) spike = true;
       }
       if (spike) hit.push(live[k]);
     }

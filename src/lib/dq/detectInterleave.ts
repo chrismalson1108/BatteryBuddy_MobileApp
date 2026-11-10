@@ -38,8 +38,14 @@ import type { DetectorInput, DqCandidate } from './types';
 
 /** Dropped rows this close together are one INTERLEAVED interval (the seeds' clustering gap). */
 export const INTERLEAVE_CLUSTER_GAP_S = 900;
-/** Bump when the rule changes, so a row says which rule wrote it. */
-export const DETECT_INTERLEAVE_VERSION = 1;
+/**
+ * Bump when the rule changes, so a row says which rule wrote it.
+ * 2 (2026-11-10, OPEN_WORK.md E28): the spike pass no longer reads a same-stream step - a firmware 0.34+
+ * load-edge row, or a quiet voltage step at the board's own cadence with a continuous temperature - as an
+ * interloper (streamTracker rule 4). Version-1 rows written from such steps are retracted in the cloud by
+ * hand, not by this code: nothing in the app retracts a row because a detector stopped finding it.
+ */
+export const DETECT_INTERLEAVE_VERSION = 2;
 /** Annotation kinds under which a row's temperature is not a continuity cue (garbage or stuck). */
 export const TRACKER_TEMP_BLANK_KINDS: readonly DqKind[] = Object.freeze(['TEMP_FROZEN', 'TEMP_STUCK_REPORTED', 'BOOT_BURST'] as DqKind[]);
 
