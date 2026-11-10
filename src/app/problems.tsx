@@ -15,9 +15,11 @@ import { FlatList, Pressable, RefreshControl, Share, Switch, Text, View } from '
 import { useFocusEffect } from 'expo-router';
 
 import {
-  CATEGORY_LABELS, filterTimeline, timelineText, visibleEntries, type ProblemCategory, type ProblemEntry,
+  CATEGORY_LABELS, filterTimeline, routineDropSummary, timelineText, visibleEntries, type ProblemCategory, type ProblemEntry,
 } from '../domain/problems';
-import { loadTimeline, markSeen, seenMs, setShowRoutine, showRoutine, TIMELINE_DAYS } from '../lib/problemsData';
+import {
+  loadTimeline, markSeen, seenMs, setShowLinkLost, setShowRoutine, showLinkLost, showRoutine, TIMELINE_DAYS,
+} from '../lib/problemsData';
 import { logError } from '../lib/eventLog';
 import { Body, Button, Caption, Card, EmptyState, Screen } from '../ui/components';
 import { radius, space, type as T, useTheme, type Theme } from '../ui/theme';
@@ -49,13 +51,18 @@ export default function ProblemsScreen() {
   // Automatic attempts to reach a board that was not nearby: hidden unless
   // asked for (isRoutineAttempt). The choice is remembered on this phone.
   const [routineOn, setRoutineOn] = useState(false);
+  // Ordinary drops - the phone walking out of range - and their reconnects:
+  // hidden unless asked for (routineDrops). A drop that looks like a fault is
+  // never hidden. Remembered on this phone.
+  const [dropsOn, setDropsOn] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const [list, seen, routine] = await Promise.all([loadTimeline(), seenMs(), showRoutine()]);
+      const [list, seen, routine, drops] = await Promise.all([loadTimeline(), seenMs(), showRoutine(), showLinkLost()]);
       setEntries(list);
       setLastSeen(seen);
       setRoutineOn(routine);
+      setDropsOn(drops);
       setLoadError(null);
       await markSeen();
     } catch (e: any) {
@@ -67,14 +74,22 @@ export default function ProblemsScreen() {
 
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
-  const shown = useMemo(() => (entries ? filterTimeline(entries, filter, routineOn) : []), [entries, filter, routineOn]);
-  const visible = useMemo(() => (entries ? visibleEntries(entries, routineOn) : []), [entries, routineOn]);
+  const shown = useMemo(() => (entries ? filterTimeline(entries, filter, routineOn, dropsOn) : []),
+    [entries, filter, routineOn, dropsOn]);
+  const visible = useMemo(() => (entries ? visibleEntries(entries, routineOn, dropsOn) : []), [entries, routineOn, dropsOn]);
   const routineCount = useMemo(() => (entries ?? []).filter((e) => e.routine).length, [entries]);
+  const dropSummary = useMemo(() => routineDropSummary(entries ?? []), [entries]);
 
   const toggleRoutine = (on: boolean) => {
     setRoutineOn(on);
     setShowRoutine(on).catch((e) => logError(e, { category: 'app', severity: 'warning',
       code: 'problems.setting_failed', message: 'Could not save the connection-attempts setting' }));
+  };
+
+  const toggleDrops = (on: boolean) => {
+    setDropsOn(on);
+    setShowLinkLost(on).catch((e) => logError(e, { category: 'app', severity: 'warning',
+      code: 'problems.setting_failed', message: 'Could not save the lost-connections setting' }));
   };
 
   const toggle = (key: string) => setOpen((cur) => {
@@ -126,6 +141,19 @@ export default function ProblemsScreen() {
         </View>
         <Switch testID="problems-show-routine" value={routineOn} onValueChange={toggleRoutine}
           accessibilityLabel="Show connection attempts" />
+      </View>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.md, marginBottom: space.md }}>
+        <View style={{ flex: 1 }}>
+          <Text style={[T.body, { color: t.text }]}>Show lost connections</Text>
+          <Caption testID="problems-link-lost-caption">
+            The connection drops every time the phone leaves the car. Those ordinary drops, and the reconnects
+            after them, are hidden unless this is on. A drop during a download or firmware update, around a board
+            restart, in a quick run of drops, or with an error is always shown.
+            {dropSummary ? (dropsOn ? ` (${dropSummary.replace(/ hidden$/, '')} shown.)` : ` ${dropSummary}.`) : ''}
+          </Caption>
+        </View>
+        <Switch testID="problems-show-link-lost" value={dropsOn} onValueChange={toggleDrops}
+          accessibilityLabel="Show lost connections" />
       </View>
       {shown.length ? (
         <Button label="Share this list" variant="secondary" onPress={share} style={{ marginBottom: space.md }} />

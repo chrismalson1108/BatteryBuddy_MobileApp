@@ -39,6 +39,12 @@ export interface ProblemEntry {
    * the user asks for them. See isRoutineAttempt.
    */
   routine?: boolean;
+  /**
+   * An ordinary loss of the link (the phone walked out of range) or the plain
+   * reconnect after one - hidden unless "Show lost connections" is on. See
+   * routineDrops.
+   */
+  routineDrop?: boolean;
 }
 
 /**
@@ -62,6 +68,103 @@ export function isRoutineAttempt(code: string, message: string): boolean {
 }
 
 export const BOOT_SAME_S = 10;
+
+/** The 'down' reason store.ts writes when the stack dropped the link and named no error. */
+export const PLAIN_LINK_LOST = 'link lost; BLE stack gave no error';
+/** A sync or firmware app_event this close to a drop says the drop interrupted it. */
+export const DROP_NEAR_TRANSFER_S = 60;
+/** A drop this soon after the board booted is part of a reset, not a walk-away. */
+export const DROP_AFTER_BOOT_S = 300;
+/** This many drops of one board inside RAPID_WINDOW_S is a fault pattern. */
+export const RAPID_DROPS = 3;
+export const RAPID_WINDOW_S = 600;
+
+/**
+ * Which link rows are ORDINARY drops (and the plain reconnects after them),
+ * hidden unless the user turns on "Show lost connections" (2026-11-10).
+ *
+ * ⚠️ EVERY WALK AWAY FROM THE CAR IS A DROP. On 1c8f5733cfae, 2026-11-05 to
+ * 11-10, 89 'down' rows were all "link lost; BLE stack gave no error" - the
+ * phone leaving range and the board resetting look identical on the 'down'
+ * row itself. Chris: "anytime you walk away from the vehicle, it's going to
+ * lose connection... so that we're actually seeing real problems". The rows
+ * are still recorded, uploaded and shared when shown; only the page hides them.
+ *
+ * A 'down' is routine only when ALL of these hold; when unsure, it is shown:
+ *  1. Its reason is exactly PLAIN_LINK_LOST. Any stack error text, or NULL
+ *     (nobody said), is shown.
+ *  2. No sync or firmware app_event for that board (or for no board) lies
+ *     within DROP_NEAR_TRANSFER_S of it. A drop mid-download logs sync.failed
+ *     "was disconnected" in the same second (11-06 20:42:54, 11-09 01:26:18,
+ *     11-10 18:27:33); a drop mid-update logs ota.*.
+ *  3. The board was not freshly booted: the 'up' that began this connection
+ *     has an uptime, and implies a boot more than DROP_AFTER_BOOT_S before
+ *     the drop. No such 'up' in the window, or no uptime on it: shown.
+ *  4. The board did not restart across the gap: the NEXT 'up' exists, has an
+ *     uptime, and implies a boot before the drop. No reconnect yet (still
+ *     away, or the board is down) or an unreadable status: shown, because
+ *     whether it reset is not known yet. On 11-05 every BROWNOUT/WDT reset
+ *     was a plain "link lost" here, and only the next 'up' told them apart.
+ *  5. It is not one of RAPID_DROPS or more drops of that board within
+ *     RAPID_WINDOW_S (connect, drop, connect, drop is a fault, not a walk).
+ *     Every 'down' row counts, including two in a row with no 'up' between.
+ *
+ * A non-boot 'up' ("Reconnected to the board") is routine only when the row
+ * just before it, for that board, is a routine 'down' - so a kept drop keeps
+ * its reconnect beside it. App events are never hidden by this switch.
+ *
+ * Pure; returns the routine rows by identity.
+ */
+export function routineDrops(
+  linkRows: readonly LinkRowWithDevice[],
+  appEvents: readonly AppEventRow[] = [],
+): Set<LinkRowWithDevice> {
+  const out = new Set<LinkRowWithDevice>();
+  const transfers = appEvents
+    .filter((e) => e.category === 'sync' || e.category === 'firmware')
+    .map((e) => ({ dev: e.device_id, s: e.epoch_ms / 1000 }));
+  const byDev = new Map<string, LinkRowWithDevice[]>();
+  for (const r of linkRows) {
+    if (r.event !== 'up' && r.event !== 'down') continue;
+    (byDev.get(r.device_id) ?? byDev.set(r.device_id, []).get(r.device_id)!).push(r);
+  }
+  const bootOf = (r: LinkRowWithDevice) => (r.uptime_ms == null ? null : r.epoch_s - r.uptime_ms / 1000);
+  for (const [dev, rowsIn] of byDev) {
+    // Oldest first; at the same second a 'down' sorts before the 'up' it precedes.
+    const rows = rowsIn.slice().sort((a, b) => a.epoch_s - b.epoch_s
+      || (a.event === b.event ? 0 : a.event === 'down' ? -1 : 1));
+    const downs = rows.filter((r) => r.event === 'down');
+    const rapid = new Set<LinkRowWithDevice>();
+    for (let j = 0; j + RAPID_DROPS - 1 < downs.length; j++) {
+      const k = j + RAPID_DROPS - 1;
+      if (downs[k].epoch_s - downs[j].epoch_s <= RAPID_WINDOW_S) {
+        for (let i = j; i <= k; i++) rapid.add(downs[i]);
+      }
+    }
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (r.event === 'up') {
+        const prev = rows[i - 1];
+        if (prev && prev.event === 'down' && out.has(prev) && !isRecentBoot(r.uptime_ms ?? null)
+          && lastResetFromColumns(r) == null) out.add(r);
+        continue;
+      }
+      if (r.reason !== PLAIN_LINK_LOST) continue;                       // 1
+      if (transfers.some((t) => (t.dev == null || t.dev === dev)
+        && Math.abs(t.s - r.epoch_s) <= DROP_NEAR_TRANSFER_S)) continue; // 2
+      let before: LinkRowWithDevice | undefined;
+      for (let j = i - 1; j >= 0 && !before; j--) if (rows[j].event === 'up') before = rows[j];
+      const bootBefore = before ? bootOf(before) : null;
+      if (bootBefore == null || r.epoch_s - bootBefore <= DROP_AFTER_BOOT_S) continue; // 3
+      const after = rows.slice(i + 1).find((x) => x.event === 'up');
+      const bootAfter = after ? bootOf(after) : null;
+      if (bootAfter == null || bootAfter >= r.epoch_s - BOOT_SAME_S) continue; // 4
+      if (rapid.has(r)) continue;                                       // 5
+      out.add(r);
+    }
+  }
+  return out;
+}
 
 export const CATEGORY_LABELS: Readonly<Record<ProblemCategory, string>> = {
   board: 'Board',
@@ -133,7 +236,7 @@ function restartEntry(r: LinkRowWithDevice, bootS: number, names: ReadonlyMap<st
   };
 }
 
-function linkEntry(r: LinkRowWithDevice, names: ReadonlyMap<string, string>): ProblemEntry {
+function linkEntry(r: LinkRowWithDevice, names: ReadonlyMap<string, string>, routine: boolean): ProblemEntry {
   const down = r.event === 'down';
   return {
     key: `link:${r.device_id}:${r.epoch_s}:${r.event}`,
@@ -144,6 +247,7 @@ function linkEntry(r: LinkRowWithDevice, names: ReadonlyMap<string, string>): Pr
     detail: r.reason ? [r.reason] : [],
     deviceId: r.device_id,
     deviceName: names.get(r.device_id) ?? null,
+    ...(routine ? { routineDrop: true } : {}),
   };
 }
 
@@ -187,9 +291,10 @@ export function buildTimeline(
 
   // Every 'down', and every 'up' that is NOT a fresh boot (a radio drop and
   // recovery). An 'up' that is part of a boot is already said by the restart.
+  const routine = routineDrops(linkRows, appEvents);
   for (const r of linkRows) {
     if (r.event === 'up' && bootRows.has(r)) continue;
-    out.push(linkEntry(r, names));
+    out.push(linkEntry(r, names, routine.has(r)));
   }
 
   out.push(...missedRestarts(rebootRows, ups, names));
@@ -251,24 +356,40 @@ export function missedRestarts(
   return out;
 }
 
-/** The entries the page shows: routine attempts only when asked for. */
-export function visibleEntries(entries: readonly ProblemEntry[], showRoutine = false): ProblemEntry[] {
-  return showRoutine ? entries.slice() : entries.filter((e) => !e.routine);
+/** The entries the page shows: routine attempts and routine drops only when asked for. */
+export function visibleEntries(entries: readonly ProblemEntry[], showRoutine = false,
+  showDrops = false): ProblemEntry[] {
+  return entries.filter((e) => (showRoutine || !e.routine) && (showDrops || !e.routineDrop));
 }
 
 export function filterTimeline(entries: readonly ProblemEntry[], category: ProblemCategory | 'all',
-  showRoutine = false): ProblemEntry[] {
-  const v = visibleEntries(entries, showRoutine);
+  showRoutine = false, showDrops = false): ProblemEntry[] {
+  const v = visibleEntries(entries, showRoutine, showDrops);
   return category === 'all' ? v : v.filter((e) => e.category === category);
 }
 
 /**
  * How many entries are newer than the last time the screen was opened. Info
- * rows do not count, and neither do routine attempts - a phone opened away
- * from the car must not light the Settings badge.
+ * rows do not count, and neither do routine attempts or routine drops - a
+ * phone opened away from the car, or carried away from it, must not light
+ * the Settings badge.
  */
 export function countNew(entries: readonly ProblemEntry[], seenMs: number): number {
-  return entries.filter((e) => e.atMs > seenMs && e.severity !== 'info' && !e.routine).length;
+  return entries.filter((e) => e.atMs > seenMs && e.severity !== 'info' && !e.routine && !e.routineDrop).length;
+}
+
+/**
+ * What "Show lost connections" is hiding, said out loud so nothing vanishes
+ * silently: "12 routine disconnects and 11 reconnects hidden", or null when
+ * there are none.
+ */
+export function routineDropSummary(entries: readonly ProblemEntry[]): string | null {
+  const drops = entries.filter((e) => e.routineDrop && e.key.endsWith(':down')).length;
+  const ups = entries.filter((e) => e.routineDrop).length - drops;
+  if (!drops && !ups) return null;
+  const d = `${drops} routine disconnect${drops === 1 ? '' : 's'}`;
+  const u = `${ups} reconnect${ups === 1 ? '' : 's'}`;
+  return `${drops && ups ? `${d} and ${u}` : drops ? d : u} hidden`;
 }
 
 /** Plain text for Share: newest first, one block per entry. */

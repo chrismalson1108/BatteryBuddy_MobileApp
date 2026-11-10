@@ -1417,6 +1417,38 @@ describe('problems - Settings -> Problems & events (JS build 40)', () => {
     await DB.setSyncWatermark('problems:show-routine', '', 0);
   });
 
+  it('hides ordinary lost connections until "Show lost connections" is on, says how many, and remembers it', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    expect(await DB.syncWatermark('problems:show-link-lost', '')).toBe(0);   // default off
+    // A walk away from the car: connected to a board up for days, lost, back an hour later.
+    await DB.recordLinkEvent(FIX.deviceId, 'up', 'boot=POWERON uptime=418434.2s', nowS - 7200,
+      { resetReason: 1, uptimeMs: 418_434_222 });
+    await DB.recordLinkEvent(FIX.deviceId, 'down', 'link lost; BLE stack gave no error', nowS - 6000);
+    await DB.recordLinkEvent(FIX.deviceId, 'up', 'boot=POWERON uptime=421340.1s', nowS - 3000,
+      { resetReason: 1, uptimeMs: 418_434_222 + 4_200_000 });
+    const P = Screen();
+    const { tree, text } = await render(<P />);
+    // Earlier tests in this file leave other drops in the shared database (some
+    // of them kept), so count: turning the switch on adds exactly this one.
+    const lostCount = (s: string) => s.split('Lost the connection to the board').length - 1;
+    expect(text).toContain('Show lost connections');
+    const hiddenCount = lostCount(text);
+    // Firmware with no crash report: the reconnect after the drop goes with it.
+    expect(text).toMatch(/1 routine disconnect and 1 reconnect hidden\./);
+
+    const sw = tree.root.findAll((n) => n.props?.testID === 'problems-show-link-lost' && typeof n.props?.onValueChange === 'function')[0];
+    expect(sw.props.value).toBe(false);
+    await act(async () => { sw.props.onValueChange(true); });
+    await settle();
+    expect(lostCount(textOf(tree.toJSON()))).toBe(hiddenCount + 1);
+    expect(await DB.syncWatermark('problems:show-link-lost', '')).toBe(1);
+
+    // Remembered: a fresh render opens with them shown.
+    const again = await render(<P />);
+    expect(lostCount(again.text)).toBe(hiddenCount + 1);
+    await DB.setSyncWatermark('problems:show-link-lost', '', 0);
+  });
+
   it('opening the screen marks everything seen', async () => {
     await DB.setSyncWatermark('problems:seen', '', 0);
     const P = Screen();

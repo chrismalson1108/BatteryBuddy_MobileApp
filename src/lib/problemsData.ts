@@ -53,3 +53,16 @@ export async function showRoutine(): Promise<boolean> {
 export async function setShowRoutine(on: boolean): Promise<void> {
   await DB.setSyncWatermark(ROUTINE_SCOPE, '', on ? 1 : 0);
 }
+
+/**
+ * Whether the page shows ordinary lost connections (see routineDrops in
+ * domain/problems.ts). Off by default; per phone, kept in sync_state as 0/1
+ * exactly like show-routine.
+ */
+const DROPS_SCOPE = 'problems:show-link-lost';
+export async function showLinkLost(): Promise<boolean> {
+  return (await DB.syncWatermark(DROPS_SCOPE, '')) === 1;
+}
+export async function setShowLinkLost(on: boolean): Promise<void> {
+  await DB.setSyncWatermark(DROPS_SCOPE, '', on ? 1 : 0);
+}
