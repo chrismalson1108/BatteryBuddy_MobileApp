@@ -1417,6 +1417,61 @@ describe('problems - Settings -> Problems & events (JS build 40)', () => {
     await DB.setSyncWatermark('problems:show-routine', '', 0);
   });
 
+  it('hides ordinary lost connections until "Show lost connections" is on, says how many, and remembers it', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    expect(await DB.syncWatermark('problems:show-link-lost', '')).toBe(0);   // default off
+    // A walk away from the car: connected to a board up for days, lost, back an hour later.
+    await DB.recordLinkEvent(FIX.deviceId, 'up', 'boot=POWERON uptime=418434.2s', nowS - 7200,
+      { resetReason: 1, uptimeMs: 418_434_222 });
+    await DB.recordLinkEvent(FIX.deviceId, 'down', 'link lost; BLE stack gave no error', nowS - 6000);
+    await DB.recordLinkEvent(FIX.deviceId, 'up', 'boot=POWERON uptime=421340.1s', nowS - 3000,
+      { resetReason: 1, uptimeMs: 418_434_222 + 4_200_000 });
+    const P = Screen();
+    const { tree, text } = await render(<P />);
+    // Earlier tests in this file leave other drops in the shared database (some
+    // of them kept), so count: turning the switch on adds exactly this one.
+    const lostCount = (s: string) => s.split('Lost the connection to the board').length - 1;
+    expect(text).toContain('Show lost connections');
+    const hiddenCount = lostCount(text);
+    // Firmware with no crash report: the reconnect after the drop goes with it.
+    expect(text).toMatch(/1 routine disconnect and 1 reconnect hidden\./);
+    // The caption says what is hidden and that everything else is shown.
+    expect(text).toContain('Every other drop is shown');
+
+    // A shared list says rows were hidden.
+    const { Share } = require('react-native');
+    const shareSpy = jest.spyOn(Share, 'share').mockResolvedValue({ action: 'sharedAction' } as any);
+    try {
+      const shareBtn = () => tree.root.findAll((n) => n.props?.label === 'Share this list' && typeof n.props?.onPress === 'function')[0];
+      await act(async () => { await shareBtn().props.onPress(); });
+      expect(shareSpy).toHaveBeenCalledTimes(1);
+      expect((shareSpy.mock.calls[0][0] as { message: string }).message)
+        .toContain('1 routine disconnect and 1 reconnect hidden ("Show lost connections" is off)');
+
+      const sw = tree.root.findAll((n) => n.props?.testID === 'problems-show-link-lost' && typeof n.props?.onValueChange === 'function')[0];
+      expect(sw.props.value).toBe(false);
+      await act(async () => { sw.props.onValueChange(true); });
+      await settle();
+      expect(lostCount(textOf(tree.toJSON()))).toBe(hiddenCount + 1);
+      expect(await DB.syncWatermark('problems:show-link-lost', '')).toBe(1);
+      // ...and it is its own switch: "Show connection attempts" did not move, on screen or on disk.
+      const attempts = tree.root.findAll((n) => n.props?.testID === 'problems-show-routine' && typeof n.props?.onValueChange === 'function')[0];
+      expect(attempts.props.value).toBe(false);
+      expect(await DB.syncWatermark('problems:show-routine', '')).toBe(0);
+
+      // Shown now, so the shared list no longer says they were hidden.
+      await act(async () => { await shareBtn().props.onPress(); });
+      expect((shareSpy.mock.calls[1][0] as { message: string }).message).not.toContain('"Show lost connections" is off');
+    } finally {
+      shareSpy.mockRestore();
+    }
+
+    // Remembered: a fresh render opens with them shown.
+    const again = await render(<P />);
+    expect(lostCount(again.text)).toBe(hiddenCount + 1);
+    await DB.setSyncWatermark('problems:show-link-lost', '', 0);
+  });
+
   it('opening the screen marks everything seen', async () => {
     await DB.setSyncWatermark('problems:seen', '', 0);
     const P = Screen();
