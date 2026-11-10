@@ -14,6 +14,7 @@ import type { BoardOcv, BoardRead } from '../domain/restReadings';
 import { CONNECTION_PRAGMAS, MIGRATIONS } from './schema';
 import { PLAUSIBLE_EPOCH_FLOOR, MIN_PLAUSIBLE_VOLTS, hourFloor } from '../domain/plausibility';
 import { DQ_SOURCES, annotationProblem, expectedAnnotationId, type DqAnnotation } from '../domain/dataQuality';
+import { REKEY_SEQ_SPAN, boardSeqOf, currentKeyByBoardSeq, isRekeyed, placeCrank, type CrankIdentity } from '../domain/crankKey';
 
 export type Id = string;
 
@@ -835,11 +836,40 @@ export function attributeCrank(
 
 /* ----------------------------- crank events ---------------------------- */
 
+/**
+ * The sync watermark: the highest BOARD seq stored under its own number.
+ *
+ * ⚠️ RE-KEYED CRANKS (seq < 0, src/domain/crankKey.ts) NEVER RAISE IT. They are
+ * starts a renumbered board recorded under a number the phone already held;
+ * the board's "newer than N" is about its own numbering, and MAX(seq) cannot
+ * see a negative key. The `seq >= 0` says so rather than relying on it.
+ */
 export async function maxCrankSeq(deviceId: string): Promise<number> {
   const r = await (await db()).getFirstAsync<{ m: number | null }>(
-    'SELECT MAX(seq) AS m FROM crank_events WHERE device_id = ?', [deviceId]
+    'SELECT MAX(seq) AS m FROM crank_events WHERE device_id = ? AND seq >= 0', [deviceId]
   );
   return r?.m ?? 0;
+}
+
+/** What placeCranks did with one batch. */
+export interface CrankPlacementResult {
+  /** Stored, with the key each went under (a re-key when its number was taken by a different start). */
+  inserted: Array<{ key: number; boardSeq: number; rekeyed: boolean; event: CrankEvent }>;
+  /** Already held: the key of the stored crank each record IS. */
+  held: Array<{ key: number; boardSeq: number; event: CrankEvent }>;
+  /** Held only because the rule could not tell (no time and no uptime on one side) - counted, not silent. */
+  unverified: number;
+  /** Different starts that could not be given a key (no start time). Reported; never written. */
+  unplaceable: Array<{ boardSeq: number; epochS: number | null; reason: string }>;
+}
+
+/** Every crank this phone holds under board seq `boardSeq`: its own number, and any re-key of it. */
+async function cranksWithBoardSeq(deviceId: string, boardSeq: number): Promise<CrankIdentity[]> {
+  const rows = await (await db()).getAllAsync<{ seq: number; epoch_s: number | null; uptime_ms: number | null }>(
+    `SELECT seq, epoch_s, uptime_ms FROM crank_events
+      WHERE device_id = ? AND (seq = ? OR (seq < 0 AND ((-seq) % ${REKEY_SEQ_SPAN}) = ?))`,
+    [deviceId, boardSeq, boardSeq]);
+  return rows.map((r) => ({ seq: r.seq, epochS: r.epoch_s, uptimeMs: r.uptime_ms }));
 }
 
 /**
@@ -849,33 +879,94 @@ export async function maxCrankSeq(deviceId: string): Promise<number> {
  * yet passing a boundary, as a bare id, which is treated as "no boundary" -
  * the pre-fix behaviour, correct for a vehicle's first battery and for the
  * cloud pull, where the row already carries its own battery_id.
+ *
+ * Returns how many were stored; placeCranks says which, under what key.
  */
 export async function insertCranks(
   deviceId: string,
   battery: Id | { id: Id; startEpoch: number | null } | null,
   events: CrankEvent[],
 ): Promise<number> {
-  if (!events.length) return 0;
+  return (await placeCranks(deviceId, battery, events)).inserted.length;
+}
+
+/**
+ * ⚠️ A SEQ THE PHONE ALREADY HOLDS IS NOT PROOF IT IS THE SAME CRANK. This was
+ * a bare INSERT OR IGNORE keyed (device_id, seq), so every start a renumbered
+ * board recorded under a number the phone already held was dropped without a
+ * word (1c8f5733cfae, 2026-11-05..07: eleven starts). Each record is now
+ * placed by src/domain/crankKey.ts: the same crank (same board seq, start time
+ * within SAME_CRANK_TOLERANCE_S or the same capture uptime) is ignored as
+ * before; a different start goes to its own number if free, else to its
+ * deterministic re-key. Existing rows are never changed or deleted.
+ *
+ * The same rule applies to the cloud pull (a mirror row may already carry a
+ * re-key, and keeps it), so a crank a second phone stored can never arrive
+ * twice under two keys.
+ */
+export async function placeCranks(
+  deviceId: string,
+  battery: Id | { id: Id; startEpoch: number | null } | null,
+  events: CrankEvent[],
+): Promise<CrankPlacementResult> {
+  const out: CrankPlacementResult = { inserted: [], held: [], unverified: 0, unplaceable: [] };
+  if (!events.length) return out;
   const bat = typeof battery === 'string' ? { id: battery, startEpoch: null } : battery;
   const d = await db();
-  let n = 0;
   await inTransaction(async () => {
     for (const e of events) {
+      const boardSeq = boardSeqOf(e.seq);
+      const where = placeCrank(e, await cranksWithBoardSeq(deviceId, boardSeq));
+      if (where.action === 'held') {
+        out.held.push({ key: where.key, boardSeq, event: e });
+        if (where.unverified) out.unverified++;
+        continue;
+      }
+      if (where.action === 'unplaceable') {
+        out.unplaceable.push({ boardSeq, epochS: e.epochS ?? null, reason: where.reason });
+        continue;
+      }
       const batteryId = bat ? attributeCrank(e.epochS, bat.id, bat.startEpoch) : null;
+      // OR IGNORE stays as the last guard: placement already established the key is free.
       const res = await d.runAsync(
         `INSERT OR IGNORE INTO crank_events
          (device_id,seq,battery_id,epoch_s,uptime_ms,v_rest,v_min,i_peak,duration_ms,r_int,cca_est,temp_c,sample_count,flags,bucket_ms,pre_points,v_max,i_max,i_at_vmin,t_vmin_ms,t_ipeak_ms,t_recover_ms,t_catch_ms)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [deviceId, e.seq, batteryId, e.epochS ?? null, e.uptimeMs, e.vRest, e.vMin, e.iPeak,
+        [deviceId, where.key, batteryId, e.epochS ?? null, e.uptimeMs, e.vRest, e.vMin, e.iPeak,
          e.durationMs, e.rInt, e.ccaEst, e.tempC ?? null, e.sampleCount, e.flags,
          e.bucketMs ?? null, e.prePoints ?? 0,
          e.vMax ?? null, e.iMax ?? null, e.iAtVmin ?? null,
          e.tVminMs ?? null, e.tIpeakMs ?? null, e.tRecoverMs ?? null, e.tCatchMs ?? null]
       );
-      n += res.changes;
+      if (res.changes > 0) out.inserted.push({ key: where.key, boardSeq, rekeyed: where.rekeyed, event: e });
     }
   });
-  return n;
+  if (out.unplaceable.length) {
+    console.warn(`[cranks] ${deviceId}: ${out.unplaceable.length} start(s) not stored - ${out.unplaceable[0].reason}`);
+  }
+  return out;
+}
+
+/**
+ * The key of the stored crank a board record IS (crankKey.ts sameCrank), or
+ * null when the phone does not hold it - including when it holds a DIFFERENT
+ * start under the same number, which is how a renumbered board is recognised.
+ */
+export async function heldCrankKey(deviceId: string, e: CrankIdentity): Promise<number | null> {
+  const where = placeCrank(e, await cranksWithBoardSeq(deviceId, boardSeqOf(e.seq)));
+  return where.action === 'held' ? where.key : null;
+}
+
+/**
+ * The seq to ask the BOARD for when fetching this crank's trace, or null when
+ * the board no longer means this crank by that number (a later start, after a
+ * renumbering, now holds it): the waveform transfer carries no identity, so
+ * asking would return the other start's trace. See waveformCandidates.
+ */
+export async function traceBoardSeq(deviceId: string, key: number): Promise<number | null> {
+  const bs = boardSeqOf(key);
+  const current = currentKeyByBoardSeq(await cranksWithBoardSeq(deviceId, bs)).get(bs);
+  return current === key ? bs : null;
 }
 
 export interface CrankRow {
@@ -969,8 +1060,36 @@ export async function listCranksForBatteries(deviceId: string, batteryIds: reado
  */
 export async function recentCrankSeqs(deviceId: string, n: number): Promise<number[]> {
   const rows = await (await db()).getAllAsync<{ seq: number }>(
-    'SELECT seq FROM crank_events WHERE device_id = ? ORDER BY seq DESC LIMIT ?', [deviceId, n]);
+    'SELECT seq FROM crank_events WHERE device_id = ? AND seq >= 0 ORDER BY seq DESC LIMIT ?', [deviceId, n]);
   return rows.map((r) => r.seq);
+}
+
+/**
+ * The cranks whose trace the board may still hold, as (key, board seq) pairs.
+ *
+ * ⚠️ A WAVEFORM REQUEST NAMES A BOARD seq, AND THE BOARD ANSWERS WITH WHATEVER
+ * IT NOW HOLDS UNDER THAT NUMBER. The trace blob carries no identity, so after
+ * a renumbering "seq 11" is the new #11, and saving it under the old #11's key
+ * would put one start's trace under another's summary. So a key is a candidate
+ * only while it is the crank its board seq CURRENTLY means (crankKey.ts
+ * currentKeyByBoardSeq: the newest start sharing that number).
+ *
+ * The candidates are the newest `n` plain keys by seq (what recentCrankSeqs
+ * gave before) and the newest `n` current re-keys by time - a board that
+ * restarted below the phone's highest number keeps its newest twelve traces
+ * under LOW numbers, which a seq order alone would never reach. Asking for one
+ * the board has rotated out costs one refusal, remembered for the session.
+ */
+export async function waveformCandidates(
+  deviceId: string, n: number,
+): Promise<Array<{ key: number; boardSeq: number; epochS: number | null }>> {
+  const rows = await (await db()).getAllAsync<{ seq: number; epoch_s: number | null; uptime_ms: number | null }>(
+    'SELECT seq, epoch_s, uptime_ms FROM crank_events WHERE device_id = ?', [deviceId]);
+  const current = new Set(currentKeyByBoardSeq(rows.map((r) => ({ seq: r.seq, epochS: r.epoch_s, uptimeMs: r.uptime_ms }))).values());
+  const live = rows.filter((r) => current.has(r.seq));
+  const plain = live.filter((r) => !isRekeyed(r.seq)).sort((a, b) => b.seq - a.seq).slice(0, n);
+  const rekeyed = live.filter((r) => isRekeyed(r.seq)).sort((a, b) => a.seq - b.seq).slice(0, n);
+  return [...plain, ...rekeyed].map((r) => ({ key: r.seq, boardSeq: boardSeqOf(r.seq), epochS: r.epoch_s }));
 }
 
 export async function getCrank(deviceId: string, seq: number): Promise<CrankEvent | null> {
@@ -1857,10 +1976,24 @@ export async function listCranksForSyncSince(
   const rows = await (await db()).getAllAsync<CrankRow>(
     'SELECT * FROM crank_events WHERE device_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?',
     [deviceId, sinceSeq, limit]);
-  return rows.map((r) => ({
-    ...rowToCrank(r), batteryId: r.battery_id ?? null,
-    captureRev: r.capture_rev ?? null, captureRevSource: r.capture_rev_source ?? null,
-  }));
+  return rows.map(syncCrank);
+}
+
+const syncCrank = (r: CrankRow) => ({
+  ...rowToCrank(r), batteryId: r.battery_id ?? null,
+  captureRev: r.capture_rev ?? null, captureRevSource: r.capture_rev_source ?? null,
+});
+
+/**
+ * The re-keyed cranks (seq < 0), for the cloud push: they sit below every seq
+ * watermark, so the incremental push past 'cranks' can never reach them.
+ */
+export async function listRekeyedCranksForSync(
+  deviceId: string,
+): Promise<Array<CrankEvent & { batteryId: Id | null; captureRev: number | null; captureRevSource: CaptureRevSource | null }>> {
+  const rows = await (await db()).getAllAsync<CrankRow>(
+    'SELECT * FROM crank_events WHERE device_id = ? AND seq < 0 ORDER BY seq DESC', [deviceId]);
+  return rows.map(syncCrank);
 }
 
 /**
@@ -1885,7 +2018,9 @@ export async function setCaptureRev(
     `UPDATE crank_events SET capture_rev = ?, capture_rev_source = ?
       WHERE device_id = ? AND seq = ? AND (capture_rev IS NOT ? OR capture_rev_source IS NOT ?)`,
     [rev, source, deviceId, seq, rev, source]);
-  if (res.changes > 0) {
+  // A re-keyed crank (seq < 0) is not behind the seq mark: the push re-sends
+  // every re-key whose revision the mirror lacks (sync.ts pushRekeyedCranks).
+  if (res.changes > 0 && seq >= 0) {
     await d.runAsync(
       `UPDATE sync_state SET watermark = ?, updated_at = ?
         WHERE scope = 'cranks' AND device_id = ? AND watermark > ?`,
@@ -1901,7 +2036,8 @@ export async function setCaptureRev(
  * rows came FROM the mirror.
  */
 export async function adoptPulledCaptureRevs(
-  deviceId: string, rows: Array<{ seq: number; capture_rev?: number | null; capture_rev_source?: string | null }>,
+  deviceId: string,
+  rows: Array<{ seq: number; epoch_s?: number | null; capture_rev?: number | null; capture_rev_source?: string | null }>,
 ): Promise<number> {
   const xs = rows.filter((r) => r.capture_rev != null && Number.isInteger(r.capture_rev)
     && (r.capture_rev_source === 'record' || r.capture_rev_source === 'timeline'));
@@ -1911,9 +2047,14 @@ export async function adoptPulledCaptureRevs(
   await inTransaction(async () => {
     for (const r of xs) {
       const res = await d.runAsync(
+        // ⚠️ AND ONLY ONTO THE SAME START. After a renumbering the phone can
+        // hold a DIFFERENT crank under the mirror row's key (crankKey.ts), and
+        // a revision is a fact about one capture. The epoch is copied verbatim
+        // between phone and mirror, so the same crank matches exactly. (A
+        // caller that passes no epoch_s at all gets the old key-only match.)
         `UPDATE crank_events SET capture_rev = ?, capture_rev_source = ?
-          WHERE device_id = ? AND seq = ? AND capture_rev IS NULL`,
-        [r.capture_rev!, r.capture_rev_source!, deviceId, r.seq]);
+          WHERE device_id = ? AND seq = ? AND capture_rev IS NULL AND (? = 0 OR epoch_s IS ?)`,
+        [r.capture_rev!, r.capture_rev_source!, deviceId, r.seq, r.epoch_s === undefined ? 0 : 1, r.epoch_s ?? null]);
       n += res.changes;
     }
   });

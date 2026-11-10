@@ -60,6 +60,7 @@ import {
 import { isImplausibleCurrentSample } from './plausibility';
 import { wearTrend } from './wearTrend';
 import { eolMethods } from './methodsSoh';
+import { boardSeqOf, crankFileStem } from './crankKey';
 import { findGroup } from './batteryCatalog';
 import {
   companionHead, domainOf, figureCells, qualifyCrankCca, qualifyCrankR25, qualifyCrankR25Arrhenius, termIds,
@@ -1112,6 +1113,9 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         'r25_cdr_unadmitted', 'cca_from_r_cdr_unadmitted',
         'capture_rev', 'capture_rev_source', 'rest_class', 'pre_temp_median_C',
         't_lag3h_c', 't_lag3h_refusal', 'thermally_settled',
+        // APPENDED: the number the BOARD gave the crank. Equal to seq, except for
+        // a start a renumbered board took under a number already held (crankKey.ts).
+        'board_seq',
       )];
       for (const c of wanted) {
         const g = gradeOf.get(c)!;
@@ -1158,6 +1162,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
           g.captureRev ?? '', g.captureRevSource ?? '', g.restClass,
           fin(g.marked.preTempMedianC) ? g.marked.preTempMedianC.toFixed(2) : '',
           lagC != null ? lagC.toFixed(2) : '', g.lag?.refusal ?? (g.lag ? '' : 'no-log'), bit01(settled),
+          boardSeqOf(c.seq),
         ));
       }
       add(`cranks/${nameFor(dv.device_id)}.csv`, lines.join('\n'), wanted.length);
@@ -1242,7 +1247,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       for (const w of ws) {
         const c = meta.find((x) => x.seq === w.seq);
         if (c && !inRange(sel, c.epochS)) continue;
-        const stem = `${nameFor(dv.device_id)}-crank-${w.seq}`;
+        const stem = `${nameFor(dv.device_id)}-crank-${crankFileStem(w.seq)}`;
         if (has(sel, 'waveforms')) {
           // ⚠️ THE POINT'S OWN tMs, NOT THE INDEX TIMES A BUCKET. The bucket
           // DOUBLES once the 8192-point buffer fills, so a crank over ~2.1 s is
@@ -2228,6 +2233,11 @@ function readme(
     '  t_lag3h_c         the board temperature lagged 3 h: an estimate, unvalidated,',
     '                    not measured at the battery and never used for a figure',
     '  thermally_settled 1 = |temp_C - t_lag3h_c| <= 5 C (a label, not a gate)',
+    '  board_seq         the number the monitor gave the crank. seq equals it, except',
+    '                    for a start recorded after the monitor restarted its',
+    '                    numbering under a number already held: that seq is',
+    '                    -(epoch_s * 1000000 + board_seq), so it is never lost',
+    '                    and never mistaken for the earlier start',
     '  anchor_kind anchor_age_max_s current_refused ocv_unanchored  estimator:',
     '                    the RawState anchor report (firmware 0.34+); blank = not',
     '                    reported by that firmware, never 0 or false',

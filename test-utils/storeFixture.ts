@@ -173,6 +173,9 @@ function initialState(): Record<string, unknown> {
     retryNow: noop(),
     disconnect: noop(),
     sync: jest.fn(async () => ({ cranks: 0, samples: 0, waveforms: 0 })),
+    recoverMissingCranks: jest.fn(async () => ({
+      status: 'done', message: 'Nothing missing.', found: 0, withTraces: 0, newer: 0, unplaceable: 0,
+    })),
     syncIfNeeded: noop(),
     sendCommand: noop(),
     archiveVehicle: noop(),

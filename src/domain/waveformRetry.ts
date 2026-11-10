@@ -39,3 +39,24 @@ export function wantedWaveforms(
     .filter((seq) => !have.has(seq) && !refused.has(seq))
     .sort((a, b) => a - b);
 }
+
+/**
+ * wantedWaveforms for keys that may be re-keyed (src/domain/crankKey.ts): the
+ * candidates come from DB.waveformCandidates as (stored key, board seq), and
+ * what is wanted is every candidate without a trace and not refused, oldest
+ * start first. The request names `boardSeq`; the trace is saved under `key`.
+ *
+ * ⚠️ NOT A NUMERIC SORT ON THE KEY. A re-key is negative, so "oldest first by
+ * key" would put the newest re-keyed start first and every plain one after it.
+ */
+export function wantedWaveformKeys<T extends { key: number; boardSeq: number; epochS: number | null }>(
+  candidates: readonly T[],
+  have: ReadonlySet<number>,
+  refused: ReadonlySet<number>,
+): T[] {
+  const t = (c: T) => (c.epochS != null && c.epochS > 0 ? c.epochS : -Infinity);
+  return candidates
+    .filter((c) => !have.has(c.key) && !refused.has(c.key))
+    .slice()
+    .sort((a, b) => (t(a) - t(b)) || (a.boardSeq - b.boardSeq) || (b.key - a.key));
+}

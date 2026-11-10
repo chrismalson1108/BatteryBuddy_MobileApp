@@ -17,6 +17,8 @@ import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
 import { Caption, Card, DetailsToggle, EmptyState, MoreText, Pill, Row, Screen, SectionHeader } from '../../ui/components';
 import { ResistanceChart } from '../../ui/ResistanceChart';
 import { space, type as T, useTheme } from '../../ui/theme';
+import { crankIdentityText } from '../../domain/crankKey';
+import { NUMBER_REUSED_NOTE } from '../../lib/crankTrace';
 
 /**
  * Weak verdicts already computed this app session, keyed `${deviceId}:${seq}`.
@@ -85,7 +87,11 @@ export default function HistoryScreen() {
     if (!deviceId || !transport) return;
     setFetching(c.seq);
     try {
-      const w = await transport.getWaveform(c.seq, {
+      // Asked by the BOARD's number (a re-keyed start has its own, crankKey.ts), and
+      // never when a later start now holds that number: its trace would come back.
+      const boardSeq = await DB.traceBoardSeq(deviceId, c.seq);
+      if (boardSeq == null) throw new Error(NUMBER_REUSED_NOTE);
+      const w = await transport.getWaveform(boardSeq, {
         bucketMs: c.bucketMs, prePoints: c.prePoints, durationMs: c.durationMs,
       });
       if (w?.length) {
@@ -345,7 +351,7 @@ export default function HistoryScreen() {
               <Row style={{ justifyContent: 'space-between' }}>
                 <View style={{ flex: 1 }}>
                   <Text style={[T.body, { color: t.text, fontWeight: '600' }]}>
-                    {item.epochS ? new Date(item.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : `Event #${item.seq}`}
+                    {item.epochS ? new Date(item.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : crankIdentityText(item)}
                   </Text>
                   <Caption>
                     {fault ? 'Not a start - a monitor fault (current read into the battery)'

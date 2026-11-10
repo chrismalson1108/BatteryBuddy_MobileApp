@@ -13,6 +13,7 @@
  * INTERVAL SPANS. A withheld figure is '—' with its reason; a range is part of
  * the number; and the health label comes from the full interval (theme.ts).
  */
+import { crankLabel } from './crankKey';
 import { CFlag, RawFlag, TFlag, type CrankEvent } from '../device/contract';
 import { coveringAnnotations, DQ_POLICY, isDqKind, type DqAnnotation } from './dataQuality';
 import { crankRTerms, impliedCcaRange, SOH_VALIDATED_TEMP_C } from './bands';
@@ -643,7 +644,7 @@ export function rinJumpCard(a: {
   const lost = run === 0 ? ''
     : a.partial && run === a.cranks.length
       ? ` (every one of the newest ${run} start${run === 1 ? '' : 's'} held here carries SAMPLES_LOST)`
-      : ` (every start since #${a.cranks[run - 1].seq} carries SAMPLES_LOST)`;
+      : ` (every start since ${crankLabel(a.cranks[run - 1])} carries SAMPLES_LOST)`;
   return { state: 'not-evaluated', text: `Not evaluated: the board's own health gate has not admitted a start since it restarted${lost}.` };
 }
 

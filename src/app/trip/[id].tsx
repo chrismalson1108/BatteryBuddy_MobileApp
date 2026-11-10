@@ -27,6 +27,7 @@ import { ALTERNATOR_LOW_NOT_CHARGING_A, tripAlternatorLow, tripAlternatorWatchV 
 import { Linking } from 'react-native';
 import { Body, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
+import { crankName, crankRef } from '../../domain/crankKey';
 
 /*
  * An alternator that AVERAGES below tripAlternatorWatchV over a drive, with
@@ -363,7 +364,7 @@ export default function TripScreen() {
             <SectionHeader title="Started" />
             <KeyValue k="When" v={whenLabel(story.start.epochS)} />
             <KeyValue k="Start" v={story.start.crank
-              ? `crank #${story.start.crank.seq}, dipped to ${story.start.crank.vMin.toFixed(2)} V`
+              ? `${crankRef(story.start.crank)}, dipped to ${story.start.crank.vMin.toFixed(2)} V`
               : 'no crank recorded'} />
             <Caption>
               {story.start.placeSource === 'at-start'
@@ -471,10 +472,10 @@ export default function TripScreen() {
         ) : cranks.map((c) => (
           <Pressable key={c.seq} onPress={() => router.push(`/crank/${trip.deviceId}:${c.seq}`)}
             accessibilityRole="button"
-            accessibilityLabel={`Start ${c.seq}, dipped to ${c.vMin.toFixed(2)} volts`}>
+            accessibilityLabel={`Start ${crankName(c)}, dipped to ${c.vMin.toFixed(2)} volts`}>
             <Card>
               <Row style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-                <Body>{c.epochS ? whenLabel(c.epochS) : `Crank ${c.seq}`}</Body>
+                <Body>{c.epochS ? whenLabel(c.epochS) : `Crank ${crankName(c)}`}</Body>
                 <Caption>›</Caption>
               </Row>
               <Row style={{ justifyContent: 'space-between' }}>

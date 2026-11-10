@@ -42,7 +42,7 @@ import {
   socHistoryCaption, socHistoryHours, sohHistoryCaption, sohTempGaps,
   type SocAnchorRead, type SocHour,
 } from '../../domain/history';
-import { deviceTimeline, earlierBoardsMarked, POOLED_SEQ_STEP } from '../../state/fleetHealth';
+import { deviceTimeline, earlierBoardsMarked, isPooledFromEarlierBoard, POOLED_SEQ_STEP } from '../../state/fleetHealth';
 import { offsetCalFrom } from '../../lib/tripParkData';
 import type { TripCal } from '../../domain/tripBands';
 import { findGroup } from '../../domain/batteryCatalog';
@@ -63,6 +63,8 @@ import { ReplaceLineBar } from '../../ui/ReplaceLineBar';
 import { fetchDeviceLive } from '../../lib/deviceUplink';
 import { showWifiPromptCard, viaWifiView, type DeviceLiveSnapshot, type ViaWifiView } from '../../domain/wifiUplink';
 import { dismissWifiPrompt, rememberBoardWifi, useBoardWifi, wifiPromptDismissed } from '../../state/boardWifi';
+import { crankIdentityText } from '../../domain/crankKey';
+import { RecoverStarts } from '../../ui/RecoverStarts';
 
 /** How often the vehicle screen looks for a newer WiFi snapshot while focused and not on BLE. */
 const DEVICE_LIVE_POLL_MS = 30_000;
@@ -870,7 +872,7 @@ export default function VehicleScreen() {
     firmware: device?.firmware ?? null, rawFlags: rawState?.flags ?? null,
     liveFlags: isLive && telemetry ? telemetry.flags : null,
     // This board's starts only: the card names one by its seq, and it is about this board's firmware.
-    cranks: historyCranks.length ? historyCranks.filter((c) => c.seq < POOLED_SEQ_STEP) : cranks,
+    cranks: historyCranks.length ? historyCranks.filter((c) => c.seq < POOLED_SEQ_STEP && !isPooledFromEarlierBoard(c)) : cranks,
     partial: historyCranks.length ? historyCranks.length >= HISTORY_CRANK_LIMIT : cranks.length >= CRANK_LIST_N,
   });
   // SOH-6 / SOH-8: the headline's own starts (their temperatures), its as-of date, and why it is stale.
@@ -1624,6 +1626,7 @@ export default function VehicleScreen() {
             </>
           )}
           {device?.device_id ? <KeyValue k="Monitor ID" v={device.label ?? device.device_id} /> : null}
+          {device?.device_id ? <RecoverStarts deviceId={device.device_id} /> : null}
         </Card>
         </>
         ) : null}
@@ -2425,7 +2428,7 @@ export function CrankCard({ event, deviceId, onPress, wave, marksFailed }: {
     <Card onPress={onPress}>
       <Row style={{ justifyContent: 'space-between', marginBottom: space.md }}>
         <View>
-          <Heading>{event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : `Event #${event.seq}`}</Heading>
+          <Heading>{event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : crankIdentityText(event)}</Heading>
           <Caption>{shown.tempText ? `${shown.tempText} · ` : ''}{event.durationMs} ms crank</Caption>
         </View>
         {notAStart(event) ? <Pill label="Not a start" color={t.bad} />

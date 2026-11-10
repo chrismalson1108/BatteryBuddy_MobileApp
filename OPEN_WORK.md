@@ -19,6 +19,28 @@ section Z for the current state.
 
 ---
 
+## E27. Asked for by Chris, 2026-11-10: a renumbered board never loses a start; "Recover missing starts". BUILT, branch `fix/crank-seq-reuse` (not merged, not published)
+
+The fault: 1c8f5733cfae was USB-flashed on 11-05 with a build that formatted LittleFS, so its crank numbering restarted at #1 while the
+phone and cloud held its #1-#11. Its new #1-#11 (11-05 22:16Z to 11-08, about eight drives) were dropped by `INSERT OR IGNORE` on
+(device_id, seq). The fix is generic, with nothing specific to that board (`src/domain/crankKey.ts`):
+
+- **Same crank:** same board seq AND start time within 120 s, or the same non-zero capture uptime. The firmware stamps epoch_s once at
+  capture and never back-dates it, so a re-listing differs by 0 s. The uptime clause covers firmware that stamped the transfer time.
+- **A different start** under a held number goes to its own slot if free, else to `seq = -(epoch_s * 1e6 + boardSeq)`. The key is
+  deterministic, negative (never a real seq, never raises `maxCrankSeq`), reversible (the board seq for a waveform request) and exact in
+  int64 and JS. No schema change.
+- **Sync:** the list starts at held - 1. If the board's record at `held` is not the phone's, the board renumbered past it, and the list is
+  re-taken from 0. Traces are asked for by board seq, only for the key that board seq currently means.
+- **"Recover missing starts from the monitor"** (car screen, Battery and monitor; and Developer Mode): it re-lists from 0, stores only
+  missing records at or below the watermark, and fetches traces by board seq. It never changes a row and never moves the watermark.
+- **Luke's 11 come back** when he taps it, connected. Only #9-#11 can still get a trace (the board keeps its newest 12: #9-#20).
+
+**Open gaps, not built:**
+- A phone that hears a renumbered board BEFORE it restored that board's history from the cloud stores the new era under plain numbers.
+  Its push then OVERWRITES the mirror's older rows of those numbers, because the upsert merges. That risk existed before this branch.
+- An untimed start (epoch 0) whose number is already held cannot be keyed. It is logged (`sync.cranks_unplaceable`), not stored.
+
 ## E21. Asked for by Chris, 2026-11-05: no health range on screen
 
 "Can you also remove the 0-80 %? We are still testing internal resistance, so we don't know exactly what the new resistance would be for that

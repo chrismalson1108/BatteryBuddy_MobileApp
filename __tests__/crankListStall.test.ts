@@ -74,6 +74,12 @@ beforeEach(() => {
 });
 afterEach(async () => { await h.dispose(); jest.useRealTimers(); });
 
+// ⚠️ THE LIST ASKS FROM held - 1 (= 2 here), NOT held (crank-seq-reuse fix,
+// 2026-11-10). The board's record at the phone's newest number comes back with
+// it, so a board that renumbered and recorded PAST that number between syncs
+// is recognised (its #3 is not the phone's #3) instead of its earlier starts
+// being skipped for good. Every `[2, ...]` below was `[3, ...]` before that;
+// the restart-from-0 behaviour these tests are about is unchanged.
 async function connectedWithHistory(): Promise<FakeTransport> {
   const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
   await h.useApp.getState().connectTo(BLE, null);
@@ -103,7 +109,7 @@ describe('A: a stalled crank list is re-listed once from the start', () => {
     const { ok, err } = await syncThrough(h);
     expect(err).toBeNull();
     expect(ok!.cranks).toBe(1);
-    expect(fake.calls.listCranks.map((a) => a[0])).toEqual([3, 0]);
+    expect(fake.calls.listCranks.map((a) => a[0])).toEqual([2, 0]);
 
     const held = await h.DB.listCranks(DEV, 100, null);
     expect(held.map((c) => c.seq).sort((a, b) => a - b)).toEqual([1, 2, 3, 4]);
@@ -118,8 +124,8 @@ describe('A: a stalled crank list is re-listed once from the start', () => {
     const restarted = ev.filter((e) => e.code === CRANK_RESTART_OK);
     expect(restarted).toHaveLength(1);
     expect(restarted[0].severity).toBe('info');
-    expect(restarted[0].message).toMatch(/1 new crank event\b/);
-    expect(restarted[0].message).toMatch(/^The crank list \(newer than seq 3\) stalled;/);
+    expect(restarted[0].message).toMatch(/2 crank events newer than seq 2$/);   // 3 (the probe) and 4
+    expect(restarted[0].message).toMatch(/^The crank list \(newer than seq 2\) stalled;/);
     expect(ev.filter((e) => e.code === 'sync.failed' || e.code === CRANK_RESTART_FAILED)).toEqual([]);
   });
 
@@ -130,11 +136,11 @@ describe('A: a stalled crank list is re-listed once from the start', () => {
     fake.once('listCranks', new Error('Reading crank events timed out'));
     const { err } = await syncThrough(h);
     expect(err).toBeNull();
-    expect(fake.calls.listCranks.map((a) => a[0])).toEqual([3, 0]);
+    expect(fake.calls.listCranks.map((a) => a[0])).toEqual([2, 0]);
     expect(await h.DB.maxCrankSeq(DEV)).toBe(4);
     // Worded from the first error: a first-frame timeout is not called a stall.
     const restarted = (await events(h)).filter((e) => e.code === CRANK_RESTART_OK);
-    expect(restarted.map((e) => e.message)).toEqual([expect.stringMatching(/^The crank list \(newer than seq 3\) timed out before its first frame;/)]);
+    expect(restarted.map((e) => e.message)).toEqual([expect.stringMatching(/^The crank list \(newer than seq 2\) timed out before its first frame;/)]);
   });
 
   test('a GATT write timeout on the request is not treated as a stall: no restart, and the cause is what sync.failed names', async () => {
@@ -144,7 +150,7 @@ describe('A: a stalled crank list is re-listed once from the start', () => {
     fake.on('listCranks', new Error(gatt));
     fake.calls.getSamples.length = 0;
     const { err } = await syncThrough(h);
-    expect(fake.calls.listCranks.map((a) => a[0])).toEqual([3]);
+    expect(fake.calls.listCranks.map((a) => a[0])).toEqual([2]);
     // Review round 3: that timeout tears the link down in the field (writeChar -> dropLink), so it is a link
     // loss: the pass fails at the crank list as before C1, with the cause as the error - this fake keeps the
     // link, so without that the pass would have gone on to read samples it cannot read on a phone.
@@ -187,7 +193,7 @@ describe('B: a crank list that still fails does not cost the rest of the sync', 
     const { err } = await syncThrough(h);
     expect((err as Error)?.name).toBe('CrankListFailedError');
     expect((err as Error).message).toMatch(/^Reading crank events stalled \(crank list only/);
-    expect(fake.calls.listCranks.map((a) => a[0])).toEqual([3, 0]);   // the one restart, then give up
+    expect(fake.calls.listCranks.map((a) => a[0])).toEqual([2, 0]);   // the one restart, then give up
 
     // Stored: what does not depend on the crank list.
     expect(await h.DB.countSamples(DEV, 0, nowS() + 60)).toBe(samplesBefore + 30);
@@ -282,7 +288,7 @@ describe('B: a crank list that still fails does not cost the rest of the sync', 
     fake.on('listCranks', new Error('Not connected'));
     const { err } = await syncThrough(h);
     expect((err as Error).message).toBe('Not connected');
-    expect(fake.calls.listCranks.map((a) => a[0])).toEqual([3]);   // a link loss is not a stall
+    expect(fake.calls.listCranks.map((a) => a[0])).toEqual([2]);   // a link loss is not a stall
     expect(fake.calls.getSamples).toEqual([]);
   });
 
@@ -292,7 +298,7 @@ describe('B: a crank list that still fails does not cost the rest of the sync', 
     fake.samples = samplesEndingNow(5);
     const { err } = await syncThrough(h);
     expect((err as Error)?.name).toBe('CrankListFailedError');
-    expect(fake.calls.listCranks.map((a) => a[0])).toEqual([3]);
+    expect(fake.calls.listCranks.map((a) => a[0])).toEqual([2]);
     expect(fake.calls.getSamples.length).toBe(1);
   });
 });
