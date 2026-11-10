@@ -49,8 +49,14 @@ voltage (interleaved log streams)". Classified from the raw samples, all 51 INTE
 **What rule 4's margin does not cover** (header of `streamTracker.ts`): the 1.12 C margin is among interlopers already on the
 cadence. A randomly timed interloper passes the timing test by chance about 2 in 9 at 10 s and 8 in 59 at 60 s, leaving only the
 temperature test; a +/-1 s SetTime step can put a row on the cadence; a frozen sensor not yet annotated reads as continuous
-(`detectFrozen` runs after `detectInterleave`). Only isolated 1-2-row interlopers reach rule 4. Rule 5 cannot tell a second stream
-1 s behind, at the same V and T and under half the rows, from a load flapping at the edge rate limit.
+(`detectFrozen` runs after `detectInterleave`). Only isolated 1-2-row interlopers reach rule 4.
+
+**What rule 5's legs do and do not cover** (header of `streamTracker.ts`; ship-gate review): a real second stream does not reliably
+double the row rate or sit 2-8 s off the cadence. 733a 10-01 01:57:23-01:58:34 is a real stream 1 s before the main one (3 of 11 rows
+edge-shaped, 0.273): only continuity rejects it (3.06 C, 82 mV). 7402 09-26 00:33:58-00:34:23 is a real stream at 0.12 C / 18 mV
+(limits 0.13 C / 30 mV): only its 5 s phase rejects it. The 1/3 share limit is fitted to one case (cfae 11-06, 0.231). Residual risk:
+a second stream both +/- 1 s off the cadence and within 0.13 C / 30 mV, with at most 1/3 edge rows, would be accepted as one stream
+and nothing in it dropped; each half has occurred separately, the combination has not been seen.
 
 **Needs Chris:**
 - Run the one-time retraction, `retract.sql` (one DO block; it RAISEs and changes nothing unless exactly 18 rows match).

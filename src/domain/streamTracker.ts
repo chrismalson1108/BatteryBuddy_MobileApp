@@ -89,13 +89,44 @@
  * a short gap (an edge row) followed at once by one cadence from that row
  * (the restart); every temperature a measurement, consecutive rows within
  * SPIKE_PASS_SAME_STREAM_TEMP_C and TRACKER_QUIET_V_TOL; and edge rows at most
- * ONE_STREAM_MAX_EDGE_SHARE of the rows. A real second stream about doubles the
- * row rate and puts its rows 2-8 s off the cadence (733a 10-21 at 3 / 7 s,
- * 7402 09-26 at 4-6 s with 0.00-0.31 C between the streams); rule 5 decides
- * none of the reference overlaps (drop sets 229 / 2,068 unchanged). It does not
- * catch a second stream offset by 1 s at the same temperature and voltage
- * whose rows are fewer than half the first's - by these rows that cannot be
- * told from a load flapping at the edge rate limit.
+ * ONE_STREAM_MAX_EDGE_SHARE of the rows. That is four legs ANDed: a measured
+ * temperature on every row, continuity (temperature and voltage), the cadence,
+ * and the edge share. A real second stream is rejected by whichever leg it
+ * happens to fail; it is not rejected by all of them. What the production
+ * history (every device, to 2026-11-10) shows:
+ *   - Rule 5 decides exactly one overlap: cfae 11-06 06:47:43-06:49:20, 13
+ *     rows, 3 of them edge rows (share 0.231; 4 of the stored interval's 14,
+ *     0.286), 0.07 C and 0 mV between consecutive rows. Nothing else changes
+ *     (733a 229 and 7402 2,068 dropped rows, as before).
+ *   - A real second stream does NOT reliably double the row rate or sit 2-8 s
+ *     off the cadence. 733a 10-01 01:57:23-01:58:34 is a real stream (12.715 V,
+ *     44-45 C, against the main stream's 12.76-12.80 V, 47 C) 1 s BEFORE the
+ *     main stream: 3 of the overlap's 11 rows are edge rows (share 0.273), every
+ *     other gap is on the cadence, so it passes the cadence and share legs.
+ *     Only continuity rejects it: 3.06 C and 82 mV between consecutive rows.
+ *   - 7402 09-26 00:33:58-00:34:23 is a real stream that is continuous in
+ *     temperature and voltage: 0.12 C (the limit is 0.13) and 18 mV (30)
+ *     between consecutive rows. Only its 5 s phase rejects it (the cadence
+ *     leg: six rows, every gap 5 s).
+ *   - The share limit is fitted to that one overlap. 1/3 sits over cfae's
+ *     0.231; it is not a measured boundary between one stream and two. 733a
+ *     10-22 01:14 (real, every temperature null) is exactly 2 of 6 = 1/3 and
+ *     passes the share leg. The real overlaps above 1/3 - 733a 09-29 17:36
+ *     (0.492), 7402 09-27 14:48 (0.467), 733a 10-21 01:43 (0.455, every
+ *     temperature null), 7402 09-26 01:01-01:26 (0.34-0.38) - all also fail on
+ *     temperature, voltage or a null temperature: no real second stream has
+ *     been rejected by the share leg alone.
+ * RESIDUAL RISK. Each half of the blind spot has occurred separately on real
+ * boards - a sparse stream 1 s off the main one (733a 10-01) and a stream
+ * continuous in temperature and voltage (7402 09-26) - and rule 5 would accept
+ * a stream with both. A second stream that is +/- 1 s off the cadence AND
+ * within 0.13 C and 30 mV of its neighbours, with at most 1/3 of the rows
+ * edge rows, is read as one stream and nothing in it is dropped. By these rows
+ * it cannot be told from a load flapping at the edge rate limit. None has
+ * been seen; the two real streams above were each stopped by a single leg, so
+ * the legs are separate filters, not a margin. (Tests:
+ * __tests__/interleaveSameStream.test.ts, 'rule 5: which leg rejects a real
+ * second stream'.)
  *
  * ⚠️ NO DECISION ON FEWER THAN 20 ROWS (plan B4.6 refusals). Fewer than
  * TRACKER_MIN_ROWS rows in the input: nothing is judged. An overlap whose two
@@ -163,8 +194,11 @@ export const SPIKE_PASS_SAME_STREAM_CADENCE_S = 1;
 
 /**
  * Rule 5: at most this share of an overlap's rows may be edge rows (a short gap, then the cadence restarted).
- * One stream with edge rows: cfae 11-06 06:47-06:49, 3 of the overlap's 13 (4 of the stored interval's 14). A second stream offset by any
- * phase about doubles the rows, so about half of them would be short-gap rows.
+ * FITTED TO ONE CASE: the one stream with edge rows, cfae 11-06 06:47:43-06:49:20, has 3 edge rows of the overlap's 13
+ * (0.231; 4 of the stored interval's 14, 0.286), and 1/3 is a limit above it, not a measured boundary between one
+ * stream and two. A real second stream does not reliably double the rows: 733a 10-01 01:57:23-01:58:34 (1 s before
+ * the main stream) has 3 of 11 (0.273) and passes this leg; 733a 10-22 01:14 sits at exactly 2 of 6 = 1/3 and passes
+ * it. The real overlaps above 1/3 (0.34-0.49) all fail on temperature, voltage or a null temperature too (header).
  */
 export const ONE_STREAM_MAX_EDGE_SHARE = 1 / 3;
 

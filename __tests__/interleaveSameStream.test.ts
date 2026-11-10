@@ -26,7 +26,8 @@ import {
 } from '../src/domain/dataQuality';
 import {
   SPIKE_PASS_NEIGHBOUR_V, SPIKE_PASS_SAME_STREAM_CADENCE_S, SPIKE_PASS_SAME_STREAM_TEMP_C, SPIKE_PASS_V,
-  ONE_STREAM_MAX_EDGE_SHARE, TRACKER_CADENCES_S, oneStreamOverlap, sameStreamStep, trackInterleave, type TrackRow,
+  ONE_STREAM_MAX_EDGE_SHARE, TRACKER_CADENCES_S, TRACKER_QUIET_V_TOL, oneStreamOverlap, sameStreamStep, trackInterleave,
+  type TrackRow,
 } from '../src/domain/streamTracker';
 import { DETECT_INTERLEAVE_VERSION, detectInterleave, trackRowsOf } from '../src/lib/dq/detectInterleave';
 import type { DetectorInput, DqSample } from '../src/lib/dq/types';
@@ -127,6 +128,11 @@ describe('production windows (in-sample: the rows the rule was written from)', (
     // every same-stream window's rows are FALSE_IDS
     for (const w of same) for (const s of w.stored) expect(FALSE_IDS).toContain(s.id);
     for (const w of real) for (const s of w.stored) expect(FALSE_IDS).not.toContain(s.id);
+    // `path` says which step of the v1 detector wrote each stored row: the spike pass, or the overlap decision (step 2).
+    // An overlap's 'undecided' rows are step 2's too.
+    for (const w of FX.windows) {
+      for (const s of w.stored) expect({ id: s.id, path: w.path }).toEqual({ id: s.id, path: s.params.spike > 0 ? 'spike' : 'overlap' });
+    }
   });
 
   test.each(same.filter((w) => w.path === 'spike').map((w) => [w.label, w] as const))('same stream, %s: each stored row starts at a quiet voltage spike by step 3\'s numbers, and v2 proposes nothing', (_l, w) => {
@@ -164,6 +170,9 @@ describe('production windows (in-sample: the rows the rule was written from)', (
         expect({ id: s.id, t, dropped: tr.dropped.has(rows.findIndex((x) => x.epoch_s === t)) }).toEqual({ id: s.id, t, dropped: true });
         expect(c.some((x) => x.from_s <= t && t <= x.to_s!)).toBe(true);
       }
+      // `path` is descriptive, and it must stay true to the tracker: step 2 decides an overlap over exactly the windows labelled 'overlap'
+      const overlapHere = tr.overlaps.some((o) => o.lo <= s.to_s && s.from_s <= o.hi);
+      expect({ id: s.id, overlapHere }).toEqual({ id: s.id, overlapHere: w.path === 'overlap' });
     }
   });
 
@@ -207,8 +216,38 @@ describe('rule 5: oneStreamOverlap', () => {
     expect(oneStreamOverlap(one.map((x, k) => (k === 3 ? { ...x, temp_c: null } : x)), 0, 1e9)).toBe(false);
   });
 
+  test('synthetic: a valid-looking sequence whose EVERY temperature is null is not one stream (null - null is 0: only the measured-temperature guard stops it)', () => {
+    // A single null is caught by the temperature step (null - 31.1 is a big number); a run of them is not: 0 - 0 passes the 0.13 C test.
+    // Real overlaps are all-null (733a 10-21 01:43: 22 of 22 rows; 10-22 01:14: 6 of 6).
+    const one = seq([10, 1, 10, 10, 11, 10, 6, 10, 10, 1, 9, 10]);
+    expect(oneStreamOverlap(one, 0, 1e9)).toBe(true);   // the control: the same rows with their temperature
+    expect(oneStreamOverlap(one.map((x) => ({ ...x, temp_c: null })), 0, 1e9)).toBe(false);
+    expect(oneStreamOverlap(one.map((x) => ({ ...x, temp_c: NaN })), 0, 1e9)).toBe(false);   // not a measurement either
+    expect(oneStreamOverlap(seq([10, 10, 10, 10]).map((x) => ({ ...x, temp_c: null })), 0, 1e9)).toBe(false);   // no edge row to blame
+  });
+
+  test('synthetic: rows 2 s off the cadence are not one stream - a row 2 s after the last then one 8 s after it, a row 12 s late - at one V and T with an edge share under 1/3', () => {
+    expect(oneStreamOverlap(seq([10, 10, 10, 10, 10, 10, 10, 10, 10]), 0, 1e9)).toBe(true);   // the control: the same rows on the cadence
+    // 2 s / 8 s: a second stream's phase. A tolerance of 2 s or more would read the 2 s row as an edge row (the next is 8 s after it)
+    // and the 8 s row as the cadence: one edge row in 10, share 0.1, accepted.
+    expect(oneStreamOverlap(seq([10, 10, 10, 2, 8, 10, 10, 10, 10]), 0, 1e9)).toBe(false);
+    // 12 s and 13 s: 2 s and 3 s late (a firmware row lands 9-11 s after the last). A tolerance of 2 s, or of 3 s, would accept them.
+    expect(oneStreamOverlap(seq([10, 10, 10, 12, 10, 10, 10, 10, 10]), 0, 1e9)).toBe(false);
+    expect(oneStreamOverlap(seq([10, 10, 10, 13, 10, 10, 10, 10, 10]), 0, 1e9)).toBe(false);
+    // 0 s: two rows in one second is not an edge row (the firmware's are >= 1.1 s after the row before), whatever follows it
+    expect(oneStreamOverlap(seq([10, 10, 10, 0, 10, 10, 10, 10, 10]), 0, 1e9)).toBe(false);
+  });
+
+  test('synthetic: the edge share limit is 1/3 and inclusive - 2 edge rows in 6 is one stream, 2 in 5 (0.4) and 3 in 8 (0.375) are not', () => {
+    // each edge row is 1 s after a row, and the cadence restarts from it
+    expect(oneStreamOverlap(seq([1, 10, 1, 10, 10]), 0, 1e9)).toBe(true);                 // 2 / 6 = 1/3: on the limit
+    expect(oneStreamOverlap(seq([1, 10, 1, 10, 10, 1, 10, 10]), 0, 1e9)).toBe(true);      // 3 / 9 = 1/3
+    expect(oneStreamOverlap(seq([1, 10, 1, 10]), 0, 1e9)).toBe(false);                    // 2 / 5 = 0.4
+    expect(oneStreamOverlap(seq([1, 10, 1, 10, 1, 10, 10]), 0, 1e9)).toBe(false);         // 3 / 8 = 0.375
+  });
+
   test('cfae 11-06 06:47-06:49 (production): v3 drops none of the 12 rows v1 marked undecided, and decides no overlap there', () => {
-    const w = FX.windows.find((x) => x.path === 'overlap')!;
+    const w = FX.windows.find((x) => x.verdict === 'same-stream' && x.path === 'overlap')!;
     expect(w.stored.map((s) => s.id)).toEqual(['1c8f5733cfae:INTERLEAVED:1793947662']);
     const rows = trackRowsOf(input({ samples: samplesOf(w.rows) }));
     const s0 = w.stored[0];
@@ -233,11 +272,13 @@ describe('rule 5: oneStreamOverlap', () => {
  * The backtest boards: rule 4 exempts none of the dataset tracker's interlopers
  * ----------------------------------------------------------------------- */
 
+/** The known annotations and continuations of a backtest board, as rows (the dataset's own seeds). */
+const seedsOf = (dev: string): DqAnnotation[] => [
+  ...KNOWN_ANNOTATIONS.filter((k) => k.device_id === dev).map((k) => knownAnnotationRow(k, 1)),
+  ...KNOWN_CONTINUATIONS.filter((k) => k.device_id === dev).map((k) => knownContinuationRow(k, 1)),
+];
+
 describe('733a / 7402 reference rows: rule 4 exempts none, and the margins it has', () => {
-  const seedsOf = (dev: string): DqAnnotation[] => [
-    ...KNOWN_ANNOTATIONS.filter((k) => k.device_id === dev).map((k) => knownAnnotationRow(k, 1)),
-    ...KNOWN_CONTINUATIONS.filter((k) => k.device_id === dev).map((k) => knownContinuationRow(k, 1)),
-  ];
   const boards = [['441d644f733a', '441d644f733a_20260929_20261020'], ['441d644f7402', '441d644f7402_20260925_20261002']] as const;
   const measured = boards.map(([dev, name]) => {
     const fx = loadFixture(name).samples.slice().sort((a, b) => a.board_epoch_s - b.board_epoch_s);
@@ -284,6 +325,75 @@ describe('733a / 7402 reference rows: rule 4 exempts none, and the margins it ha
       .map((s) => Math.min(cadenceMiss(s.x.epoch_s - s.p.epoch_s), cadenceMiss(s.n.epoch_s - s.x.epoch_s)));
     expect(t.length).toBeGreaterThanOrEqual(15);   // 7402's second 60 s stream on 09-26 02:48-03:10, and 09-27 14:44:57
     expect(Math.min(...t)).toBe(2);   // 7402 09-27 14:44:57: 2 s after a row, 8 s before the next, 0.25 C out
+  });
+});
+
+/* ----------------------------------------------------------------------- *
+ * Rule 5's legs on the two real second streams it must not accept
+ * ----------------------------------------------------------------------- */
+
+describe('rule 5: which leg rejects a real second stream (733a 10-01, 7402 09-26)', () => {
+  // Rule 5 is the AND of four legs: a measured temperature, continuity (0.13 C, 30 mV), the cadence, the edge share. Each
+  // real stream below fails exactly one, and passes the other three; the verdict is false for it alone. The WHICH is shown by
+  // changing only that leg's input: restore it and rule 5 accepts the rows, so the other legs pass; keep it and it does not.
+  const load = (dev: string, name: string, lo: number, hi: number) => {
+    const fx = loadFixture(name).samples.slice().sort((a, b) => a.board_epoch_s - b.board_epoch_s);
+    const samples: DqSample[] = fx.map((s) => ({ epoch_s: s.board_epoch_s, volts: s.volts as number, amps: s.amps as number, temp_c: s.temp_raw }));
+    const rows = trackRowsOf(input({ deviceId: dev, samples, annotations: seedsOf(dev) }));
+    const tr = trackInterleave(rows);
+    const win = rows.filter((x) => x.epoch_s >= lo && x.epoch_s <= hi);
+    const gaps = win.slice(1).map((x, k) => x.epoch_s - win[k].epoch_s);
+    const steps = win.slice(1).map((x, k) => ({ dT: Math.abs(x.temp_c! - win[k].temp_c!), dV: Math.abs(x.volts! - win[k].volts!) }));
+    const dropped = rows.flatMap((x, i) => (x.epoch_s >= lo && x.epoch_s <= hi && tr.dropped.has(i) ? [tr.dropped.get(i)!] : []));
+    return { rows, tr, win, gaps, maxDT: Math.max(...steps.map((x) => x.dT)), maxDV: Math.max(...steps.map((x) => x.dV)), dropped };
+  };
+  /** The window's rows with some fields replaced (every other row as it was). */
+  const withIn = (rows: TrackRow[], lo: number, hi: number, over: Partial<TrackRow>) => rows.map((x) => (x.epoch_s >= lo && x.epoch_s <= hi ? { ...x, ...over } : x));
+
+  test('733a 2026-10-01 01:57:23-01:58:34: a stream 1 s before the main one passes the cadence and share legs; only continuity rejects it (3.06 C, 82 mV)', () => {
+    const [lo, hi] = [1790819843, 1790819914];
+    const { rows, tr, win, gaps, maxDT, maxDV, dropped } = load('441d644f733a', '441d644f733a_20260929_20261020', lo, hi);
+    // The shape: 11 rows, a row 1 s after a main-stream row three times (12.715 V, 44-45 C, 1 s before 12.79 V, 47 C), each followed by 9-10 s.
+    // Every gap is the cadence (+/- 1 s) or an edge row; 3 edge rows of 11 is a share of 0.273, under the limit.
+    expect(gaps).toEqual([1, 9, 1, 9, 1, 10, 10, 10, 10, 10]);
+    expect(3 / win.length).toBeLessThan(ONE_STREAM_MAX_EDGE_SHARE);
+    // Not one stream: the tracker decides this overlap, and the rows of the stream it discards are dropped.
+    expect(tr.overlaps.filter((o) => o.lo === lo && o.hi === hi)).toHaveLength(1);
+    expect(oneStreamOverlap(rows, lo, hi)).toBe(false);
+    expect(dropped).toEqual(Array(8).fill('overlap'));
+    // The continuity leg: 3.06 C against 0.13 and 82 mV against 30.
+    expect(maxDT).toBeCloseTo(3.06, 2);
+    expect(maxDV).toBeCloseTo(0.082, 3);
+    expect(maxDT).toBeGreaterThan(SPIKE_PASS_SAME_STREAM_TEMP_C);
+    expect(maxDV).toBeGreaterThan(TRACKER_QUIET_V_TOL);
+    // Which leg: the same rows, same times, with temperature and voltage made continuous, are one stream - so timing and share pass.
+    expect(oneStreamOverlap(withIn(rows, lo, hi, { temp_c: 47, volts: 12.77 }), lo, hi)).toBe(true);
+    // ...and either half of continuity alone still rejects it.
+    expect(oneStreamOverlap(withIn(rows, lo, hi, { temp_c: 47 }), lo, hi)).toBe(false);      // the voltage step
+    expect(oneStreamOverlap(withIn(rows, lo, hi, { volts: 12.77 }), lo, hi)).toBe(false);    // the temperature step
+  });
+
+  test('7402 2026-09-26 00:33:58-00:34:23: a stream continuous in V and T (0.12 C, 18 mV) passes continuity; only its 5 s phase (the cadence leg) rejects it', () => {
+    const [lo, hi] = [1790382838, 1790382863];
+    const { rows, tr, win, gaps, maxDT, maxDV, dropped } = load('441d644f7402', '441d644f7402_20260925_20261002', lo, hi);
+    // Two 10 s streams 5 s apart: six rows, every gap 5 s, no edge row.
+    expect(gaps).toEqual([5, 5, 5, 5, 5]);
+    // The continuity leg passes, close to the limit on temperature: 0.12 C against 0.13, 18 mV against 30.
+    expect(maxDT).toBeCloseTo(0.12, 2);
+    expect(maxDV).toBeCloseTo(0.018, 3);
+    expect(maxDT).toBeLessThanOrEqual(SPIKE_PASS_SAME_STREAM_TEMP_C);
+    expect(maxDV).toBeLessThanOrEqual(TRACKER_QUIET_V_TOL);
+    // Not one stream: the tracker decides this overlap (too few rows to choose a stream, so all six are marked 'undecided').
+    expect(tr.overlaps.filter((o) => o.lo === lo && o.hi === hi)).toHaveLength(1);
+    expect(oneStreamOverlap(rows, lo, hi)).toBe(false);
+    expect(win).toHaveLength(6);
+    expect(dropped).toEqual(Array(6).fill('undecided'));
+    // Which leg: the same rows, same temperature and voltage, on a 10 s cadence are one stream - so continuity and share pass.
+    const retimed = win.map((x, k) => ({ ...x, epoch_s: lo + 10 * k }));
+    expect(oneStreamOverlap(retimed, lo, lo + 50)).toBe(true);
+    // ...and the phase is the whole of it: rows alternately 1 s late (gaps 11 / 9) are still the cadence, 2 s late (12 / 8) are not.
+    expect(oneStreamOverlap(win.map((x, k) => ({ ...x, epoch_s: lo + 10 * k + (k % 2) })), lo, lo + 51)).toBe(true);
+    expect(oneStreamOverlap(win.map((x, k) => ({ ...x, epoch_s: lo + 10 * k + 2 * (k % 2) })), lo, lo + 52)).toBe(false);
   });
 });
 
