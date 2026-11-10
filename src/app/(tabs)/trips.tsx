@@ -19,6 +19,7 @@ import { tempInvalidAtFor } from '../../lib/tempHealth';
 import { looseCrankVerdict, looseStartsCaption, NOT_STARTS_CAPTION, type LooseVerdict } from '../../domain/looseStarts';
 import { Body, Caption, Card, Divider, Heading, Row, Screen, SectionHeader, MoreText } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
+import { crankName } from '../../domain/crankKey';
 
 /** "14 min", "1 h 22 min" — durations read as words, not as 4920 s. */
 export function humanDuration(s: number): string {
@@ -179,10 +180,10 @@ export default function TripsScreen() {
       key={`${deviceId}:${c.seq}`}
       onPress={() => router.push(`/crank/${deviceId}:${c.seq}`)}
       accessibilityRole="button"
-      accessibilityLabel={`Crank ${c.seq}, ${verdict.start ? 'dipped to' : 'lowest'} ${c.vMin.toFixed(2)} volts`}>
+      accessibilityLabel={`Crank ${crankName(c)}, ${verdict.start ? 'dipped to' : 'lowest'} ${c.vMin.toFixed(2)} volts`}>
       <Card>
         <Row style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-          <Body>{c.epochS ? whenLabel(c.epochS) : `Crank ${c.seq}`}</Body>
+          <Body>{c.epochS ? whenLabel(c.epochS) : `Crank ${crankName(c)}`}</Body>
           <Caption>{`${c.vMin.toFixed(2)} V ${verdict.start ? 'dip' : 'lowest'}  ›`}</Caption>
         </Row>
         {verdict.why ? <Caption style={{ marginTop: 4, color: t.watch }}>{verdict.why}</Caption> : null}

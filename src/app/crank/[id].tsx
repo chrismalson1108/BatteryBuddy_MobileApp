@@ -27,6 +27,7 @@ import { LAG_MIN_HISTORY_S, LAG_RESTART_GAP_S, LAG_TEMP_CAPTION, LAG_TEMP_LABEL,
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { CrankWaveformChart } from '../../ui/charts';
 import { space, type as T, useTheme } from '../../ui/theme';
+import { crankIdentityText } from '../../domain/crankKey';
 
 export default function CrankDetailScreen() {
   const { id, vehicle } = useLocalSearchParams<{ id: string; vehicle?: string }>();
@@ -112,6 +113,8 @@ export default function CrankDetailScreen() {
         setEvent(e);
         const r = await resolveCrankTrace({
           seq,
+          // The monitor knows a re-keyed start by its own number; null if a later start now holds it.
+          boardSeq: await DB.traceBoardSeq(deviceId, seq),
           event: e,
           getLocal: () => DB.getWaveform(deviceId, seq),
           fetchCloud: () => fetchCloudWaveform(deviceId, seq),
@@ -285,9 +288,9 @@ export default function CrankDetailScreen() {
           <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: space.sm }} gap={space.sm}>
             <View style={{ flex: 1, flexShrink: 1 }}>
               <Heading>
-                {event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : `Event #${event.seq}`}
+                {event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : crankIdentityText(event)}
               </Heading>
-              <Caption>Event #{event.seq}{event.tempFrozen ? ' · temperature stuck' : tempExcluded.length ? ' · temperature not a measurement' : marksFailed ? '' : event.tempC != null ? ` · ${event.tempC.toFixed(1)} °C` : ''}{rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}</Caption>
+              <Caption>{crankIdentityText(event)}{event.tempFrozen ? ' · temperature stuck' : tempExcluded.length ? ' · temperature not a measurement' : marksFailed ? '' : event.tempC != null ? ` · ${event.tempC.toFixed(1)} °C` : ''}{rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}</Caption>
               {notAStart(event) ? <Caption style={{ marginTop: 4, color: t.bad }}>{NOT_A_START_TEXT}</Caption> : null}
             </View>
             {notAStart(event) ? <Pill label="Not a start" color={t.bad} />

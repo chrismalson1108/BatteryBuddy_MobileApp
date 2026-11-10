@@ -20,8 +20,22 @@ export const NEVER_STORED_NOTE =
 export const INTERRUPTED_NOTE =
   'The waveform download from the monitor did not finish. It will be fetched again when the monitor reconnects.';
 
+/**
+ * After a renumbering the monitor answers a waveform request by NUMBER, with
+ * whatever start now holds it - so for a crank whose number a later start has
+ * taken, the monitor is not asked.
+ */
+export const NUMBER_REUSED_NOTE =
+  'The monitor has since reused this start\'s number for a later one, so its waveform can only come from this phone or the cloud.';
+
 export interface CrankTraceDeps {
   seq: number;
+  /**
+   * The seq to ask the MONITOR for (DB.traceBoardSeq): differs from `seq` for
+   * a re-keyed start (src/domain/crankKey.ts); null = the monitor's number now
+   * means a different start, so it is not asked. Omitted = `seq`.
+   */
+  boardSeq?: number | null;
   event: CrankEvent | null;
   getLocal: () => Promise<WaveformPoint[] | null>;
   fetchCloud: () => Promise<WaveformPoint[] | null>;
@@ -64,7 +78,9 @@ export async function resolveCrankTrace(
   }
 
   let failure: string | null = null;
-  if (!w?.length && d.transport) {
+  const boardSeq = d.boardSeq === undefined ? d.seq : d.boardSeq;
+  if (!w?.length && d.transport && boardSeq == null) failure = NUMBER_REUSED_NOTE;
+  if (!w?.length && d.transport && boardSeq != null) {
     try {
       // The record carries its own time axis, so hand it over instead of
       // rescaling the trace afterwards. The old rescale spread the points
@@ -72,7 +88,7 @@ export async function resolveCrankTrace(
       // positive times along with everything else.
       const e = d.event;
       d.onTransportFetch?.();
-      w = await d.transport.getWaveform(d.seq, e ? {
+      w = await d.transport.getWaveform(boardSeq, e ? {
         bucketMs: e.bucketMs, prePoints: e.prePoints, durationMs: e.durationMs,
       } : undefined);
       if (w?.length) await d.saveLocal(w);

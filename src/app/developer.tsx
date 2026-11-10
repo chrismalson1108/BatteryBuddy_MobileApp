@@ -20,6 +20,7 @@ import {
   ZERO_NO_TEMP_FIRMWARE, consoleLine, diffConfig, floorFor, fmtField, noChangeHint, parseInput, type DevCommand,
 } from '../domain/devCalibration';
 import { Body, Button, Caption, Card, Heading, Row, Screen, SectionHeader } from '../ui/components';
+import { RecoverStarts } from '../ui/RecoverStarts';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 
 /**
@@ -534,6 +535,11 @@ export default function DeveloperScreen() {
                     The console's `zero force` (the band override up to 2 A) is still serial-console only. The bench override
                     above is a different, app-exposed mechanism, not that one.
                   </Caption>
+                </Card>
+
+                <SectionHeader title="Crank history" />
+                <Card>
+                  <RecoverStarts deviceId={activeDeviceId} />
                 </Card>
 
                 <SectionHeader title="Reset" />

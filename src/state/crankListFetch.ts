@@ -130,7 +130,9 @@ export async function listCranksRestartingOnStall(
     const fresh = all.filter((c) => c.seq > since);
     logEvent({
       category: 'sync', severity: 'info', code: CRANK_RESTART_OK, deviceId,
-      message: `The crank list (newer than seq ${since}) ${firstFailure(first)}; re-listed from the start: ${fresh.length} new crank event${fresh.length === 1 ? '' : 's'}`,
+      // "newer than seq N", not "new": sync() asks from one BELOW its newest
+      // held seq (the renumbering probe), so one of these is already held.
+      message: `The crank list (newer than seq ${since}) ${firstFailure(first)}; re-listed from the start: ${fresh.length} crank event${fresh.length === 1 ? '' : 's'} newer than seq ${since}`,
       detail: `First attempt: ${first}. Re-list returned ${all.length} summaries; ${all.length - fresh.length} already held were dropped.`,
     });
     return fresh;

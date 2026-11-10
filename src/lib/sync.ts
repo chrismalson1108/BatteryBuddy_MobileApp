@@ -1194,6 +1194,35 @@ async function pushCranks(ownerId: string, deviceId: string, acc = false): Promi
 }
 
 /**
+ * ⚠️ RE-KEYED CRANKS NEVER PASS THE SEQ MARK. A start a renumbered board took
+ * under a number the phone already held is stored under a negative key
+ * (src/domain/crankKey.ts), below every 'cranks' watermark, so pushCranks can
+ * never reach it. The mirror is asked which re-keys it holds (and their
+ * capture revisions, with the accuracy schema), and only the missing or
+ * changed ones go up - an upsert on the same (owner_id, device_id, seq) the
+ * plain rows use, so a second phone that derived the same key from the same
+ * record writes the same row, never a second one.
+ *
+ * Returns rows sent and every re-key the mirror holds afterwards, which the
+ * waveform push needs (waveforms_crank_fk).
+ */
+async function pushRekeyedCranks(
+  sb: any, ownerId: string, deviceId: string, acc = false,
+): Promise<{ sent: number; inMirror: Set<number> }> {
+  const local = await DB.listRekeyedCranksForSync(deviceId);
+  if (!local.length) return { sent: 0, inMirror: new Set() };
+  const remote = new Map<number, number | null>((await selectPaged((from, to) => sb
+    .from('crank_events').select(acc ? 'seq,capture_rev' : 'seq').eq('device_id', deviceId).lt('seq', 0)
+    .order('seq', { ascending: true }).range(from, to))).map((r: any) => [Number(r.seq), r.capture_rev ?? null]));
+  const stale = local.filter((c) => !remote.has(c.seq)
+    || (acc && c.captureRev != null && remote.get(c.seq) !== c.captureRev));
+  const sent = stale.length
+    ? await upsertChunked('crank_events', stale.map((c) => crankRow(c, deviceId, ownerId, acc)), 'owner_id,device_id,seq')
+    : 0;
+  return { sent, inMirror: new Set([...remote.keys(), ...stale.map((c) => c.seq)]) };
+}
+
+/**
  * A crank summary as the mirror stores it.
  *
  * battery_id is the battery this crank was RECORDED against, or null - never
@@ -1249,12 +1278,16 @@ export const crankRow = (
  * push buys both. If THAT read fails, the trace push is skipped for this
  * device and reported - an unanswerable question is never "it has everything".
  */
-async function pushWaveforms(sb: any, ownerId: string, deviceId: string, crankMark: number): Promise<number> {
+async function pushWaveforms(
+  sb: any, ownerId: string, deviceId: string, crankMark: number, rekeyedInMirror: ReadonlySet<number> = new Set(),
+): Promise<number> {
   const remote = new Set<number>((await selectPaged((from, to) => sb
     .from('waveforms').select('seq').eq('device_id', deviceId)
     .order('seq', { ascending: true }).range(from, to))).map((r: any) => Number(r.seq)));
   const local = await DB.waveformSeqs(deviceId);
-  const candidates = [...local].filter((seq) => !remote.has(seq) && seq <= crankMark).sort((a, b) => a - b);
+  // A re-keyed trace (seq < 0) is below every mark; it goes up once ITS summary is in the mirror.
+  const candidates = [...local].filter((seq) => !remote.has(seq)
+    && (seq < 0 ? rekeyedInMirror.has(seq) : seq <= crankMark)).sort((a, b) => a - b);
 
   // Built one trace at a time and flushed by bytes, so a phone holding
   // hundreds of traces never has them all serialized in memory at once.
@@ -1652,12 +1685,14 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
 
       const { sent: crankSent, mark: crankMark } = await pushCranks(ownerId, id, acc);
       pushedCranks += crankSent;
+      const { sent: rekeyedSent, inMirror: rekeyedInMirror } = await pushRekeyedCranks(sb, ownerId, id, acc);
+      pushedCranks += rekeyedSent;
       // ⚠️ THE TRACES IN THEIR OWN try. A refused or timed-out waveform batch
       // used to skip this vehicle's OCV, samples and rollups too - and with
       // the samples mark then frozen, rollupAndPrune stopped deleting and the
       // local samples table grew without bound (W2-126).
       try {
-        pushedWaveforms += await pushWaveforms(sb, ownerId, id, crankMark);
+        pushedWaveforms += await pushWaveforms(sb, ownerId, id, crankMark, rekeyedInMirror);
       } catch (e: any) {
         failures.push(`${v.name} waveforms: ${e?.message ?? String(e)}`);
       }

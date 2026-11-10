@@ -42,7 +42,7 @@ describe('crankListFetch helpers', () => {
     const ok = async (s: number) => { if (s > 0) throw new Error('Reading crank events timed out'); return [crank(1), crank(2)]; };
     await listCranksRestartingOnStall(ok, 1, 'dev', undefined, 0);
     expect((logEvent as jest.Mock).mock.calls[0][0].message)
-      .toBe('The crank list (newer than seq 1) timed out before its first frame; re-listed from the start: 1 new crank event');
+      .toBe('The crank list (newer than seq 1) timed out before its first frame; re-listed from the start: 1 crank event newer than seq 1');
     const bad = async () => { throw new Error(STALLED); };
     await expect(listCranksRestartingOnStall(bad, 4, 'dev', undefined, 0)).rejects.toThrow(STALLED);
     expect((logError as jest.Mock).mock.calls[0][1].message)

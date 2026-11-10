@@ -50,7 +50,8 @@ import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/re
 import { lastResetSummary } from '../domain/crashReport';
 import { isUnpopulatedRawState } from '../domain/rawState';
 import { configWriteBack } from '../domain/configWriteBack';
-import { DEVICE_WAVEFORM_RING, wantedWaveforms } from '../domain/waveformRetry';
+import { DEVICE_WAVEFORM_RING, wantedWaveformKeys } from '../domain/waveformRetry';
+import { recoveryMessage } from '../domain/recoverStarts';
 import { BulkRefusedError } from '../device/bulkAssembler';
 import { CrankListFailedError, isLinkLoss, listCranksRestartingOnStall } from './crankListFetch';
 import { crankTableCompleteTo, markCrankListComplete, markCrankListIncomplete } from './crankListMark';
@@ -228,6 +229,15 @@ interface AppState {
   sync(): Promise<{ cranks: number; samples: number; waveforms: number; waveformsMissed: number }>;
   /** Sync only if the device has something the phone does not. Never throws. */
   syncIfNeeded(periodic?: boolean): Promise<void>;
+  /**
+   * "Recover missing starts from the monitor": re-list EVERY crank the
+   * connected board holds, from seq 0, and store the ones this phone does not
+   * have (same board seq AND start time - src/domain/crankKey.ts), with their
+   * traces where the board still holds them. Never changes or deletes a row,
+   * never moves the sync watermark, idempotent. Never throws: a refusal or a
+   * failure comes back as `status: 'refused'` with the reason.
+   */
+  recoverMissingCranks(): Promise<CrankRecoveryResult>;
   sendCommand(cmd: Command, arg?: Uint8Array): Promise<void>;
 
   /* demo */
@@ -613,6 +623,46 @@ export function liveTempGateState(): { deviceId: string | null; valid: boolean; 
  * different ring.
  */
 const refusedWaveforms = new Map<string, Set<number>>();
+
+/**
+ * Say what DB.placeCranks did that is not routine: starts stored under a
+ * re-key because the board restarted its numbering, and starts that could not
+ * be stored at all. ⚠️ NEVER SILENT: the second is the one way a listed crank
+ * still does not reach the table, and it must be findable afterwards.
+ */
+function reportPlacement(deviceId: string, placed: DB.CrankPlacementResult, source: 'sync' | 'recovery'): void {
+  const rekeyed = placed.inserted.filter((p) => p.rekeyed).length;
+  if (rekeyed) {
+    logEvent({
+      category: 'sync', severity: 'info', code: 'sync.cranks_renumbered', deviceId,
+      message: `${rekeyed} start${rekeyed === 1 ? '' : 's'} from a monitor that restarted its numbering stored under ${rekeyed === 1 ? 'its' : 'their'} own key (${source})`,
+    });
+  }
+  if (placed.unplaceable.length) {
+    const n = placed.unplaceable.length;
+    logEvent({
+      category: 'sync', severity: 'warning', code: 'sync.cranks_unplaceable', deviceId,
+      message: `${n} start${n === 1 ? '' : 's'} not stored: ${placed.unplaceable[0].reason}`,
+      detail: placed.unplaceable.map((u) => `board #${u.boardSeq} epoch ${u.epochS ?? 'unknown'}`).join('\n'),
+    });
+  }
+}
+
+/** What "Recover missing starts from the monitor" found. */
+export type CrankRecoveryResult =
+  | { status: 'refused'; message: string }
+  | {
+      status: 'done'; message: string;
+      /** Starts stored that this phone did not have. */
+      found: number;
+      /** Of those, how many now have their full trace. */
+      withTraces: number;
+      /** Records the board listed above the phone's newest number: the next sync collects those (with traces). */
+      newer: number;
+      /** Different starts with no time to key them by: not stored, and said so. */
+      unplaceable: number;
+    };
+
 let realtimeChannel: { unsubscribe: () => void } | null = null;
 /** S1: the account's broadcast channel ("synced" cues between the phones), its debounce and its install id. */
 const SYNCED_CHANNEL = 'synced';
@@ -1080,6 +1130,74 @@ export const useApp = create<AppState>((set, get) => ({
     }
   },
 
+  async recoverMissingCranks(): Promise<CrankRecoveryResult> {
+    const { transport, activeDeviceId, activeVehicleId, connection, syncProgress } = get();
+    if (!transport || !activeDeviceId || connection.phase !== 'ready') {
+      return { status: 'refused', message: 'Connect to the monitor first: the starts are read from the monitor itself.' };
+    }
+    if (syncProgress || autoSyncInFlight) {
+      return { status: 'refused', message: 'A sync is running. Try again when it finishes.' };
+    }
+    const deviceId = activeDeviceId;
+    // Blocks the autosync (syncIfNeeded returns while syncProgress is set): two
+    // bulk transfers cannot share the board.
+    set({ syncProgress: { fraction: 0, label: 'Recovering starts' } });
+    try {
+      // ⚠️ THE WATERMARK IS READ, NEVER WRITTEN. Only records at or below it
+      // are stored here, so MAX(seq) cannot move; anything above it is the
+      // normal sync's (which also acks it and takes its trace).
+      const held = await DB.maxCrankSeq(deviceId);
+      let vehicleId = activeVehicleId;
+      if (!vehicleId) vehicleId = (await DB.activeVehicleForDevice(deviceId))?.id ?? null;
+      const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
+      const startEpoch = battery ? await DB.attributionStart(battery.id, battery.vehicle_id) : null;
+
+      // The ordinary list command from 0 - every firmware in the field answers it.
+      const listed = await listCranksRestartingOnStall(
+        (s, p) => transport.listCranks(s, p), 0, deviceId, (p) => set({ syncProgress: p }));
+      const older = listed.filter((c) => c.seq <= held);
+      const placed = await DB.placeCranks(deviceId, battery ? { id: battery.id, startEpoch } : null, older);
+      reportPlacement(deviceId, placed, 'recovery');
+
+      // Traces: only for what was just stored, only where the stored key is
+      // the crank its board seq currently means (the board answers by number),
+      // asked for by the BOARD's seq and saved under the phone's key.
+      let withTraces = 0;
+      const stored = new Map(placed.inserted.map((p) => [p.key, p]));
+      const candidates = (await DB.waveformCandidates(deviceId, DEVICE_WAVEFORM_RING)).filter((c) => stored.has(c.key));
+      for (let i = 0; i < candidates.length; i++) {
+        const { key, boardSeq } = candidates[i];
+        const c = stored.get(key)!.event;
+        set({ syncProgress: { fraction: i / candidates.length, label: `Waveform ${i + 1} of ${candidates.length}` } });
+        try {
+          const w = await transport.getWaveform(boardSeq, { bucketMs: c.bucketMs, prePoints: c.prePoints, durationMs: c.durationMs });
+          if (w?.length) { await DB.saveWaveform(deviceId, key, w); withTraces++; }
+        } catch (e: any) {
+          if (isLinkLoss(e)) break;   // the summaries are stored; the next sync retries the traces
+          // A refusal (rotated out) or a flaky transfer: the summary stands.
+        }
+      }
+      const counts = {
+        found: placed.inserted.length, withTraces,
+        newer: listed.length - older.length, unplaceable: placed.unplaceable.length,
+      };
+      const message = recoveryMessage(counts);
+      logEvent({ category: 'sync', severity: 'info', code: 'sync.cranks_recovered', deviceId, message });
+      if (counts.found) {
+        await get().refreshFleet().catch(() => { /* the rows are stored; the next refresh shows them */ });
+        void get().pushToCloud();
+      }
+      return { status: 'done', message, ...counts };
+    } catch (e) {
+      const d = describeError(e);
+      logError(e, { category: 'sync', severity: 'warning', code: 'sync.cranks_recover_failed', deviceId,
+        message: `Recovering starts from the monitor failed: ${d.message}` });
+      return { status: 'refused', message: `Could not read the monitor's starts: ${d.message}` };
+    } finally {
+      set({ syncProgress: null });
+    }
+  },
+
   async disconnect() {
     // ⚠️ BUT THE TRACKER IS TOLD THE LINK IS GONE. The drop handler is
     // unsubscribed below, so a board SWITCH (connect to car B while car A's
@@ -1159,17 +1277,34 @@ export const useApp = create<AppState>((set, get) => ({
       //
       // crankCount is the device's own lifetime counter and is already decoded
       // on every telemetry frame. If it has gone BACKWARDS relative to what we
-      // hold, the only explanation is a restarted counter, so ask from zero and
-      // let insertCranks' own conflict handling absorb the overlap. The durable
-      // fix is a boot counter in NVS keyed (device_id, boot_id, seq) -
-      // docs/ARCHITECTURE.md:89 - which needs firmware; this needs none.
+      // hold, the only explanation is a restarted counter, so ask from zero.
+      // The durable fix is a boot counter in NVS keyed (device_id, boot_id,
+      // seq) - docs/ARCHITECTURE.md:89 - which needs firmware; this needs none.
+      //
+      // ⚠️ "LET INSERT OR IGNORE ABSORB THE OVERLAP" DROPPED EVERY RENUMBERED
+      // START (1c8f5733cfae, 2026-11-05..07: eleven). A restarted board's #1
+      // is not the phone's #1. DB.placeCranks now tells them apart by start
+      // time (src/domain/crankKey.ts) and stores a different start under its
+      // own deterministic re-key; re-keys are negative, so they never raise
+      // `held`, and the refetch from 0 ends once the counter passes `held`.
+      //
+      // ⚠️ AND A COUNTER THAT PASSED `held` BEFORE THE PHONE LOOKED IS CAUGHT
+      // TOO. The backwards test only sees a board that is still BELOW the
+      // phone's newest number; one that renumbered and recorded past it between
+      // two syncs looked like ordinary progress, and its new #1..#held were
+      // never asked for. So the list starts one BELOW `held`: the board's
+      // record at `held` comes back, and if it is not the crank the phone holds
+      // under that number (nor any re-key of it) the board has renumbered, and
+      // the list is taken again from 0. One extra summary per pass.
       const held = await DB.maxCrankSeq(activeDeviceId);
       const deviceCount = get().telemetry?.crankCount;
       const rebooted = typeof deviceCount === 'number' && deviceCount < held;
-      const since = rebooted ? 0 : held;
+      const since = rebooted ? 0 : Math.max(0, held - 1);
       if (rebooted) {
         console.log(`[sync] device counter ${deviceCount} < local ${held} — treating as a reboot, refetching from 0`);
       }
+      // Set when the board's record at `held` is a different start (above).
+      let renumberedPast = false;
       // ⚠️ A STALLED CRANK LIST NO LONGER COSTS THE WHOLE SYNC (C1, 2026-10-22).
       // A stall is re-listed once from seq 0 (crankListFetch.ts says why). If
       // the list still fails, the rest of the pass - estimator state, status,
@@ -1195,21 +1330,40 @@ export const useApp = create<AppState>((set, get) => ({
       // the count on the home card. markCrankListIncomplete (crankListMark.ts)
       // makes it refuse until a pass whose list lands has stored its cranks; if
       // the mark cannot be written the pass fails here, as before C1.
+      // `cranks` is what the BOARD listed, under the board's own seqs.
       let cranks: CrankEvent[] = [];
       const listAskedS = Math.floor(Date.now() / 1000);
       try {
-        cranks = await listCranksRestartingOnStall(
-          (s, p) => transport.listCranks(s, p), since, activeDeviceId, (p) => set({ syncProgress: p }));
+        const list = (s: number, p?: (p: TransportProgress) => void) => transport.listCranks(s, p);
+        const progress = (p: TransportProgress) => set({ syncProgress: p });
+        let listed = await listCranksRestartingOnStall(list, since, activeDeviceId, progress);
+        // Every record at `held`: a ring that was renumbered without a format holds one per numbering.
+        let unheldBoundary = false;
+        for (const c of !rebooted && held > 0 ? listed.filter((x) => x.seq === held) : []) {
+          if (await DB.heldCrankKey(activeDeviceId, c) == null) { unheldBoundary = true; break; }
+        }
+        if (unheldBoundary) {
+          renumberedPast = true;
+          console.log(`[sync] the board's #${held} is a different start from the phone's - it renumbered; re-listing from 0`);
+          // ⚠️ ALL OR NOTHING: if this fails, nothing from the first list is
+          // stored, so the next pass sees the same boundary and asks again.
+          listed = await listCranksRestartingOnStall(list, 0, activeDeviceId, progress);
+        }
+        cranks = listed;
       } catch (e) {
         if (isLinkLoss(e)) throw e;
         try { await markCrankListIncomplete(activeDeviceId); } catch { throw e; }
         crankListError = e;
         console.log(`[sync] crank list failed (${(e as Error)?.message ?? e}) - syncing the rest without it`);
       }
-      const nCranks = await DB.insertCranks(
+      const placed = await DB.placeCranks(
         activeDeviceId, battery ? { id: battery.id, startEpoch } : null, cranks);
+      const nCranks = placed.inserted.length;
+      reportPlacement(activeDeviceId, placed, 'sync');
       // Only once the listed cranks are STORED is the table complete again.
       if (!crankListError) await markCrankListComplete(activeDeviceId, listAskedS);
+      // A board that restarted its numbering: its listed seqs, not the phone's, are what it has.
+      const renumbered = rebooted || renumberedPast;
 
       // If this battery has no baseline yet and it was commissioned as new,
       // adopt the earliest measured resistance as the anchor for all future SoH.
@@ -1231,7 +1385,7 @@ export const useApp = create<AppState>((set, get) => ({
       // attributed to this battery and timed at or after its boundary, graded
       // against ITS chemistry (cross:APP-03) - a row with a chemistry the app
       // has no curve for gets no baseline rather than a Flooded one.
-      if (battery && battery.baseline_resistance == null && cranks.length && installedRecently
+      if (battery && battery.baseline_resistance == null && nCranks > 0 && installedRecently
           && isChemistry(battery.chemistry)) {
         // B4.6 (the B3.3 / B3.2 hand-off): the cranks are marked the way
         // fleetHealth marks them (rest class, capture revision) - unmarked, no
@@ -1277,27 +1431,37 @@ export const useApp = create<AppState>((set, get) => ({
       // artefact that cannot be re-derived: the board's 12-slot ring overwrites
       // it while a multi-day stall goes on. With `cranks` empty no new crank's
       // trace is asked for; the next pass whose list lands collects those.
+      //
+      // ⚠️ THE REQUEST NAMES THE BOARD'S seq; THE TRACE IS SAVED UNDER THE
+      // PHONE'S KEY. They differ for a re-keyed start (crankKey.ts), and the
+      // board answers with whatever it now holds under that number, so only a
+      // key that is the crank its board seq currently means is a candidate
+      // (DB.waveformCandidates). With the list failed AND the counter below
+      // the phone's, the board's numbers cannot be matched to the phone's
+      // cranks at all this pass, so no trace is asked for: a wrong start's
+      // trace under a summary is worse than one asked for next time.
       try {
+        if (crankListError && rebooted) throw new Error('board numbering unverified this pass');
         const haveTraces = await DB.waveformSeqs(activeDeviceId);
         let refused = refusedWaveforms.get(activeDeviceId);
         if (!refused) { refused = new Set<number>(); refusedWaveforms.set(activeDeviceId, refused); }
-        const wanted = wantedWaveforms(
-          await DB.recentCrankSeqs(activeDeviceId, DEVICE_WAVEFORM_RING), haveTraces, refused);
-        const inBatch = new Map(cranks.map((c) => [c.seq, c]));
+        const wanted = wantedWaveformKeys(
+          await DB.waveformCandidates(activeDeviceId, DEVICE_WAVEFORM_RING), haveTraces, refused);
+        const inBatch = new Map([...placed.inserted, ...placed.held].map((p) => [p.key, p.event]));
         for (let i = 0; i < wanted.length; i++) {
-          const seq = wanted[i];
+          const { key, boardSeq } = wanted[i];
           set({ syncProgress: { fraction: i / wanted.length, label: `Waveform ${i + 1} of ${wanted.length}` } });
           try {
             // The axis comes from the crank record, which for a retried seq is
             // on the phone rather than in this batch.
-            const c = inBatch.get(seq) ?? await DB.getCrank(activeDeviceId, seq);
-            const w = await transport.getWaveform(seq, c
+            const c = inBatch.get(key) ?? await DB.getCrank(activeDeviceId, key);
+            const w = await transport.getWaveform(boardSeq, c
               ? { bucketMs: c.bucketMs, prePoints: c.prePoints, durationMs: c.durationMs }
               : undefined);
-            if (w?.length) { await DB.saveWaveform(activeDeviceId, seq, w); nWaves++; }
+            if (w?.length) { await DB.saveWaveform(activeDeviceId, key, w); nWaves++; }
           } catch (e: any) {
             const refusal = e instanceof BulkRefusedError || e?.name === 'BulkRefusedError';
-            if (refusal && e.code === 1) refused.add(seq);   // rotated out: not a failure
+            if (refusal && e.code === 1) refused.add(key);   // rotated out: not a failure
             else waveformsMissed++;                           // a flaky link - the summary stands
           }
         }
@@ -1553,7 +1717,7 @@ export const useApp = create<AppState>((set, get) => ({
       // stick - hence after a counter restart, only what this pass listed.
       // Best-effort: never fails a sync whose data is already safe.
       if (waveformsMissed === 0 && !crankListError) {
-        const acked = rebooted
+        const acked = renumbered
           ? cranks.reduce((m, c) => Math.max(m, c.seq), 0)
           : await DB.maxCrankSeq(activeDeviceId);
         if (acked > 0 && ackedSent.get(activeDeviceId) !== acked) {
@@ -2152,7 +2316,11 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     // stored there is a new event to pull, and this is the only signal the
     // app gets - there is no notification for it in the contract.
     const pullIfCrankCountMoved = () => {
-      if (t.crankCount > lastKnownCrankCount) {
+      // ⚠️ ANY CHANGE, NOT ONLY "MORE". A board that restarted its numbering
+      // counts up from 1 again, below the phone's highest seq, and `>` never
+      // fired for any of those starts; the 2-minute pass was all that caught
+      // them. sync() itself decides what to ask for.
+      if (t.crankCount !== lastKnownCrankCount) {
         lastKnownCrankCount = t.crankCount;
         void get().syncIfNeeded();
       }

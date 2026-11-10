@@ -8,6 +8,7 @@ import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
 import * as DB from '../db';
+import { ALL_CRANKS_SINCE, boardSeqOf, crankFileStem, crankRef, isRekeyed } from '../domain/crankKey';
 import { markFrozenTemps } from './tempHealth';
 import type { CrankEvent, WaveformPoint } from '../device/contract';
 import { internalResistance, notAStart } from '../domain/estimation';
@@ -184,7 +185,7 @@ export async function exportCsv(): Promise<string | null> {
         ];
         lines.push(['note', esc(vname), esc(device.device_id),
                     c.epochS ? new Date(c.epochS * 1000).toISOString() : '',
-                    esc(`crank ${c.seq}: ${why.join(' - ')}`)].join(','));
+                    esc(`${isRekeyed(c.seq) ? crankRef(c) : `crank ${c.seq}`}: ${why.join(' - ')}`)].join(','));
       }
 
       // ⚠️ THE WAVEFORM IS THE ONLY THING HERE THAT CANNOT BE RE-DERIVED. The
@@ -391,6 +392,7 @@ export function buildCrankCsv(
   L.push(`# BatteryBuddy crank event`);
   L.push(`# vehicle,${esc(vehicleName)}`);
   L.push(`# seq,${e.seq}`);
+  if (isRekeyed(e.seq)) L.push(`# board_seq,${boardSeqOf(e.seq)}`);
   L.push(`# captured,${when}`);
   L.push(`# v_rest_v,${n(e.vRest)}`);
   L.push(`# v_min_v,${n(e.vMin)}`);
@@ -436,7 +438,7 @@ export async function exportCrank(
   deviceId?: string | null,
 ): Promise<string | null> {
   const when = e.epochS ? new Date(e.epochS * 1000).toISOString() : `uptime ${e.uptimeMs} ms`;
-  const stem = `crank-${e.seq}`;
+  const stem = `crank-${crankFileStem(e.seq)}`;
   // Not caught, as in gatherExportInput: an empty list on a failed read would print an excluded r_int as
   // the resistance.
   const annotations: DqAnnotation[] = deviceId ? await DB.listAnnotations(deviceId) : [];
@@ -444,7 +446,7 @@ export async function exportCrank(
   if (pts.length > 1) {
     await writeAndShare(
       `${stem}.svg`,
-      buildCrankSvg(e, pts, `${vehicleName} — crank #${e.seq}  ·  ${when}`),
+      buildCrankSvg(e, pts, `${vehicleName} — ${crankRef(e)}  ·  ${when}`),
       'image/svg+xml',
     );
   }
@@ -521,7 +523,8 @@ export async function gatherExportInput(
       // and pages on the last seq until the device has no more - so there is
       // no cap to hit.
       const all: any[] = [];
-      for (let since = -1; ;) {
+      // From ALL_CRANKS_SINCE, not -1: a re-keyed start (seq < 0, crankKey.ts) sorts first.
+      for (let since = ALL_CRANKS_SINCE; ;) {
         const page = await DB.listCranksForSyncSince(d.device_id, since, CRANK_PAGE);
         all.push(...page);
         if (page.length < CRANK_PAGE) break;

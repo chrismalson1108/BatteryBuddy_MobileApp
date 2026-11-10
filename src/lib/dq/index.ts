@@ -17,6 +17,7 @@
  * rows show the fault over.
  */
 import * as DB from '../../db';
+import { ALL_CRANKS_SINCE } from '../../domain/crankKey';
 import {
   DQ_ABSENT_S, KNOWN_ANNOTATIONS, KNOWN_ANNOTATIONS_VERSION, KNOWN_CONTINUATIONS, DQ_NEIGHBOUR_GAP_S,
   annotationId, annotationProblem, isScopedWriterRow, knownAnnotationRow, knownContinuationRow, type DqAnnotation,
@@ -396,7 +397,7 @@ export async function runDetectors(deviceId: string, window: { fromS?: number | 
 
   const [samples, cranks, recentLinks, estimator, calibration, annotations] = await Promise.all([
     DB.listSamples(deviceId, contextFrom),
-    DB.listCranksForSyncSince(deviceId, -1, 1_000_000),
+    DB.listCranksForSyncSince(deviceId, ALL_CRANKS_SINCE, 1_000_000),
     // A boot is reported by every later 'up' with a larger uptime, so any 'up'
     // at or after the window start can name a boot inside it.
     DB.listLinkEvents(deviceId, Math.max(0, contextFrom - 3600)),

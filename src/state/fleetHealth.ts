@@ -83,6 +83,24 @@ async function annotationsOf(deviceId: string): Promise<DqAnnotation[]> {
 
 /** seq is unique per board, so a merged list offsets each earlier board's to keep every start distinct. */
 export const POOLED_SEQ_STEP = 10_000_000;
+
+/**
+ * The in-memory key an earlier board's start takes in a merged list.
+ *
+ * ⚠️ A RE-KEYED START (seq < 0, src/domain/crankKey.ts) IS MOVED THE OTHER WAY.
+ * Adding the step to -(epoch * 1e6 + boardSeq) would land it among this board's
+ * own re-keys and below POOLED_SEQ_STEP, so `seq < POOLED_SEQ_STEP` ("this
+ * board's starts") would claim it; subtracting keeps it negative, and
+ * isPooledFromEarlierBoard says which it is. Never stored.
+ */
+export function pooledSeq(seq: number, boardIndex: number): number {
+  return seq < 0 ? seq - (boardIndex + 1) * POOLED_SEQ_STEP : seq + (boardIndex + 1) * POOLED_SEQ_STEP;
+}
+const pooledFromEarlier = new WeakSet<object>();
+/** True for a start earlierBoardsMarked pooled in from a board merged into this vehicle. */
+export function isPooledFromEarlierBoard(c: object): boolean {
+  return pooledFromEarlier.has(c);
+}
 const earlierMarked = new Map<string, { cranks: GradedCrank[]; anchors: RestedAnchor[] }>();
 
 /**
@@ -121,7 +139,11 @@ export async function earlierBoardsMarked(
       earlierMarked.set(key, one);
     }
     const current = (t: number | null | undefined) => fromS == null || (t != null && t >= fromS);
-    cranks.push(...one.cranks.filter((c) => current(c.epochS)).map((c) => ({ ...c, seq: c.seq + (i + 1) * POOLED_SEQ_STEP })));
+    for (const c of one.cranks.filter((x) => current(x.epochS))) {
+      const pooled = { ...c, seq: pooledSeq(c.seq, i) };
+      pooledFromEarlier.add(pooled);
+      cranks.push(pooled);
+    }
     anchors.push(...one.anchors.filter((a) => current(a.epochS)));
   }
   return { cranks, anchors, boundaries: bounds, setups };
