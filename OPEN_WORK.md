@@ -19,6 +19,26 @@ section Z for the current state.
 
 ---
 
+## E30. Asked for by Chris, 2026-11-10: a cleaner Trips page, like the car screen (E25). BUILT, branch `feat/trips-redesign` (draft PR on `perf/smooth-screens`; not merged, not published)
+
+"Update it like we did the vehicles so that it is cleaner, easier to read. We can still see all the information we want, but with a
+nice drop-down ... professional and clean and modern and easy to use for a normal individual. But if someone wants to see more
+detail, then they certainly can."
+
+- **Simple view, per drive:** when, how long, which car, and one line in words in the colour the net always had: "Battery gained
+  charge", "Battery lost charge", "No clear gain or loss", "Not judged yet" (`ui/driveVerdict.ts`, the list's old colour rule). A drive
+  in a window excluded for current shows that refusal in full instead; the implausible-readings count stays beside it. No amp-hour
+  figure is on the simple view, so none is shown without its band. The colour now also follows the printed number (a net printed
+  0.0 has no direction); on the real pull that changed no drive.
+- **Details, per drive (inset, as Technical details):** Net charge with its band, Alternator, Starts, unchanged. The card's top opens
+  the drive; Details sits outside that Pressable (the fleet card's VoiceOver rule).
+- **Drop-downs, closed:** "N starts with no drive" and "N events that were not a start", each with its caption and rows in one inset card.
+- **Nothing removed:** on the real pull (28 drives, 34 starts with no drive, 6 not starts), with everything open, the old and new tab
+  show the same strings: 0 removed, 0 shown fewer times, 5 added ("Details", two of the words, two section summaries), every net
+  figure the same text and colour. `tripsScreen.test` opens the starts section before reading a row; nothing else re-pinned.
+
+Not done: the drive screen (`trip/[id].tsx`) is not redesigned; E28 work was landing on it at the same time.
+
 ## E28. Asked for by Chris, 2026-11-10: "the mobile app feels pretty slow" (Trips, a large drive, vehicle -> Last start). BUILT, branch `perf/smooth-screens` (not merged, not published)
 
 Chris: "If I go to trips, sometimes it'll take a second to load. If I go to a larger trip, the phone will freeze until it

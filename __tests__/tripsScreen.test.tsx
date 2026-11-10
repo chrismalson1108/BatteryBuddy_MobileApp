@@ -34,6 +34,7 @@ jest.mock('expo-router', () => {
 
 import * as DB from '../src/db';
 import { fixtureStore, resetFixture } from '../test-utils/storeFixture';
+import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 
 const listSamples = DB.listSamples as unknown as jest.Mock;
 const listCranks = DB.listCranks as unknown as jest.Mock;
@@ -131,6 +132,9 @@ describe('Trips tab load', () => {
 
     await act(async () => { fixtureStore.setState({ fleet: fleetOf(B) }); });
     await settle();                                 // load 2: finished
+    // E30: the starts with no drive are a drop-down, closed by default. Opened here and left open, so the stale
+    // load's row would be on screen if it landed.
+    await openVehicleDisclosures(tree!);
     expect(textOf(tree!.toJSON())).toContain('Crank 2');
 
     await act(async () => { slowA.resolve([crank(1)]); });
