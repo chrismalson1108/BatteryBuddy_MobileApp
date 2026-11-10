@@ -3,19 +3,14 @@ import { ScrollView, View, Pressable, RefreshControl } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useRouter } from '../../ui/nav';
 
-import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { boardsOf } from '../../state/fleetSort';
-import { dqKindsAt } from '../../domain/sohEstimation';
-import { deriveTrips, cranksWithoutTrip, type Trip } from '../../domain/trips';
+import { cranksWithoutTrip, type Trip } from '../../domain/trips';
 import type { CrankEvent } from '../../device/contract';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { currentMeasuredTempC } from '../../domain/measuredTemp';
-import { bandText, tripBands, type TripBands } from '../../domain/tripBands';
-import { offsetCalFrom } from '../../lib/tripParkData';
-import type { TripCal } from '../../domain/tripBands';
-import type { DqAnnotation } from '../../domain/dataQuality';
-import { tempInvalidAtFor } from '../../lib/tempHealth';
+import { bandText, type TripBands } from '../../domain/tripBands';
+import { boardTrips } from '../../lib/tripsData';
 import { looseCrankVerdict, looseStartsCaption, NOT_STARTS_CAPTION, type LooseVerdict } from '../../domain/looseStarts';
 import { Body, Caption, Card, Divider, Heading, Row, Screen, SectionHeader, MoreText } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
@@ -27,13 +22,6 @@ export function humanDuration(s: number): string {
   const m = Math.round(s / 60);
   if (m < 90) return `${m} min`;
   return `${Math.floor(m / 60)} h ${m % 60} min`;
-}
-
-/** The first index whose epoch_s is at or after `t` (rows sorted by epoch_s, as DB.listSamples returns them). */
-function lowerBound(rows: readonly { epoch_s: number }[], t: number): number {
-  let lo = 0, hi = rows.length;
-  while (lo < hi) { const m = (lo + hi) >> 1; if (rows[m].epoch_s < t) lo = m + 1; else hi = m; }
-  return lo;
 }
 
 export function whenLabel(epochS: number): string {
@@ -89,6 +77,9 @@ export default function TripsScreen() {
   // figure where the board is known). The precision (APP-CURRENT) follows the drive's own band.
   const [bandsBy, setBandsBy] = useState<Record<string, TripBands>>({});
   const [caveatBy, setCaveatBy] = useState<Record<string, string[]>>({});
+  // ⚠️ "NO DRIVES YET" ONLY ONCE A LOAD HAS SAID SO (perf/smooth-screens). Before the first load landed the empty
+  // lists printed "No drives yet" over a board with 28 of them, for as long as the load took.
+  const [loaded, setLoaded] = useState(false);
 
   const load = useCallback(async (byUser: boolean) => {
     const mine = ++generation.current;
@@ -106,36 +97,19 @@ export default function TripsScreen() {
         seenBoards.add(dev);
         const earlierBoard = f.device?.device_id !== dev && f.movedBoard?.deviceId !== dev;
         nameBy[dev] = f.vehicle.name;
-        // From 0 on purpose: rollupAndPrune keeps raw samples for 14 days (longer
-        // only while the cloud mirror has not seen them), so this is bounded.
-        const log = await DB.listSamples(dev, 0);
-        const cranks = await DB.listCranks(dev, 500, null);
-        let cal: TripCal = { deviceId: dev };
-        try { cal = offsetCalFrom(await DB.listDeviceCalibration(dev), dev).cal; } catch { /* the unknown board's band */ }
-        let invalid: ((e: number, t: number | null) => boolean) | null = null;
-        try { invalid = await tempInvalidAtFor(dev, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }))); } catch { invalid = null; }
-        const tempValidAt = (e: number, t: number | null) => t != null && Number.isFinite(t) && invalid != null && !invalid(e, t);
-        let anns: DqAnnotation[] = [];
-        let annsFailed = false;
-        try { anns = await DB.listAnnotations(dev); } catch { anns = []; annsFailed = true; }
-        // The drives this vehicle made: on a board that moved on, none that began after its last start here.
-        // None inside a bench session either: a supply's voltage reads as an alternator.
-        const ts = deriveTrips(dev, log, cranks, { shuntMicroOhm: cal.shuntMicroOhm ?? null })
-          .filter((tr) => (madeUntil == null || tr.startedAt <= madeUntil + 60) && !dqKindsAt(anns, dev, tr.startedAt).includes('BENCH'));
-        // ⚠️ EACH DRIVE UNDER THE CALIBRATION IT WAS MEASURED UNDER (tripBands.tripCalAt, B4.2 review): a zero made
-        // after a drive does not narrow its band. Each drive gets its own slice of the log (sorted by epoch_s),
-        // not the whole log once per drive.
-        for (const tr of ts) {
-          const lo = lowerBound(log, tr.startedAt);
-          const hi = lowerBound(log, tr.endedAt + 1);
-          bandBy[tr.id] = tripBands(tr, log.slice(lo, hi), cal, { tempValidAt, annotations: anns, deviceZeroed: zeroed });
-        }
+        // The board's drives and their bands (lib/tripsData.ts): the log read, the temperature verdicts, deriveTrips
+        // and tripBands, computed as they always were but only when the log, the cranks, the annotations or the
+        // calibration have changed since the last load - not on every focus (perf/smooth-screens).
+        const { trips: ts, bandBy: boardBands, cranks, annotations: anns, annotationsFailed: annsFailed, tempValidAt, newest } =
+          await boardTrips(dev, { madeUntil, zeroed });
+        Object.assign(bandBy, boardBands);
         // ⚠️ THE CURRENT TEMPERATURE, OR NONE (B5.4, D11). This walked back to the newest VALID row, so on 733a's
         // stuck sensor it quoted the band "at the current temperature (20 °C)" (439 mA) where the unknown-temperature
         // band is 795 mA, and the Falcon's line cited 30 °C from a log that ended on 10-01. Only the newest row,
         // only when it is a measurement and current (measuredTemp.currentMeasuredTempC); otherwise null, and the
         // caveat gives the invalid-temperature band and says the board temperature is unknown.
-        const tempC = currentMeasuredTempC(log, tempValidAt, Math.floor(Date.now() / 1000));
+        // Only the newest row counts (currentMeasuredTempC), so it is the only one kept; worked out on every load.
+        const tempC = currentMeasuredTempC(newest ? [newest] : [], tempValidAt, Math.floor(Date.now() / 1000));
         const ratedAh = boardAh ?? f.battery?.rated_ah ?? null;
         // One caveat per calibration the listed drives were measured under; when there is more than one (drives
         // either side of a zero), each says which drives it covers.
@@ -164,6 +138,7 @@ export default function TripsScreen() {
       setNames(nameBy);
       setBandsBy(bandBy);
       setCaveatBy(cavBy);
+      setLoaded(true);
     } finally {
       // A superseded pull still stops its spinner; the newer load's result follows.
       if (byUser) setPulling(false);
@@ -197,7 +172,10 @@ export default function TripsScreen() {
         contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}
         refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => void load(true)} />}
       >
-        {trips.length === 0 && loose.length === 0 ? (
+        {!loaded ? (
+          <Card><Body dim>Loading drives…</Body></Card>
+        ) : null}
+        {loaded && trips.length === 0 && loose.length === 0 ? (
           <Card>
             <Heading>No drives yet</Heading>
             <Body dim>

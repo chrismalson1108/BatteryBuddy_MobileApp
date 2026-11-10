@@ -1,0 +1,108 @@
+/**
+ * perf/smooth-screens: the Trips tab no longer re-derives a board's drives from its raw log on every focus, and
+ * what it keeps is exactly what it computed before.
+ *
+ *  - The kept result is the one the tab's old inline code produced (deriveTrips, the bench filter, tripBands per
+ *    drive on that drive's slice of the log, under the board's calibration and temperature verdicts), on the real
+ *    733a fixture through the real src/db.
+ *  - A second load with nothing changed reads no log and computes nothing.
+ *  - A new sample, a new annotation, a retracted one or a different zeroed flag recomputes.
+ */
+import { loadStore, type StoreHarness } from '../test-utils/storeHarness';
+import { fixtureClockS, seedFixture } from '../test-utils/fixtureDb';
+
+jest.setTimeout(300_000);
+
+const NAME = '441d644f733a_20260929_20261020';
+let h: StoreHarness | null = null;
+afterEach(async () => { await h?.dispose(); h = null; jest.restoreAllMocks(); });
+
+async function setup() {
+  const nowS = fixtureClockS(NAME);
+  jest.spyOn(Date, 'now').mockReturnValue(nowS * 1000);
+  h = loadStore();
+  const s = await seedFixture(h, NAME);
+  const td = require('../src/lib/tripsData') as typeof import('../src/lib/tripsData');
+  td.clearBoardTripsCache();
+  return { DB: h.DB, td, dev: s.deviceId, nowS };
+}
+
+/** What src/app/(tabs)/trips.tsx computed per board before the cache (base 9fd7c70), inline. */
+async function oldInline(dev: string, madeUntil: number | null, zeroed: number | null) {
+  const DB = h!.DB;
+  const { deriveTrips } = require('../src/domain/trips') as typeof import('../src/domain/trips');
+  const { tripBands } = require('../src/domain/tripBands') as typeof import('../src/domain/tripBands');
+  const { offsetCalFrom } = require('../src/lib/tripParkData') as typeof import('../src/lib/tripParkData');
+  const { tempInvalidAtFor } = require('../src/lib/tempHealth') as typeof import('../src/lib/tempHealth');
+  const { dqKindsAt } = require('../src/domain/sohEstimation') as typeof import('../src/domain/sohEstimation');
+  const log = await DB.listSamples(dev, 0);
+  const cranks = await DB.listCranks(dev, 500, null);
+  let cal: any = { deviceId: dev };
+  try { cal = offsetCalFrom(await DB.listDeviceCalibration(dev), dev).cal; } catch { /* unknown board */ }
+  let invalid: ((e: number, t: number | null) => boolean) | null = null;
+  try { invalid = await tempInvalidAtFor(dev, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }))); } catch { invalid = null; }
+  const tempValidAt = (e: number, t: number | null) => t != null && Number.isFinite(t) && invalid != null && !invalid(e, t);
+  const anns = await DB.listAnnotations(dev);
+  const ts = deriveTrips(dev, log, cranks, { shuntMicroOhm: cal.shuntMicroOhm ?? null })
+    .filter((tr) => (madeUntil == null || tr.startedAt <= madeUntil + 60) && !dqKindsAt(anns, dev, tr.startedAt).includes('BENCH'));
+  const bandBy: Record<string, unknown> = {};
+  for (const tr of ts) bandBy[tr.id] = tripBands(tr, log.filter((p) => p.epoch_s >= tr.startedAt && p.epoch_s <= tr.endedAt), cal, { tempValidAt, annotations: anns, deviceZeroed: zeroed });
+  return { trips: ts, bandBy, cranks, anns, log, tempValidAt };
+}
+
+test('the kept drives and bands are what the tab computed before, on the real 733a fixture', async () => {
+  const { td, dev } = await setup();
+  const got = await td.boardTrips(dev, { madeUntil: null, zeroed: 0 });
+  const want = await oldInline(dev, null, 0);
+  expect(got.trips.length).toBeGreaterThan(0);
+  expect(got.trips).toEqual(want.trips);
+  expect(got.bandBy).toEqual(want.bandBy);
+  expect(got.cranks).toEqual(want.cranks);
+  expect(got.annotations).toEqual(want.anns);
+  for (const r of want.log) expect(got.tempValidAt(r.epoch_s, r.temp_c)).toBe(want.tempValidAt(r.epoch_s, r.temp_c));
+  const newest = want.log[want.log.length - 1];
+  expect(got.newest).toEqual({ epoch_s: newest.epoch_s, temp_c: newest.temp_c });
+});
+
+test('nothing changed: the second load reads no log and computes nothing; a change recomputes', async () => {
+  const { DB, td, dev } = await setup();
+  const listSamples = jest.spyOn(DB, 'listSamples');
+  const first = await td.boardTrips(dev, { madeUntil: null, zeroed: 0 });
+  const computed = td.boardTripsComputeCount();
+  expect(listSamples).toHaveBeenCalledTimes(1);
+
+  const again = await td.boardTrips(dev, { madeUntil: null, zeroed: 0 });
+  expect(again).toBe(first);
+  expect(td.boardTripsComputeCount()).toBe(computed);
+  expect(listSamples).toHaveBeenCalledTimes(1);
+
+  // A new sample (a sync landed): the log is read again and the result is new.
+  const last = first.newest!;
+  await DB.insertSamples(dev, [{ epochS: last.epoch_s + 30, volts: 12.61, amps: -0.2, tempC: 21, soc: null }]);
+  const afterSample = await td.boardTrips(dev, { madeUntil: null, zeroed: 0 });
+  expect(afterSample).not.toBe(first);
+  expect(td.boardTripsComputeCount()).toBe(computed + 1);
+  expect(listSamples).toHaveBeenCalledTimes(2);
+  expect(afterSample.newest).toEqual({ epoch_s: last.epoch_s + 30, temp_c: 21 });
+
+  // A new annotation recomputes; so does retracting it.
+  const t0 = afterSample.trips[afterSample.trips.length - 1].startedAt;
+  await DB.insertAnnotationIfAbsent({
+    id: `${dev}:BENCH:${t0 - 10}`, device_id: dev, kind: 'BENCH', from_s: t0 - 10, to_s: t0 + 10, source: 'owner', detector: null,
+    detector_version: null, params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0,
+  });
+  const benched = await td.boardTrips(dev, { madeUntil: null, zeroed: 0 });
+  expect(td.boardTripsComputeCount()).toBe(computed + 2);
+  expect(benched.trips.some((tr) => tr.startedAt === t0)).toBe(false);   // a bench session is not a drive
+  expect(benched.trips).toEqual((await oldInline(dev, null, 0)).trips);
+  await DB.retractAnnotation(`${dev}:BENCH:${t0 - 10}`);
+  const unbenched = await td.boardTrips(dev, { madeUntil: null, zeroed: 0 });
+  expect(td.boardTripsComputeCount()).toBe(computed + 3);
+  expect(unbenched.trips.some((tr) => tr.startedAt === t0)).toBe(true);
+
+  // The board's zeroed flag and moved-on bound are part of the key.
+  await td.boardTrips(dev, { madeUntil: null, zeroed: 1 });
+  expect(td.boardTripsComputeCount()).toBe(computed + 4);
+  await td.boardTrips(dev, { madeUntil: t0, zeroed: 1 });
+  expect(td.boardTripsComputeCount()).toBe(computed + 5);
+});

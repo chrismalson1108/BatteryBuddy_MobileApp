@@ -1368,6 +1368,21 @@ export async function sampleSpanFingerprint(deviceId: string, sinceEpoch: number
 }
 
 /**
+ * sampleSpanFingerprint and the rows' values: also the totals of volts, amps and temp_c and the count of
+ * temperatures, computed in SQLite with no rows materialised. A screen that keeps a result computed from the
+ * whole log (lib/tripsData.ts) reuses it only while this is unchanged, so even a row deleted and written back
+ * with other values is a new log.
+ */
+export async function sampleContentStamp(deviceId: string, sinceEpoch: number, untilEpoch: number): Promise<string> {
+  const r = await (await db()).getFirstAsync<Record<string, number | null>>(
+    `SELECT COUNT(*) n, SUM(epoch_s) s, MIN(epoch_s) a, MAX(epoch_s) b, TOTAL(volts) v, TOTAL(amps) i,
+            TOTAL(temp_c) t, COUNT(temp_c) tn, TOTAL(soc) c
+       FROM samples WHERE device_id = ? AND epoch_s BETWEEN ? AND ?`,
+    [deviceId, sinceEpoch, untilEpoch]);
+  return ['n', 's', 'a', 'b', 'v', 'i', 't', 'tn', 'c'].map((k) => r?.[k] ?? '').join(':');
+}
+
+/**
  * How many samples lie in [sinceEpoch, untilEpoch], both inclusive: a primary-key range count, no rows
  * materialised. The alert pass's park-row cache (alertInputs.parkRowsIncremental) uses it to notice a
  * backfilled row before reusing what it already read.

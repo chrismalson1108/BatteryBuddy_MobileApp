@@ -1,0 +1,105 @@
+/**
+ * One board's drives for the Trips tab, computed once per change in what they are computed from.
+ *
+ * ⚠️ WHY (perf/smooth-screens, Chris 2026-11-10: "If I go to trips, sometimes it'll take a second to load").
+ * Every focus of the tab re-read the board's whole log (31k rows on 1c8f5733cfae), re-judged every row's
+ * temperature, re-derived every drive and re-banded each one - the same answer each time unless a sync had landed.
+ * Now the expensive part is kept per board and reused while its inputs are unchanged:
+ *   - the log, by sampleContentStamp over the same window listSamples(dev, 0) reads ([0, now]): rows are
+ *     INSERT OR IGNORE and never edited, and the stamp also sums the values, so any insert, prune or rewrite
+ *     inside the window changes it;
+ *   - the cranks, annotations and calibration snapshots, which are small, are read every time and compared
+ *     whole (their JSON), so an edit to any field of any row is a different key;
+ *   - the board's moved-on bound and zeroed flag.
+ * Any change recomputes exactly what the tab computed before; nothing is approximated. What depends on the
+ * clock (the caveat's current temperature) is NOT cached: the caller works it out on every load from the newest
+ * row, which is all currentMeasuredTempC reads.
+ */
+import * as DB from '../db';
+import type { CrankEvent } from '../device/contract';
+import type { DqAnnotation } from '../domain/dataQuality';
+import { dqKindsAt } from '../domain/sohEstimation';
+import { tripBands, type TripBands, type TripCal } from '../domain/tripBands';
+import { deriveTrips, type Trip } from '../domain/trips';
+import { tempInvalidAtFor } from './tempHealth';
+import { offsetCalFrom } from './tripParkData';
+
+export interface BoardTrips {
+  /** The drives this vehicle made on the board, newest first (deriveTrips' order), bench sessions left out. */
+  trips: Trip[];
+  /** Each drive's bands, by trip id. */
+  bandBy: Record<string, TripBands>;
+  /** listCranks(dev, 500, null), as read. */
+  cranks: CrankEvent[];
+  annotations: DqAnnotation[];
+  annotationsFailed: boolean;
+  /** The B1.6 verdict on a logged temperature: a measurement, not stuck, not excluded. */
+  tempValidAt: (epochS: number, tempC: number | null) => boolean;
+  /** The newest row of the log (the only one currentMeasuredTempC reads), or null when the log is empty. */
+  newest: { epoch_s: number; temp_c: number | null } | null;
+}
+
+/** The first index whose epoch_s is at or after `t` (rows sorted by epoch_s, as DB.listSamples returns them). */
+function lowerBound(rows: readonly { epoch_s: number }[], t: number): number {
+  let lo = 0, hi = rows.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (rows[m].epoch_s < t) lo = m + 1; else hi = m; }
+  return lo;
+}
+
+const cache = new Map<string, { key: string; value: BoardTrips }>();
+let computed = 0;
+
+/** How many times boardTrips has computed rather than reused (tests pin the reuse). */
+export function boardTripsComputeCount(): number { return computed; }
+/** Forget every kept result (tests; a reset of the phone's data). */
+export function clearBoardTripsCache(): void { cache.clear(); }
+
+export async function boardTrips(
+  dev: string, opts: { madeUntil: number | null; zeroed: number | boolean | null | undefined },
+): Promise<BoardTrips> {
+  const nowS = Math.floor(Date.now() / 1000);
+  const cranks = await DB.listCranks(dev, 500, null);
+  let snaps: DB.DeviceCalibrationRow[] | null = null;
+  try { snaps = await DB.listDeviceCalibration(dev); } catch { snaps = null; }
+  let anns: DqAnnotation[] = [];
+  let annsFailed = false;
+  try { anns = await DB.listAnnotations(dev); } catch { anns = []; annsFailed = true; }
+  // A stamp that cannot be read keeps nothing: the board is computed afresh, as it always was.
+  let stamp: string | null = null;
+  try { stamp = await DB.sampleContentStamp(dev, 0, nowS); } catch { stamp = null; }
+  const key = stamp == null ? null : JSON.stringify([opts.madeUntil, opts.zeroed ?? null, stamp, cranks, snaps, anns, annsFailed]);
+  const hit = cache.get(dev);
+  if (key != null && hit && hit.key === key) return hit.value;
+
+  computed += 1;
+  // From 0 on purpose: rollupAndPrune keeps raw samples for 14 days (longer
+  // only while the cloud mirror has not seen them), so this is bounded.
+  const log = await DB.listSamples(dev, 0, nowS);
+  let cal: TripCal = { deviceId: dev };
+  try { if (snaps) cal = offsetCalFrom(snaps, dev).cal; } catch { /* the unknown board's band */ }
+  let invalid: ((e: number, t: number | null) => boolean) | null = null;
+  try { invalid = await tempInvalidAtFor(dev, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }))); } catch { invalid = null; }
+  const tempValidAt = (e: number, t: number | null) => t != null && Number.isFinite(t) && invalid != null && !invalid(e, t);
+  // The drives this vehicle made: on a board that moved on, none that began after its last start here.
+  // None inside a bench session either: a supply's voltage reads as an alternator.
+  const madeUntil = opts.madeUntil;
+  const trips = deriveTrips(dev, log, cranks, { shuntMicroOhm: cal.shuntMicroOhm ?? null })
+    .filter((tr) => (madeUntil == null || tr.startedAt <= madeUntil + 60) && !dqKindsAt(anns, dev, tr.startedAt).includes('BENCH'));
+  // ⚠️ EACH DRIVE UNDER THE CALIBRATION IT WAS MEASURED UNDER (tripBands.tripCalAt, B4.2 review): a zero made
+  // after a drive does not narrow its band. Each drive gets its own slice of the log (sorted by epoch_s),
+  // not the whole log once per drive.
+  const bandBy: Record<string, TripBands> = {};
+  for (const tr of trips) {
+    const lo = lowerBound(log, tr.startedAt);
+    const hi = lowerBound(log, tr.endedAt + 1);
+    bandBy[tr.id] = tripBands(tr, log.slice(lo, hi), cal, { tempValidAt, annotations: anns, deviceZeroed: opts.zeroed });
+  }
+  let newest: BoardTrips['newest'] = null;
+  for (const r of log) if (Number.isFinite(r.epoch_s) && (newest == null || r.epoch_s > newest.epoch_s)) newest = r;
+  const value: BoardTrips = {
+    trips, bandBy, cranks, annotations: anns, annotationsFailed: annsFailed, tempValidAt,
+    newest: newest ? { epoch_s: newest.epoch_s, temp_c: newest.temp_c } : null,
+  };
+  if (key != null) cache.set(dev, { key, value }); else cache.delete(dev);
+  return value;
+}
