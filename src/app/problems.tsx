@@ -15,7 +15,8 @@ import { FlatList, Pressable, RefreshControl, Share, Switch, Text, View } from '
 import { useFocusEffect } from 'expo-router';
 
 import {
-  CATEGORY_LABELS, filterTimeline, routineDropSummary, timelineText, visibleEntries, type ProblemCategory, type ProblemEntry,
+  CATEGORY_LABELS, emptyListCopy, filterTimeline, hiddenNotes, routineDropSummary, timelineText, visibleEntries,
+  type ProblemCategory, type ProblemEntry,
 } from '../domain/problems';
 import {
   loadTimeline, markSeen, seenMs, setShowLinkLost, setShowRoutine, showLinkLost, showRoutine, TIMELINE_DAYS,
@@ -79,6 +80,11 @@ export default function ProblemsScreen() {
   const visible = useMemo(() => (entries ? visibleEntries(entries, routineOn, dropsOn) : []), [entries, routineOn, dropsOn]);
   const routineCount = useMemo(() => (entries ?? []).filter((e) => e.routine).length, [entries]);
   const dropSummary = useMemo(() => routineDropSummary(entries ?? []), [entries]);
+  // What the switches hide from the category on screen: said in the share
+  // text and the empty list, so neither reads as "nothing happened".
+  const notes = useMemo(() => hiddenNotes(
+    (entries ?? []).filter((e) => filter === 'all' || e.category === filter), routineOn, dropsOn),
+  [entries, filter, routineOn, dropsOn]);
 
   const toggleRoutine = (on: boolean) => {
     setRoutineOn(on);
@@ -100,7 +106,7 @@ export default function ProblemsScreen() {
 
   const share = async () => {
     try {
-      await Share.share({ message: timelineText(shown, fmtTime) });
+      await Share.share({ message: timelineText(shown, fmtTime, notes) });
     } catch (e) {
       logError(e, { category: 'app', severity: 'warning', code: 'problems.share_failed',
         message: 'Sharing the problems list failed' });
@@ -146,9 +152,10 @@ export default function ProblemsScreen() {
         <View style={{ flex: 1 }}>
           <Text style={[T.body, { color: t.text }]}>Show lost connections</Text>
           <Caption testID="problems-link-lost-caption">
-            The connection drops every time the phone leaves the car. Those ordinary drops, and the reconnects
-            (or failed reconnects) right after them, are hidden unless this is on. A drop during a download or firmware update, around a board
-            restart, in a quick run of drops, or with an error is always shown.
+            The connection drops every time the phone leaves the car. Hidden unless this is on: a drop that lasted
+            over a minute, with no board restart around it, no download or firmware update under way and no run of
+            other drops - and the reconnect or failed reconnect right after it. Every other drop is shown, including
+            any the app cannot check yet.
             {dropSummary ? (dropsOn ? ` (${dropSummary.replace(/ hidden$/, '')} shown.)` : ` ${dropSummary}.`) : ''}
           </Caption>
         </View>
@@ -181,9 +188,7 @@ export default function ProblemsScreen() {
         refreshControl={<RefreshControl refreshing={refreshing}
           onRefresh={async () => { setRefreshing(true); await load(); setRefreshing(false); }} />}
         ListEmptyComponent={entries == null ? null : (
-          <EmptyState
-            title={filter === 'all' ? 'Nothing recorded' : `No ${CATEGORY_LABELS[filter].toLowerCase()} entries`}
-            body="When something goes wrong with the board, the connection, a sync or the app, it will be listed here." />
+          <EmptyState {...emptyListCopy(entries, filter, routineOn, dropsOn)} />
         )}
         renderItem={({ item: e }) => {
           const expanded = open.has(e.key);

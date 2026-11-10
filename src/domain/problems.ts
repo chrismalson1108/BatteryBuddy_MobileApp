@@ -64,10 +64,12 @@ export interface ProblemEntry {
  *
  * "Bluetooth is turned off" (16 of the 300 newest app_events, 2026-11-10) is
  * the phone's own radio being off: nothing about the board, so routine too.
+ * Matched as that whole phrase: a bare "turned off" would also take any
+ * future message about something else being turned off.
  */
 export function isRoutineAttempt(code: string, message: string): boolean {
   if (code !== 'connect.failed') return false;
-  return /operation timed out|unknown state|powered ?off|turned off|unauthori[sz]ed|resetting|not found|could not find/i.test(message);
+  return /operation timed out|unknown state|powered ?off|bluetooth is turned off|unauthori[sz]ed|resetting|not found|could not find/i.test(message);
 }
 
 export const BOOT_SAME_S = 10;
@@ -83,6 +85,8 @@ export const RAPID_DROPS = 3;
 export const RAPID_WINDOW_S = 600;
 /** A failed reconnect this soon after a routine drop is the tail of the same walk-away. */
 export const DROP_TAIL_S = 15;
+/** A drop the phone reconnected from this soon is not a walk-away: the phone never left. */
+export const DROP_BACK_WITHIN_S = 60;
 
 /**
  * Is this app_event the automatic reconnect failing right after a routine
@@ -117,7 +121,10 @@ export function isDropTail(e: AppEventRow, hiddenDowns: readonly LinkRowWithDevi
  *  2. No sync or firmware app_event for that board (or for no board) lies
  *     within DROP_NEAR_TRANSFER_S of it. A drop mid-download logs sync.failed
  *     "was disconnected" in the same second (11-06 20:42:54, 11-09 01:26:18,
- *     11-10 18:27:33); a drop mid-update logs ota.*.
+ *     11-10 18:27:33); a drop mid-update logs ota.*. When `appEventsFromMs`
+ *     says the app_events read was capped there, a drop whose window reaches
+ *     back to it (epoch_s - DROP_NEAR_TRANSFER_S <= that time) cannot be
+ *     checked, and is shown.
  *  3. The board was not freshly booted: the 'up' that began this connection
  *     has an uptime, and implies a boot more than DROP_AFTER_BOOT_S before
  *     the drop. No such 'up' in the window, or no uptime on it: shown.
@@ -126,9 +133,23 @@ export function isDropTail(e: AppEventRow, hiddenDowns: readonly LinkRowWithDevi
  *     away, or the board is down) or an unreadable status: shown, because
  *     whether it reset is not known yet. On 11-05 every BROWNOUT/WDT reset
  *     was a plain "link lost" here, and only the next 'up' told them apart.
+ *     The phone stamps 'down' when it notices the loss, which can be after
+ *     the board has already restarted, so a boot up to BOOT_SAME_S before
+ *     the drop still counts as a restart across it.
  *  5. It is not one of RAPID_DROPS or more drops of that board within
  *     RAPID_WINDOW_S (connect, drop, connect, drop is a fault, not a walk).
  *     Every 'down' row counts, including two in a row with no 'up' between.
+ *  6. The phone stayed away: the next 'up' came more than DROP_BACK_WITHIN_S
+ *     after the drop. A drop the phone recovered from inside a minute is not
+ *     a walk-away. 441d644f733a, 2026-10-07 16:39:30: the link dropped and
+ *     was back 3 s later on the same boot, while the engine was charging
+ *     (14.11 V, +6 to +8 A) and GPS read 15.4 m/s - mid-drive.
+ *
+ * At the same second an 'up' sorts BEFORE a 'down': connect, then drop. When
+ * a board panics as the phone connects, the phone can write both rows in one
+ * second; the other order put the drop before that connect, took the connect
+ * as its long-uptime reconnect, and hid the drop. (No such pair in the
+ * 2026-10-01..11-10 rows; the order is pinned by a test.)
  *
  * A non-boot 'up' ("Reconnected to the board") is routine only when the row
  * just before it, for that board, is a routine 'down' - so a kept drop keeps
@@ -140,11 +161,16 @@ export function isDropTail(e: AppEventRow, hiddenDowns: readonly LinkRowWithDevi
 export function routineDrops(
   linkRows: readonly LinkRowWithDevice[],
   appEvents: readonly AppEventRow[] = [],
+  appEventsFromMs: number | null = null,
 ): Set<LinkRowWithDevice> {
   const out = new Set<LinkRowWithDevice>();
   const transfers = appEvents
     .filter((e) => e.category === 'sync' || e.category === 'firmware')
     .map((e) => ({ dev: e.device_id, s: e.epoch_ms / 1000 }));
+  // Where a capped app_events read stops. Before it, a transfer may exist
+  // that was never read. `<=`: rows at that exact instant may have been cut.
+  const unchecked = (r: LinkRowWithDevice) =>
+    appEventsFromMs != null && r.epoch_s - DROP_NEAR_TRANSFER_S <= appEventsFromMs / 1000;
   const byDev = new Map<string, LinkRowWithDevice[]>();
   for (const r of linkRows) {
     if (r.event !== 'up' && r.event !== 'down') continue;
@@ -152,9 +178,9 @@ export function routineDrops(
   }
   const bootOf = (r: LinkRowWithDevice) => (r.uptime_ms == null ? null : r.epoch_s - r.uptime_ms / 1000);
   for (const [dev, rowsIn] of byDev) {
-    // Oldest first; at the same second a 'down' sorts before the 'up' it precedes.
+    // Oldest first; at the same second an 'up' sorts before a 'down' (see above).
     const rows = rowsIn.slice().sort((a, b) => a.epoch_s - b.epoch_s
-      || (a.event === b.event ? 0 : a.event === 'down' ? -1 : 1));
+      || (a.event === b.event ? 0 : a.event === 'up' ? -1 : 1));
     const downs = rows.filter((r) => r.event === 'down');
     const rapid = new Set<LinkRowWithDevice>();
     for (let j = 0; j + RAPID_DROPS - 1 < downs.length; j++) {
@@ -172,6 +198,7 @@ export function routineDrops(
         continue;
       }
       if (r.reason !== PLAIN_LINK_LOST) continue;                       // 1
+      if (unchecked(r)) continue;                                       // 2, cannot check
       if (transfers.some((t) => (t.dev == null || t.dev === dev)
         && Math.abs(t.s - r.epoch_s) <= DROP_NEAR_TRANSFER_S)) continue; // 2
       let before: LinkRowWithDevice | undefined;
@@ -182,6 +209,7 @@ export function routineDrops(
       const bootAfter = after ? bootOf(after) : null;
       if (bootAfter == null || bootAfter >= r.epoch_s - BOOT_SAME_S) continue; // 4
       if (rapid.has(r)) continue;                                       // 5
+      if (after!.epoch_s - r.epoch_s <= DROP_BACK_WITHIN_S) continue;   // 6
       out.add(r);
     }
   }
@@ -279,6 +307,8 @@ function linkEntry(r: LinkRowWithDevice, names: ReadonlyMap<string, string>, rou
  *
  * `names` maps device_id -> vehicle or device name; `firmware` maps
  * device_id -> the firmware it last reported (for pre-0.29 reset labels).
+ * `appEventsFromMs` is where a capped app_events read stopped, or null when
+ * the read was complete (see routineDrops, rule 2).
  */
 export function buildTimeline(
   appEvents: readonly AppEventRow[],
@@ -286,8 +316,9 @@ export function buildTimeline(
   names: ReadonlyMap<string, string> = new Map(),
   firmware: ReadonlyMap<string, string | null> = new Map(),
   rebootRows: readonly RebootReading[] = [],
+  appEventsFromMs: number | null = null,
 ): ProblemEntry[] {
-  const routine = routineDrops(linkRows, appEvents);
+  const routine = routineDrops(linkRows, appEvents, appEventsFromMs);
   const hiddenDowns = [...routine].filter((r) => r.event === 'down');
   const out: ProblemEntry[] = appEvents.map((e) => appEntry(e, names, isDropTail(e, hiddenDowns)));
 
@@ -423,8 +454,52 @@ export function routineDropSummary(entries: readonly ProblemEntry[]): string | n
   return `${list} hidden`;
 }
 
-/** Plain text for Share: newest first, one block per entry. */
-export function timelineText(entries: readonly ProblemEntry[], fmt: (ms: number) => string, max = 200): string {
+/**
+ * What the two switches are hiding from `entries`, one line per switch that
+ * hides anything, for the share text and the empty list - so a shared or
+ * empty list says rows were left out rather than reading as "nothing
+ * happened". Pass the entries of the category on screen. An entry both
+ * switches would hide is counted once, under lost connections. Empty when
+ * nothing is hidden.
+ */
+export function hiddenNotes(entries: readonly ProblemEntry[], showRoutine = false, showDrops = false): string[] {
+  const out: string[] = [];
+  const drops = showDrops ? null : routineDropSummary(entries);
+  if (drops) out.push(`${drops} ("Show lost connections" is off)`);
+  const attempts = showRoutine ? 0 : entries.filter((e) => e.routine && (showDrops || !e.routineDrop)).length;
+  if (attempts) out.push(`${attempts} connection attempt${attempts === 1 ? '' : 's'} hidden ("Show connection attempts" is off)`);
+  return out;
+}
+
+/**
+ * The empty list's title and body. "Nothing recorded" only when nothing is;
+ * when the switches hid every entry in view, it says how many and how to see
+ * them.
+ */
+export function emptyListCopy(entries: readonly ProblemEntry[], category: ProblemCategory | 'all',
+  showRoutine = false, showDrops = false): { title: string; body: string } {
+  const inView = category === 'all' ? entries : entries.filter((e) => e.category === category);
+  const what = category === 'all' ? '' : `${CATEGORY_LABELS[category].toLowerCase()} `;
+  const notes = hiddenNotes(inView, showRoutine, showDrops);
+  if (!notes.length) {
+    return {
+      title: category === 'all' ? 'Nothing recorded' : `No ${what}entries`,
+      body: 'When something goes wrong with the board, the connection, a sync or the app, it will be listed here.',
+    };
+  }
+  const n = inView.length - visibleEntries(inView, showRoutine, showDrops).length;
+  return {
+    title: `${n} ${what}${n === 1 ? 'entry is' : 'entries are'} hidden`,
+    body: `${notes.join('. ')}. Turn ${notes.length > 1 ? 'those switches' : 'that switch'} on above to see ${n === 1 ? 'it' : 'them'}.`,
+  };
+}
+
+/**
+ * Plain text for Share: newest first, one block per entry. `notes`
+ * (hiddenNotes) go under the heading, so a shared list says what it left out.
+ */
+export function timelineText(entries: readonly ProblemEntry[], fmt: (ms: number) => string,
+  notes: readonly string[] = [], max = 200): string {
   const shown = entries.slice(0, max);
   const blocks = shown.map((e) => {
     const head = `${fmt(e.atMs)}  [${CATEGORY_LABELS[e.category]} · ${e.severity}]  ${e.title}`;
@@ -432,5 +507,6 @@ export function timelineText(entries: readonly ProblemEntry[], fmt: (ms: number)
     return [head, ...(who ? [`  board: ${who}`] : []), ...e.detail.map((l) => `  ${l}`)].join('\n');
   });
   const more = entries.length > shown.length ? `\n\n(${entries.length - shown.length} older entries not included)` : '';
-  return `BatteryBuddy problems & events\n\n${blocks.join('\n\n')}${more}`;
+  const left = notes.length ? `\n${notes.join('\n')}` : '';
+  return `BatteryBuddy problems & events${left}\n\n${blocks.join('\n\n')}${more}`;
 }

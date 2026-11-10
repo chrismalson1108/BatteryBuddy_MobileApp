@@ -13,8 +13,8 @@
 jest.mock('expo-sqlite', () => require('../test-utils/expoSqliteShim'));
 
 import {
-  buildTimeline, countNew, filterTimeline, isRoutineAttempt, missedRestarts, PLAIN_LINK_LOST, routineDropSummary, routineDrops,
-  timelineText, visibleEntries, type LinkRowWithDevice,
+  buildTimeline, countNew, emptyListCopy, filterTimeline, hiddenNotes, isRoutineAttempt, missedRestarts, PLAIN_LINK_LOST,
+  routineDropSummary, routineDrops, timelineText, visibleEntries, type LinkRowWithDevice, type ProblemEntry,
 } from '../src/domain/problems';
 import { lastResetFromColumns } from '../src/domain/crashReport';
 import type { AppEventRow } from '../src/db';
@@ -495,9 +495,15 @@ describe('ordinary lost connections are hidden by default; a drop that looks lik
     const rows = [upAt(T, 111_000), lost(T + 100), upAt(T + 105, 111_105), lost(T + 145), lost(T + 154),
       upAt(T + 15 * H, 165_482)];
     expect(routineDrops(rows).size).toBe(0);
-    // Two drops in a minute (11-10 01:03:51, 01:04:32: the edge of range) stay routine.
-    const pair = [upAt(T, 354_216), lost(T + 1592), upAt(T + 1622, 355_838), lost(T + 1633), upAt(T + 18 * H, 418_390)];
-    expect(routineDrops(pair).size).toBe(2);
+    // Two drops in a minute (11-10 01:03:51, 01:04:32: the edge of range) are not a run. The first
+    // was back in 30 s, so it is kept for that (rule 6), not as a run; the second is routine.
+    const p1 = lost(T + 1592), p2 = lost(T + 1633);
+    const pair = [upAt(T, 354_216), p1, upAt(T + 1622, 355_838), p2, upAt(T + 18 * H, 418_390)];
+    expect(routineDrops(pair)).toEqual(new Set([p2]));
+    // Two drops five minutes apart, each away for over a minute: both routine, still not a run.
+    const q1 = lost(T + 1592), q2 = lost(T + 1892);
+    const apart = [upAt(T, 354_216), q1, upAt(T + 1700, 355_916), q2, upAt(T + 18 * H, 418_390)];
+    expect(routineDrops(apart)).toEqual(new Set([q1, q2]));
   });
 
   test('a drop with an error from the stack, or no reason at all, is kept', () => {
@@ -587,5 +593,161 @@ describe('ordinary lost connections are hidden by default; a drop that looks lik
     expect(visibleEntries(t, true).map((e) => e.key)).not.toContain(keyOf(walkDown));
     expect(visibleEntries(t, false, true).map((e) => e.key)).toEqual(expect.arrayContaining([keyOf(walkDown)]));
     expect(visibleEntries(t, false, true).map((e) => e.key)).not.toContain('app:c1');
+  });
+
+  /* ---- ship-gate review fixes ---- */
+
+  test('a drop the phone was back from in 3 s is kept: it was mid-drive (441d644f733a, 10-07 16:39:30)', () => {
+    // The real rows. Every 'up' of that boot carries crash=SW; the engine was charging (14.11 V,
+    // +6 to +8 A) and GPS read 15.4 m/s 16 s after the drop. The phone never left.
+    const sw = { reset_reason: 3, crash_flags: 67, exc_pc: 1074812170 };
+    const u1 = up(T, 172_942_538, { ...sw, reason: 'boot=SW uptime=172942.5s heap=24428 crash=SW' });        // 16:38:50
+    const drive = lost(T + 40);                                                                              // 16:39:30
+    const u2 = up(T + 43, 172_985_438, { ...sw, reason: 'boot=SW uptime=172985.4s heap=24080 crash=SW' });   // 16:39:33
+    const parked = lost(T + 695);                                                                            // 16:50:25
+    const u3 = up(T + 965, 173_907_444, { ...sw, reason: 'boot=SW uptime=173907.4s heap=23604 crash=SW' });  // 16:54:55
+    const rows = [u1, drive, u2, parked, u3];
+    // Same boot on both sides and no transfer: before the fix this drop was hidden.
+    expect(routineDrops(rows)).toEqual(new Set([parked]));
+    const t = buildTimeline([], rows);
+    expect(visibleEntries(t).map((e) => e.key)).toContain(keyOf(drive));
+    expect(visibleEntries(t).map((e) => e.key)).not.toContain(keyOf(parked));
+    // The edge: back within a minute is kept (10-07 23:56:04 was back in 59 s); over a minute is not.
+    const back = (gap: number) => up(T + 40 + gap, 172_942_538 + (40 + gap) * 1000, sw);
+    expect(routineDrops([u1, drive, back(59)]).size).toBe(0);
+    expect(routineDrops([u1, drive, back(60)]).size).toBe(0);
+    expect(routineDrops([u1, drive, back(61)])).toEqual(new Set([drive]));
+  });
+
+  test('when the app_events read was capped, a drop it cannot check for a transfer is shown', () => {
+    const rows = [walkUp, walkDown, walkBack];
+    const D = walkDown.epoch_s;
+    const fromS = (s: number) => s * 1000;
+    expect(routineDrops(rows, [], null)).toEqual(new Set([walkDown]));     // the read was complete
+    expect(routineDrops(rows, [], fromS(D + 30)).size).toBe(0);            // the read stops after the drop
+    expect(routineDrops(rows, [], fromS(D - 30)).size).toBe(0);            // ...or inside its 60 s window
+    expect(routineDrops(rows, [], fromS(D - 60)).size).toBe(0);            // ...or at the window's edge
+    expect(routineDrops(rows, [], fromS(D - 61))).toEqual(new Set([walkDown]));   // the whole window was read
+    // buildTimeline passes it through.
+    const t = buildTimeline([], rows, new Map(), new Map(), [], fromS(D - 30));
+    expect(t.find((e) => e.key === keyOf(walkDown))!.routineDrop).toBeUndefined();
+    expect(buildTimeline([], rows).find((e) => e.key === keyOf(walkDown))!.routineDrop).toBe(true);
+  });
+
+  test('loadTimeline: a full app_events read hands its oldest row to the drop check', async () => {
+    let DB!: Repo; let PD!: typeof import('../src/lib/problemsData');
+    jest.isolateModules(() => { DB = require('../src/db'); PD = require('../src/lib/problemsData'); });
+    const nowMs = (T + 10 * H) * 1000;
+    // A walk-away on firmware before 0.29: up, plain drop, up on the same boot half an hour later.
+    await DB.recordLinkEvent(DEV, 'up', null, T, { resetReason: 1, uptimeMs: 418_434_000 });
+    await DB.recordLinkEvent(DEV, 'down', PLAIN_LINK_LOST, T + 1044);
+    await DB.recordLinkEvent(DEV, 'up', null, T + 2906, { resetReason: 1, uptimeMs: 418_434_000 + 2_906_000 });
+    // One short of a full read, every row an hour after the drop and none a download or update.
+    const err = (id: string, ms: number) => appRow({ id, category: 'app', code: 'js.exception', message: 'x', epoch_ms: ms });
+    for (let i = 0; i < PD.APP_EVENTS_READ - 1; i++) await DB.insertAppEvent(err(`n${i}`, (T + 2 * H) * 1000 + i));
+    const dropOf = (t: ProblemEntry[]) => t.find((e) => e.key === `link:${DEV}:${T + 1044}:down`)!;
+    expect(dropOf(await PD.loadTimeline(nowMs)).routineDrop).toBe(true);           // everything read: checked
+    await DB.insertAppEvent(err('full', (T + 3 * H) * 1000));
+    expect(dropOf(await PD.loadTimeline(nowMs)).routineDrop).toBeUndefined();      // full read: older rows unread
+  });
+
+  test('a drop in the same second as the connect is kept (connect at T, drop at T, back at T+8 to a 5 s boot)', () => {
+    // Firmware before 0.29: a long-uptime 'up' is a "Reconnected" entry.
+    const a = up(T - 7200, 3_600_000);
+    const walk = lost(T - 6000);                              // walked away
+    const back = up(T, 3_600_000 + 7_200_000);                // came back, connected at T...
+    const crash = lost(T);                                    // ...and lost it in the same second
+    const boot = up(T + 8, 5_000, { reset_reason: 4, reason: 'boot=PANIC uptime=5.0s' });
+    const rows = [boot, crash, back, walk, a];                // newest first, as listAllLinkEvents returns them
+    // The connect at T is the reconnect after the walk-away, hidden with it; the drop is kept.
+    expect(routineDrops(rows)).toEqual(new Set([walk, back]));
+    const t = buildTimeline([], rows);
+    const shown = visibleEntries(t).map((e) => e.key);
+    expect(shown).toContain(keyOf(crash));
+    expect(visibleEntries(t).some((e) => /^Board restarted/.test(e.title))).toBe(true);
+  });
+
+  test('a restart up to 10 s BEFORE the drop is still a restart across it (the phone stamps the drop late)', () => {
+    const d = lost(T + 1044);
+    // Back 200 s later to a board up 204 s: it booted 4 s before the phone wrote the 'down'.
+    const late = up(T + 1244, 204_000, { reset_reason: 9, crash_flags: 5, reason: 'boot=BROWNOUT uptime=204.0s' });
+    expect(routineDrops([walkUp, d, late]).size).toBe(0);
+    const edge = up(T + 1244, 210_000, { reset_reason: 9, crash_flags: 5 });   // booted exactly 10 s before
+    expect(routineDrops([walkUp, d, edge]).size).toBe(0);
+  });
+
+  test('only a "was disconnected" connect.failed goes with a hidden drop; any other failure right after it stays', () => {
+    const at = (id: string, over: Partial<AppEventRow>) => appRow({ id, category: 'connection', severity: 'warning',
+      code: 'connect.failed', epoch_ms: (walkDown.epoch_s + 5) * 1000, ...over });
+    const cases: [string, AppEventRow][] = [
+      // A board that answered and then failed partway is a real problem, drop or not.
+      ['partway', at('pw', { message: 'Could not connect to the board: app-timeout: discover services' })],
+      ['gatt', at('ga', { message: 'Could not connect to the board: GATT error 133' })],
+      // The same words under another code. No other code carries them today; the check keeps a
+      // future one from being swept in.
+      ['other code', at('oc', { category: 'app', code: 'js.exception',
+        message: 'Device 68C4B0D5-8F10-FE43-FFA9-73876FC79364 was disconnected' })],
+    ];
+    for (const [why, ev] of cases) {
+      const t = buildTimeline([ev], [walkUp, walkDown, walkBack]);
+      expect([why, t.find((e) => e.key === `app:${ev.id}`)!.routineDrop ?? false]).toEqual([why, false]);
+      expect([why, visibleEntries(t).map((e) => e.key).includes(`app:${ev.id}`)]).toEqual([why, true]);
+      expect([why, t.find((e) => e.key === keyOf(walkDown))!.routineDrop]).toEqual([why, true]);
+    }
+  });
+
+  test('a sync or firmware event that names no board still marks a drop as interrupted', () => {
+    const rows = [walkUp, walkDown, walkBack];
+    const sync = appRow({ id: 'nb', device_id: null, epoch_ms: (walkDown.epoch_s + 3) * 1000 });
+    expect(routineDrops(rows, [sync]).size).toBe(0);
+    const ota = appRow({ id: 'nbo', category: 'firmware', code: 'ota.failed', message: 'Firmware update failed',
+      device_id: null, epoch_ms: (walkDown.epoch_s - 20) * 1000 });
+    expect(routineDrops(rows, [ota]).size).toBe(0);
+    // Another board's download does not.
+    expect(routineDrops(rows, [{ ...sync, device_id: 'aaaaaaaaaaaa' }])).toEqual(new Set([walkDown]));
+  });
+
+  test('the transfer window is 60 s either side of the drop', () => {
+    const rows = [walkUp, walkDown, walkBack];
+    const at = (ds: number) => appRow({ id: `w${ds}`, epoch_ms: (walkDown.epoch_s + ds) * 1000 });
+    for (const ds of [-60, -45, -11, 11, 45, 60]) expect([ds, routineDrops(rows, [at(ds)]).size]).toEqual([ds, 0]);
+    for (const ds of [-61, 61]) expect([ds, routineDrops(rows, [at(ds)]).has(walkDown)]).toEqual([ds, true]);
+  });
+
+  test('only connect.failed can be a routine attempt, and "turned off" means Bluetooth', () => {
+    expect(isRoutineAttempt('sync.failed', 'Downloading from the board failed: Operation timed out')).toBe(false);
+    expect(isRoutineAttempt('ota.failed', 'Firmware update failed: Bluetooth is turned off')).toBe(false);
+    expect(isRoutineAttempt('connect.failed', 'Could not connect to the board: Bluetooth is turned off')).toBe(true);
+    expect(isRoutineAttempt('connect.failed', 'Could not connect to the board: notifications are turned off')).toBe(false);
+  });
+
+  test('a shared list and an empty list say what the switches hid', () => {
+    const away = appRow({ id: 'c1', category: 'connection', severity: 'warning', code: 'connect.failed',
+      message: 'Could not connect to the board: Operation timed out', epoch_ms: (T + 5 * H) * 1000 });
+    const t = buildTimeline([away], [walkUp, walkDown, walkBack]);
+    const dropsNote = '1 routine disconnect hidden ("Show lost connections" is off)';
+    const attemptsNote = '1 connection attempt hidden ("Show connection attempts" is off)';
+    expect(hiddenNotes(t)).toEqual([dropsNote, attemptsNote]);
+    expect(hiddenNotes(t, true, false)).toEqual([dropsNote]);
+    expect(hiddenNotes(t, false, true)).toEqual([attemptsNote]);
+    expect(hiddenNotes(t, true, true)).toEqual([]);
+
+    // Share: the notes sit under the heading.
+    const s = timelineText(visibleEntries(t), () => 'TIME', hiddenNotes(t));
+    expect(s.split('\n').slice(0, 4)).toEqual(['BatteryBuddy problems & events', dropsNote, attemptsNote, '']);
+    expect(timelineText(visibleEntries(t), () => 'TIME').split('\n')[1]).toBe('');
+
+    // Empty: never "Nothing recorded" when something is hidden; how many, and which switch.
+    expect(emptyListCopy(t, 'connection')).toEqual({
+      title: '2 connection entries are hidden',
+      body: `${dropsNote}. ${attemptsNote}. Turn those switches on above to see them.`,
+    });
+    expect(emptyListCopy(t, 'connection', true, false)).toEqual({
+      title: '1 connection entry is hidden', body: `${dropsNote}. Turn that switch on above to see it.`,
+    });
+    expect(emptyListCopy(t, 'sync').title).toBe('No sync entries');
+    expect(emptyListCopy([], 'all').title).toBe('Nothing recorded');
+    expect(emptyListCopy(buildTimeline([], [walkUp, walkDown, walkBack]).filter((e) => e.routineDrop), 'all').title)
+      .toBe('1 entry is hidden');
   });
 });
