@@ -1545,96 +1545,6 @@ export default function VehicleScreen() {
           </>
         ) : null}
 
-        {/* ---------------- battery ---------------- */}
-        <SectionRow testID="vehicle-battery-toggle" title="Battery and monitor"
-          summary={fwUpdate?.state === 'available' ? `Monitor update available: v${fwUpdate.latest.version}`
-            : battery ? [battery.rated_cca ? `${battery.rated_cca} CCA` : null, battery.rated_ah ? `${battery.rated_ah} Ah` : null, device?.firmware ? `firmware v${device.firmware}` : null].filter(Boolean).join(' · ') || null
-              : 'No battery configured'}
-          summaryColor={fwUpdate?.state === 'available' ? t.accent : undefined}
-          open={isOpen('battery')} onToggle={() => toggleSection('battery')} />
-        {isOpen('battery') ? (
-        <>
-        <Pressable onPress={() => router.push({ pathname: '/commission', params: { vehicleId: vehicle.id } })} hitSlop={8} accessibilityRole="button" style={{ alignSelf: 'flex-end' }}>
-          <Caption style={{ color: t.accent, fontWeight: '600' }}>Edit</Caption>
-        </Pressable>
-        <Card>
-          {battery ? (
-            <>
-              <KeyValue k="Type" v={CHEMISTRY_LABEL[(battery.chemistry ?? 0) as Chemistry]} />
-              <KeyValue k="Rated cold cranking amps" v={battery.rated_cca ? `${battery.rated_cca} CCA` : '—'} />
-              <KeyValue k="Capacity" v={battery.rated_ah ? `${battery.rated_ah} Ah` : '—'} />
-              {battery.group_size ? <KeyValue k="Group size" v={battery.group_size} /> : null}
-              {battery.brand ? <KeyValue k="Brand" v={battery.brand} /> : null}
-              <KeyValue k="Installed" v={battery.installed_at ? new Date(battery.installed_at * 1000).toLocaleDateString() : '—'} />
-              {/* ⚠️ THE FIRMWARE VERSION BELONGS HERE, NOT ONLY IN LIVE
-                  DIAGNOSTICS. Diagnostics requires an active BLE connection,
-                  so the one place it was shown is the one place you cannot
-                  look when the car is not in front of you - and "which
-                  firmware is on that board" is exactly the question asked
-                  afterwards. It is stored on the device row at every sync and
-                  is readable from anywhere. */}
-              {/* ⚠️ ALWAYS TAPPABLE, NOT ONLY WHEN AN UPDATE IS WAITING. The
-                  firmware screen was reachable exclusively through the
-                  "Update available" pill below, so the moment you were up to
-                  date there was no way back to it — no way to see what version
-                  you are on, when it was published, or to re-check. A route
-                  nothing navigates to is a feature that only exists when the
-                  app feels like it.
-
-                  ⚠️ AND IT MUST CARRY THE DEVICE. Both pushes here were bare,
-                  so /firmware fell back to devices[0] - ordered created_at ASC,
-                  i.e. the OLDEST board ever paired, whatever vehicle you came
-                  from. Measured 2026-09-26: this row read v0.15.0 for
-                  Millennium Falcon while the screen behind it read v0.14.0,
-                  because it was describing the Toyota's monitor. That screen is
-                  where Update is pressed, so it is not a cosmetic mismatch. */}
-              {device?.firmware ? (
-                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device.device_id } })}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Monitor firmware v${device.firmware}, tap to check for updates`}>
-                  <KeyValue k="Monitor firmware" v={`v${device.firmware}  ›`} />
-                </Pressable>
-              ) : null}
-              {/* Only 'available' says anything. up_to_date, no_releases and a
-                  failed check are all deliberately SILENT here - this is a
-                  battery screen, and a permanent "firmware OK" line is noise
-                  that trains people to stop reading the section. The failure
-                  state is not hidden, it is just not shouted from here: the
-                  update screen reports it plainly when opened. */}
-              {fwUpdate?.state === 'available' ? (
-                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device?.device_id ?? '' } })}>
-                  <Row style={{ marginTop: space.sm, alignItems: 'center', gap: space.xs }}>
-                    <Pill label="Update" color={t.accent} />
-                    <Caption>v{fwUpdate.latest.version} is available</Caption>
-                  </Row>
-                </Pressable>
-              ) : null}
-              {battery.installed_at ? (
-                <KeyValue k="Age" v={`${((Math.floor(Date.now() / 1000) - battery.installed_at) / (365.25 * 86400)).toFixed(1)} years`} />
-              ) : null}
-              {battery.baseline_resistance ? (
-                <KeyValue k="Baseline resistance" v={`${(battery.baseline_resistance * 1000).toFixed(1)} mΩ`} />
-              ) : null}
-            </>
-          ) : (
-            <>
-              <Body dim>No battery configured for this vehicle.</Body>
-              {/* The row above can say an update is available with no battery set up, so the way to it is here too. */}
-              {device?.firmware ? (
-                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device.device_id } })}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Monitor firmware v${device.firmware}, tap to check for updates`}>
-                  <KeyValue k="Monitor firmware" v={`v${device.firmware}  ›`} />
-                </Pressable>
-              ) : null}
-            </>
-          )}
-          {device?.device_id ? <KeyValue k="Monitor ID" v={device.label ?? device.device_id} /> : null}
-          {device?.device_id ? <RecoverStarts deviceId={device.device_id} /> : null}
-        </Card>
-        </>
-        ) : null}
-
         {/* ---------------- technical details ---------------- *
          * Chris, 2026-11-05: "allow for detail that is for us testers". Everything that was its own row here is still
          * here, each with its own toggle, one tap further in. ⚠️ A CLOSED ROW STILL SAYS THE BAD NEWS: the Health
@@ -2089,6 +1999,102 @@ export default function VehicleScreen() {
             ) : null}
           </View>
         ) : null}
+
+        {/* ---------------- battery and monitor ---------------- *
+         * E32, Chris 2026-11-10: "Under all the drop downs, it should have the battery and monitor part not as a drop
+         * down and there all the time. Then a manage this vehicle as a drop down at the very bottom." So it sits below
+         * the drop-downs, shown in full, with no toggle; Manage this vehicle stays the last drop-down. */}
+        <View testID="vehicle-battery">
+        <SectionHeader title="Battery and monitor" action={(
+          <Pressable onPress={() => router.push({ pathname: '/commission', params: { vehicleId: vehicle.id } })} hitSlop={8} accessibilityRole="button">
+            <Caption style={{ color: t.accent, fontWeight: '600' }}>Edit</Caption>
+          </Pressable>
+        )} />
+        <Card>
+          {battery ? (
+            <>
+              <KeyValue k="Type" v={CHEMISTRY_LABEL[(battery.chemistry ?? 0) as Chemistry]} />
+              <KeyValue k="Rated cold cranking amps" v={battery.rated_cca ? `${battery.rated_cca} CCA` : '—'} />
+              <KeyValue k="Capacity" v={battery.rated_ah ? `${battery.rated_ah} Ah` : '—'} />
+              {battery.group_size ? <KeyValue k="Group size" v={battery.group_size} /> : null}
+              {battery.brand ? <KeyValue k="Brand" v={battery.brand} /> : null}
+              <KeyValue k="Installed" v={battery.installed_at ? new Date(battery.installed_at * 1000).toLocaleDateString() : '—'} />
+              {/* ⚠️ THE FIRMWARE VERSION BELONGS HERE, NOT ONLY IN LIVE
+                  DIAGNOSTICS. Diagnostics requires an active BLE connection,
+                  so the one place it was shown is the one place you cannot
+                  look when the car is not in front of you - and "which
+                  firmware is on that board" is exactly the question asked
+                  afterwards. It is stored on the device row at every sync and
+                  is readable from anywhere. */}
+              {/* ⚠️ ALWAYS TAPPABLE, NOT ONLY WHEN AN UPDATE IS WAITING. The
+                  firmware screen was reachable exclusively through the
+                  "Update available" pill below, so the moment you were up to
+                  date there was no way back to it — no way to see what version
+                  you are on, when it was published, or to re-check. A route
+                  nothing navigates to is a feature that only exists when the
+                  app feels like it.
+
+                  ⚠️ AND IT MUST CARRY THE DEVICE. Both pushes here were bare,
+                  so /firmware fell back to devices[0] - ordered created_at ASC,
+                  i.e. the OLDEST board ever paired, whatever vehicle you came
+                  from. Measured 2026-09-26: this row read v0.15.0 for
+                  Millennium Falcon while the screen behind it read v0.14.0,
+                  because it was describing the Toyota's monitor. That screen is
+                  where Update is pressed, so it is not a cosmetic mismatch. */}
+              {device?.firmware ? (
+                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device.device_id } })}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Monitor firmware v${device.firmware}, tap to check for updates`}>
+                  <KeyValue k="Monitor firmware" v={`v${device.firmware}  ›`} />
+                </Pressable>
+              ) : null}
+              {/* Only 'available' says anything. up_to_date, no_releases and a
+                  failed check are all deliberately SILENT here - this is a
+                  battery screen, and a permanent "firmware OK" line is noise
+                  that trains people to stop reading the section. The failure
+                  state is not hidden, it is just not shouted from here: the
+                  update screen reports it plainly when opened. */}
+              {fwUpdate?.state === 'available' ? (
+                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device?.device_id ?? '' } })}>
+                  <Row style={{ marginTop: space.sm, alignItems: 'center', gap: space.xs }}>
+                    <Pill label="Update" color={t.accent} />
+                    <Caption>v{fwUpdate.latest.version} is available</Caption>
+                  </Row>
+                </Pressable>
+              ) : null}
+              {battery.installed_at ? (
+                <KeyValue k="Age" v={`${((Math.floor(Date.now() / 1000) - battery.installed_at) / (365.25 * 86400)).toFixed(1)} years`} />
+              ) : null}
+              {battery.baseline_resistance ? (
+                <KeyValue k="Baseline resistance" v={`${(battery.baseline_resistance * 1000).toFixed(1)} mΩ`} />
+              ) : null}
+            </>
+          ) : (
+            <>
+              <Body dim>No battery configured for this vehicle.</Body>
+              {/* With no battery set up, the way to the firmware screen is here too, and so is the update notice (E32: the
+                  closed row that said "Monitor update available", battery or not, is gone). */}
+              {device?.firmware ? (
+                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device.device_id } })}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Monitor firmware v${device.firmware}, tap to check for updates`}>
+                  <KeyValue k="Monitor firmware" v={`v${device.firmware}  ›`} />
+                </Pressable>
+              ) : null}
+              {fwUpdate?.state === 'available' ? (
+                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device?.device_id ?? '' } })}>
+                  <Row style={{ marginTop: space.sm, alignItems: 'center', gap: space.xs }}>
+                    <Pill label="Update" color={t.accent} />
+                    <Caption>v{fwUpdate.latest.version} is available</Caption>
+                  </Row>
+                </Pressable>
+              ) : null}
+            </>
+          )}
+          {device?.device_id ? <KeyValue k="Monitor ID" v={device.label ?? device.device_id} /> : null}
+          {device?.device_id ? <RecoverStarts deviceId={device.device_id} /> : null}
+        </Card>
+        </View>
 
         {/* ---------------- actions ---------------- */}
         {isLive ? (

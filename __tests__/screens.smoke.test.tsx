@@ -2365,6 +2365,10 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     // Chris, 2026-11-05 ("easy to read for customers ... but also allow for detail that is for us testers"): Resting
     // voltage, Health evidence and How this is calculated moved into one closed Technical details group, deliberately.
     for (const row of ['Last start', 'Parked current', 'Technical details', 'Battery and monitor', 'Manage this vehicle']) expect(flat).toContain(row);
+    // E32 (Chris, 2026-11-10): the drop-downs, then Battery and monitor in full with no toggle, then Manage this vehicle
+    // as the last drop-down.
+    expect(flat.indexOf('Technical details')).toBeLessThan(flat.indexOf('Battery and monitor'));
+    expect(flat.indexOf('Battery and monitor')).toBeLessThan(flat.indexOf('Manage this vehicle'));
     const rowTitled = (title: string) => tree.root.findAll((n) => n.props?.title === title && typeof n.props?.testID === 'string' && typeof n.props?.onToggle === 'function');
     for (const row of ['Resting voltage', 'Health evidence', 'How this is calculated']) expect(rowTitled(row)).toHaveLength(0);
     expect(flat).not.toContain('Health evidence');
@@ -2375,7 +2379,9 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     expect(tree.root.findAll((n) => n.props?.testID === 'vehicle-soc-history').length).toBeGreaterThan(0);
     expect(tree.root.findAll((n) => n.props?.testID === 'vehicle-soh-history').length).toBeGreaterThan(0);
     expect(flat).not.toContain('Archive this vehicle');
-    expect(flat).not.toContain('Rated cold cranking amps');
+    // ⚠️ CHANGED ON PURPOSE (E32, Chris 2026-11-10): "the battery and monitor part not as a drop down and there all
+    // the time". This was `not.toContain` while Battery and monitor was a closed row; it is now open by default.
+    expect(flat).toContain('Rated cold cranking amps');
     expect(flat).not.toContain(DEFINITION);
     expect(flat).not.toContain('Resistance-jump check');
     expect(tree.root.findAll((n) => n.props?.title === 'State of charge' && Array.isArray(n.props?.methods))).toHaveLength(0);
@@ -2418,10 +2424,39 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     setParams({ id: FIX.vehicleId });
     const V = require('../src/app/vehicle/[id]').default;
     const { tree, text } = await render(<V />, { collapsed: true });
-    expect(text).not.toContain('Rated cold cranking amps');
-    expect(await press(tree, 'vehicle-battery-toggle')).toContain('Rated cold cranking amps');
-    expect(await press(tree, 'vehicle-battery-toggle')).not.toContain('Rated cold cranking amps');
+    // E32 (Chris, 2026-11-10): Battery and monitor is no longer a row. It is open from the start with no toggle, so
+    // the open-and-close check that used it moves to Manage this vehicle, the drop-down at the bottom.
+    expect(text).toContain('Rated cold cranking amps');
+    expect(vehicleToggle(tree, 'vehicle-battery-toggle')).toBeUndefined();
+    expect(text).not.toContain('Archive this vehicle');
     expect(await press(tree, 'vehicle-manage-toggle')).toContain('Archive this vehicle');
+    expect(await press(tree, 'vehicle-manage-toggle')).not.toContain('Archive this vehicle');
+    // Opening and closing Manage leaves Battery and monitor shown.
+    expect(textOf(tree.toJSON())).toContain('Rated cold cranking amps');
+  });
+
+  // E32: the closed Battery and monitor row said "Monitor update available" with or without a battery set up. The row is
+  // gone, so the card has to say it in both cases, or a vehicle with no battery configured stops hearing about updates.
+  it('Battery and monitor says an update is waiting, with a battery set up and without one', async () => {
+    const FU = require('../src/lib/firmwareUpdate');
+    const latest = { version: '0.99.0', version_code: 9900, bin_path: 'x.bin', size_bytes: 1, sha256: 'x', crc32: 1, notes: null, published_at: null };
+    const spy = jest.spyOn(FU, 'checkForUpdate').mockResolvedValue({ state: 'available', installed: '0.31.0', latest });
+    try {
+      patchFixtureDevice({ firmware: '0.31.0' });
+      setParams({ id: FIX.vehicleId });
+      const V = require('../src/app/vehicle/[id]').default;
+      const withBattery = (await render(<V />, { collapsed: true })).text.replace(/\s+/g, ' ');
+      expect(withBattery).toContain('Rated cold cranking amps');
+      expect(withBattery.match(/v ?0\.99\.0 is available/g)).toHaveLength(1);
+      const s = fixtureStore.getState();
+      await act(async () => { fixtureStore.setState({ fleet: s.fleet.map((f: any) => ({ ...f, battery: null })) }); });
+      const noBattery = (await render(<V />, { collapsed: true })).text.replace(/\s+/g, ' ');
+      expect(noBattery).toContain('No battery configured for this vehicle.');
+      expect(noBattery).not.toContain('Rated cold cranking amps');
+      expect(noBattery.match(/v ?0\.99\.0 is available/g)).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('a sharp rise and a stuck sensor are warnings: both stay on the default view', async () => {
