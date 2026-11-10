@@ -25,9 +25,10 @@ import { tripStory, END_FIX_AFTER_S, PARKED_MAX_AGE_S, type TripStory } from '..
 import { routePermission, type RoutePermission } from '../../lib/locationPermission';
 import { ALTERNATOR_LOW_NOT_CHARGING_A, tripAlternatorLow, tripAlternatorWatchV } from '../../domain/alerts';
 import { Linking } from 'react-native';
-import { Body, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader, Stat } from '../../ui/components';
+import { Body, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
 import { crankName, crankRef } from '../../domain/crankKey';
+import { partlyRecorded } from '../../domain/sohEstimation';
 
 /*
  * An alternator that AVERAGES below tripAlternatorWatchV over a drive, with
@@ -363,8 +364,11 @@ export default function TripScreen() {
           <Card>
             <SectionHeader title="Started" />
             <KeyValue k="When" v={whenLabel(story.start.epochS)} />
+            {/* A partly recorded start's lowest voltage is not its dip (sohEstimation.partlyRecorded). */}
             <KeyValue k="Start" v={story.start.crank
-              ? `${crankRef(story.start.crank)}, dipped to ${story.start.crank.vMin.toFixed(2)} V`
+              ? (cranks.some((c) => c.seq === story.start.crank!.seq && partlyRecorded(c))
+                ? `${crankRef(story.start.crank)}, partly recorded - no dip measured`
+                : `${crankRef(story.start.crank)}, dipped to ${story.start.crank.vMin.toFixed(2)} V`)
               : 'no crank recorded'} />
             <Caption>
               {story.start.placeSource === 'at-start'
@@ -469,24 +473,30 @@ export default function TripScreen() {
               monitor was, or the crank rolled out of the device's history before it synced.
             </Caption>
           </Card>
-        ) : cranks.map((c) => (
+        ) : cranks.map((c) => {
+          // A partly recorded start (sohEstimation.partlyRecorded): listed, but its lowest voltage and current are
+          // not the start's, so neither is printed as its dip or draw.
+          const partial = partlyRecorded(c);
+          return (
           <Pressable key={c.seq} onPress={() => router.push(`/crank/${trip.deviceId}:${c.seq}`)}
             accessibilityRole="button"
-            accessibilityLabel={`Start ${crankName(c)}, dipped to ${c.vMin.toFixed(2)} volts`}>
+            accessibilityLabel={partial ? `Start ${crankName(c)}, partly recorded` : `Start ${crankName(c)}, dipped to ${c.vMin.toFixed(2)} volts`}>
             <Card>
               <Row style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
                 <Body>{c.epochS ? whenLabel(c.epochS) : `Crank ${crankName(c)}`}</Body>
-                <Caption>›</Caption>
+                {partial ? <Row gap={6}><Pill label="Partly recorded" color={t.watch} /><Caption>›</Caption></Row> : <Caption>›</Caption>}
               </Row>
               <Row style={{ justifyContent: 'space-between' }}>
-                <Caption>dip {c.vMin.toFixed(2)} V</Caption>
-                <Caption>{c.iPeak.toFixed(0)} A</Caption>
+                <Caption>{partial ? 'dip —' : `dip ${c.vMin.toFixed(2)} V`}</Caption>
+                <Caption>{partial ? '— A' : `${c.iPeak.toFixed(0)} A`}</Caption>
                 <Caption>{c.durationMs} ms</Caption>
                 <Caption>{crankTemps.get(`${trip.deviceId}:${c.seq}`) ?? '—'}</Caption>
               </Row>
+              {partial ? <Caption style={{ marginTop: 4, color: t.watch }}>The monitor missed part of this event, most likely because it was still saving the previous start.</Caption> : null}
             </Card>
           </Pressable>
-        ))}
+          );
+        })}
       </ScrollView>
     </Screen>
   );

@@ -15,7 +15,7 @@ import { tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { excludedAt, type DqAnnotation } from '../../domain/dataQuality';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { chargeFigure, displaySoh, internalResistance, notAStart, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedOcvForDisplay, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
+import { chargeFigure, displaySoh, internalResistance, notAStart, partlyRecorded, PARTLY_RECORDED_TEXT, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedOcvForDisplay, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
 import { ALTERNATOR_OK, isChemistry } from '../../domain/chemistry';
 import { alternatorLowFloorV } from '../../domain/alerts';
 import { parkedDraw, type ParkedDraw, type ParkTempRow } from '../../domain/parasitic';
@@ -1456,13 +1456,16 @@ export default function VehicleScreen() {
 
         {/* ---------------- last crank ---------------- */}
         {/* ⚠️ A CLOSED ROW STILL SAYS THE BAD NEWS. Closing a section hides the explanation, never the verdict: the
-            card's own "Not a start" and "Weak" pills are repeated here, in their colours. */}
+            card's own "Not a start", "Partly recorded" and "Weak" pills are repeated here, in their colours. A partly
+            recorded record's lowest voltage is not the start's dip (partlyRecorded), so it is not printed as one. */}
         <SectionRow testID="vehicle-cranking-toggle" title="Last start"
           summary={lastCrank
             ? `${lastCrank.epochS ? `${clock(lastCrank.epochS)} · ` : ''}${notAStart(lastCrank) ? 'Not a start'
+              : partlyRecorded(lastCrank) ? 'Partly recorded'
               : `dipped to ${lastCrank.vMin.toFixed(2)} V${isWeakCrank(lastCrank, lastWave) ? ' · Weak' : ''}`}`
             : 'No starts recorded yet'}
-          summaryColor={lastCrank && notAStart(lastCrank) ? t.bad : lastCrank && isWeakCrank(lastCrank, lastWave) ? t.watch : undefined}
+          summaryColor={lastCrank && notAStart(lastCrank) ? t.bad
+            : lastCrank && (partlyRecorded(lastCrank) || isWeakCrank(lastCrank, lastWave)) ? t.watch : undefined}
           open={crankingOpen} onToggle={() => toggleSection('cranking')} />
         {crankingOpen ? (
         <>
@@ -2432,15 +2435,19 @@ export function CrankCard({ event, deviceId, onPress, wave, marksFailed }: {
           <Caption>{shown.tempText ? `${shown.tempText} · ` : ''}{event.durationMs} ms crank</Caption>
         </View>
         {notAStart(event) ? <Pill label="Not a start" color={t.bad} />
+          : shown.partlyRecorded ? <Pill label="Partly recorded" color={t.watch} />
           : weak == null ? null : <Pill label={weak ? 'Weak' : 'Normal'} color={weak ? t.watch : t.good} />}
       </Row>
       <Row gap={space.lg}>
-        <Stat label="Dipped to" value={event.vMin.toFixed(2)} unit="V" color={weak ? t.watch : undefined} />
+        {/* A partly recorded record's lowest voltage is not the start's dip (crankShown.partlyRecorded). */}
+        <Stat label="Dipped to" value={shown.partlyRecorded ? '—' : event.vMin.toFixed(2)} unit="V"
+          hint={shown.partlyRecorded ? 'partly recorded' : undefined} color={weak ? t.watch : undefined} />
         <Stat label="Peak draw" value={shown.currentExcluded ? '—' : Math.abs(event.iPeak).toFixed(0)} unit="A"
           hint={shown.currentNote || undefined} />
         <Stat label="Resistance" value={shown.rOhm != null ? (shown.rOhm * 1000).toFixed(1) : '—'} unit="mΩ"
           hint={shown.rQ ? crankTierHint(shown.rQ) ?? undefined : shown.rWhy ?? undefined} />
       </Row>
+      {shown.partlyRecorded && !notAStart(event) ? <Caption style={{ marginTop: space.sm, color: t.watch }}>{PARTLY_RECORDED_TEXT}</Caption> : null}
     </Card>
   );
 }

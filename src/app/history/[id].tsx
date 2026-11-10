@@ -337,6 +337,9 @@ export default function HistoryScreen() {
           const shown = crankShown(item, { marksFailed });
           const r = rExcluded.length || marksFailed || (item.flags & CFlag.CURRENT_CLIPPED) !== 0 ? null : shown.rOhm;
           const fault = notAStart(item);
+          // A partly recorded record (crankShown.partlyRecorded): the monitor missed part of the event, so its lowest
+          // voltage and current are not the start's. It stays in the list - it was a starter-size draw - unjudged.
+          const partial = !fault && shown.partlyRecorded;
           // ⚠️ NOT `vMin < CRANK_FLOOR_V`. That test was removed from the alert
           // and from the crank detail screen because it was wrong 10 times out
           // of 10 on real cranks - locked-rotor inrush takes every healthy
@@ -355,6 +358,7 @@ export default function HistoryScreen() {
                   </Text>
                   <Caption>
                     {fault ? 'Not a start - a monitor fault (current read into the battery)'
+                      : partial ? 'Partly recorded - the monitor missed part of this event, so its dip and current are not this start\'s'
                       : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${marksFailed ? ' (not graded: data-quality marks unread)' : shown.currentExcluded ? ' (current not a measurement here)' : ''}${item.tempFrozen ? ' · temperature stuck' : tempExcluded ? ' · temperature not a measurement' : marksFailed ? '' : item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}${rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}`}
                   </Caption>
                 </View>
@@ -364,9 +368,10 @@ export default function HistoryScreen() {
                   <Text style={[T.label, { color: weak === true ? t.watch : t.textDim, fontVariant: ['tabular-nums'] }]}>
                     {r ? `${(r * 1000).toFixed(1)} mΩ` : fault ? 'not a start' : '—'}
                   </Text>
-                  {!r && !fault && !rExcluded.length && !marksFailed && shown.rWhy ? <Caption style={{ textAlign: 'right' }}>{shown.rWhy}</Caption> : null}
+                  {!r && !fault && !partial && !rExcluded.length && !marksFailed && shown.rWhy ? <Caption style={{ textAlign: 'right' }}>{shown.rWhy}</Caption> : null}
                   {r && crankTierHint(shown.rQ) ? <Caption style={{ textAlign: 'right' }}>{crankTierHint(shown.rQ)}</Caption> : null}
                   <Row gap={6}>
+                    {partial ? <Pill label="Partly recorded" color={t.watch} /> : null}
                     {weak === true ? <Pill label="Weak" color={t.watch} /> : null}
                     {haveWave.has(`${item.deviceId}:${item.seq}`)
                       ? <Pill label="Graph" color={t.good} />

@@ -194,6 +194,7 @@
     "dq-temperature",
     "no-start",
     "no-temperature",
+    "partly-recorded",
     "rest-too-low",
     "rest-uncertain",
     "temp-frozen",
@@ -219,6 +220,7 @@
     "dq-temperature",
     "no-start",
     "no-temperature",
+    "partly-recorded",
     "rest-too-low",
     "rest-uncertain",
     "temp-frozen",
@@ -5778,6 +5780,7 @@
     "refusal:temp-frozen:fa60f120af4c5561",
     "refusal:temp-implausible:ab0ac0da357b5a87",
     "refusal:too-cold:453656276634f79c",
+    "refusal:partly-recorded:905ae630cc147df3",
     "socProducer:__args__:5cb61b6a27683c70",
     "socProducer:synthetic-12h-12.10V-25C:b0345f7bb920d427",
     "socProducer:synthetic-12h-12.20V-25C:1b19cc5886def650",
@@ -5842,6 +5845,15 @@
    "looserIs": "removed",
    "why": "E10: the figures from segment D that carry outside-validated-domain, Rough at best, measured on a battery inside SOH_BOX so that nothing else caps them. PR #45's bench checks were skipped and no term sizes the OSR 512 step. D leaves UNCHECKED_APP_SEGMENTS only by a later code change that cites the passing check.",
    "addedBy": "E10"
+  },
+  {
+   "id": "crank.partlyRecordedMinLostClass",
+   "module": "src/domain/estimation",
+   "export": "PARTLY_RECORDED_MIN_LOST_CLASS",
+   "value": 10,
+   "looserIs": "higher",
+   "why": "A stamped crank whose LOST_LOG2 class (flags bits 12-15) is at or above this is partly recorded: refused as a measurement ('partly-recorded'), no resistance, no weak/normal verdict. Class 10 is 512+ lost conversions, about 0.13 s at 3906 SPS, longer than a start's fall to its minimum. Every complete stamped start in the database is class 3-5, the worst (733a #106) class 8; 1c8f5733cfae #13 (2026-11-10 15:50) is class 13. Higher lets a record that may not hold its dip be graded as a start.",
+   "addedBy": "partly-recorded (2026-11-10)"
   }
  ]
 }
