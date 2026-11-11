@@ -8,8 +8,9 @@ import type { Chemistry } from '../device/contract';
 import * as DB from '../db';
 import { freshenLoadedSocState, seedSocFromOcv, type SocState } from '../domain/estimation';
 import {
-  boardCountFromEstimator, chargeCalFromSnapshots, engineStopFromLog, gapShowsActivity, type ChargeInputs,
+  boardCountFromEstimator, engineStopFromLog, gapShowsActivity, type ChargeInputs,
 } from '../domain/socCharge';
+import { boardChargeCal } from '../domain/zeroState';
 import { rawStateMeaning } from '../domain/rawState';
 import { exclusionIndex, type DqAnnotation } from '../domain/dataQuality';
 import { countSeedExclusion } from '../domain/vehicleView';
@@ -221,9 +222,11 @@ async function chargeInputsFor(
       // Truncated (the newest snapshot not among them): only the newest is known, so the zero is taken
       // as made at that read - the latest it can have been.
       const snaps = run.length && run[run.length - 1].read_at === latest.read_at ? run : [latest];
-      cal = chargeCalFromSnapshots(snaps, id);
+      // The zero as every surface decides it (zeroState, OPEN_WORK E38): the snapshots, devices.zeroed only as placed.
+      cal = boardChargeCal(snaps, device.zeroed, id);
     } else {
-      cal = { deviceId: id, zeroed: device.zeroed === 1, zeroedAtS: device.zeroed === 1 ? nowS : null };
+      // No snapshot: this phone's own read, zeroed from now at the latest (zeroState rule 2).
+      cal = boardChargeCal([], device.zeroed, id, { nowS });
     }
   } catch {
     cal = { deviceId: id };

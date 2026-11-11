@@ -21,7 +21,7 @@
  * UNZEROED, because the safe direction is refusing to accuse the car.
  */
 import { itcApplied } from '../device/contract';
-import { currentOffsetBandA, type OffsetCal } from './bands';
+import { currentOffsetBandA, FORCED_ZERO_HEAD, type OffsetCal } from './bands';
 import { fmtMilliamps } from './parasitic';
 
 export function isZeroed(zeroed: number | boolean | null | undefined): boolean {
@@ -83,7 +83,19 @@ export function currentCaveat(
   zeroed: number | boolean | null | undefined, ctx: CaveatContext = {},
 ): string | null {
   if (isZeroed(zeroed)) return null;
+  // ⚠️ A FORCED ZERO IS NOT "NEVER ZEROED" (OPEN_WORK E38, review 119-1): the board was zeroed, with the force option, and
+  // the band is the unzeroed one all the same. Said as it was; the figure is the same offsetSentence.
+  if (ctx.cal?.zeroForced === true) return forcedZeroSentence(ctx);
   return `This monitor's current channel has never been zeroed, so amps and amp-hours ${offsetSentence(zeroed, ctx)}. Run the zero with the vehicle cable off the busbar.`;
+}
+
+/**
+ * The caveat for a board whose newest zero was FORCED: it was zeroed, with the force option, so the zero is not trusted and
+ * the band is the unzeroed one (the same offsetSentence). `ctx.cal.zeroForced` makes currentCaveat say this; callers that
+ * already know can call it directly.
+ */
+export function forcedZeroSentence(ctx: CaveatContext = {}): string {
+  return `${FORCED_ZERO_HEAD}: amps and amp-hours ${offsetSentence(false, ctx)}. Re-zero with the vehicle cable off the busbar while the temperature reads normally.`;
 }
 
 /**

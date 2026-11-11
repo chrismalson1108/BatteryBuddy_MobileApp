@@ -29,7 +29,7 @@
 // ⚠️ THIS RE-EXPORT MUST STAY THE FIRST IMPORT: see parasiticThresholds.ts.
 export { PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, PARASITIC_NORMAL_A } from './parasiticThresholds';
 import { PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, PARASITIC_NORMAL_A } from './parasiticThresholds';
-import { currentOffsetBandA, type OffsetCal } from './bands';
+import { currentOffsetBandA, FORCED_ZERO_HEAD, type OffsetCal } from './bands';
 import type { Cap } from './qualifier';
 import { coveringAnnotations, type DqAnnotation, type DqKind } from './dataQuality';
 import { frozenRuns } from './frozenTemp';
@@ -450,7 +450,10 @@ function whyWide(cal: OffsetCal | null, u: { caps: Cap[]; invalidFraction: numbe
     // path, assessParasitic); null = passed and not known. Only the second
     // may say "not known" (B3.4 review): the board may well report it.
     parts.push(cal?.zeroed !== true
-      ? 'This monitor\'s current channel has never been zeroed; run the zero with the vehicle cable off the busbar.'
+      // A forced zero is not "never zeroed" (bands.FORCED_ZERO_HEAD, OPEN_WORK E38 review 119-1): said as it was.
+      ? cal?.zeroForced === true
+        ? `${FORCED_ZERO_HEAD}; re-zero with the vehicle cable off the busbar while the temperature reads normally.`
+        : 'This monitor\'s current channel has never been zeroed; run the zero with the vehicle cable off the busbar.'
       : cal.zeroTempC === undefined
         ? 'This view is not yet given the temperature the current channel was zeroed at, so its zero cannot be credited here.'
         : 'The zero temperature of this monitor\'s current channel is not known, so its zero cannot be credited.');

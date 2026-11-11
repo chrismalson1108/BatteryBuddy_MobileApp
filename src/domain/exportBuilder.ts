@@ -54,10 +54,11 @@ import { captureRevFor, firmwareTimeline, type CaptureRevSource, type FirmwareSp
 import { lagFromSeries, lagTempSeries, thermallySettled, type LagPoint, type LagResult } from './batteryTemp';
 import { accuracyRawFields, rawStateMeaning } from './rawState';
 import {
-  boardCountFromEstimator, boardCountQualified, chargeCalFromSnapshots, phoneCountQualified, voltsCalibratedAt,
+  boardCountFromEstimator, boardCountQualified, chargeCalFromSnapshots, phoneCountQualified, snapshotZeroed, voltsCalibratedAt,
   withheldCharge, type ChargeCal,
 } from './socCharge';
 import { isImplausibleCurrentSample } from './plausibility';
+import { boardZeroState, type ZeroState } from './zeroState';
 import { wearTrend } from './wearTrend';
 import { eolMethods } from './methodsSoh';
 import { boardSeqOf, crankFileStem } from './crankKey';
@@ -174,6 +175,8 @@ export interface ExportInput {
                                   reinits: number | null;
                                   /** v22, firmware 0.34+: NULL = not reported. */
                                   itc_counts_per_c?: number | null; shunt_verified?: number | null;
+                                  /** v22, firmware 0.34+: 1 = the stored zero was forced (socCharge.snapshotZeroed refuses it). */
+                                  zero_forced?: number | null;
                                   self_current_set?: number | null }[]>;
   /** Keyed by device_id. Empty unless the user asked for routes. */
   locations?: Record<string, { epoch_s: number; lat: number; lng: number;
@@ -562,7 +565,8 @@ function deviceCtx(d: ExportInput, dv: ExportInput['devices'][number]): DeviceCt
       const c = k >= 0 ? cal[k] : null;
       if (!c) return { deviceId: dev, shuntMicroOhm: firstShunt, zeroed: false };
       return {
-        deviceId: dev, shuntMicroOhm: c.shunt_micro_ohm ?? firstShunt, zeroed: c.zeroed === 1, zeroTempC: c.zero_temp_c,
+        // ⚠️ A FORCED ZERO IS NOT A ZERO (socCharge.snapshotZeroed, OPEN_WORK E38 review 119-1): the per-row band follows it too.
+        deviceId: dev, shuntMicroOhm: c.shunt_micro_ohm ?? firstShunt, zeroed: snapshotZeroed(c), zeroTempC: c.zero_temp_c,
         itcCountsPerC: c.itc_counts_per_c ?? null, shuntVerified: c.shunt_verified == null ? null : c.shunt_verified === 1,
       };
     },
@@ -1921,13 +1925,17 @@ function readme(
   // The sentence above each block stays the unknown-temperature bound; this line gives the band at the
   // coldest and warmest valid logged board temperatures, from the newest Config snapshot, and points to
   // the per-row figure (samples i_offset_unc_ma).
-  const atTemps = (dv: ExportInput['devices'][number]): string[] => {
+  const atTemps = (dv: ExportInput['devices'][number], zero: ZeroState): string[] => {
     const ctx = ctxOf(dv);
     const valid = ctx.log.length ? ctx.rowValid() : [];
     const temps = ctx.log.filter((_, i) => valid[i]).map((s) => s.temp_c as number);
     const newest = ctx.cal[ctx.cal.length - 1];
-    const cal: OffsetCal = newest ? ctx.offsetCalAt(newest.read_at) : ctx.offsetCalAt(-Infinity);
-    const zeroed = cal.zeroed === true;
+    const read: OffsetCal = newest ? ctx.offsetCalAt(newest.read_at) : ctx.offsetCalAt(-Infinity);
+    // The newest read's zero, credited only as zeroState decides (the block above says the same, OPEN_WORK E38).
+    const zeroed = read.zeroed === true && zero.zeroed;
+    const cal: OffsetCal = { ...read, zeroed };
+    const notCredited = read.zeroed === true && !zeroed
+      ? ' (not credited: this phone last read the board unzeroed, at a time no snapshot records)' : '';
     const out: string[] = [];
     if (temps.length) {
       let lo = Infinity;
@@ -1935,7 +1943,7 @@ function readme(
       for (const t of temps) { if (t < lo) lo = t; if (t > hi) hi = t; }
       const a = (t: number) => Math.round(offsetFigure(zeroed ? 1 : 0, { cal, tempC: t }).a * 1000);
       out.push(`  At the board temperatures this archive logged as measurements (${lo.toFixed(1)} to ${hi.toFixed(1)} C), with`,
-        `  the newest calibration read (shunt ${cal.shuntMicroOhm ?? 'not reported, 100'} uOhm${zeroed ? `, zeroed at ${cal.zeroTempC ?? '?'} C` : ', not zeroed'}),`,
+        `  the newest calibration read (shunt ${cal.shuntMicroOhm ?? 'not reported, 100'} uOhm${read.zeroed === true ? `, zeroed at ${cal.zeroTempC ?? '?'} C${notCredited}` : ', not zeroed'}),`,
         `  the band is ${a(lo)} mA at ${lo.toFixed(1)} C and ${a(hi)} mA at ${hi.toFixed(1)} C; samples/*.csv i_offset_unc_ma gives`,
         '  it row by row, at each row\'s own calibration and temperature.');
     } else {
@@ -1955,24 +1963,35 @@ function readme(
   // cannot disagree.
   const unzeroed: string[] = [];
   for (const dv of devices) {
-    const caveat = currentCaveat(dv.zeroed ?? null, { cal: { deviceId: dv.device_id } });
+    // ⚠️ THE BOARD'S OWN SNAPSHOTS DECIDE, NOT devices.zeroed ALONE (zeroState, OPEN_WORK E38): that column is the
+    // exporting phone's last read, NULL on one that never connected, and this said "CURRENT NOT ZEROED (zero state
+    // never read)" above a calibration.csv that records the zero.
+    const zero = boardZeroState(ctxOf(dv).cal, dv.zeroed ?? null);
+    // A forced zero is said as it was, not "never been zeroed" (zeroState basis 'forced', currentCaveat's forced sentence).
+    const caveat = currentCaveat(zero.zeroed, { cal: { deviceId: dv.device_id, ...(zero.basis === 'forced' ? { zeroForced: true } : {}) } });
     if (!caveat) {
       // A zeroed board keeps the drift caveat until its itc is set (B3.4: zeroDriftCaveat wherever
       // currentCaveat appears).
-      const lines = atTemps(dv);
+      const lines = atTemps(dv, zero);
       if (lines.some((l) => l.includes('drifts about'))) zeroedDrift.push(`CURRENT ZEROED - device ${dv.device_id}:`, ...lines);
       continue;
     }
     unzeroed.push(
-      `CURRENT NOT ZEROED - device ${dv.device_id}${dv.zeroed == null ? ' (zero state never read)' : ''}:`,
+      `CURRENT NOT ZEROED - device ${dv.device_id}${zero.basis === 'unknown' ? ' (zero state never read)' : ''}:`,
       `  ${caveat}`,
+      // A forced zero (socCharge.snapshotZeroed): calibration.csv shows zeroed = 1, so say why it is not credited.
+      ...(zero.basis === 'forced' ? [
+        '  The newest Config read in calibration.csv reports a zero (zeroed = 1) that the board says was FORCED:',
+        '  forced past the amplifier-offset band, with no usable temperature, or by the bench override. A forced',
+        '  zero may hold real current, so it is not credited and the channel is treated as unzeroed.',
+      ] : []),
       '  The figure is the offset band of plan 4.5 (src/domain/bands.ts) at an',
       '  unknown board temperature. Until zero is run with the vehicle cable off the',
       '  busbar it applies to amps (samples, locations), a_min, a_max and a_avg',
       '  (rollups), and park_as, park_rest_as, park_quiescent_mean_mA, trip_chg_As',
       '  and trip_dsg_As (estimator) - an amp-second integral carries it per second.',
       '  Crank currents are hundreds of amps, so it is negligible there.',
-      ...atTemps(dv),
+      ...atTemps(dv, zero),
     );
   }
   // ⚠️ THE 2026-10-18 GROUND TEST IS A SEPARATE MEASUREMENT SETUP (plan D20, provisional): the board's

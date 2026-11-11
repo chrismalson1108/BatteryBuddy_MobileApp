@@ -9,7 +9,7 @@ import { useApp } from '../../state/store';
 import { liveEngineWatch } from '../../state/liveEngine';
 import { loadRestInputs, restOcvRows } from '../../state/restInputs';
 import { chargeFigureArgs, shownRests } from '../../domain/shownCharge';
-import { phoneCountQualified, voltsCalibratedAt, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
+import { phoneCountQualified, snapshotZeroed, snapshotZeroForced, voltsCalibratedAt, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
 import { historyAnchors } from '../../lib/crankAnchors';
 import { markCrankContext, markFrozenAnchors, markFrozenTemps, markStartGaps, tempInvalidAtFor } from '../../lib/tempHealth';
 import { CHARGING_VOLTS, CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
@@ -596,7 +596,7 @@ export default function VehicleScreen() {
   // parked card use (offsetCal below). The history band took devices.zeroed alone, so a stale
   // devices.zeroed = 1 under an unzeroed Config dropped the whole band (socHistory draws none when zeroed).
   const zeroedFlag: boolean = summary?.chargeInputs?.cal?.zeroed
-    ?? (latestCal?.zeroed != null ? latestCal.zeroed === 1 : (summary?.device?.zeroed ?? summary?.movedBoard?.zeroed) === 1);
+    ?? (latestCal?.zeroed != null ? snapshotZeroed(latestCal) : (summary?.device?.zeroed ?? summary?.movedBoard?.zeroed) === 1);   // a forced zero is not one (socCharge.snapshotZeroed, E38 review 119-1)
   // The band's clock: when the board's count was re-anchored (OCV-6 / SOC-6). Before 0.34.0 every
   // published reading re-anchors (main.cpp setSoc on an OCV-method change); from 0.34.0 the decoded anchor
   // byte decides, and a reading whose read carried OCV_UNANCHORED never counts (vehicleView.reanchorEpochs).
@@ -787,6 +787,8 @@ export default function VehicleScreen() {
     // The newest Config snapshot before the devices row, which can lag it (B4.1 review round 2): the same
     // order the live caveat uses, so the band, the caveat and the Ah precision agree.
     zeroed: zeroedFlag,
+    // A forced zero is said as it was (bands.FORCED_ZERO_HEAD, E38 review 119-1): the fleet's calibration says so, else the newest snapshot.
+    ...((ci?.cal ? ci.cal.zeroForced === true : snapshotZeroForced(latestCal)) ? { zeroForced: true } : {}),
     zeroTempC: latestCal?.zero_temp_c ?? ci?.cal?.zeroTempC ?? null,
     itcCountsPerC: latestCal?.itc_counts_per_c ?? null,
     shuntVerified: latestCal?.shunt_verified === 1,

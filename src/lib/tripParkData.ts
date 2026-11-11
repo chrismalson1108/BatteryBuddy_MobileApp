@@ -14,9 +14,9 @@
 import * as DB from '../db';
 import type { DqAnnotation } from '../domain/dataQuality';
 import type { TempRow } from '../domain/frozenTemp';
-import { chargeCalFromSnapshots } from '../domain/socCharge';
 import type { TripCal } from '../domain/tripBands';
 import type { TripParkContext } from '../domain/tripStory';
+import { boardChargeCal } from '../domain/zeroState';
 import { tempInvalidAtFor } from './tempHealth';
 
 export interface TripBoardContext {
@@ -49,10 +49,17 @@ function runStartS<T>(s: readonly DB.DeviceCalibrationRow[], value: (r: DB.Devic
  * The board's calibration as the offset band takes it, from its Config snapshots (newest wins), WITH when
  * each part took effect (zeroedAtS, itcAtS, shuntVerifiedAtS): a drive or park is banded with the
  * calibration it was measured under (tripBands.tripCalAt), never today's.
+ *
+ * ⚠️ THE ZERO IS zeroState.boardZeroState's, WITH THIS PHONE'S devices.zeroed AS `localZeroed` (OPEN_WORK E38): pass
+ * it here and NOT as tripBands' deviceZeroed, where a NULL vetoed the snapshots on a phone that never connected.
+ * Omitted, the snapshots decide alone. No snapshot: the unknown board (`{ deviceId }`), unzeroed for every drive
+ * and park - a local flag alone carries no time (zeroState rule 2), so it would band them the same.
  */
-export function offsetCalFrom(snaps: readonly DB.DeviceCalibrationRow[], deviceId: string): { cal: TripCal; calibratedAt: number | null } {
+export function offsetCalFrom(
+  snaps: readonly DB.DeviceCalibrationRow[], deviceId: string, localZeroed?: number | boolean | null,
+): { cal: TripCal; calibratedAt: number | null } {
   if (!snaps.length) return { cal: { deviceId }, calibratedAt: null };
-  const c = chargeCalFromSnapshots(snaps, deviceId);
+  const c = boardChargeCal(snaps, localZeroed, deviceId);
   const s = [...snaps].sort((a, b) => a.read_at - b.read_at);
   const newest = s[s.length - 1];
   const itc = newest.itc_counts_per_c ?? null;
@@ -60,6 +67,9 @@ export function offsetCalFrom(snaps: readonly DB.DeviceCalibrationRow[], deviceI
   const cal: TripCal = {
     deviceId, shuntMicroOhm: c.shuntMicroOhm ?? null, zeroed: c.zeroed === true, zeroTempC: c.zeroTempC ?? null,
     zeroedAtS: c.zeroedAtS ?? null,
+    // A forced zero (socCharge.snapshotZeroed): unzeroed, but said as it was - zeroed with the force option - for a window
+    // that began under it. Carried only when so.
+    ...(c.zeroForced === true ? { zeroForced: true, zeroForcedAtS: c.zeroForcedAtS ?? null } : {}),
     itcCountsPerC: itc,
     itcAtS: itc != null ? runStartS(s, (r) => r.itc_counts_per_c ?? null) : null,
     shuntVerified: verified,
@@ -69,8 +79,9 @@ export function offsetCalFrom(snaps: readonly DB.DeviceCalibrationRow[], deviceI
   return { cal, calibratedAt: at != null && Number.isFinite(at) && at > 0 ? at : null };
 }
 
+/** `localZeroed`: this phone's devices.zeroed for the board (offsetCalFrom; NULL or absent is no evidence). */
 export async function tripBoardContext(
-  deviceId: string, ratedAh: number | null | undefined, log: readonly TempRow[],
+  deviceId: string, ratedAh: number | null | undefined, log: readonly TempRow[], localZeroed?: number | boolean | null,
 ): Promise<TripBoardContext> {
   let reads: DB.EstimatorStateRow[] = [];
   try { reads = await DB.listEstimatorState(deviceId, 0, 100_000); } catch { reads = []; }
@@ -80,7 +91,7 @@ export async function tripBoardContext(
   try { annotations = await DB.listAnnotations(deviceId); } catch { annotations = []; }
   let judge: ((epochS: number, tempC: number | null) => boolean) | null = null;
   try { judge = await tempInvalidAtFor(deviceId, log); } catch { judge = null; }
-  const { cal, calibratedAt } = offsetCalFrom(snaps, deviceId);
+  const { cal, calibratedAt } = offsetCalFrom(snaps, deviceId, localZeroed);
   const tempValidAt = (e: number, t: number | null): boolean => {
     if (t == null || !Number.isFinite(t) || !judge) return false;
     try { return !judge(e, t); } catch { return false; }

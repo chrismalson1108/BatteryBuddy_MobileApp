@@ -177,6 +177,12 @@ export interface CountContext {
 export type ChargeCal = OffsetCal & {
   voltsCalibrated?: boolean | null; selfCurrentSet?: boolean | null; zeroedAtS?: number | null;
   /**
+   * The LATEST the board's FORCED zero (zeroForced) can have taken effect, epoch s, as zeroedAtS is for a real one: the
+   * first read of the newest unbroken run of forced-zero snapshots at the same zero temperature, or calibrated_at when
+   * later. A window that began before it was not under that zero (calForWindow drops zeroForced for it).
+   */
+  zeroForcedAtS?: number | null;
+  /**
    * The LATEST the voltage calibration can have taken effect, epoch s (chargeCalFromSnapshots). A reading
    * older than this - or any reading when it is unknown - was taken with the gain uncalibrated
    * (voltsCalibratedAt).
@@ -207,9 +213,14 @@ export function voltsCalibratedAt(cal: ChargeCal | null | undefined, readingEpoc
  * the caller says when the zero took effect (zeroedAtS); the app always does (chargeCalFromSnapshots).
  */
 export function calForWindow(cal: ChargeCal | null | undefined, windowFromS: number | null): OffsetCal {
-  const c: ChargeCal = cal ?? {};
+  let c: ChargeCal = cal ?? {};
   if (c.zeroed === true && c.zeroedAtS !== undefined && !(finite(c.zeroedAtS) && finite(windowFromS) && c.zeroedAtS <= windowFromS)) {
-    return { ...c, zeroed: false };
+    c = { ...c, zeroed: false };
+  }
+  // The same rule for the WORDING of a forced zero: a window that began before the forced zero was not under it, so it
+  // is plainly unzeroed, not "zeroed with the force option".
+  if (c.zeroForced === true && c.zeroForcedAtS !== undefined && !(finite(c.zeroForcedAtS) && finite(windowFromS) && c.zeroForcedAtS <= windowFromS)) {
+    c = { ...c, zeroForced: false };
   }
   return c;
 }
@@ -908,6 +919,47 @@ export interface CalSnapshot {
   zeroed?: number | boolean | null;
   zero_temp_c?: number | null;
   shunt_micro_ohm?: number | null;
+  /** Config byte 28 bit 4, firmware 0.34+: the stored zero was FORCED. NULL / absent = not reported (see snapshotZeroed). */
+  zero_forced?: number | boolean | null;
+}
+
+const snapYes = (v: number | boolean | null | undefined) => v === true || v === 1;
+
+/**
+ * ⚠️ A FORCED ZERO IS NOT A ZERO (OPEN_WORK E38, ship-gate review 119-1). The ONE place a snapshot is read as "this
+ * channel is zeroed": chargeCalFromSnapshots, zeroState, the export's per-row bands and the vehicle screen's fallback
+ * all ask here.
+ *
+ * A snapshot reports a zero the app can credit only when it says zeroed AND does not say the zero was forced
+ * (`zero_forced`: forced past the amplifier-offset band, forced with no usable board temperature, or the Developer Mode
+ * bench override that checks nothing - Diagnostics' "Zero forced" row, tone bad: "it may hold real current"). A forced
+ * zero is a stored number, not a measurement that the channel reads zero, so a band narrowed by it would be a
+ * narrowing nothing supports. Luke's v2.2 board (1c8f5733cfae) has held a forced zero at 16 C since 2026-11-08 13:00
+ * CST and reads about +125 mA while parked: the forced zero held real current.
+ *
+ * NULL / absent `zero_forced` is "not reported" (firmware before 0.34, a mirror row that lacks the column), never
+ * "forced": the zero is judged as it was before the bit existed. Only an explicit 1 / true refuses it.
+ */
+export function snapshotZeroed(r: Pick<CalSnapshot, 'zeroed' | 'zero_forced'> | null | undefined): boolean {
+  return r != null && snapYes(r.zeroed) && !snapYes(r.zero_forced);
+}
+
+/** A snapshot that reports a zero the board itself says was forced: the case snapshotZeroed refuses (zeroed, forced). */
+export function snapshotZeroForced(r: Pick<CalSnapshot, 'zeroed' | 'zero_forced'> | null | undefined): boolean {
+  return r != null && snapYes(r.zeroed) && snapYes(r.zero_forced);
+}
+
+/**
+ * The same rule on the LIVE Config (DeviceConfig: zeroed, zeroForced - NULL / absent = not reported, never forced), for a
+ * screen that holds the board's answer while connected (Diagnostics): zeroed and not forced.
+ */
+export function configZeroed(c: { zeroed?: boolean | null; zeroForced?: boolean | null } | null | undefined): boolean {
+  return c != null && c.zeroed === true && c.zeroForced !== true;
+}
+
+/** The live Config reports a zero the board says was forced: the case configZeroed refuses. */
+export function configZeroForced(c: { zeroed?: boolean | null; zeroForced?: boolean | null } | null | undefined): boolean {
+  return c != null && c.zeroed === true && c.zeroForced === true;
 }
 
 /**
@@ -916,13 +968,18 @@ export interface CalSnapshot {
  * snapshot reported, voltsCalibratedAtS (built as zeroedAtS is, from the volts_calibrated run), and zeroedAtS - the LATEST the zero can have taken effect: the first read of the
  * newest unbroken run of zeroed snapshots at the same zero temperature, or calibrated_at when that is later. Nothing else (itc, shunt
  * verified, self-current) is passed: absent counts as not done, the wider band.
+ *
+ * ⚠️ "ZEROED" HERE IS snapshotZeroed: zeroed AND NOT FORCED. A run whose newest snapshot is a forced zero is unzeroed
+ * (zeroed false, zeroedAtS null), and a forced snapshot ends a run: a real zero after a forced one is zeroed from the
+ * real zero's own first read (or its calibrated_at), never from the forced zero's. A real zero followed by a forced
+ * one is unzeroed again - the board's current zero is the forced one.
  */
 export function chargeCalFromSnapshots(snaps: readonly CalSnapshot[], deviceId: string | null): ChargeCal {
   const yes = (v: number | boolean | null | undefined) => v === true || v === 1;
   const s = [...snaps].sort((x, y) => x.read_at - y.read_at);
   const newest = s[s.length - 1];
   const shunt = [...s].reverse().find((r) => finite(r.shunt_micro_ohm))?.shunt_micro_ohm ?? null;
-  const zeroed = yes(newest?.zeroed);
+  const zeroed = snapshotZeroed(newest);
   const voltsCalibrated = yes(newest?.volts_calibrated);
   // The same rule for the voltage calibration: the first read of the newest unbroken run of calibrated
   // snapshots, or calibrated_at when that is later (a reading before it is banded as uncalibrated).
@@ -936,13 +993,24 @@ export function chargeCalFromSnapshots(snaps: readonly CalSnapshot[], deviceId: 
   let zeroedAtS: number | null = null;
   if (zeroed) {
     let k = s.length - 1;
-    // A re-zero (a different zero temperature) starts a new run: the older zero is not this one.
-    while (k > 0 && yes(s[k - 1].zeroed) && (s[k - 1].zero_temp_c ?? null) === (newest.zero_temp_c ?? null)) k--;
+    // A re-zero (a different zero temperature) starts a new run: the older zero is not this one. So does a forced
+    // zero (snapshotZeroed): the real zero after it began when ITS first read says, not the forced one's.
+    while (k > 0 && snapshotZeroed(s[k - 1]) && (s[k - 1].zero_temp_c ?? null) === (newest.zero_temp_c ?? null)) k--;
     zeroedAtS = s[k].read_at;
     if (finite(newest.calibrated_at) && newest.calibrated_at <= newest.read_at) zeroedAtS = Math.max(zeroedAtS, newest.calibrated_at);
   }
+  // A forced zero is unzeroed (zeroed false, no zeroedAtS) but a different thing to SAY: it was zeroed, with the force
+  // option. Carried only when it is so, with when it can have taken effect (the run's first read, as for a real zero).
+  let forced: { zeroForced: true; zeroForcedAtS: number | null } | null = null;
+  if (snapshotZeroForced(newest)) {
+    let k = s.length - 1;
+    while (k > 0 && snapshotZeroForced(s[k - 1]) && (s[k - 1].zero_temp_c ?? null) === (newest.zero_temp_c ?? null)) k--;
+    let at: number = s[k].read_at;
+    if (finite(newest.calibrated_at) && newest.calibrated_at <= newest.read_at) at = Math.max(at, newest.calibrated_at);
+    forced = { zeroForced: true, zeroForcedAtS: at };
+  }
   return {
     deviceId, shuntMicroOhm: shunt, zeroed, zeroTempC: newest?.zero_temp_c ?? null, voltsCalibrated,
-    zeroedAtS, voltsCalibratedAtS,
+    zeroedAtS, voltsCalibratedAtS, ...(forced ?? {}),
   };
 }

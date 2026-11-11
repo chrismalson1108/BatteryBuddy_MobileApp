@@ -226,10 +226,25 @@ export function socFromVoltsBand(
  * Current offset (D23 with C10)
  * ------------------------------------------------------------------ */
 
+/**
+ * ⚠️ WHAT EVERY CAVEAT SAYS OF A FORCED ZERO (OPEN_WORK E38, ship-gate review 119-1). One head for the sentence, so the
+ * drive and vehicle caveat, the parked-draw detail and the history caption cannot say different things. Honest about
+ * what happened: the board WAS zeroed, but with the force option, which stores the zero without the check that no
+ * current is flowing, so it may hold real current. The band is the unzeroed one either way.
+ */
+export const FORCED_ZERO_HEAD =
+  'This monitor was zeroed with the force option, which stores the zero without the board\'s check that no current is flowing, so the zero is not trusted';
+
 /** What the offset band needs to know about the board (DeviceConfig fields, plus the device id). */
 export interface OffsetCal {
   shuntMicroOhm?: number | null;
   zeroed?: boolean | null;
+  /**
+   * ⚠️ The board's newest zero is one it says was FORCED (Config.zeroForced; socCharge.snapshotZeroed refuses it). `zeroed` is
+   * false then, so the band is the unzeroed one: this changes only the WORDING, which must not say "never been zeroed" of a
+   * board that was zeroed with the force option (currentCaveat's forced sentence, FORCED_ZERO_HEAD).
+   */
+  zeroForced?: boolean | null;
   zeroTempC?: number | null;
   itcCountsPerC?: number | null;
   shuntVerified?: boolean | null;
