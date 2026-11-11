@@ -159,7 +159,9 @@ run('screens on real data', async () => {
   console.log('trips', trips.length, 'biggest', big?.id, big && (big.endedAt - big.startedAt), 's', log.filter((p: any) => p.epoch_s >= big.startedAt && p.epoch_s <= big.endedAt).length, 'rows');
   if (only.includes('trip') && big) {
     const Trip = require('../src/app/trip/[id]').default;
-    await timeMount('Trip detail (biggest)', () => React.createElement(Trip), { id: encodeURIComponent(big.id) }, (s) => /readings\. Green/.test(s));
+    // Loaded when "Loading drive…" goes: the view is committed in one update (DriveView). The trace's caption it waited
+    // for is under a drop-down since E37.
+    await timeMount('Trip detail (biggest)', () => React.createElement(Trip), { id: encodeURIComponent(big.id) }, (s) => /location fixes|route is drawn/.test(s) && !/Loading drive/.test(s));
   }
   if (only.includes('vehicle')) {
     const Vehicle = require('../src/app/vehicle/[id]').default;

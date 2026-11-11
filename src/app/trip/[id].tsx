@@ -27,7 +27,8 @@ import { routePermission, type RoutePermission } from '../../lib/locationPermiss
 import { ALTERNATOR_LOW_NOT_CHARGING_A, tripAlternatorLow, tripAlternatorWatchV } from '../../domain/alerts';
 import { Linking } from 'react-native';
 import { useLocalDay } from '../../lib/clock';
-import { Body, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
+import { Body, Caption, Card, Divider, Heading, KeyValue, MoreText, Pill, Row, Screen, SectionRow, Stat } from '../../ui/components';
+import { driveNetColor, driveNetVerdict, driveNetWords } from '../../ui/driveVerdict';
 import { space, useTheme } from '../../ui/theme';
 import { crankName, crankRef } from '../../domain/crankKey';
 import { partlyRecorded, PARTLY_RECORDED_TEXT } from '../../domain/sohEstimation';
@@ -114,7 +115,30 @@ interface DriveLoad {
   inProgress: boolean;
 }
 
-function CurrentTrace({ points, t0, t1 }: { points: LogPoint[]; t0: number; t1: number }) {
+/**
+ * The route, rendered again only when its fixes or pins change (E37). The drive screen now renders again whenever a
+ * drop-down opens or closes, and every render of the map rebuilt each run's coordinates - 867 runs over 14,403 fixes
+ * on 1c8f5733cfae's 5 h 43 min drive (PR #108). The view's route and the memoized pins are the same objects between
+ * loads, so a toggle leaves the map alone. What is drawn is RouteMap's own, unchanged.
+ */
+const DriveMap = React.memo(RouteMap);
+
+/** Where the drive started and where the car was left (the story's fixes), as the map's pins. */
+function pinsOf(story: TripStory | null) {
+  return [
+    ...(story?.start.place ? [{
+      lat: story.start.place.lat, lng: story.start.place.lng, kind: 'start' as const,
+      label: `Start · ${clockLabel(story.start.epochS)}`,
+    }] : []),
+    ...(story?.end.place ? [{
+      lat: story.end.place.lat, lng: story.end.place.lng, kind: 'end' as const,
+      label: `Parked · ${clockLabel(story.end.epochS)}`,
+    }] : []),
+  ];
+}
+
+// Only while open, and only again when its points change: a drop-down elsewhere opening does not redraw it.
+const CurrentTrace = React.memo(function CurrentTrace({ points, t0, t1 }: { points: LogPoint[]; t0: number; t1: number }) {
   const t = useTheme();
   // ⚠️ A LEFT GUTTER, BECAUSE THE PLOT HAD NO AXIS AT ALL. It drew a bare zero
   // rule and put the extremes in a caption underneath, so nothing on the chart
@@ -177,8 +201,18 @@ function CurrentTrace({ points, t0, t1 }: { points: LogPoint[]; t0: number; t1: 
       </Row>
     </View>
   );
-}
+});
 
+/**
+ * One drive.
+ *
+ * E37 (Chris, 2026-11-11: "update this trip screen, you know, like we have been with the rest of the stuff. The map
+ * should, you know, be just as detailed as it was, you know, before, but improve this screen"): the car screen's
+ * pattern (E25) and the Trips tab's (E30). The simple view is when, which car, how long, the direction in words and in
+ * its colour (ui/driveVerdict.ts), and the map, every fix of it. Everything else is under a drop-down in the order the
+ * cards had - Charge in and out, Started, Current through the drive, Ended, Electrical, the starts - inset with the
+ * rule down the left. Nothing was removed: with every drop-down open the screen shows every string it showed before.
+ */
 export default function TripScreen() {
   const t = useTheme();
   // E36: "Today" / "Yesterday" in this screen's labels follow the day, not the render it last had (lib/clock).
@@ -214,6 +248,16 @@ export default function TripScreen() {
   // Each start's temperature words (crankTempText), keyed device:seq; absent until the marks are read - '—'.
   const [crankTemps, setCrankTemps] = useState<Map<string, string>>(new Map());
   const [perm, setPerm] = useState<RoutePermission | null>(null);
+  // E37: every drop-down starts closed, as on the car screen (E13) and the Trips tab (E30). A closed section renders
+  // nothing under its row, so the trace and the start rows are not built until someone asks for them. The open set
+  // is this screen's own state, so a reload (DriveView) keeps what the reader opened.
+  const [openSections, setOpenSections] = useState<ReadonlySet<string>>(() => new Set());
+  const isOpen = (key: string) => openSections.has(key);
+  const toggleSection = (key: string) => setOpenSections((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  });
 
   useEffect(() => { nav.setOptions({ title: 'Drive' }); }, [nav]);
 
@@ -354,6 +398,11 @@ export default function TripScreen() {
     }).catch(() => { /* already cleared */ });
   }, [load, fleet]);
 
+  // Worked out once per load, not on every render (E37): a drop-down opening renders the screen again, and the
+  // largest drive's route is 14,403 fixes. The pins keep their identity between loads, so the map is not redrawn.
+  const startPins = useMemo(() => pinsOf(view?.story ?? null), [view]);
+  const metres = useMemo(() => routeDistanceM(view?.route ?? []), [view]);
+
   // Until a load of THIS drive has finished there is nothing it can say - not that the drive is missing, not a
   // section without the data it reads (DriveView). A reload keeps the last view, so this shows on the first only.
   if (!view || view.id !== driveId) {
@@ -376,19 +425,8 @@ export default function TripScreen() {
     );
   }
 
-  // Where the drive started and where the car was left, from the story: the
-  // fix at the crank (else the car's last parked spot) and the fix at the stop.
-  const startPins = [
-    ...(story?.start.place ? [{
-      lat: story.start.place.lat, lng: story.start.place.lng, kind: 'start' as const,
-      label: `Start · ${clockLabel(story.start.epochS)}`,
-    }] : []),
-    ...(story?.end.place ? [{
-      lat: story.end.place.lat, lng: story.end.place.lng, kind: 'end' as const,
-      label: `Parked · ${clockLabel(story.end.epochS)}`,
-    }] : []),
-  ];
-  const metres = routeDistanceM(route);
+  // Where the drive started and where the car was left, from the story: the fix at the crank (else the car's last
+  // parked spot) and the fix at the stop - startPins (pinsOf), with the route's length (metres), above.
   // 100 m covers GPS wander on a stationary vehicle without swallowing a real
   // trip round the block.
   const wentNowhere = route.length >= 2 && metres < 100;
@@ -405,6 +443,26 @@ export default function TripScreen() {
   const distanceLabel = metres >= 1609
     ? `${(metres / 1609.34).toFixed(1)} mi`
     : `${Math.round(metres * 3.28084)} ft`;
+  // E37: the drive's direction in words and its colour, from ONE verdict (ui/driveVerdict.ts, the Trips tab's): the
+  // pill on the simple view and the net figure under "Charge in and out" never disagree, and both follow the printed
+  // number - a net that prints 0.0 is not a gain or a loss.
+  const netVerdict = driveNetVerdict(trip, bands);
+  const netColor = driveNetColor(t, netVerdict);
+  const netWords = driveNetWords(netVerdict);
+  // The Started section's "Start" line, also its closed row's summary, so the two never disagree.
+  // A partly recorded start's lowest voltage is not its dip (sohEstimation.partlyRecorded).
+  const startPartial = !!story?.start.crank && cranks.some((c) => c.seq === story.start.crank!.seq && partlyRecorded(c));
+  const startedText = story?.start.crank
+    ? (startPartial
+      ? `${crankRef(story.start.crank)}, partly recorded - no dip measured`
+      : `${crankRef(story.start.crank)}, dipped to ${story.start.crank.vMin.toFixed(2)} V`)
+    : 'no crank recorded';
+  // B4.4 hand-off: the mean current is judged with its offset band, as alternator_low judges it - an inconclusive
+  // current no longer clears the drive. No bands (none computed): today's point rule.
+  const altLow = tripAlternatorLow({ ...trip, meanChargingTempC: chgTempC, meanChargingOffsetA: bands?.chargingOffsetA ?? null });
+  const partialStarts = cranks.filter((c) => partlyRecorded(c)).length;
+  // The car screen's inset for what sits inside a drop-down (vehicle/[id].tsx, vehicle-technical): a rule down the left.
+  const inset = { gap: space.md, marginLeft: space.xs, paddingLeft: space.md, borderLeftWidth: 2, borderLeftColor: t.border } as const;
 
   return (
     <Screen>
@@ -431,32 +489,30 @@ export default function TripScreen() {
           </Card>
         ) : null}
 
-        <Card>
+        {/* ---------------- the simple view: the drive in words, then its route ---------------- *
+         * E37 (Chris, 2026-11-11: "update this trip screen ... like we have been with the rest of the stuff. The map
+         * should ... be just as detailed as it was before"): when, which car, how long, and one line in words in its
+         * colour, as on the Trips tab (E30). ⚠️ NO AMP-HOUR FIGURE ON THE SIMPLE VIEW, SO NONE WITHOUT ITS BAND: the
+         * three figures are under "Charge in and out", each beside its band, and the calibration caveat that explains
+         * the bands is named here in a line and said in full on a tap (the Trips tab's "Amp-hours are approximate").
+         * The refusal for a drive in a window excluded for current and the implausible-readings count stay here, never
+         * behind a drop-down, so the line in words is never read without them. */}
+        <Card testID="trip-summary">
           <Heading>{whenLabel(trip.startedAt, today)}</Heading>
           <Caption>{vehicleName} · {humanDuration(trip.durationS)}</Caption>
           <Divider />
-          <Row style={{ justifyContent: 'space-between' }}>
-            <Stat label="Net charge" value={`${trip.netAh >= 0 ? '+' : ''}${fmtChargeAh(trip.netAh, zeroed)}`} unit="Ah"
-              color={!bands || bands.netVerdict === 'unknown' || bands.currentExcludedBy.length > 0 ? t.textDim : bands.netVerdict === 'in' ? t.good : t.bad}
-              hint={bands ? bandText(bands.net, 'Ah') : undefined} />
-            <Stat label="Put in" value={fmtChargeAh(trip.chargeAs / 3600, zeroed)} unit="Ah"
-              hint={bands ? bandText(bands.charge, 'Ah') : undefined} />
-            <Stat label="Taken out" value={fmtChargeAh(Math.abs(trip.dischargeAs) / 3600, zeroed)} unit="Ah"
-              hint={bands ? bandText(bands.discharge, 'Ah') : undefined} />
-          </Row>
-          {/* D20: a drive inside a window excluded for current (the 10-18 ground test) is from another setup. */}
+          {/* D20: a drive inside a window excluded for current (the 10-18 ground test) is from another setup. Its
+              refusal in full, in place of the words (driveNetWords gives none for it). */}
           {bands && bands.currentExcludedBy.length ? (
             <Caption style={{ color: t.watch }}>{`This drive falls in a window excluded for current (${bands.currentExcludedBy.map((k) => k.toLowerCase().replace(/_/g, ' ')).join(', ')}): its amps and amp-hours come from a different measurement setup and are not comparable with other drives.`}</Caption>
+          ) : netWords ? (
+            <View style={{ alignItems: 'flex-start' }}><Pill label={netWords} color={netColor} /></View>
           ) : null}
-          {/* SOC-8: a refused row's current is left out of every amp-hour, and the drive says how many. */}
+          {/* SOC-8: the count beside the words (the Trips tab's line); in full beside the figures it qualifies. */}
           {trip.flaggedSamples > 0 ? (
-            <Caption>{`${trip.flaggedSamples} implausible reading${trip.flaggedSamples === 1 ? '' : 's'} excluded: the current guard refused ${trip.flaggedSamples === 1 ? 'it' : 'them'}, so ${trip.flaggedSamples === 1 ? 'its' : 'their'} current is not in these figures.`}</Caption>
+            <Caption style={{ marginTop: 4 }}>{`${trip.flaggedSamples} implausible reading${trip.flaggedSamples === 1 ? '' : 's'} excluded`}</Caption>
           ) : null}
-          {/* ⚠️ THE CAVEAT COMES FIRST, BEFORE THE VERDICT IT QUALIFIES. An
-              unzeroed channel can be out by 200 mA either way, which over an
-              hour is 0.2 Ah - enough to flip a small net charge's sign. */}
-          {caveat ? <Caption style={{ color: t.watch }}>{caveat}</Caption> : null}
-          <Caption>
+          <Caption style={{ marginTop: space.xs, color: t.textDim }}>
             {/* ⚠️ A NET WHOSE BAND SPANS ZERO HAS NO DIRECTION (tripBands.netVerdict): no verdict is read off it. */}
             {/* ⚠️ NO BAND, NO DIRECTION (review round 3): the bare sign of the net is never the verdict. */}
             {!bands
@@ -471,48 +527,24 @@ export default function TripScreen() {
                 ? 'The alternator replaced more than the drive used, which is what a healthy charging system does.'
                 : 'The drive took out more than the alternator put back. Short trips do this; a long one that does is worth watching.'}
           </Caption>
-          {story?.end.confirmed && gaps.length ? (
-            <Caption style={{ marginTop: 4 }}>
-              The phone lost contact at {clockLabel(gaps[0].downAt)}; the board kept recording on its own, so
-              this drive is complete.
-            </Caption>
+          {/* The caveat used to come first, before the verdict, when an unzeroed channel's 200 mA could flip a small
+              net's sign unseen. The words above are read off the band, which already holds that offset (tripBands),
+              so the caveat now explains the amp-hour figures and is a tap away, as on the Trips tab. */}
+          {caveat ? (
+            <MoreText testID="trip-caveat-toggle" title="Amp-hours are approximate" color={t.watch} style={{ marginTop: space.sm }}>
+              <Caption style={{ color: t.watch }}>{caveat}</Caption>
+            </MoreText>
           ) : null}
         </Card>
 
-        {/* ---------------- started ---------------- */}
-        {story ? (
-          <Card>
-            <SectionHeader title="Started" />
-            {/* One-word labels against values that can run long: the label keeps its width, the value wraps
-                (KeyValue fixedKey - "Start" broke as "Star / t"). */}
-            <KeyValue fixedKey k="When" v={whenLabel(story.start.epochS, today)} />
-            {/* A partly recorded start's lowest voltage is not its dip (sohEstimation.partlyRecorded). */}
-            <KeyValue fixedKey k="Start" v={story.start.crank
-              ? (cranks.some((c) => c.seq === story.start.crank!.seq && partlyRecorded(c))
-                ? `${crankRef(story.start.crank)}, partly recorded - no dip measured`
-                : `${crankRef(story.start.crank)}, dipped to ${story.start.crank.vMin.toFixed(2)} V`)
-              : 'no crank recorded'} />
-            <Caption>
-              {story.start.placeSource === 'at-start'
-                ? 'Pinned on the map from the phone\'s location as the engine started.'
-                : story.start.placeSource === 'parked-before'
-                  ? 'Pinned where the car was last left, at ' + clockLabel(story.start.place!.epoch_s) + ' - the phone had no location at the start itself.'
-                  : 'No location for the start: the phone was not recording then.'}
-            </Caption>
-          </Card>
-        ) : null}
-
-        <Card>
-          <SectionHeader title="Current through the drive" />
-          <CurrentTrace points={points} t0={trip.startedAt} t1={trip.endedAt} />
-          <Caption>
-            {points.length} readings. Green is charge going in, red is current being drawn.
-          </Caption>
-          <Divider />
-          <RouteMap points={route} starts={startPins} />
+        {/* ⚠️ THE MAP IS ON THE SIMPLE VIEW, AND IT IS THE SAME MAP (E37). Every recorded fix in the drive's window,
+            the same colour runs (routeRuns) and the same pins; only its height grew. Route density is set at capture
+            (lib/tripTracker.ts), untouched here. */}
+        <Card testID="trip-map">
+          <DriveMap points={route} starts={startPins} height={300} />
           {perm && perm !== 'always' ? (
             <Pressable onPress={() => { void Linking.openSettings(); }} accessibilityRole="button"
-              accessibilityLabel="Open Settings to allow location Always">
+              accessibilityLabel="Open Settings to allow location Always" style={{ marginTop: space.sm }}>
               <Caption style={{ color: t.watch }}>
                 {perm === 'while-using'
                   ? 'Location is set to "While Using", so the route stops whenever the phone is locked. Allow "Always" for BatteryBuddy in Settings to record whole drives - tap here.'
@@ -520,7 +552,7 @@ export default function TripScreen() {
               </Caption>
             </Pressable>
           ) : null}
-          <Caption>
+          <Caption style={{ marginTop: space.sm }}>
             {route.length < 2
               ? 'The route is drawn here when the phone recorded locations during the drive.'
               : wentNowhere
@@ -536,16 +568,98 @@ export default function TripScreen() {
           </Caption>
         </Card>
 
+        {/* ---------------- the drop-downs, in the order the cards had ---------------- *
+         * Each closed row says what is under it; ⚠️ A CLOSED ROW STILL SAYS THE BAD NEWS (the car screen's rule): a
+         * partly recorded start and the alternator caution ride on their row's summary in the watch colour. */}
+        <View style={{ height: space.xs }} />
+        <SectionRow testID="trip-charge-toggle" title="Charge in and out"
+          summary={bands ? 'Net, put in and taken out, each with its band' : 'Net, put in and taken out'}
+          open={isOpen('charge')} onToggle={() => toggleSection('charge')} />
+        {isOpen('charge') ? (
+          <View testID="trip-charge" style={inset}>
+            <Card>
+              <Row style={{ justifyContent: 'space-between' }}>
+                {/* The net in the words' colour (driveNetColor): the same verdict, so the two never disagree. */}
+                <Stat label="Net charge" value={`${trip.netAh >= 0 ? '+' : ''}${fmtChargeAh(trip.netAh, zeroed)}`} unit="Ah"
+                  color={netColor}
+                  hint={bands ? bandText(bands.net, 'Ah') : undefined} />
+                <Stat label="Put in" value={fmtChargeAh(trip.chargeAs / 3600, zeroed)} unit="Ah"
+                  hint={bands ? bandText(bands.charge, 'Ah') : undefined} />
+                <Stat label="Taken out" value={fmtChargeAh(Math.abs(trip.dischargeAs) / 3600, zeroed)} unit="Ah"
+                  hint={bands ? bandText(bands.discharge, 'Ah') : undefined} />
+              </Row>
+              {/* SOC-8: a refused row's current is left out of every amp-hour, and the drive says how many. */}
+              {trip.flaggedSamples > 0 ? (
+                <Caption style={{ marginTop: space.sm }}>{`${trip.flaggedSamples} implausible reading${trip.flaggedSamples === 1 ? '' : 's'} excluded: the current guard refused ${trip.flaggedSamples === 1 ? 'it' : 'them'}, so ${trip.flaggedSamples === 1 ? 'its' : 'their'} current is not in these figures.`}</Caption>
+              ) : null}
+            </Card>
+          </View>
+        ) : null}
+
+        {/* ---------------- started ---------------- */}
+        {story ? (
+          <>
+          <SectionRow testID="trip-started-toggle" title="Started" summary={startedText}
+            summaryColor={startPartial ? t.watch : undefined}
+            open={isOpen('started')} onToggle={() => toggleSection('started')} />
+          {isOpen('started') ? (
+          <View testID="trip-started" style={inset}>
+          <Card>
+            {/* One-word labels against values that can run long: the label keeps its width, the value wraps
+                (KeyValue fixedKey - "Start" broke as "Star / t"). */}
+            <KeyValue fixedKey k="When" v={whenLabel(story.start.epochS, today)} />
+            {/* A partly recorded start's lowest voltage is not its dip (startedText). */}
+            <KeyValue fixedKey k="Start" v={startedText} />
+            <Caption>
+              {story.start.placeSource === 'at-start'
+                ? 'Pinned on the map from the phone\'s location as the engine started.'
+                : story.start.placeSource === 'parked-before'
+                  ? 'Pinned where the car was last left, at ' + clockLabel(story.start.place!.epoch_s) + ' - the phone had no location at the start itself.'
+                  : 'No location for the start: the phone was not recording then.'}
+            </Caption>
+          </Card>
+          </View>
+          ) : null}
+          </>
+        ) : null}
+
+        {/* ---------------- current through the drive ---------------- */}
+        <SectionRow testID="trip-current-toggle" title="Current through the drive"
+          summary={`${points.length} readings`}
+          open={isOpen('current')} onToggle={() => toggleSection('current')} />
+        {isOpen('current') ? (
+        <View testID="trip-current" style={inset}>
+        <Card>
+          <CurrentTrace points={points} t0={trip.startedAt} t1={trip.endedAt} />
+          <Caption>
+            {points.length} readings. Green is charge going in, red is current being drawn.
+          </Caption>
+        </Card>
+        </View>
+        ) : null}
+
         {/* ---------------- ended, and how it rested ---------------- */}
         {story ? (
+          <>
+          <SectionRow testID="trip-ended-toggle" title={story.end.confirmed ? 'Ended' : 'Last reading'}
+            summary={`${story.end.confirmed ? 'Engine off' : 'Readings stop'} ${whenLabel(story.end.epochS, today)}`}
+            open={isOpen('ended')} onToggle={() => toggleSection('ended')} />
+          {isOpen('ended') ? (
+          <View testID="trip-ended" style={inset}>
           <Card>
-            <SectionHeader title={story.end.confirmed ? 'Ended' : 'Last reading'} />
             <KeyValue k={story.end.confirmed ? 'Engine off' : 'Readings stop'} v={whenLabel(story.end.epochS, today)} />
             <Caption>
               {story.end.place
                 ? 'Where the car was left is pinned on the map.'
                 : 'No location for the end: the phone was not recording then.'}
             </Caption>
+            {/* A phone that dropped mid-drive is not a gap in the drive: the board kept recording (tripStory). */}
+            {story.end.confirmed && gaps.length ? (
+              <Caption style={{ marginTop: 4 }}>
+                The phone lost contact at {clockLabel(gaps[0].downAt)}; the board kept recording on its own, so
+                this drive is complete.
+              </Caption>
+            ) : null}
             {story.rest ? (
               <>
                 <Divider />
@@ -567,17 +681,30 @@ export default function TripScreen() {
               <Caption>The board has not logged the rest after this drive yet.</Caption>
             ) : null}
           </Card>
+          </View>
+          ) : null}
+          </>
         ) : null}
 
+        {/* ---------------- electrical ---------------- *
+         * Closed, the row still gives the caution's first words in its colour (altLow, judged as alternator_low is). */}
+        <SectionRow testID="trip-electrical-toggle" title="Electrical"
+          summary={altLow
+            ? `The alternator averaged below ${tripAlternatorWatchV(chgTempC).toFixed(2)} V`
+            : trip.meanChargingVolts != null
+              ? `Alternator, average ${trip.meanChargingVolts.toFixed(2)} V`
+              : 'Highest and lowest voltage, peak charge current'}
+          summaryColor={altLow ? t.watch : undefined}
+          open={isOpen('electrical')} onToggle={() => toggleSection('electrical')} />
+        {isOpen('electrical') ? (
+        <View testID="trip-electrical" style={inset}>
         <Card>
-          <SectionHeader title="Electrical" />
           <KeyValue k="Alternator, average" v={trip.meanChargingVolts != null ? `${trip.meanChargingVolts.toFixed(2)} V` : '—'} />
           <KeyValue k="Highest" v={`${trip.maxVolts.toFixed(2)} V`} />
           <KeyValue k="Lowest" v={`${trip.minVolts.toFixed(2)} V`} />
           <KeyValue k="Peak charge current" v={`${trip.peakChargeA.toFixed(0)} A${bands?.peakCharge ? ` ${bandText(bands.peakCharge, 'A')}` : ''}`} />
-          {/* B4.4 hand-off: the mean current is judged with its offset band, as alternator_low judges it - an
-              inconclusive current no longer clears the drive. No bands (none computed): today's point rule. */}
-          {tripAlternatorLow({ ...trip, meanChargingTempC: chgTempC, meanChargingOffsetA: bands?.chargingOffsetA ?? null }) ? (
+          {/* B4.4 hand-off: the mean current is judged with its offset band (altLow, above). */}
+          {altLow ? (
             <Caption style={{ color: t.watch }}>
               The alternator averaged below {tripAlternatorWatchV(chgTempC).toFixed(2)} V
               {chgTempC != null && chgTempC > 25 ? ` (the floor for ${chgTempC.toFixed(0)} °C)` : ''}
@@ -586,8 +713,21 @@ export default function TripScreen() {
             </Caption>
           ) : null}
         </Card>
+        </View>
+        ) : null}
 
-        <SectionHeader title={cranks.length ? `${cranks.length} start${cranks.length === 1 ? '' : 's'}` : 'Starts'} />
+        {/* ---------------- the starts ---------------- *
+         * Each row as it was (a partly recorded start keeps its pill and its reason); closed, the row names how many
+         * are partly recorded, in the pill's colour. */}
+        <SectionRow testID="trip-starts-toggle"
+          title={cranks.length ? `${cranks.length} start${cranks.length === 1 ? '' : 's'}` : 'Starts'}
+          summary={cranks.length === 0 ? 'No crank was recorded for this drive'
+            : partialStarts ? `${partialStarts} of ${cranks.length} partly recorded`
+            : 'Each start\'s dip, draw, length and temperature'}
+          summaryColor={partialStarts ? t.watch : undefined}
+          open={isOpen('starts')} onToggle={() => toggleSection('starts')} />
+        {isOpen('starts') ? (
+        <View testID="trip-starts" style={inset}>
         {cranks.length === 0 ? (
           <Card>
             <Caption>
@@ -620,6 +760,8 @@ export default function TripScreen() {
           </Pressable>
           );
         })}
+        </View>
+        ) : null}
       </ScrollView>
     </Screen>
   );

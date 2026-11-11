@@ -742,6 +742,9 @@ describe('trip/[id] and (tabs)/trips (TEM-5, SOC-8)', () => {
       const r = [...mounted][0];
       await act(async () => { release(); });
       await settle();
+      // E37: the figures are under the drive's drop-downs, which only exist once the load is in.
+      await openVehicleDisclosures(r);
+      await settle();
       const loaded = textOf(r.toJSON()).replace(/\s+/g, ' ');
       expect(loaded).toMatch(/Net charge \+\d+\.\d\d Ah ± \d\.\d\d Ah/);
       expect(loaded).toContain('The alternator replaced more than the drive used');

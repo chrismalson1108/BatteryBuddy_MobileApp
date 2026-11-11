@@ -59,6 +59,7 @@ test('a fleet republished with the same board and data does not reload the drive
   let tree!: import('react-test-renderer').ReactTestRenderer;
   await TR.act(async () => { tree = TR.create(React.createElement(Trip)); });
   await settle();
+  await openDropDowns(tree);
   const reads = () => listSamples.mock.calls.filter((c) => c[1] === 0).length;   // the whole-log read
   expect(reads()).toBe(1);
   const text = () => JSON.stringify(tree.toJSON());
@@ -92,6 +93,7 @@ async function mountDrive(tripId: string) {
   let tree!: import('react-test-renderer').ReactTestRenderer;
   await TR.act(async () => { tree = TR.create(React.createElement(Trip)); });
   await settle();
+  await openDropDowns(tree);
   return {
     TR, settle,
     text: () => JSON.stringify(tree.toJSON()),
@@ -99,6 +101,17 @@ async function mountDrive(tripId: string) {
     reads: () => listSamples.mock.calls.filter((c) => c[1] === 0).length,
     unmount: async () => { await TR.act(async () => { tree.unmount(); }); },
   };
+}
+
+/**
+ * E37: the drive screen's figures, trace and caveat are under drop-downs, so a test that reads them opens every one
+ * first, as the other screen tests do (test-utils/vehicleDisclosures.ts). Required here, after loadStore, so it acts on
+ * the store registry's renderer.
+ */
+async function openDropDowns(tree: import('react-test-renderer').ReactTestRenderer) {
+  const TR = require('react-test-renderer') as typeof import('react-test-renderer');
+  await require('../test-utils/vehicleDisclosures').openVehicleDisclosures(tree);
+  for (let i = 0; i < 10; i++) await TR.act(async () => { await new Promise<void>((r) => setImmediate(r)); });
 }
 
 /** The fixture's drives, newest first, as the screen derives them. */
@@ -259,6 +272,8 @@ async function mountDriveEarly(tripId: string) {
   return {
     TR, settle,
     text: () => JSON.stringify(tree.toJSON()),
+    /** Every drop-down open (E37), once the drive is in: before, there are none. */
+    open: () => openDropDowns(tree),
     unmount: async () => { await TR.act(async () => { tree.unmount(); }); },
   };
 }
@@ -298,6 +313,7 @@ test('until its first load is in, a drive says it is loading: not that it is mis
   // Every read in: the whole drive, at once.
   fixes.release();
   await m.settle();
+  await m.open();
   const done = m.text();
   expect(done).not.toContain('Loading drive…');
   expect(done).not.toContain('no longer in the recorded history');
