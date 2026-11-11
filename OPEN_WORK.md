@@ -34,6 +34,7 @@ Board `1c8f5733cfae`, 2016 Camry. Stored as re-keyed seqs because the phone alre
 - **Firmware, NOT BUILT, Chris's call.** The ~1.6 s blind window follows every start, so a quick re-crank (the case that matters most for a weak battery) is half-missed. The proper fix moves the flash write off the sampler: hand the finished record to loopTask, keep sampling, and give a trigger during the save a summary-only record. That needs a second 33 KB record buffer or a waveform-less path, and flash writes still stall non-IRAM code briefly. Bump kCaptureRev if the trigger or record contents change.
 - **Separate, not new in 0.46.0.** One watchdog reset at 15:48:32 with no valid crash crumbs (reset_reason 7, crash_flags 0x01). The same kind appears on this board on 10-29, 11-03 and 11-05 under older firmware. It did not affect either start.
 - **Luke, optional.** `crank floor 21` over the console makes the next start #22, so new starts stop being re-keyed.
+- **Follow-up, not built.** On a partly recorded NO_START the crank screen still says "no catch - the engine did not start" and "ran much longer than a normal start". Neither is known when the front of the record is missing. No record in the data is both: #13 caught.
 
 ## E32. Asked for by Chris, 2026-11-10: on the car screen, Battery and monitor is always open, below the drop-downs, and Manage this vehicle is a drop-down at the very bottom. BUILT, PR #109 (not merged, not published)
 
@@ -116,6 +117,7 @@ Not done: the drive screen (`trip/[id].tsx`) is not redesigned; E28 work was lan
 ## E29. Asked for by Chris, 2026-11-10: hide routine connection losses on Problems and events. BUILT, PR #106 (not merged, not published)
 
 "Have a button for the lost connections to the board, because anytime you walk away from the vehicle, it's going to lose connection ... like you do show connection attempts, so that we're actually seeing real problems and events and not just standard use."
+- **Follow-up, not built.** `loadTimeline` also caps link rows (`listAllLinkEvents(sinceS, 2000)`). If that cap is hit, the oldest drops could lose the "run of drops" check and be hidden. Real data is well under it (1,327 rows in 40 days across three boards). Handle it the way the 1000-row app_events cap is handled.
 
 ## E28. Asked for by Chris, 2026-11-10: "the mobile app feels pretty slow" (Trips, a large drive, vehicle -> Last start). BUILT, branch `perf/smooth-screens` (not merged, not published)
 
