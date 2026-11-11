@@ -29,7 +29,7 @@ section Z for the current state.
 
 **Affected.** A second phone, a reinstall, or a phone that has not connected since the zero. `earlierBoardHistory.ts` already prefers the snapshots; other consumers need checking.
 
-## E37. Asked for by Chris, 2026-11-11: redesign the Drive screen like the others. REVISING per Chris 2026-11-11 (below), draft PR #116
+## E37. Asked for by Chris, 2026-11-11: redesign the Drive screen like the others. BUILT per Chris's 2026-11-11 direction (below), draft PR #116 at 8615a36: summary (when, car, distance, duration, starts, one battery pill), the map, then DETAILS with every row closed. No average speed: the phone route often starts minutes into a drive (19 of 34 real drives), so it would understate speed
 
 "When you're done with all that, you're supposed to update this trip screen, you know, like we have been with the rest of the stuff. The map should, you know, be just as detailed as it was, you know, before, but improve this screen."
 
