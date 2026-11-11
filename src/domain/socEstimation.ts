@@ -874,11 +874,18 @@ export const CHARGE_VOLTAGE_MAX_AGE_S = 6 * 3600;
 /** Below this at the terminals there is no battery, only the board's own offset. */
 export const NO_BATTERY_BELOW_V = 3.0;
 
-/** "N min ago" / "N h ago" / "N d ago", the age wording every charge caption uses. */
+/**
+ * "N min ago" / "N h ago" / "N days ago" / "N weeks ago", the age wording every charge caption uses.
+ * E35 (Chris, 2026-11-11: "it should then just say ... 5 days ago, 20 hours ago"): days and weeks in words, so an
+ * old rest on My Vehicles reads as a date, not as a code ("23 d ago" was "3 weeks ago").
+ */
 export function chargeAgoText(ageS: number): string {
   if (ageS < 90 * 60) return `${Math.max(1, Math.round(ageS / 60))} min ago`;
   if (ageS < 36 * 3600) return `${Math.round(ageS / 3600)} h ago`;
-  return `${Math.round(ageS / 86400)} d ago`;
+  const days = Math.round(ageS / 86400);
+  if (days < 14) return `${days} ${days === 1 ? 'day' : 'days'} ago`;
+  const weeks = Math.round(ageS / (7 * 86400));
+  return `${weeks} ${weeks === 1 ? 'week' : 'weeks'} ago`;
 }
 
 /**

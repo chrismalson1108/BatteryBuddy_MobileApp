@@ -176,10 +176,11 @@ describe('chargeFigure: always a number when there is anything to go on, and wha
       const f = fig({ reading, lastRest });
       expect(f.kind).toBe('last-rest');
       expect(f.pct).toBe(Math.round(socFromOcv(12.63, Chemistry.Flooded, 32.6) * 100));
-      expect(f.label).toBe('last rest, 3 d ago');
+      // E35 (Chris, 2026-11-11): ages in words, "5 days ago" (chargeAgoText).
+      expect(f.label).toBe('last rest, 3 days ago');
       expect(f.q.caps).toContain('single-observation');
     }
-    expect(fig({ lastRest: { ...lastRest, drivenSince: true } }).label).toBe('last rest, 3 d ago · has been driven since');
+    expect(fig({ lastRest: { ...lastRest, drivenSince: true } }).label).toBe('last rest, 3 days ago · has been driven since');
   });
 
   test('a board with no battery on it says so, rather than showing an old rest', () => {
@@ -276,7 +277,7 @@ describe('chargeFigure: always a number when there is anything to go on, and wha
     const sharedLessStale = { volts: 12.5, tempC: 25, ageS: 2 * 86400, restedS: 43200 };
     const a = fig({ socState: counted(0.5, 6 * 86400), lastRest: sharedLessStale });
     expect(a.kind).toBe('last-rest');
-    expect(a.label).toBe('last rest, 2 d ago');
+    expect(a.label).toBe('last rest, 2 days ago');
     // Reversed: the local count (2 h) is fresher than the shared rest (6 days): the count wins.
     const sharedStaler = { volts: 12.3, tempC: 25, ageS: 6 * 86400, restedS: 43200 };
     const b = fig({ socState: counted(0.72, 2 * 3600), lastRest: sharedStaler });

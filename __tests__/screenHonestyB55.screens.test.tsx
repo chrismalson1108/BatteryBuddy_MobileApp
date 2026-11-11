@@ -205,10 +205,10 @@ describe('NEW-1: no surface turns the Falcon\'s excluded 09-28 rest into a charg
     const text = await render(<V />);
     // The rest the screen quotes is the 09-28 one (the resting card's figures, still shown as volts).
     expect(text).toContain('12.151');
-    // Gauge: no "35 %", no "last rest, 23 d ago"; withheld with the window.
+    // Gauge: no "35 %", no "last rest, 3 weeks ago" (E35's wording; it read "23 d ago"); withheld with the window.
     expect(text).not.toMatch(/State of charge\s+\d/);
     expect(text).not.toMatch(/Implies\s+\d/);
-    expect(text).not.toMatch(/last rest, \d+ d ago/);
+    expect(text).not.toMatch(/last rest, \d+ (d|days?|weeks?) ago/);
     expect(text).toContain('last rest withheld');
     expect(text).toContain(`the last rest is ${WINDOW}`);
     // SoC methods panel: the rested row withheld with the same reason, no number.
@@ -301,11 +301,16 @@ describe('round 6: 733a\'s newest settled rest (inside GROUND_TEST, at the froze
     await require('../src/lib/dq').seedKnownAnnotations();
     const device = (await DB.getDeviceForVehicle(vid))!;
     const base = fixtureStore.getState().fleet[0];
+    // E35: the gauge reads the fleet summary's last rest (domain/shownCharge.ts), which the store's charge block builds
+    // with the vehicle screen's own loader, so the summary carries the one fleetCharge builds on this record (it said
+    // `lastRest: null` while the screen built its own). No count, no current reading and no inputs, as before.
+    const { vehicleCharge } = require('../src/state/fleetCharge');
+    const vc = await vehicleCharge({ device, chem: fx.header.battery.chemistry, ocv: await DB.listOcv(DEV733A, 0, 50), nowS: NOW });
     car = {
       vid,
       summary: {
         ...base, vehicle: { ...base.vehicle, id: vid, name: 'Car 733a' }, battery: await DB.currentBattery(vid), device,
-        soh: null, sohProvisional: null, socState: null, lastSample: null, lastRest: null, chargeInputs: null, tempValid: undefined,
+        soh: null, sohProvisional: null, socState: null, lastSample: null, lastRest: vc.lastRest, chargeInputs: null, tempValid: undefined,
       },
     };
   }, 240_000);

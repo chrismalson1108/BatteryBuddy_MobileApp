@@ -16,7 +16,12 @@
  * E12 (Chris, 2026-11-04, "Show the health. I don't care."): checked field by field against the previous
  * file, only 733a's withheld health_pct `q` objects (the headline and all three subsets) gained
  * `wideRangeFigure` - no value, tier, band, cap, term or reason moved, and the Falcon's summaries and every
- * non-health field are still byte-identical.
+ * non-health field are still byte-identical. Re-written again for OPEN_WORK.md E35 (Chris, 2026-11-11: My Vehicles
+ * must show the vehicle screen's state of charge): checked field by field against the previous file, only `lastRest`
+ * moved, to the rest the vehicle screen quotes (state/restInputs.ts loadShownLastRest). 733a's is the same reading
+ * and gained `tempValid: false` (its tempC was already null); the Falcon's moved from the stored 65-minute reading
+ * (12.276 V, rested 3,900 s, temperature not measured) to the settled 09-28 rest the screen shows (12.151 V, rested
+ * 54,031 s, 29.94 C), still excluded by the same window. Every other field of both summaries is byte-identical.
  *
  * ⚠️ LABELS. These are IN-SAMPLE REGRESSION PINS: "the same inputs give the same outputs as before". They
  * say nothing about accuracy. The fixtures are loaded as test-utils/fixtureDb.ts approximates a phone's

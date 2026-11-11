@@ -992,10 +992,12 @@ export default function DiagnosticsScreen() {
         </Card>
 
         {/* ---------------- setup changes (TEM-1) ---------------- */}
+        {/* E35: a setup change or a reference temperature changes what the charge figures are judged by, so the fleet
+            is refreshed too: My Vehicles and the vehicle screen read the summary it rebuilds. */}
         <SetupChangesCard
           deviceId={offsetDeviceId}
           annotations={allAnnotations}
-          onChanged={() => setReloadKey((k) => k + 1)}
+          onChanged={() => { setReloadKey((k) => k + 1); void useApp.getState().refreshFleet().catch(() => {}); }}
         />
 
         {/* ---------------- reference temperature (TEM-9) ---------------- */}
@@ -1003,7 +1005,7 @@ export default function DiagnosticsScreen() {
           deviceId={offsetDeviceId}
           refs={refs}
           check={refCheck}
-          onChanged={() => setReloadKey((k) => k + 1)}
+          onChanged={() => { setReloadKey((k) => k + 1); void useApp.getState().refreshFleet().catch(() => {}); }}
         />
 
         {/* ---------------- simulator controls ---------------- */}
