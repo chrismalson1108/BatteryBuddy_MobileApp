@@ -9,7 +9,10 @@
  */
 import * as DB from '../db';
 import type { Chemistry, CrankEvent } from '../device/contract';
-import { measurementRefusal, qualifiedRestedAnchors, restedAnchorBefore, type RestedAnchor } from '../domain/estimation';
+import { CFlag } from '../device/contract';
+import {
+  measurementRefusal, qualifiedRestedAnchors, restedAnchorBefore, withStartGaps, type GradedCrank, type RestedAnchor,
+} from '../domain/estimation';
 import { buildRests, preCrankRestReading } from '../domain/restReadings';
 
 /** At most this many cranks are examined per call; only refused ones cost a log read. */
@@ -28,22 +31,38 @@ const preCrankAnchorCache = new Map<string, RestedAnchor>();
  * settled reading of the rest it ended, from the board's log
  * (restReadings.preCrankRestReading). Only those cranks cost a read, of the
  * 26 h before each; the rest of the gate is untouched.
+ *
+ * E34: a LOADED start the gate refuses for want of a rested anchor
+ * ('loaded-no-anchor') is read the same way - its own v_rest is a loaded
+ * voltage, so the rest it ended is the only charge it can have. Whether a
+ * REST_UNCERTAIN crank is a loaded start depends on the board's previous
+ * crank, so a crank that does not carry that mark is marked here from every
+ * crank of the board (one read, only when such a crank is examined).
  */
 export async function preCrankLogAnchors(
-  deviceId: string, cranks: CrankEvent[], chem: Chemistry, have: RestedAnchor[],
+  deviceId: string, cranks: (CrankEvent | GradedCrank)[], chem: Chemistry, have: RestedAnchor[],
   max = PRE_CRANK_ANCHOR_MAX_CRANKS,
 ): Promise<RestedAnchor[]> {
   const out: RestedAnchor[] = [];
   // A crank older than the log the phone keeps (rollupAndPrune, 14 days, plus
   // the 26 h read before it) can never gain a log anchor: remember the miss.
   const logFloorS = Math.floor(Date.now() / 1000) - (14 * 86400 + 26 * 3600);
-  for (const c of cranks.slice(0, max)) {
-    if (c.epochS == null || !Number.isFinite(c.epochS)) continue;
-    const key = `${deviceId}:${c.seq}:${c.epochS}`;
+  let deviceCranks: { seq: number; epochS: number | null }[] | null = null;
+  for (const raw of cranks.slice(0, max)) {
+    if (raw.epochS == null || !Number.isFinite(raw.epochS)) continue;
+    const key = `${deviceId}:${raw.seq}:${raw.epochS}`;
     const hit = preCrankAnchorCache.get(key);
     if (hit) { out.push(hit); continue; }
     if (preCrankAnchorGone.has(key)) continue;
-    if (measurementRefusal(c, chem, restedAnchorBefore(have, c.epochS))?.reason !== 'below-soc-gate') continue;
+    // Placed in time (checked above), so its epoch is a number from here on.
+    let c = raw as GradedCrank & { epochS: number };
+    if ((c.flags & CFlag.REST_UNCERTAIN) && c.prevStartGapS === undefined) {
+      // A failed read leaves the gap undetermined: the crank is then not a loaded start (strict).
+      try { deviceCranks ??= (await DB.listCranks(deviceId, 100_000)).map((d) => ({ seq: d.seq, epochS: d.epochS })); } catch { deviceCranks = []; }
+      if (deviceCranks.length) c = withStartGaps([c], deviceCranks)[0];
+    }
+    const why = measurementRefusal(c, chem, restedAnchorBefore(have, c.epochS))?.reason;
+    if (why !== 'below-soc-gate' && why !== 'loaded-no-anchor') continue;
     try {
       const log = await DB.listSamples(deviceId, c.epochS - 26 * 3600, c.epochS - 1);
       const r = preCrankRestReading(buildRests({ log, board: [], stored: [], reads: [] }), c.epochS);

@@ -9,7 +9,7 @@ import { useApp } from '../../state/store';
 import { liveEngineWatch } from '../../state/liveEngine';
 import { phoneCountQualified, stopForReading, voltsCalibratedAt, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
 import { historyAnchors } from '../../lib/crankAnchors';
-import { markCrankContext, markFrozenAnchors, markFrozenTemps, tempInvalidAtFor, tempValidAt } from '../../lib/tempHealth';
+import { markCrankContext, markFrozenAnchors, markFrozenTemps, markStartGaps, tempInvalidAtFor, tempValidAt } from '../../lib/tempHealth';
 import { CHARGING_VOLTS, CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import { tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
@@ -25,7 +25,7 @@ import { ago, lastUpdatedAt, staleSyncLine } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { FROZEN_LOOK_S } from '../../domain/frozenTemp';
-import { crankShown, crankTierHint } from '../../domain/crankShown';
+import { crankShown, crankTierHint, LOADED_START_MARK } from '../../domain/crankShown';
 import { crankRRefusal } from '../../domain/crankRRefusal';
 import { CAP_TEXT } from '../../domain/qualifier';
 import { terminalTrend } from '../../domain/terminalTrend';
@@ -313,6 +313,9 @@ export default function VehicleScreen() {
     let rows: GradedCrank[] = frozenMarked;
     let marksFailed = false;
     try { rows = await markCrankContext(deviceId, frozenMarked); } catch { rows = frozenMarked; marksFailed = true; }
+    // E34: the gap to the board's previous crank, from every crank of the board, so a loaded start's R shows here as it
+    // does one tap away (crankShown.loaded). Only that mark: the rest class above stays as it was.
+    rows = await markStartGaps(deviceId, rows);
     // B5.4 (D6): an unmarked crank has no dqKinds and would pass every window check; the card fails closed.
     setCranksMarksFailed(marksFailed);
     setCranks(rows);
@@ -2453,8 +2456,10 @@ export function CrankCard({ event, deviceId, onPress, wave, marksFailed }: {
           hint={shown.partlyRecorded ? 'partly recorded' : undefined} color={weak ? t.watch : undefined} />
         <Stat label="Peak draw" value={shown.currentExcluded ? '—' : Math.abs(event.iPeak).toFixed(0)} unit="A"
           hint={shown.currentNote || undefined} />
+        {/* E34: a loaded start's R is graded like any other, with a small marker beside it (crankShown.loaded). */}
         <Stat label="Resistance" value={shown.rOhm != null ? (shown.rOhm * 1000).toFixed(1) : '—'} unit="mΩ"
-          hint={shown.rQ ? crankTierHint(shown.rQ) ?? undefined : shown.rWhy ?? undefined} />
+          hint={shown.rQ ? [crankTierHint(shown.rQ), shown.loaded ? LOADED_START_MARK : null].filter(Boolean).join(' · ') || undefined
+            : shown.rWhy ?? undefined} />
       </Row>
       {shown.partlyRecorded && !notAStart(event) ? <Caption style={{ marginTop: space.sm, color: t.watch }}>{PARTLY_RECORDED_TEXT}</Caption> : null}
     </Card>

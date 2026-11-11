@@ -93,14 +93,26 @@ export const WEAR_TREND_MIN_DAYS = 30;
  * resistance chart and the wear trend all use it, normalised with the CDR
  * curve. The board's own r_int (which from 0.31 subtracts the pre-crank
  * current) is shown as its own labelled row, never in its place.
+ *
+ * ⚠️ EXCEPT FOR A LOADED START (loadedStart, OPEN_WORK E34): there the R is the
+ * board's dI-from-pre-load measurement, dV / (I_pre - i_at_vmin), which is its
+ * r_int. Every other start keeps dV / |i_at_vmin|: the board's r_int changed
+ * definition at 0.31 (rev 3) and the app's figure did not, which is why revs 2
+ * and 3 pool in segment B (firmwareTimeline APP_R_SEGMENT, +0.07 %). Taking
+ * the pre-load for every start would move every 0.31+ figure and step that
+ * segment; a 10-19 A load divided into the dip instead understates R by 1-2 %.
  */
 export function internalResistance(
-  e: Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin' | 'flags'>>,
+  e: Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin' | 'flags' | 'rInt' | 'uptimeMs'>>
+    & Pick<CrankMarks, 'prevStartGapS'>,
 ): number | null {
   // ⚠️ A PARTLY RECORDED RECORD HOLDS NO DIP OF ITS OWN (partlyRecorded): its v_rest and v_min were read
   // part-way through the event, so dV / dI is not this battery's resistance (1c8f5733cfae, 2026-11-10 15:50,
   // gave 0.44 mOhm against the 5.2 mOhm of the start 2.25 s before it).
   if (partlyRecorded(e)) return null;
+  // E34: dI from the current already flowing (loadedStartCheck derived it from r_int), never dV / i_at_vmin.
+  const loaded = loadedStartCheck(e);
+  if (loaded.loaded) return loaded.rOhm;
   const dV = e.vRest - e.vMin;
   // ⚠️ iAtVmin, NOT iPeak, WHENEVER THE DEVICE REPORTS IT. dV is the sag AT THE
   // VOLTAGE MINIMUM; iPeak is the largest draw of the whole crank, latched by a
@@ -182,6 +194,149 @@ export function partlyRecorded(e: { flags?: number | null }): boolean {
 /** What a screen says about one (partlyRecorded). */
 export const PARTLY_RECORDED_TEXT =
   'Partly recorded: the monitor missed part of this event, so its dip, current and resistance are not measurements of this start.';
+
+/* ------------------------------------------------------------------ *
+ * Loaded starts (OPEN_WORK E34)
+ * ------------------------------------------------------------------ */
+
+/**
+ * ⚠️ A LOADED START: A REST_UNCERTAIN START WHOSE ONLY FLAW IS A STEADY LOAD BEFORE THE STARTER. This loosens the
+ * 'rest-uncertain' refusal, with Chris's approval (OPEN_WORK E34, 2026-11-11: "go ahead and make the fix"), and only
+ * as far as the evidence below reaches.
+ *
+ * The firmware sets REST_UNCERTAIN in finishCrank (src/Sampler.cpp) for either of two reasons:
+ *  (a) under 10 s (kRestSettleMs) since the rest tracker last went quiet - a boot, or the end of the previous crank.
+ *      The battery was still recovering, so the dip is measured against a voltage that was still moving;
+ *  (b) restWindowLoaded: the earliest quarter of the 250 ms pre-window carried |mean current| > 5 A
+ *      (RestWindow.h kMaxRestAmps) - something was already drawing current when the starter engaged.
+ * (b) alone does not spoil the resistance. From firmware 0.31 the board takes dI from the pre-crank current
+ * (crank::dipResistance, audit item 12): r_int = (v_rest - v_min) / (I_pre - i_at_vmin). The load already flowing is
+ * subtracted from the dip's current instead of being counted in it, and I_pre is recovered exactly as
+ * i_at_vmin + (v_rest - v_min) / r_int (preCrankCurrent).
+ *
+ * WHAT ADMITS ONE (loadedStartCheck) - every condition, or it stays refused 'rest-uncertain' exactly as before:
+ *  - REST_UNCERTAIN, and none of NO_START, CURRENT_CLIPPED, PRE_SIGN_FIX, partly recorded, or not a start;
+ *  - the previous crank on the same board (by time, any battery) more than LOADED_START_MIN_GAP_S earlier, or none on
+ *    record (CrankMarks.prevStartGapS; not determined = refused);
+ *  - the capture uptime known and more than LOADED_START_MIN_UPTIME_S, so neither settle timer (10 s after a boot or
+ *    after a crank) can have set the flag;
+ *  - the board's r_int finite and positive, and the derived I_pre a DISCHARGE of more than LOADED_START_MIN_PRELOAD_A,
+ *    which confirms the load test was the cause. A positive I_pre is not a load: it is what an r_int taken against
+ *    i_peak instead of i_at_vmin gives (|i_peak| - |i_at_vmin|), so it is refused. Before 0.31 r_int took no pre-load
+ *    and I_pre comes out about 0 A, so no start from that firmware is admitted.
+ *
+ * THE EVIDENCE (production, 2026-11-11):
+ *  - 1c8f5733ce4a, "Silverback Corolla" (2021 Toyota Corolla, firmware 0.46.0, zeroed 11-10 at 27 °C). Both starts carry
+ *    REST_UNCERTAIN (flags 0x444e) with 18.8 A and 10.6 A in the earliest quarter of the pre-window.
+ *    #1 (11-10 19:03:57 CST): v_rest 12.229, v_min 9.331, i_at_vmin -774 A, r_int 3.834 mOhm at 34.25 °C, I_pre -18.0 A.
+ *    #2 (19:36:18 CST): 12.530, 9.426, -811 A, r_int 3.879 mOhm at 44.31 °C, I_pre -10.6 A.
+ *  - 441d644f733a: 75 clean starts fit r = 5.695 - 0.0102 T mOhm, residual sd 2.5 %. Its REST_UNCERTAIN starts more
+ *    than 120 s after the previous start sit inside that scatter (-3.3, -0.5, +3.3, +0.3, -3.0, +2.5, +5.2 %; their
+ *    pre-loads 5-8 A). Its re-crank 6 s after an attempt (#2, 09-28 18:42, r_int 4.877 mOhm) reads -6.5 %, outside it.
+ * The Corolla's loads (10-19 A) go past that evidence (5-8 A), so any health figure that includes a loaded start is
+ * capped Estimated (qualifier cap 'loaded-start'), and its charge is never read off its own loaded v_rest
+ * ('loaded-no-anchor'). A HIGHER VALUE OF ANY OF THE THREE IS STRICTER (fixtures/guardRatchet.lock.json).
+ */
+export const LOADED_START_MIN_GAP_S = 120;
+/** The capture uptime a loaded start needs, seconds (CrankEvent.uptimeMs / 1000): more than the 10 s settle timer by far. */
+export const LOADED_START_MIN_UPTIME_S = 120;
+/** The pre-load a loaded start needs, amps out of the battery: RestWindow.h kMaxRestAmps, the firmware's own load test. */
+export const LOADED_START_MIN_PRELOAD_A = 5;
+
+/**
+ * The current already flowing when the starter engaged, amps (negative = out of the battery), recovered from the
+ * board's r_int: I_pre = i_at_vmin + (v_rest - v_min) / r_int. null without a measured r_int, an i_at_vmin or a dip,
+ * or from a partly recorded record. Before firmware 0.31 r_int took no pre-load, so this reads about 0 A there.
+ */
+export function preCrankCurrent(
+  e: Pick<CrankEvent, 'vRest' | 'vMin'> & Partial<Pick<CrankEvent, 'iAtVmin' | 'rInt' | 'flags'>>,
+): number | null {
+  if (partlyRecorded(e)) return null;
+  const r = measuredRInt(e.rInt);
+  const i = e.iAtVmin;
+  const dV = e.vRest - e.vMin;
+  if (r == null || i == null || !Number.isFinite(i) || !(dV > 0)) return null;
+  const pre = i + dV / r;
+  return Number.isFinite(pre) ? pre : null;
+}
+
+/** What loadedStartCheck reads: the record, and the one app-only mark it needs. */
+export type LoadedStartInput = Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak'>
+  & Partial<Pick<CrankEvent, 'iAtVmin' | 'flags' | 'rInt' | 'uptimeMs'>> & Pick<CrankMarks, 'prevStartGapS'>;
+
+/**
+ * Whether a crank is a loaded start, and if not, why its REST_UNCERTAIN stands. `rOhm` is the board's r_int, which is
+ * dV / dI with dI = I_pre - i_at_vmin. The reasons, most specific first: 'not-flagged' (no REST_UNCERTAIN);
+ * 'condemned' (no start, clipped, pre-sign-fix, partly recorded, not a start, or no real dip); 're-crank' (the previous
+ * crank LOADED_START_MIN_GAP_S or less before); 'fresh-boot' (uptime LOADED_START_MIN_UPTIME_S or less); 'uptime-unknown';
+ * 'gap-unknown' (prevStartGapS not determined); 'no-preload' (no measured r_int, or I_pre not a discharge of more than
+ * LOADED_START_MIN_PRELOAD_A).
+ */
+export type LoadedStartCheck =
+  | { loaded: true; preloadA: number; dIA: number; rOhm: number }
+  | { loaded: false; why: 'not-flagged' | 'condemned' | 'uptime-unknown' | 'gap-unknown' | 'no-preload' }
+  | { loaded: false; why: 're-crank'; gapS: number }
+  | { loaded: false; why: 'fresh-boot'; uptimeS: number };
+
+export function loadedStartCheck(c: LoadedStartInput): LoadedStartCheck {
+  const f = c.flags ?? 0;
+  if (!(f & CFlag.REST_UNCERTAIN)) return { loaded: false, why: 'not-flagged' };
+  if ((f & (CFlag.NO_START | CFlag.CURRENT_CLIPPED | CFlag.PRE_SIGN_FIX)) || partlyRecorded(c) || notAStart(c)) {
+    return { loaded: false, why: 'condemned' };
+  }
+  const gap = c.prevStartGapS;
+  if (gap != null && Number.isFinite(gap) && gap <= LOADED_START_MIN_GAP_S) return { loaded: false, why: 're-crank', gapS: gap };
+  const up = c.uptimeMs;
+  const upKnown = up != null && Number.isFinite(up) && up > 0;
+  if (upKnown && up <= LOADED_START_MIN_UPTIME_S * 1000) return { loaded: false, why: 'fresh-boot', uptimeS: up / 1000 };
+  if (!upKnown) return { loaded: false, why: 'uptime-unknown' };
+  if (gap === undefined || (gap !== null && !Number.isFinite(gap))) return { loaded: false, why: 'gap-unknown' };
+  const pre = preCrankCurrent(c);
+  const r = measuredRInt(c.rInt);
+  if (pre == null || r == null || !(pre < -LOADED_START_MIN_PRELOAD_A)) return { loaded: false, why: 'no-preload' };
+  const dI = (c.vRest - c.vMin) / r;
+  // internalResistance's own "not a real crank" floor, on the change in current.
+  if (!(dI >= 20)) return { loaded: false, why: 'condemned' };
+  return { loaded: true, preloadA: pre, dIA: dI, rOhm: r };
+}
+
+/** A loaded start (loadedStartCheck): its R is shown and graded; its charge comes from a rested anchor only. */
+export function loadedStart(c: LoadedStartInput): boolean {
+  return loadedStartCheck(c).loaded;
+}
+
+/**
+ * Seconds from the previous crank record on the same board to each crank (CrankMarks.prevStartGapS), by time and
+ * whatever battery each was stamped to. `deviceCranks` must be EVERY crank of the board (DB.listCranks with no
+ * battery). null: no earlier crank on record. ABSENT (undefined): not determined - the crank has no time, or some
+ * crank of the board has none and could be the previous one. A crank at the same second under another seq is a
+ * previous crank 0 s before. Pure.
+ */
+export function withStartGaps<T extends Pick<CrankEvent, 'seq' | 'epochS'>>(
+  cranks: readonly T[], deviceCranks: readonly { seq: number; epochS: number | null }[],
+): (T & Pick<CrankMarks, 'prevStartGapS'>)[] {
+  const placed = (t: number | null | undefined): t is number => t != null && Number.isFinite(t);
+  const unplaced = deviceCranks.some((o) => !placed(o.epochS));
+  const sorted = deviceCranks.filter((o) => placed(o.epochS)).slice().sort((a, b) => a.epochS! - b.epochS!);
+  return cranks.map((c) => {
+    let gap: number | null | undefined;
+    if (!placed(c.epochS) || unplaced) gap = undefined;
+    else {
+      // The first index whose epoch is after this crank's; walk back past the crank itself.
+      let lo = 0;
+      let hi = sorted.length;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (sorted[m].epochS! <= c.epochS) lo = m + 1; else hi = m; }
+      gap = null;
+      for (let k = lo - 1; k >= 0; k--) {
+        const o = sorted[k];
+        if (o.seq === c.seq && o.epochS === c.epochS) continue;
+        gap = c.epochS - o.epochS!;
+        break;
+      }
+    }
+    return { ...c, prevStartGapS: gap };
+  });
+}
 
 /**
  * Internal resistance falls as a battery warms, so a resistance measured on a
@@ -364,6 +519,12 @@ export interface CrankMarks {
    * (preCrankTempFromRollups, once the raw rows are pruned). Absent = 'log'.
    */
   preTempSource?: 'log' | 'rollup';
+  /**
+   * E34 (withStartGaps): seconds since the previous crank record on the same BOARD, by time, whatever battery it
+   * was stamped to. null = none on record. ABSENT = not determined (the caller had not every crank of the board, or
+   * one cannot be placed in time), and a REST_UNCERTAIN start is then never a loaded start (loadedStartCheck).
+   */
+  prevStartGapS?: number | null;
 }
 
 /** A crank with its app-only marks. */
@@ -495,9 +656,20 @@ export type MeasurementRefusal =
   | { reason: 'no-temperature' }
   | { reason: 'too-cold'; tempC: number }
   | { reason: 'temp-implausible'; tempC: number; logMedianC: number; source?: 'rollup' }
-  | { reason: 'below-soc-gate'; socPct: number };
+  | { reason: 'below-soc-gate'; socPct: number }
+  /**
+   * E34: a loaded start (loadedStartCheck) with no rested anchor in the 12 h before it, or one whose temperature is
+   * not a measurement. Its own v_rest was read under load, so its charge is unknown and the gate cannot be applied.
+   * Its R is still shown. HARD: not in SOFT_REFUSALS, so no provisional figure reads it either.
+   */
+  | { reason: 'loaded-no-anchor' };
 
-/** The two refusals provisionalSoh may still read a figure from (SOH-12). */
+/**
+ * The two refusals provisionalSoh may still read a figure from (SOH-12). E34: a LOADED start is no longer refused
+ * 'rest-uncertain' (it is admitted, or refused for another reason); a re-crank, a fresh boot or an unknown uptime
+ * still is, and stays soft as before. 'loaded-no-anchor' is not soft: with no charge known there is no charge term
+ * to put on a provisional figure, and a part-discharged battery read as worn is the failure SOH-12 guards against.
+ */
 export const SOFT_REFUSALS: readonly MeasurementRefusal['reason'][] = ['rest-uncertain', 'below-soc-gate'];
 
 /**
@@ -687,7 +859,10 @@ function refusalCore(
   // the two temperature refusals, so their first-reason meaning (history.sohTempGaps) is unchanged.
   if (partlyRecorded(c)) return { reason: 'partly-recorded' };
   if (c.flags & CFlag.NO_START) return { reason: 'no-start' };              // never rested between attempts
-  if (!skipSoft && (c.flags & CFlag.REST_UNCERTAIN)) return { reason: 'rest-uncertain' };  // firmware says R_int is soft
+  // E34: a loaded start (a steady load before the starter, and nothing else) is not refused here; every other
+  // REST_UNCERTAIN start - a re-crank, a fresh boot, an unknown uptime or gap, no confirmed load - still is.
+  const loaded = loadedStart(c);
+  if (!skipSoft && (c.flags & CFlag.REST_UNCERTAIN) && !loaded) return { reason: 'rest-uncertain' };  // firmware says R_int is soft
   // ⚠️ A CLIPPED CURRENT UNDERSTATES dI, SO R READS HIGH (data review
   // 2026-10-20 4.6: the firmware's comment has the sign backwards). The six
   // records carrying it so far (#79-84, a front-end fault at the +1200 A rail)
@@ -719,6 +894,14 @@ function refusalCore(
   }
   if (skipSoft) return null;
   const g = sohSocGate(c, chem, anchor);
+  if (loaded) {
+    // ⚠️ E34: NEVER THE CRANK'S OWN v_rest. It was read with the load flowing (12.229 V on the Corolla's #1 with
+    // 18 A out), so it reads low by an amount nothing here sizes. Only a rested anchor (restedAnchorBefore, less its settling bound, at the lower of the two temperatures)
+    // says what the charge was; with none, the crank is not graded.
+    if (g.socAnchor == null) return { reason: 'loaded-no-anchor' };
+    if (g.socAnchor < MIN_SOC_FOR_SOH) return { reason: 'below-soc-gate', socPct: Math.round(g.socAnchor * 100) };
+    return null;
+  }
   if (g.soc == null || g.soc < MIN_SOC_FOR_SOH) return { reason: 'below-soc-gate', socPct: Math.round((g.soc ?? 0) * 100) };
   return null;
 }
@@ -788,6 +971,8 @@ export function measurementRefusalHint(r: MeasurementRefusal): string {
       return `The temperature recorded with this crank (${r.tempC.toFixed(1)} °C) is more than ${TEMP_IMPLAUSIBLE_C} °C from the monitor's own readings ${r.source === 'rollup' ? 'averaged over the hour before it and the hour it was in' : 'in the ten minutes before it'} (${r.logMedianC.toFixed(1)} °C), so it is treated as a spurious read and not used to normalise the crank. ${tail}`;
     case 'below-soc-gate':
       return `This crank was taken at about ${r.socPct}% charge, below the 70% the CDR requires before internal resistance means anything — a part-discharged battery genuinely reads higher, and that is not wear. ${tail}`;
+    case 'loaded-no-anchor':
+      return `This start was made with a load already flowing, so its rest voltage was read under load and does not give the charge, and there is no rested reading from the 12 h before it (with a temperature that is a measurement) to take the charge from. A part-discharged battery genuinely reads a higher resistance, so without the charge this start is not graded. ${tail}`;
   }
 }
 
@@ -970,6 +1155,14 @@ export function restartBiasTerm(v: number, rho?: number): Term {
   return { id: 'restart-r-bias', label: 'Starts within 8 h of a drive read high (soaked starts +4.6 % R)', kind: 'bound', lo: Math.max(0, v - sohScaledR(v, 1 + RESTART_R_BIAS, rho)) * 100, hi: 0, resolved: false };
 }
 
+/**
+ * E34: a health figure any of whose starts is a loaded start (loadedStart) carries the cap 'loaded-start', Estimated at
+ * best: the Corolla's 10-19 A pre-loads go past the 5-8 A that 733a's evidence covers. Only ever adds a cap.
+ */
+export function withLoadedCap(caps: readonly Cap[], members: readonly (LoadedStartInput | null | undefined)[]): Cap[] {
+  return members.some((c) => c != null && loadedStart(c)) ? [...new Set<Cap>([...caps, 'loaded-start'])] : [...caps];
+}
+
 /** The median figure over the newest HEADLINE_MEDIAN_N of `cs` (newest first), against `ref`. */
 export function sohSubset(cs: readonly CrankEvent[], ref: number | null, set: SohSubset['set']): SohSubset {
   const recent = cs.filter((c) => r25Of(c) != null).slice(0, HEADLINE_MEDIAN_N);
@@ -1035,6 +1228,10 @@ export function baselineFromCranks(
     // index, array), so the index was read as the chemistry: cranks 1-3 were
     // gated on AGM, EFB and Gel and crank 4+ on Flooded, whatever the battery.
     .filter((c) => isMeasurementGrade(c, chemistry, restedAnchorBefore(restedOcv, c.epochS)))
+    // ⚠️ E34: NOT FROM A LOADED START. Every figure that includes one is capped Estimated ('loaded-start'), and the
+    // baseline is stored once and anchors every later figure: a cap cannot travel with the stored number, so a
+    // loaded start would lift that cap from every figure graded against it, for good.
+    .filter((c) => !loadedStart(c))
     .filter((c) => c.restClass === 'rested' && c.tempC != null
       && c.tempC >= CDR_CHECKED_MIN_C && c.tempC <= CDR_CHECKED_MAX_C)
     // ⚠️ THE SEQ TIE-BREAK IS LOAD-BEARING, NOT TIDINESS: identical epochs from
@@ -1317,7 +1514,7 @@ export function computeSoh(input: SohInput): SohResult {
     });
     const terms = members.some((c) => c != null && c.restClass !== undefined && c.restClass !== 'rested')
       ? [...t.terms, restartBiasTerm(sub.soh, rho)] : t.terms;
-    return { ...sub, q: qualify('health_pct', sub.soh * 100, terms, t.caps) };
+    return { ...sub, q: qualify('health_pct', sub.soh * 100, terms, withLoadedCap(t.caps, members)) };
   };
   subsets.rested = withQ(subsets.rested);
   subsets.all = withQ(subsets.all);
@@ -1464,7 +1661,7 @@ export function computeSoh(input: SohInput): SohResult {
   });
   // A headline taken from restarts ('all-grade') reads high: the one-sided restart term (B3.3 review round 2).
   const hTerms = classified && recent.some((c) => c.restClass !== 'rested') ? [...terms.terms, restartBiasTerm(soh, rho)] : terms.terms;
-  const q = qualify('health_pct', soh * 100, hTerms, terms.caps);
+  const q = qualify('health_pct', soh * 100, hTerms, withLoadedCap(terms.caps, recent));
 
   return {
     soh, sohByArrhenius, confidence, resistance: resistance25, estimatedCca, basis, band: headline.band,
@@ -1552,6 +1749,12 @@ export interface ProvisionalSoh {
    */
   q: Qualified | null;
   n: number;
+  /**
+   * E34: the seqs of the starts the figure read (the subset's own, as computeSoh's subsets carry them), so a crank
+   * screen can say whether this provisional figure uses a start it refuses for the headline - a re-crank refused
+   * 'rest-uncertain' is still read here (SOFT_REFUSALS). Pooled seqs on a merged vehicle (fleetHealth.pooledSeq).
+   */
+  seqs: number[];
 }
 
 export function provisionalSoh(input: SohInput, soh: SohResult | null | undefined): ProvisionalSoh | null {
@@ -1568,7 +1771,7 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
   const fig = (s: SohSubset, reason: string, source: ProvisionalSoh['source'], showInterval: boolean): ProvisionalSoh | null => {
     if (s.r25 == null || s.soh == null) return null;
     return {
-      soh: s.soh, estimatedCca: ccaFromResistance(s.r25, 25, chemistry), reason, source, n: s.n,
+      soh: s.soh, estimatedCca: ccaFromResistance(s.r25, 25, chemistry), reason, source, n: s.n, seqs: [...s.seqs],
       lo: showInterval ? s.precisionLo : null, hi: showInterval ? s.precisionHi : null, q: null,
     };
   };
@@ -1599,7 +1802,7 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
       const terms0: Term[] = t0.terms.filter((t) => t.id !== 'soh-precision');
       const notRested = s0.seqs.some((q) => { const rc = members.find((c) => c.seq === q)?.restClass; return rc !== undefined && rc !== 'rested'; });
       if (notRested) terms0.push(restartBiasTerm(f0.soh, rho0));
-      const caps0: Cap[] = [...new Set<Cap>([...t0.caps, 'outside-validated-domain'])];
+      const caps0: Cap[] = withLoadedCap([...new Set<Cap>([...t0.caps, 'outside-validated-domain'])], s0.seqs.map((q) => members.find((c) => c.seq === q)));
       let q0 = qualify('health_pct', f0.soh * 100, terms0, caps0);
       if (q0.value != null && !(q0.hi! > q0.lo!)) q0 = qualify('health_pct', null, terms0, caps0);
       return { ...f0, q: q0 };
@@ -1626,7 +1829,7 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
       // B5.3 review round 2: the DEPRECATED unclassified path takes every usable start, restarts included, so its
       // figure carries the one-sided restart term too (only ever widens; fleetHealth always classifies).
       const termsR: Term[] = [...tr.terms.filter((x) => x.id !== 'soh-precision'), ...spread, ...(classified ? [] : [restartBiasTerm(fr.soh, rhoR)])];
-      const capsR: Cap[] = [...new Set<Cap>([...tr.caps, 'few-starts'])];
+      const capsR: Cap[] = withLoadedCap([...new Set<Cap>([...tr.caps, 'few-starts'])], rested.seqs.map((q) => restedMembers.find((c) => c.seq === q)));
       let qr = qualify('health_pct', fr.soh * 100, termsR, capsR);
       if (qr.value != null && !(qr.hi! > qr.lo!)) qr = qualify('health_pct', null, termsR, capsR);
       return { ...fr, q: qr };
@@ -1651,7 +1854,8 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
         // on the linear scale, rho x sigma points each side, never divided by the root of n). Only ever widens.
         const spread: Term[] = restarts.n < MIN_CRANKS_FOR_A_BAND
           ? crankRTerms(1).terms.map((x) => { const e = sohRTerm(f.soh, x.lo, rhoF); return { ...x, lo: e.lo * 100, hi: e.hi * 100 }; }) : [];
-        return { ...f, q: qualify('health_pct', f.soh * 100, [...t.terms, ...spread, restartBiasTerm(f.soh, rhoF)], t.caps) };
+        return { ...f, q: qualify('health_pct', f.soh * 100, [...t.terms, ...spread, restartBiasTerm(f.soh, rhoF)],
+          withLoadedCap(t.caps, restarts.seqs.map((q) => restartCranks.find((c) => c.seq === q)))) };
       }
     }
   }
@@ -1714,11 +1918,12 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
   if (hiTerm > 0) terms.push({ id: 'soc-r-effect', label: 'Charge below the 70 % gate (reads low)', kind: 'bound', lo: 0, hi: hiTerm, resolved: false });
   // Rest-uncertain starts are restarts in effect (the firmware says R_int is soft): they read high (review round 2).
   if (unrested > 0) terms.push(restartBiasTerm(s.soh, rhoS));
-  const caps: Cap[] = [...new Set<Cap>([...ref0.caps, 'outside-validated-domain'])];
+  // E34: a loaded start refused only below the gate (on its anchor) can sit in this set; it carries its cap.
+  const caps: Cap[] = withLoadedCap([...new Set<Cap>([...ref0.caps, 'outside-validated-domain'])], sameSeg.map((g) => g.c));
   let q = qualify('health_pct', s.soh * 100, terms, caps);
   // Belt and braces: a figure whose range has no width is withheld, never shown as exact.
   if (q.value != null && !(q.hi! > q.lo!)) q = qualify('health_pct', null, terms, caps);
-  return { soh: s.soh, estimatedCca: ccaFromResistance(s.r25, 25, chemistry), reason, source: 'soft', lo: null, hi: null, q, n: s.n };
+  return { soh: s.soh, estimatedCca: ccaFromResistance(s.r25, 25, chemistry), reason, source: 'soft', lo: null, hi: null, q, n: s.n, seqs: [...s.seqs] };
 }
 
 /* ------------------------------------------------------------------ *

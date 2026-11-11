@@ -18,9 +18,9 @@
 // a curve is how the app's normalisation and the firmware's drift apart.
 import {
   resistanceAt25C as arrheniusR25, resistanceAt25C_Cdr as cdrR25,
-  expectedNewResistance, ccaFromResistance, internalResistance, SOH_REPLACE_BELOW, SOH_REPLACE_RATIO,
+  expectedNewResistance, ccaFromResistance, internalResistance, loadedStart, SOH_REPLACE_BELOW, SOH_REPLACE_RATIO,
   sohRTerm, sohScaledR,
-  type ChangeSinceStart, type SohResult, type SohSubset,
+  type ChangeSinceStart, type CrankMarks, type SohResult, type SohSubset,
 } from './estimation';
 import { measuredRInt, type Chemistry, type CrankEvent } from '../device/contract';
 import type { MethodResult } from './methodsCore';
@@ -46,6 +46,8 @@ export interface SohInputs {
   crank?: (Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak' | 'iAtVmin' | 'rInt' | 'tempC' | 'tempFrozen'>
     /** The firmware's flags (NO_START, REST_UNCERTAIN, CURRENT_CLIPPED refuse the resistance: crankRRefusal). */
     & Partial<Pick<CrankEvent, 'flags'>>
+    /** E34: the capture uptime and the gap to the board's previous crank, which decide a loaded start (loadedStart). */
+    & Partial<Pick<CrankEvent, 'uptimeMs'>> & Pick<CrankMarks, 'prevStartGapS'>
     /** The live data-quality kinds over the crank (fleetHealth's marks): one that excludes 'temperature' voids tempC. */
     & { dqKinds?: readonly string[] }) | null;
   /**
@@ -285,9 +287,11 @@ export function sohMethods(i: SohInputs): MethodResult[] {
       ? `this start falls in a window excluded for crank resistance (${rWhy.replace(/ window$/, '')})`
       : `this start's resistance is not a measurement (${rWhy})`;
   const basis: 'rated' | 'baseline' = i.baselineResistance != null && i.baselineResistance > 0 ? 'baseline' : 'rated';
+  // E34: a loaded start's single-start figures carry the cap every health figure that includes one carries.
+  const loadedCaps: Cap[] = c != null && loadedStart(c) ? ['loaded-start'] : [];
   const healthQ = (pct: number | null, b: 'rated' | 'baseline', form: 'linear' | 'ratio' = 'linear'): Qualified | undefined => (rExcludedWhy && pct != null
     ? withheldRow('health_pct', rExcludedWhy)
-    : singleCrankHealthQ(pct, { basis: b, tempC: tC, chem: i.chemistry, ratedCca: rated, i, form }));
+    : singleCrankHealthQ(pct, { basis: b, tempC: tC, chem: i.chemistry, ratedCca: rated, i, form, extraCaps: loadedCaps }));
   // ⚠️ ARRHENIUS STAYS COMPUTED HERE (D14: "Arrhenius stays visible, labelled 'rejected by this battery's data'
   // ... keeps Chris's 'show both'"; section 1: CDR next to Arrhenius). B5.4 review round 1: the builder had
   // withheld it. Chris, 2026-10-22: the row itself is now hidden from the screen (the case against it is
@@ -302,7 +306,7 @@ export function sohMethods(i: SohInputs): MethodResult[] {
     if (arrPct == null) return undefined;
     if (rExcludedWhy) return { qualified: withheldRow('health_pct', rExcludedWhy) };
     const q = singleCrankHealthQ(arrPct, {
-      basis, tempC: tC, chem: i.chemistry, ratedCca: rated, i, extraCaps: ['outside-validated-domain'], curve: 'arrhenius',
+      basis, tempC: tC, chem: i.chemistry, ratedCca: rated, i, extraCaps: ['outside-validated-domain', ...loadedCaps], curve: 'arrhenius',
     });
     return q ? rejectedForComparison(q) : undefined;
   })();
@@ -317,7 +321,8 @@ export function sohMethods(i: SohInputs): MethodResult[] {
       id: 'r0-endpoint',
       label: 'Health vs 2.268/CCA rule of thumb',
       basis: `model: linear in resistance, 100 × (2 − R₂₅/R_ref) - 100 % at R_ref, 0 % at twice it; R₀ is the app’s own dV/|I| from the conversion at the voltage minimum, normalised with the CDR temperature curve from board temperature, against ${refName}. R_new is a rule of thumb (±30 %). This is the health figure’s own formula (the monitor’s since firmware 0.40), from this crank alone.`,
-      caveat: 'Needs a crank taken with a valid temperature, rested and above 70 % charge. Above 100 % means better than the rule of thumb predicts, below 0 % worse than twice it; the headline clamps to 0-100 %.',
+      caveat: 'Needs a crank taken with a valid temperature, rested and above 70 % charge. Above 100 % means better than the rule of thumb predicts, below 0 % worse than twice it; the headline clamps to 0-100 %.'
+        + (loadedCaps.length ? ' This start was made with a load already flowing, so R₀ takes the change in current from that load (the monitor\'s own figure) and the row is Estimated at best.' : ''),
       value: primaryPct,
       unit: '%',
       primary: true,

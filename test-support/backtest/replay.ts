@@ -283,6 +283,19 @@ export function headlineEntries(): HeadlineEntries | null {
   return heCache;
 }
 
+type StartGapsFn = SohMod['withStartGaps'];
+let gapsCache: StartGapsFn | null | undefined;
+
+/**
+ * E34's start-gap mark (sohEstimation.withStartGaps, which markCrankContext attaches from every crank of the board),
+ * reached at run time: null in baseline mode on a checkout without it, where no crank is a loaded start.
+ */
+export function startGapsEntry(): StartGapsFn | null {
+  if (gapsCache !== undefined) return gapsCache;
+  gapsCache = need<StartGapsFn>('src/domain/estimation', 'withStartGaps', 'replay (E34 loaded starts)');
+  return gapsCache;
+}
+
 /** db rollupAndPrune's hourly summary with the current envelope (restClass's rollup fallback). */
 export function restHoursOf(rows: readonly HarnessRow[]): { hour_s: number; v_max: number; a_min: number | null; a_max: number | null; n: number }[] {
   const by = new Map<number, { hour_s: number; v_max: number; a_min: number | null; a_max: number | null; n: number }>();
@@ -569,7 +582,9 @@ function preCrankAnchors(
     if (gone.has(key)) continue;
     const he = headlineEntries();
     const anchor = he ? he.restedAnchorBefore(have, c.epochS) : restedVoltsBefore(have, c.epochS);
-    if (measurementRefusal(c, chem, anchor)?.reason !== 'below-soc-gate') continue;
+    // E34: a loaded start with no anchor reads the rest it ended as well (crankAnchors.ts).
+    const why = measurementRefusal(c, chem, anchor)?.reason;
+    if (why !== 'below-soc-gate' && why !== 'loaded-no-anchor') continue;
     const log = sliceRows(view.log, c.epochS - 26 * 3600, c.epochS - 1);
     const r = preCrankRestReading(buildRests({ log, board: [], stored: [], reads: [] }), c.epochS);
     if (r) {
@@ -682,14 +697,18 @@ function sohPointB33(
   const ocv = view.stored.slice(0, FLEET_OCV_ROWS);
   const restedOcv = qualifiedRestedAnchors(ocv, opts.batteryStartS ?? null);
   // DB.listCranksForBattery(device, battery, 100000): strictly this battery's; the R3 pass reads all of them.
-  const all = view.cranks.filter((c) => c.batteryId === battery.id).map(asAppCrank);
+  // E34: each carries its gap to the board's previous crank (crankAnchors.ts reads every crank of the board for it;
+  // markCrankContext attaches it from deviceCranks), so a loaded start is one here as in the app.
+  const deviceCranks = view.cranks.map((c) => ({ seq: c.seq, epochS: crankTime(c) }));
+  const gaps = startGapsEntry();
+  const listedAll = view.cranks.filter((c) => c.batteryId === battery.id).map(asAppCrank);
+  const all = gaps ? gaps(listedAll, deviceCranks) : listedAll;
   const crankAnchors = markFrozenAnchorsView(view, device,
     [...restedOcv, ...preCrankAnchors(view, device, all, chem, restedOcv, anchorCache, anchorGone, Infinity)], verdicts, anns);
   const frozen = opts.frozenCheck === false ? all : markFrozen(view, device, all, verdicts, anns);
   const timeline = he.firmwareTimeline(device);
   const hours = restHoursOf(view.history);
   const timeFaults = he.timeFaultsOf(anns, device);
-  const deviceCranks = view.cranks.map((c) => ({ seq: c.seq, epochS: crankTime(c) }));
   const marked: GradedCrank[] = frozen.map((c) => {
     const pt = he.preCrankTemp(view.log, c.epochS!);
     const key = `${device}:${c.seq}:${c.epochS}`;

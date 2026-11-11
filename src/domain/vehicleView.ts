@@ -485,6 +485,7 @@ export const REFUSAL_SHORT: Readonly<Record<MeasurementRefusal['reason'], string
   'too-cold': 'too cold to grade',
   'temp-implausible': 'implausible temperature',
   'below-soc-gate': 'battery under 70 % charge',
+  'loaded-no-anchor': 'loaded start with no rested reading for its charge',
 };
 
 function dateText(epochS: number): string {
