@@ -19,6 +19,14 @@ section Z for the current state.
 
 ---
 
+## E36. Asked for by Chris, 2026-11-11: the Trips tab labels yesterday's drives "Today". IN PROGRESS
+
+At 09:04 CST on 11-11 (JS build 75), every drive from 11-10 read "Today 7:36 PM", "Today 7:04 PM", and so on down the list. Two JS 75 changes are suspects:
+- PR #111 rebuilds a drive card only when its own data changes;
+- PR #108 caches each board's drives until its data changes.
+
+Either can keep a "Today" worked out yesterday after midnight passes, or after the app resumes on a new day. Day-relative labels must follow the clock, not the data.
+
 ## E35. Asked for by Chris, 2026-11-11: My Vehicles must always show state of charge, with its age. IN PROGRESS
 
 "Why is it showing the state of charge on Luke's detailed vehicle screen, but not on the main vehicle screen? It should always show the state of charge, even if it's quite a bit ago. It should then just say, you know, maybe 5 days ago, 20 hours ago, etc."
