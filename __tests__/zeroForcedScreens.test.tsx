@@ -56,6 +56,7 @@ import type { CrankRow } from '../src/db';
 import { deriveTrips, type Trip } from '../src/domain/trips';
 import { clearBoardTripsCache } from '../src/lib/tripsData';
 import { FIX, fixtureStore, resetFixture, seedDatabase } from '../test-utils/storeFixture';
+import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 
 const CFAE = require('./fixtures/cfaeForcedZero_1c8f5733cfae_2026-11-11.json') as {
   header: { device: string };
@@ -139,7 +140,11 @@ async function driveScreen(dev: string, startedAt: number): Promise<string> {
   const t = await driveOf(dev, startedAt);
   setParams({ id: `${dev}:${t.startedAt}` });
   const D = require('../src/app/trip/[id]').default;
-  return flat(await mount(<D />));
+  const tree = await mount(<D />);
+  // E37 (#116): the drive's figures and caveat are under its drop-downs.
+  await openVehicleDisclosures(tree);
+  await settle();
+  return flat(tree);
 }
 async function press(node: ReactTestInstance, testID: string) {
   const c = node.findAll((n) => n.props?.testID === testID && typeof n.props.onPress === 'function')[0];
