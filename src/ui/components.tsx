@@ -134,7 +134,11 @@ export function Pill({ label, color, filled = true }: { label: string; color: st
   );
 }
 
-export function Stat({ label, value, unit, color, hint }: { label: string; value: string; unit?: string; color?: string; hint?: string }) {
+/**
+ * A label over a figure, its unit and a hint. `prefix` is a qualifier read before the figure, small, on its line:
+ * the drive screen's "about 2.5 mi" (E37), so the word that qualifies the number is read with it, not after it.
+ */
+export function Stat({ label, value, unit, color, hint, prefix }: { label: string; value: string; unit?: string; color?: string; hint?: string; prefix?: string }) {
   const t = useTheme();
   return (
     <View style={{ flex: 1, minWidth: 84 }}>
@@ -148,6 +152,7 @@ export function Stat({ label, value, unit, color, hint }: { label: string; value
           deliberately built for outdoor, older-driver use and must keep
           scaling everywhere else. */}
       <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
+        {prefix ? <Text style={[T.caption, { color: t.textDim, marginRight: 4, flexShrink: 0 }]}>{prefix}</Text> : null}
         <Text
           numberOfLines={1}
           adjustsFontSizeToFit

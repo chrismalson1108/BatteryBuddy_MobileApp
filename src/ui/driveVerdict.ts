@@ -50,6 +50,20 @@ export function driveNetWords(v: DriveNetVerdict): string | null {
   }
 }
 
+/**
+ * The words at the top of the drive screen (E37, Chris 2026-11-11: "a clean summary up top ... all that like super
+ * grimy information like can be hidden"). The same as driveNetWords, and for a drive in a window excluded for current
+ * a short neutral phrase in place of the refusal.
+ *
+ * ⚠️ IT SAYS LESS THAN THE REFUSAL, NEVER MORE: no direction, no figure. It is "not judged", not "not measured" - the
+ * board measured the current, under another setup, which is why no direction is read off it. The refusal itself, in
+ * full, is under the screen's "Charge in and out", whose closed row names the window in the watch colour
+ * (driveExcludedText). The Trips tab keeps showing the refusal in place of the words (driveNetWords stays null).
+ */
+export function driveSummaryWords(v: DriveNetVerdict): string {
+  return driveNetWords(v) ?? 'Charge not judged on this drive';
+}
+
 /** A drive in a window excluded for current (the 10-18 ground test, an install change, a rail, interleaving). */
 export function driveExcludedText(bands: Pick<TripBands, 'currentExcludedBy'> | null | undefined): string | null {
   if (!bands || bands.currentExcludedBy.length === 0) return null;

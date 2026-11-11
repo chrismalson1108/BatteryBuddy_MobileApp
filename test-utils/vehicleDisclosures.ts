@@ -1,8 +1,9 @@
 /**
  * Open everything the vehicle screen and the fleet cards can open (Details, How this is calculated, every section and
- * "About this chart"), so a test reads all a screen can show. ⚠️ A "never prints X" assertion on a collapsed section
+ * "About this chart"), and every drop-down of the Trips tab and the drive screen (E30, E37), so a test reads all a screen
+ * can show. ⚠️ A "never prints X" assertion on a collapsed section
  * would pass because nothing rendered, so the screen tests assert on it open; the collapsed default has its own tests
- * in screens.smoke. A no-op on any other screen, and it throws on a vehicle screen it cannot open.
+ * in screens.smoke. A no-op on any other screen, and it throws on a vehicle or drive screen it cannot open.
  */
 import { act, type ReactTestRenderer } from 'react-test-renderer';
 
@@ -19,7 +20,13 @@ const REQUIRED_OPEN = ['vehicle-battery'];
  * details since Chris's 2026-11-05 redesign; it is still required, one level further in.
  */
 const REQUIRED_NESTED = ['vehicle-how-calculated-toggle'];
-const IS_TOGGLE = /^(vehicle|fleet-card|trips|history|rests)-.*-toggle$/;
+/**
+ * The drop-downs every loaded drive screen has (E37), whatever the drive: Started and Ended need the drive's story,
+ * and Amp-hours are approximate (inside Charge in and out) needs a caveat, so those are opened when present but not
+ * required.
+ */
+const DRIVE_REQUIRED = ['trip-charge-toggle', 'trip-current-toggle', 'trip-route-toggle', 'trip-electrical-toggle', 'trip-starts-toggle'];
+const IS_TOGGLE = /^(vehicle|fleet-card|trips|trip|history|rests)-.*-toggle$/;
 
 const pressables = (tree: ReactTestRenderer) => tree.root.findAll((n) => typeof n.props?.testID === 'string'
   && IS_TOGGLE.test(n.props.testID) && typeof n.props?.onPress === 'function' && n.props?.accessibilityState != null);
@@ -38,6 +45,12 @@ export async function openVehicleDisclosures(tree: ReactTestRenderer): Promise<v
     }
     for (const id of REQUIRED_OPEN) {
       if (!tree.root.findAll((n) => n.props?.testID === id).length) throw new Error(`vehicle screen without its ${id} section: its assertions would read a screen without it`);
+    }
+  }
+  // A loaded drive (its summary card is on screen) must have its drop-downs, or its assertions read a collapsed screen.
+  if (tree.root.findAll((n) => n.props?.testID === 'trip-summary').length > 0) {
+    for (const id of DRIVE_REQUIRED) {
+      if (!vehicleToggle(tree, id)) throw new Error(`drive screen without its ${id}: its assertions would read a collapsed screen`);
     }
   }
   // Opening a section can reveal another toggle, so look again after every press.
