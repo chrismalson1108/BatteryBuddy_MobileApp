@@ -19,6 +19,29 @@ section Z for the current state.
 
 ---
 
+## E35. Asked for by Chris, 2026-11-11: My Vehicles must always show state of charge, with its age. IN PROGRESS
+
+"Why is it showing the state of charge on Luke's detailed vehicle screen, but not on the main vehicle screen? It should always show the state of charge, even if it's quite a bit ago. It should then just say, you know, maybe 5 days ago, 20 hours ago, etc."
+
+At 09:00 on 11-11, Luke v2.2's card on My Vehicles showed "—" and "no reading yet". The car screen showed 100 %, "last rest, 21 h ago · has been driven since · Well charged". The two read charge through different paths: the list goes through `state/fleetCharge.ts` and `vehicleView.chargeEmptyHint`, the car screen through `chargeFigure`. Make the list show what the car screen shows, with the reading's age. Never a figure the car screen withholds, and never an old figure without its age.
+
+## E34. Asked by Chris, 2026-11-11: why the normalized internal resistance is not shown for the Silverback Corolla's starts. ANSWERED; change PROPOSED, awaiting Chris
+
+Board 1c8f5733ce4a, 2021 Corolla, firmware 0.46.0, zeroed 11-10 at 27 C. Both starts carry REST_UNCERTAIN because the earliest quarter of the pre-window carried load:
+- #1: 18.8 A; r_int 3.83 mOhm at 34 C;
+- #2: 10.6 A; r_int 3.88 mOhm at 44 C.
+
+The limit is 5 A (`RestWindow.h kMaxRestAmps`). The app then withholds R and therefore R25.
+
+On 733a, seven load-flagged starts minutes to hours after the previous start sit -3.3 % to +5.2 % from the clean-start fit, mean +0.6 %. The clean residual sd is 2.5 %. The re-crank 6 s after an attempt is -6.5 %. The board's r_int already takes dI from the pre-crank current.
+
+Proposed, NOT BUILT (it loosens a guard, so Chris decides):
+- Admit R for a REST_UNCERTAIN start whose previous start is more than 120 s earlier and whose pre-window load is steady, labelled as measured from a loaded start.
+- Take SOC for the SOH gate from the last rested anchor, never from the loaded v_rest.
+- Keep refusing re-cranks.
+- Show dI from the pre-crank current in the formula.
+- Mark the Corolla's figures Estimated: its loads (10-19 A) exceed the 733a evidence (5-8 A).
+
 ## E33. Asked for by Chris, 2026-11-10: two starts recorded at 15:50 on Luke's board (0.46.0) where one was expected. Diagnosed; app fix SHIPPED in JS build 75 (release PR #112, published 2026-11-11 01:40Z) via PR #110; firmware proposal NOT BUILT
 
 "Take a look at the new starts that Luke did with version 46. It looks like there was 2 starts at 350. There's only one. And like one looks correct, one looks wrong."
