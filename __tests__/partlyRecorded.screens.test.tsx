@@ -4,7 +4,8 @@
  * Luke's board 1c8f5733cfae, 2026-11-10 15:50: #12 a normal start, #13 2.25 s later the tail of a second
  * starter-size draw the monitor resumed sampling part-way through (flags 0xd44e, LOST_LOG2 class 13). Chris saw
  * #13 listed as an ordinary start with an 11.38 V dip and called it wrong. Each case renders the screen with both
- * records (their real values; seq 12 / 13 rather than the re-keyed stored keys, which only change the label) and
+ * records (their real values; seq 12 / 13 rather than the re-keyed stored keys, except one drive case: a re-keyed
+ * key is negative, so it changes the ORDER as well as the label - the drive named #13 its start) and
  * asserts that #13 reads "Partly recorded", is still listed, and is never given an 11.38 V dip or an R; #12 is the
  * control and keeps its figures. IN-SAMPLE PINS on those two records. #13's trace (TAIL_13), its class-4 copy and
  * its NO_START variant are synthetic.
@@ -55,6 +56,7 @@ jest.mock('react-native-safe-area-context', () => require('react-native-safe-are
 import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 import * as DB from '../src/db';
 import { CFlag, Chemistry, type CrankEvent, type WaveformPoint } from '../src/device/contract';
+import { rekeyedSeq } from '../src/domain/crankKey';
 import { PARTLY_RECORDED_TEXT } from '../src/domain/estimation';
 import { Card, Pill } from '../src/ui/components';
 import { lightTheme } from '../src/ui/theme';
@@ -381,6 +383,36 @@ describe('the trips tab and a drive', () => {
     expect(text).not.toContain('-146 A');
     expect(text).toContain('dip 8.16 V');
     expect(text).toMatch(/dipped to 8\.16 V/);
+  });
+
+  it('with the keys they are really stored under (re-keyed, negative): the drive was started by the 15:50:45 start, listed first', async () => {
+    // Stored re-keyed (crankKey.ts), as on 1c8f5733cfae: the complete start -1794347445000012, the partial record
+    // 2 s later -1794347447000013. Ascending keys put the partial record first, and the Started card named it.
+    const dev = 'partrec00011';
+    const t0 = NOW - 5 * 86400;
+    const at = t0 - 10;
+    const v = await addVehicle(dev);
+    const k12 = rekeyedSeq(at, 12)!;
+    const k13 = rekeyedSeq(at + 2, 13)!;
+    expect(k13).toBeLessThan(k12);
+    await DB.insertCranks(dev, { id: `bat-${dev}`, startEpoch: null }, [START_12(at, k12), PARTIAL_13(at + 2, k13)]);
+    expect((await DB.listCranks(dev, 10, null)).map((c) => c.seq).sort()).toEqual([k12, k13].sort());
+    only(v.summary);
+    await seedDrive(dev, t0, 20);
+    setParams({ id: `${dev}:${t0}` });
+    const D = require('../src/app/trip/[id]').default;
+    const r = await mount(<D />);
+    const text = flat(r);
+    expect(text).toContain('2 starts');
+    // The Started card names the complete start and its dip, not the partial record.
+    expect(text).toMatch(/dipped to 8\.16 V/);
+    expect(text).not.toMatch(/partly recorded - no dip measured/);
+    // The start rows in the order the drive happened: the complete start, then the partial record.
+    // The host views the rows render to, each carrying its accessibility label, in tree order.
+    const rows = r.root.findAll((n) => typeof n.type === 'string'
+      && typeof n.props.accessibilityLabel === 'string' && n.props.accessibilityLabel.startsWith('Start '))
+      .map((n) => n.props.accessibilityLabel as string);
+    expect(rows).toEqual([expect.stringMatching(/, dipped to 8\.16 volts$/), expect.stringMatching(/, partly recorded$/)]);
   });
 
   it('a drive whose only start is partly recorded does not give it a dip', async () => {

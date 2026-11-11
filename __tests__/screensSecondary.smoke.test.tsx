@@ -715,16 +715,36 @@ describe('trip/[id] and (tabs)/trips (TEM-5, SOC-8)', () => {
     expect(list).toMatch(/Net charge \+ ?\d+\.\d\d Ah/);
   });
 
-  it('the verdict is never read off the bare sign of the net: the band is there before the route loads, and with no band there is no direction (review round 3)', async () => {
+  it('the verdict is never read off the bare sign of the net: the band comes in with the drive, never after it, and with no band there is no direction (review round 3)', async () => {
     patchFixtureDevice({ zeroed: 1 });
     setParams({ id: `${FIX.deviceId}:${t0}` });
     const D = require('../src/app/trip/[id]').default;
-    // The route's location read never returns: the band (and the verdict it gives) is already on screen.
-    const hang = jest.spyOn(DB, 'listLocations').mockReturnValue(new Promise(() => {}) as any);
+    // The route's location read held after the drive and its band are worked out. Review round 3 caught a frame
+    // there with the drive on screen and no band, its verdict read off the bare sign of the net; the band was then
+    // set before any await, and this asserted the verdict was ALREADY on screen while the read hung. The drive's view
+    // is now committed in one update when its load has finished (trip/[id].tsx DriveView, the load-flash fix), so
+    // that frame shows neither the drive nor any verdict - it is loading - and once the read returns, the band and
+    // the verdict it gives arrive together.
+    const realLocations = DB.listLocations;
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    const hang = jest.spyOn(DB, 'listLocations').mockImplementation((async (...a: Parameters<typeof realLocations>) => {
+      await held;
+      return realLocations(...a);
+    }) as any);
     try {
       const text = await render(<D />);
-      expect(text).toMatch(/Net charge \+\d+\.\d\d Ah ± \d\.\d\d Ah/);
-      expect(text).toContain('The alternator replaced more than the drive used');
+      expect(hang).toHaveBeenCalled();
+      expect(text).toContain('Loading drive…');
+      expect(text).not.toMatch(/Net charge/);
+      expect(text).not.toContain('The alternator replaced more than the drive used');
+      expect(text).not.toContain('The drive took out more than the alternator put back');
+      const r = [...mounted][0];
+      await act(async () => { release(); });
+      await settle();
+      const loaded = textOf(r.toJSON()).replace(/\s+/g, ' ');
+      expect(loaded).toMatch(/Net charge \+\d+\.\d\d Ah ± \d\.\d\d Ah/);
+      expect(loaded).toContain('The alternator replaced more than the drive used');
     } finally { hang.mockRestore(); }
     // No band at all (tripBands fails): no direction, and the net is not coloured as one.
     const tb = require('../src/domain/tripBands');

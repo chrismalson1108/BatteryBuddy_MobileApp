@@ -331,7 +331,13 @@ export function Sparkline({
 
 /* -------------------------------- misc ---------------------------------- */
 
-export function KeyValue({ k, v, color }: { k: string; v: string; color?: string }) {
+/**
+ * A label and its value on one row. `fixedKey`: the label keeps its full width and only the value wraps - for a
+ * one-word label beside a value that can run long (the drive's Started card: "Start" against "the crank of Nov 10,
+ * 3:50 PM, partly recorded - no dip measured" shrank by its share of the deficit and broke as "Star / t"). Leave
+ * it off for a long label, which must share the deficit (below).
+ */
+export function KeyValue({ k, v, color, fixedKey }: { k: string; v: string; color?: string; fixedKey?: boolean }) {
   const t = useTheme();
   return (
     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 7 }}>
@@ -339,8 +345,8 @@ export function KeyValue({ k, v, color }: { k: string; v: string; color?: string
           had flexShrink, so Yoga took the ENTIRE deficit out of it: measured,
           "Trace resolution" against a 300pt value left the key 14pt wide and
           stacked to nine lines. Sharing the deficit gives 85pt / 230pt and two
-          lines each. */}
-      <Text style={[T.body, { color: t.textDim, flexShrink: 1 }]}>{k}</Text>
+          lines each. A short key that must not break at all opts out (fixedKey). */}
+      <Text style={[T.body, { color: t.textDim, flexShrink: fixedKey ? 0 : 1 }]}>{k}</Text>
       <Text style={[T.body, { color: color ?? t.text, fontWeight: '600', fontVariant: ['tabular-nums'], marginLeft: space.md, flexShrink: 1, textAlign: 'right' }]}>{v}</Text>
     </View>
   );

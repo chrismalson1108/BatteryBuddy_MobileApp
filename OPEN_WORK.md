@@ -164,6 +164,7 @@ phone and cloud held its #1-#11. Its new #1-#11 (11-05 22:16Z to 11-08, about ei
 - **"Recover missing starts from the monitor"** (car screen, Battery and monitor; and Developer Mode): it re-lists from 0, stores only
   missing records at or below the watermark, and fetches traces by board seq. It never changes a row and never moves the watermark.
 - **Luke's 11 come back** when he taps it, connected. Only #9-#11 can still get a trace (the board keeps its newest 12: #9-#20).
+- **Drive start order (fixed in batch/js-build-75):** re-keyed seqs are negative, so seq order is not time order; `deriveTrips` sorted a drive's starts by seq and Luke's 11-10 15:50 drive named its 15:50:47 partial record (#13) as the start, not the 15:50:45 start (#12). A drive's starts are now by start time, then board number, and the drive screen lists them earliest first.
 
 **Open gaps, not built:**
 - A phone that hears a renumbered board BEFORE it restored that board's history from the cloud stores the new era under plain numbers.

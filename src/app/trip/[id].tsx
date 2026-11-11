@@ -68,6 +68,40 @@ function altCurrentClause(meanA: number | null, offsetA: number | null): string 
   return `with the battery's mean current ${meanA.toFixed(2)} A${band} not clearly above ${line}, so no charge into the battery can be shown.`;
 }
 
+/**
+ * Everything one load of the drive puts on screen, committed as ONE state update when the load has finished.
+ *
+ * ⚠️ NOTHING IS SHOWN FROM A LOAD THAT HAS NOT FINISHED. Set field by field across the load's awaits, the screen
+ * rendered what it had not established yet: "This drive is no longer in the recorded history." before the first
+ * read had returned, then a frame with the drive but no route, story or temperature - "No location was recorded
+ * for this drive" and the current caveat's unknown-temperature band (2.07 A on 1c8f5733cfae's 2026-11-06 5 h 43 min
+ * drive, which settles to 650 mA at 27 °C). Until the first load of THIS id is in, the screen says it is loading;
+ * a reload keeps the previous view until the new one is complete, so a refresh never blanks or half-updates it.
+ */
+interface DriveView {
+  /** The decoded route id this load was for: a view of another id is not shown. */
+  id: string;
+  /** null: the load finished and there is no such drive. */
+  trip: Trip | null;
+  points: LogPoint[];
+  /** The drive's starts, earliest first (Trip.crankSeqs' order). */
+  cranks: CrankEvent[];
+  route: RoutePoint[];
+  story: TripStory | null;
+  // Plan B4.2 (TEM-5, SOC-8): the board's calibration and each figure's band.
+  bands: TripBands | null;
+  cal: OffsetCal | null;
+  tempNow: number | null;
+  chgTempC: number | null;
+  gaps: LinkGap[];
+  vehicleName: string;
+}
+
+const emptyView = (id: string): DriveView => ({
+  id, trip: null, points: [], cranks: [], route: [], story: null, bands: null, cal: null,
+  tempNow: null, chgTempC: null, gaps: [], vehicleName: '',
+});
+
 /** What a load of the drive read, as the reload check needs it (lib/boardInputs.ts). */
 interface DriveLoad {
   deviceId: string;
@@ -160,11 +194,11 @@ export default function TripScreen() {
   // every refresh as before, so its "in progress" never outlives the drive.
   const fleetRef = useRef(fleet);
   fleetRef.current = fleet;
+  const driveId = useMemo(() => decodeURIComponent(String(id ?? '')), [id]);
   const tripDevice = useMemo(() => {
-    const raw = decodeURIComponent(String(id ?? ''));
-    const sep = raw.lastIndexOf(':');
-    return sep < 0 ? null : raw.slice(0, sep);
-  }, [id]);
+    const sep = driveId.lastIndexOf(':');
+    return sep < 0 ? null : driveId.slice(0, sep);
+  }, [driveId]);
   const fleetKey = useMemo(() => {
     const owner = summaryForBoard(fleet, tripDevice);
     const b = boardsOf(owner).find((x) => x.deviceId === tripDevice);
@@ -172,21 +206,11 @@ export default function TripScreen() {
       b?.zeroed ?? null, owner?.lastSample?.epoch_s ?? null]);
   }, [fleet, tripDevice]);
 
-  const [trip, setTrip] = useState<Trip | null>(null);
-  const [gaps, setGaps] = useState<LinkGap[]>([]);
-  const [points, setPoints] = useState<LogPoint[]>([]);
-  const [cranks, setCranks] = useState<CrankEvent[]>([]);
+  // The last finished load's view (DriveView): null until the first one is in.
+  const [view, setView] = useState<DriveView | null>(null);
   // Each start's temperature words (crankTempText), keyed device:seq; absent until the marks are read - '—'.
   const [crankTemps, setCrankTemps] = useState<Map<string, string>>(new Map());
-  const [vehicleName, setVehicleName] = useState<string>('');
-  const [route, setRoute] = useState<RoutePoint[]>([]);
-  const [story, setStory] = useState<TripStory | null>(null);
   const [perm, setPerm] = useState<RoutePermission | null>(null);
-  // Plan B4.2 (TEM-5, SOC-8): the board's calibration and each figure's band.
-  const [bands, setBands] = useState<TripBands | null>(null);
-  const [cal, setCal] = useState<OffsetCal | null>(null);
-  const [tempNow, setTempNow] = useState<number | null>(null);
-  const [chgTempC, setChgTempC] = useState<number | null>(null);
 
   useEffect(() => { nav.setOptions({ title: 'Drive' }); }, [nav]);
 
@@ -203,7 +227,7 @@ export default function TripScreen() {
     // trip is derived rather than stored and a row id would not survive.
     const raw = decodeURIComponent(String(id ?? ''));
     const sep = raw.lastIndexOf(':');
-    if (sep < 0) return null;
+    if (sep < 0) { setView(emptyView(raw)); return null; }   // no drive has such an id: a finished load, not found
     const deviceId = raw.slice(0, sep);
     const startedAt = Number(raw.slice(sep + 1));
 
@@ -225,28 +249,31 @@ export default function TripScreen() {
     const trips = deriveTrips(deviceId, log, all, { shuntMicroOhm: board.cal.shuntMicroOhm ?? null });   // newest first
     const idx = trips.findIndex((x) => x.startedAt === startedAt);
     const found = idx >= 0 ? trips[idx] : null;
-    setTrip(found);
+    // Built here and committed once, after the last read (DriveView): the trip, its bands, its floor's temperature,
+    // its story, route and caption temperature always render together.
+    const next = emptyView(raw);
+    next.trip = found;
     if (found) {
       const inTrip = log.filter((p) => p.epoch_s >= found.startedAt && p.epoch_s <= found.endedAt);
-      setPoints(inTrip);
+      next.points = inTrip;
       // B5.4 review round 1: the alternator floor's temperature from measured rows only (a stuck sensor's 39 °C
-      // lowered the floor and was printed as "the floor for 39 °C"); none measured: the 25 °C floor. Set in the
-      // same synchronous run as the trip, so the caption never renders on the wrong floor.
-      setChgTempC(meanValidChargingTempC(inTrip, board.tempValidAt));
-      // The bands are set in the same synchronous run as the trip (review round 3), before any await, so the
-      // drive never renders with a verdict read off the bare sign of its net.
+      // lowered the floor and was printed as "the floor for 39 °C"); none measured: the 25 °C floor. Committed
+      // with the trip, so the caption never renders on the wrong floor.
+      next.chgTempC = meanValidChargingTempC(inTrip, board.tempValidAt);
+      // The bands are committed with the trip (review round 3), so the drive never renders with a verdict read off
+      // the bare sign of its net.
       // A band that cannot be worked out is no band: the drive still renders, with no direction and the
       // unzeroed caveat (cal null), never the bare sign of the net.
       let b: TripBands | null = null;
       try { b = tripBands(found, inTrip, board.cal, { tempValidAt: board.tempValidAt, annotations: board.annotations, deviceZeroed }); } catch { b = null; }
-      setBands(b);
-      setCal(b?.calApplied ?? null);
-      const tripCranks = all.filter((c) => found.crankSeqs.includes(c.seq));
-      setCranks(tripCranks);
-      // ⚠️ NO RAW TEMPERATURE ON A START ROW (B4.2 review round 5): a stuck sensor (733a #85 on) printed
-      // "20 °C" as a measurement. Until the marks are read, and if they cannot be, the row prints '—'.
-      setCrankTemps(new Map());
-      void markTemps(deviceId, tripCranks, board.annotations);
+      next.bands = b;
+      next.cal = b?.calApplied ?? null;
+      // ⚠️ IN THE DRIVE'S ORDER, EARLIEST FIRST (Trip.crankSeqs, by start time), not listCranks' newest-first: the
+      // list reads as the drive happened, its first row is the start the Started card names, and a re-keyed start's
+      // negative key never decides it.
+      const bySeq = new Map(all.map((c) => [c.seq, c] as const));
+      const tripCranks = found.crankSeqs.map((q) => bySeq.get(q)).filter((c): c is CrankEvent => c != null);
+      next.cranks = tripCranks;
       // The board's neighbouring drives bound where this one's start and rest
       // can be read from (domain/tripStory.ts).
       const prevEnd = idx + 1 < trips.length ? trips[idx + 1].endedAt : null;
@@ -261,7 +288,7 @@ export default function TripScreen() {
       const fixes = await DB.listLocations(deviceId, windows.fixes[0], windows.fixes[1]);
       // The route is matched to the log by TIME, not by index - the two streams
       // run at different rates (see domain/route.ts).
-      setRoute(joinRoute(fixes.filter((f) => f.epoch_s >= found.startedAt - 120 && f.epoch_s <= found.endedAt + 120), inTrip));
+      next.route = joinRoute(fixes.filter((f) => f.epoch_s >= found.startedAt - 120 && f.epoch_s <= found.endedAt + 120), inTrip);
       const first = tripCranks.find((c) => c.seq === found.startCrankSeq) ?? null;
       // LogPoint rows carry volts, so frozenTemp's engine rule applies at the park's edges (B3.4 hand-off).
       // ⚠️ THE CALIBRATION THE DRIVE AND ITS PARK WERE MEASURED UNDER, NOT TODAY'S (B4.2 review): a zero made
@@ -269,11 +296,11 @@ export default function TripScreen() {
       // earlier and so wider side).
       const st = tripStory(found, log, first ? { seq: first.seq, vMin: first.vMin, epochS: first.epochS ?? null } : null,
         fixes, prevEnd, nextStart, undefined, { ...board.park, cal: tripCalAt(board.cal, found.endedAt, deviceZeroed) });
-      setStory(st);
+      next.story = st;
       inProgress = st.end.inProgress;
       // The caption's temperature: the drive's newest logged one that is a measurement (else unknown: the wider band).
       const lastValid = [...inTrip].reverse().find((p) => board.tempValidAt(p.epoch_s, p.temp_c));
-      setTempNow(lastValid?.temp_c ?? null);
+      next.tempNow = lastValid?.temp_c ?? null;
       routePermission().then(setPerm).catch(() => setPerm(null));
 
       // ⚠️ LOOK PAST THE END OF THE DRIVE, because the end of the drive is the
@@ -282,9 +309,16 @@ export default function TripScreen() {
       // an arrival. The reconnect that proves otherwise lands after that
       // apparent end, so a window clipped to the trip would never see it.
       const events = await DB.listLinkEvents(deviceId, windows.links[0], windows.links[1]);
-      setGaps(pairLinkGaps(events).filter((g) => gapOverlaps(g, found.startedAt, found.endedAt + 60)));
+      next.gaps = pairLinkGaps(events).filter((g) => gapOverlaps(g, found.startedAt, found.endedAt + 60));
     }
-    setVehicleName(summaryForBoard(fleet, deviceId)?.vehicle.name ?? deviceId);
+    next.vehicleName = summaryForBoard(fleet, deviceId)?.vehicle.name ?? deviceId;
+    // ⚠️ NO RAW TEMPERATURE ON A START ROW (B4.2 review round 5): a stuck sensor (733a #85 on) printed
+    // "20 °C" as a measurement. Until the marks are read, and if they cannot be, the row prints '—'. Cleared
+    // before the view is replaced, so no start row is ever shown with another load's words.
+    if (found) setCrankTemps(new Map());
+    // Every read is in: the whole view at once.
+    setView(next);
+    if (found) void markTemps(deviceId, next.cranks, board.annotations);
     return { deviceId, key: driveKey(boardKey, windowKey), windows, inProgress };
     // fleetKey is the dependency by design: see the comment where it is made.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -317,6 +351,18 @@ export default function TripScreen() {
     }).catch(() => { /* already cleared */ });
   }, [load, fleet]);
 
+  // Until a load of THIS drive has finished there is nothing it can say - not that the drive is missing, not a
+  // section without the data it reads (DriveView). A reload keeps the last view, so this shows on the first only.
+  if (!view || view.id !== driveId) {
+    return (
+      <Screen>
+        <ScrollView contentContainerStyle={{ padding: space.lg }}>
+          <Card><Body dim>Loading drive…</Body></Card>
+        </ScrollView>
+      </Screen>
+    );
+  }
+  const { trip, points, cranks, route, story, bands, cal, tempNow, chgTempC, gaps, vehicleName } = view;
   if (!trip) {
     return (
       <Screen>
@@ -434,9 +480,11 @@ export default function TripScreen() {
         {story ? (
           <Card>
             <SectionHeader title="Started" />
-            <KeyValue k="When" v={whenLabel(story.start.epochS)} />
+            {/* One-word labels against values that can run long: the label keeps its width, the value wraps
+                (KeyValue fixedKey - "Start" broke as "Star / t"). */}
+            <KeyValue fixedKey k="When" v={whenLabel(story.start.epochS)} />
             {/* A partly recorded start's lowest voltage is not its dip (sohEstimation.partlyRecorded). */}
-            <KeyValue k="Start" v={story.start.crank
+            <KeyValue fixedKey k="Start" v={story.start.crank
               ? (cranks.some((c) => c.seq === story.start.crank!.seq && partlyRecorded(c))
                 ? `${crankRef(story.start.crank)}, partly recorded - no dip measured`
                 : `${crankRef(story.start.crank)}, dipped to ${story.start.crank.vMin.toFixed(2)} V`)

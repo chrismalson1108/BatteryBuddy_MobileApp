@@ -231,3 +231,128 @@ test("the drive's key covers its estimator reads, rollups, and the fixes and lin
     prev = k!;
   }
 });
+
+/**
+ * Holds every call of `DB[name]` whose arguments `when` picks until the returned release is called, then runs the
+ * real read. The screen reads through the same module object (loadStore's registry), so this pauses its load there.
+ */
+function holdRead<K extends 'listSamples' | 'listLocations'>(name: K, when: (args: any[]) => boolean = () => true) {
+  const real = h!.DB[name] as (...a: any[]) => Promise<any>;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const spy = jest.spyOn(h!.DB, name).mockImplementation((async (...a: any[]) => {
+    if (when(a)) await gate;
+    return real(...a);
+  }) as any);
+  return { release, spy };
+}
+
+/** The drive screen on `tripId`, mounted WITHOUT waiting for its load: the first frames are the point. */
+async function mountDriveEarly(tripId: string) {
+  const React = require('react') as typeof import('react');
+  const TR = require('react-test-renderer') as typeof import('react-test-renderer');
+  require('expo-router').__params.current = { id: encodeURIComponent(tripId) };
+  const settle = async () => { for (let i = 0; i < 40; i++) await TR.act(async () => { await new Promise<void>((r) => setImmediate(r)); }); };
+  const Trip = require('../src/app/trip/[id]').default;
+  let tree!: import('react-test-renderer').ReactTestRenderer;
+  await TR.act(async () => { tree = TR.create(React.createElement(Trip)); });
+  return {
+    TR, settle,
+    text: () => JSON.stringify(tree.toJSON()),
+    unmount: async () => { await TR.act(async () => { tree.unmount(); }); },
+  };
+}
+
+/** What only a loaded drive can say: any of these before its load is in is a statement the screen has not established. */
+const LOADED_ONLY = [
+  'no longer in the recorded history', 'Net charge', 'Current through the drive', 'No location was recorded',
+  'board temperature', 'either way', 'Started', 'Electrical', 'readings. Green is charge going in',
+];
+
+test('until its first load is in, a drive says it is loading: not that it is missing, and no section without its data', async () => {
+  jest.spyOn(Date, 'now').mockReturnValue(fixtureClockS(NAME) * 1000);
+  h = loadStore();
+  const s = await seedFixture(h, NAME);
+  const dev = s.deviceId;
+  await h.useApp.getState().refreshFleet();
+  const trip = (await fixtureTrips(dev))[0];
+  // The load held at its whole-log read (before the drive is derived), and at the route read (after it is).
+  const log = holdRead('listSamples', (a) => a[1] === 0);
+  const fixes = holdRead('listLocations');
+  const m = await mountDriveEarly(trip.id);
+  await m.settle();
+  const atLog = m.text();
+  expect(atLog).toContain('Loading drive…');
+  for (const s of LOADED_ONLY) expect([s, atLog.includes(s)]).toEqual([s, false]);
+
+  // The drive is derived, its bands worked out; the route, story and fixes are not in. Still nothing but loading:
+  // before, this frame said "No location was recorded for this drive" and gave the caveat without its temperature.
+  log.release();
+  await m.settle();
+  expect(log.spy.mock.calls.filter((c) => c[1] === 0)).toHaveLength(1);
+  expect(fixes.spy).toHaveBeenCalledTimes(1);
+  const atFixes = m.text();
+  expect(atFixes).toContain('Loading drive…');
+  for (const s of LOADED_ONLY) expect([s, atFixes.includes(s)]).toEqual([s, false]);
+
+  // Every read in: the whole drive, at once.
+  fixes.release();
+  await m.settle();
+  const done = m.text();
+  expect(done).not.toContain('Loading drive…');
+  expect(done).not.toContain('no longer in the recorded history');
+  expect(done).toContain('readings. Green is charge going in');
+  expect(done).toContain('The alternator replaced more than the drive used');
+  expect(done).toContain('out by up to 795 mA either way');
+  await m.unmount();
+});
+
+test('a drive that is genuinely not there says so once its load is in, and not before', async () => {
+  jest.spyOn(Date, 'now').mockReturnValue(fixtureClockS(NAME) * 1000);
+  h = loadStore();
+  const s = await seedFixture(h, NAME);
+  const dev = s.deviceId;
+  await h.useApp.getState().refreshFleet();
+  const trips = await fixtureTrips(dev);
+  const missing = `${dev}:${trips[0].startedAt + 1}`;   // no drive starts in that second
+  expect(trips.some((t) => t.id === missing)).toBe(false);
+  const log = holdRead('listSamples', (a) => a[1] === 0);
+  const m = await mountDriveEarly(missing);
+  await m.settle();
+  expect(m.text()).toContain('Loading drive…');
+  expect(m.text()).not.toContain('no longer in the recorded history');
+  log.release();
+  await m.settle();
+  expect(m.text()).toContain('This drive is no longer in the recorded history.');
+  expect(m.text()).not.toContain('Loading drive…');
+  await m.unmount();
+});
+
+test('a RELOAD keeps the drive on screen, unchanged, until the new load is in - it never goes back to loading', async () => {
+  jest.spyOn(Date, 'now').mockReturnValue(fixtureClockS(NAME) * 1000);
+  h = loadStore();
+  const s = await seedFixture(h, NAME);
+  const dev = s.deviceId;
+  await h.useApp.getState().refreshFleet();
+  const trip = (await fixtureTrips(dev))[0];
+  const m = await mountDrive(trip.id);
+  expect(m.reads()).toBe(1);
+  const before = m.text();
+  expect(before).toContain('readings. Green is charge going in');
+
+  // New data for the board (as the first test): the drive reloads, held at its route read.
+  const fixes = holdRead('listLocations');
+  const fleet = h.useApp.getState().fleet;
+  await m.TR.act(async () => {
+    h!.useApp.setState({ fleet: fleet.map((f) => ({ ...f, lastSample: f.lastSample ? { ...f.lastSample, epoch_s: f.lastSample.epoch_s + 30 } : f.lastSample })) });
+  });
+  await m.settle();
+  expect(m.reads()).toBe(2);                 // the reload is under way...
+  expect(fixes.spy).toHaveBeenCalledTimes(1);
+  expect(m.text()).toBe(before);             // ...and the screen is the previous drive, exactly, not "Loading drive…"
+  fixes.release();
+  await m.settle();
+  expect(m.text()).not.toContain('Loading drive…');
+  expect(m.text()).toContain('readings. Green is charge going in');
+  await m.unmount();
+});
