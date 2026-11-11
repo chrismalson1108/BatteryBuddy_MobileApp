@@ -65,6 +65,7 @@ import { showWifiPromptCard, viaWifiView, type DeviceLiveSnapshot, type ViaWifiV
 import { dismissWifiPrompt, rememberBoardWifi, useBoardWifi, wifiPromptDismissed } from '../../state/boardWifi';
 import { crankIdentityText } from '../../domain/crankKey';
 import { RecoverStarts } from '../../ui/RecoverStarts';
+import { useRenderOnResume } from '../../lib/clock';
 
 /** How often the vehicle screen looks for a newer WiFi snapshot while focused and not on BLE. */
 const DEVICE_LIVE_POLL_MS = 30_000;
@@ -89,6 +90,8 @@ const hideArrhenius = (methods: ReturnType<typeof sohMethods>) => methods.filter
 export default function VehicleScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
+  // E36: the clock is read in this body, so it is read again when the app comes back to the foreground (lib/clock).
+  useRenderOnResume();
   const router = useRouter();
   const nav = useNavigation();
   const { width } = useWindowDimensions();

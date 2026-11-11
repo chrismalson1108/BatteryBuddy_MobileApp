@@ -26,6 +26,7 @@ import { tripStory, END_FIX_AFTER_S, PARKED_MAX_AGE_S, type TripStory } from '..
 import { routePermission, type RoutePermission } from '../../lib/locationPermission';
 import { ALTERNATOR_LOW_NOT_CHARGING_A, tripAlternatorLow, tripAlternatorWatchV } from '../../domain/alerts';
 import { Linking } from 'react-native';
+import { useLocalDay } from '../../lib/clock';
 import { Body, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
 import { crankName, crankRef } from '../../domain/crankKey';
@@ -180,6 +181,8 @@ function CurrentTrace({ points, t0, t1 }: { points: LogPoint[]; t0: number; t1: 
 
 export default function TripScreen() {
   const t = useTheme();
+  // E36: "Today" / "Yesterday" in this screen's labels follow the day, not the render it last had (lib/clock).
+  const { today } = useLocalDay();
   const nav = useNavigation();
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -429,7 +432,7 @@ export default function TripScreen() {
         ) : null}
 
         <Card>
-          <Heading>{whenLabel(trip.startedAt)}</Heading>
+          <Heading>{whenLabel(trip.startedAt, today)}</Heading>
           <Caption>{vehicleName} · {humanDuration(trip.durationS)}</Caption>
           <Divider />
           <Row style={{ justifyContent: 'space-between' }}>
@@ -482,7 +485,7 @@ export default function TripScreen() {
             <SectionHeader title="Started" />
             {/* One-word labels against values that can run long: the label keeps its width, the value wraps
                 (KeyValue fixedKey - "Start" broke as "Star / t"). */}
-            <KeyValue fixedKey k="When" v={whenLabel(story.start.epochS)} />
+            <KeyValue fixedKey k="When" v={whenLabel(story.start.epochS, today)} />
             {/* A partly recorded start's lowest voltage is not its dip (sohEstimation.partlyRecorded). */}
             <KeyValue fixedKey k="Start" v={story.start.crank
               ? (cranks.some((c) => c.seq === story.start.crank!.seq && partlyRecorded(c))
@@ -537,7 +540,7 @@ export default function TripScreen() {
         {story ? (
           <Card>
             <SectionHeader title={story.end.confirmed ? 'Ended' : 'Last reading'} />
-            <KeyValue k={story.end.confirmed ? 'Engine off' : 'Readings stop'} v={whenLabel(story.end.epochS)} />
+            <KeyValue k={story.end.confirmed ? 'Engine off' : 'Readings stop'} v={whenLabel(story.end.epochS, today)} />
             <Caption>
               {story.end.place
                 ? 'Where the car was left is pinned on the map.'
@@ -603,7 +606,7 @@ export default function TripScreen() {
             accessibilityLabel={partial ? `Start ${crankName(c)}, partly recorded` : `Start ${crankName(c)}, dipped to ${c.vMin.toFixed(2)} volts`}>
             <Card>
               <Row style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-                <Body>{c.epochS ? whenLabel(c.epochS) : `Crank ${crankName(c)}`}</Body>
+                <Body>{c.epochS ? whenLabel(c.epochS, today) : `Crank ${crankName(c)}`}</Body>
                 {partial ? <Row gap={6}><Pill label="Partly recorded" color={t.watch} /><Caption>›</Caption></Row> : <Caption>›</Caption>}
               </Row>
               <Row style={{ justifyContent: 'space-between' }}>
