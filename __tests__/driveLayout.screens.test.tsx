@@ -1,14 +1,16 @@
 /**
  * E37 (Chris, 2026-11-11): the drive screen like the car screen (E25) and the Trips tab (E30) - "update this trip
  * screen ... like we have been with the rest of the stuff. The map should ... be just as detailed as it was before,
- * but improve this screen." What this pins:
- *   - collapsed: when, which car, how long, the direction in words in its colour, and the map with every fix. No
- *     amp-hour figure is on the simple view, so none is shown without its band; the caveat is named in a line and
- *     said in full on a tap. The refusal for a drive in a window excluded for current and the implausible-readings
- *     count stay on the simple view;
- *   - every other card is a closed drop-down with its own testID, and a closed row still says the bad news (a partly
- *     recorded start, the alternator caution) in its colour;
- *   - the net figure under "Charge in and out" takes the words' colour, beside its band;
+ * but improve this screen" - and, on the first build, "Do just a clean summary up top, the map, and then below that
+ * ... the grimy information." What this pins:
+ *   - the summary: when, which car, three plain tiles (Distance, Duration, Starts) and one line in words in its
+ *     colour, plus the alternator caution when the code raises it. No amp-hour figure, no band, no sentence and no
+ *     caveat there; the implausible-readings count stays beside the words;
+ *   - the map under it with every fix, and a legend for its colours;
+ *   - Details: every other line under a closed drop-down with its own testID, and a closed row still says the bad
+ *     news (an excluded window, a location setting, a partly recorded start, the alternator caution) in its colour;
+ *   - the net figure under "Charge in and out" takes the words' colour, beside its band, with the sentence and the
+ *     calibration caveat;
  *   - opening or closing a drop-down does not redraw the map.
  * The collapsed default is asserted here on purpose: every other screen test reads the drive with everything open
  * (test-utils/vehicleDisclosures.ts), where a "not on screen" assertion would pass because nothing rendered.
@@ -46,10 +48,15 @@ jest.mock('expo-router', () => {
 });
 jest.mock('expo-device', () => ({ isDevice: false }));
 jest.mock('react-native-ble-plx', () => ({ BleManager: jest.fn() }));
-jest.mock('expo-location', () => ({
-  getForegroundPermissionsAsync: async () => ({ status: 'granted' }),
-  getBackgroundPermissionsAsync: async () => ({ status: 'granted' }),
-}));
+// The phone's location setting, per test (lib/locationPermission routePermission): Always unless a test says otherwise.
+jest.mock('expo-location', () => {
+  const perm = { fg: 'granted', bg: 'granted' };
+  return {
+    __perm: perm,
+    getForegroundPermissionsAsync: async () => ({ status: perm.fg }),
+    getBackgroundPermissionsAsync: async () => ({ status: perm.bg }),
+  };
+});
 // The map as host elements whose props a test can read; MapView counts its renders.
 jest.mock('react-native-maps', () => {
   const R = require('react');
@@ -68,6 +75,9 @@ import * as DB from '../src/db';
 import { FIX, resetFixture, seedDatabase } from '../test-utils/storeFixture';
 import { openVehicleDisclosures, vehicleToggle } from '../test-utils/vehicleDisclosures';
 import { lightTheme } from '../src/ui/theme';
+import { Stat } from '../src/ui/components';
+import { driveNetWords, driveSummaryWords, type DriveNetVerdict } from '../src/ui/driveVerdict';
+import { whenLabel } from '../src/app/(tabs)/trips';
 import type { CrankEvent } from '../src/device/contract';
 
 const NOW = Math.floor(Date.now() / 1000);
@@ -122,8 +132,19 @@ const summaryOf = (r: ReactTestRenderer, id: string) => {
   return { text: hostText(texts[1]), color: StyleSheet.flatten(texts[1].props.style).color as string };
 };
 const polylines = (r: ReactTestRenderer) => r.root.findAll((n) => (n.type as unknown) === 'Polyline');
+/** The summary card (the View carrying its testID), and its text alone. */
+const summaryCard = (r: ReactTestRenderer) => r.root.findAll((n) => n.props?.testID === 'trip-summary' && (n.type as unknown) === 'View')[0];
+const summaryText = (r: ReactTestRenderer) => summaryCard(r).findAll((n) => (n.type as unknown) === 'Text')
+  .filter((n) => !n.parent || (n.parent.type as unknown) !== 'Text').map(hostText).join(' | ');
+/** The summary's tiles, as their props: label, value, unit, hint. */
+const tiles = (r: ReactTestRenderer) => summaryCard(r).findAllByType(Stat)
+  .map((n) => ({ label: n.props.label, prefix: n.props.prefix, value: n.props.value, unit: n.props.unit, hint: n.props.hint }));
+/** The summary's pills, as label and colour. */
+const summaryPills = (r: ReactTestRenderer) => summaryCard(r).findAll((n) => typeof n.props?.label === 'string'
+  && typeof n.props?.color === 'string' && typeof n.type !== 'string').map((n) => ({ label: n.props.label, color: n.props.color }));
+const open = async (r: ReactTestRenderer, id: string) => { await act(async () => { vehicleToggle(r, id).props.onPress(); }); await settle(); };
 
-const DROP_DOWNS = ['trip-charge-toggle', 'trip-started-toggle', 'trip-current-toggle', 'trip-ended-toggle', 'trip-electrical-toggle', 'trip-starts-toggle'];
+const DROP_DOWNS = ['trip-charge-toggle', 'trip-started-toggle', 'trip-current-toggle', 'trip-route-toggle', 'trip-ended-toggle', 'trip-electrical-toggle', 'trip-starts-toggle'];
 
 beforeAll(async () => {
   require('../src/app/trip/[id]');
@@ -160,7 +181,10 @@ beforeAll(async () => {
   } as any);
 }, 180_000);
 
-beforeEach(() => { resetFixture(); });
+beforeEach(() => {
+  resetFixture();
+  Object.assign(require('expo-location').__perm, { fg: 'granted', bg: 'granted' });
+});
 
 afterEach(async () => {
   if (tree) { const r = tree; tree = null; await act(async () => { r.unmount(); }); }
@@ -170,25 +194,38 @@ afterEach(async () => {
 afterAll(() => { jest.useRealTimers(); });
 
 describe('E37: the drive screen, collapsed', () => {
-  it('when, which car, how long and the direction in words - and no amp-hour figure, so none without its band', async () => {
+  it('the summary: when, which car, three plain tiles and the words - no amp-hour figure, band, sentence or caveat', async () => {
+    const r = await mount(tGained);
+    const top = summaryText(r);
+    // The title is when; the car is its own line (the old "car · 20 min" is the subtitle and the Duration tile).
+    expect(top.startsWith(`${whenLabel(tGained)} | ${FIX.vehicleName} | `)).toBe(true);
+    expect(tiles(r)).toEqual([
+      { label: 'Distance', prefix: 'about', value: expect.stringMatching(/^\d+\.\d$/), unit: 'mi', hint: undefined },
+      { label: 'Duration', prefix: undefined, value: '20', unit: 'min', hint: undefined },
+      { label: 'Starts', prefix: undefined, value: '—', unit: undefined, hint: 'none recorded' },
+    ]);
+    expect(summaryPills(r)).toEqual([{ label: 'Battery gained charge', color: lightTheme.good }]);
+    // Its refused row stays beside the words they were worked out without (the Trips tab's line).
+    expect(top).toContain('1 implausible reading excluded');
+    // The figures, the sentence and the caveat are under Details > Charge in and out.
+    expect(top).not.toContain('Net charge');
+    expect(top).not.toMatch(/\d Ah/);
+    expect(top).not.toContain('±');
+    expect(top).not.toContain('The alternator replaced more than the drive used');
+    expect(top).not.toContain('Amp-hours are approximate');
+    expect(top).not.toMatch(/mph|speed/i);
+    expect(flat(r)).not.toContain('either way');
+    expect(r.root.findAll((n) => n.props?.testID === 'trip-caveat-toggle')).toHaveLength(0);
+  });
+
+  it('Details is below the map, under a quiet header: the summary, the map, then the rows', async () => {
     const r = await mount(tGained);
     const text = flat(r);
-    expect(text).toContain(`${FIX.vehicleName} · 20 min`);
-    const pill = r.root.findAll((n) => n.props?.label === 'Battery gained charge' && typeof n.props?.color === 'string');
-    expect(pill.map((p) => p.props.color)).toEqual([lightTheme.good]);
-    expect(text).toContain('The alternator replaced more than the drive used, which is what a healthy charging system does.');
-    expect(text).toContain('1 implausible reading excluded');
-    // The figures are under "Charge in and out": no net, no band, no amp-hours here.
-    expect(text).not.toContain('Net charge');
-    expect(text).not.toMatch(/\d Ah/);
-    expect(text).not.toContain('±');
-    // The caveat is named, and said in full only on a tap.
-    expect(text).toContain('Amp-hours are approximate');
-    expect(text).not.toContain('either way');
-    const caveat = vehicleToggle(r, 'trip-caveat-toggle');
-    expect(caveat.props.accessibilityState.expanded).toBe(false);
-    await act(async () => { caveat.props.onPress(); });
-    expect(flat(r)).toMatch(/This monitor's current channel has never been zeroed.*either way/);
+    const at = (s: string) => text.indexOf(s);
+    expect(at(FIX.vehicleName)).toBeGreaterThan(-1);
+    expect(at('Alternator charging')).toBeGreaterThan(at('Battery gained charge'));
+    expect(at('Details')).toBeGreaterThan(at('Battery drawn down'));
+    expect(at('Charge in and out')).toBeGreaterThan(at('Details'));
   });
 
   it('the map is on the simple view with every fix of the drive, in its colour runs, and its pins', async () => {
@@ -201,13 +238,23 @@ describe('E37: the drive screen, collapsed', () => {
     expect(drawn).toEqual(FIXES.map((f) => ({ latitude: f.lat, longitude: f.lng })));
     expect(r.root.findAll((n) => (n.type as unknown) === 'Marker').map((m) => m.props.title)).toEqual([
       expect.stringMatching(/^Start · /), expect.stringMatching(/^Parked · /)]);
-    expect(flat(r)).toMatch(/121 location fixes · about [\d.]+ mi travelled\./);
+    // Under it, the legend for its two colours; the caption in full is under Route.
+    const mapCard = r.root.findAll((n) => n.props?.testID === 'trip-map' && (n.type as unknown) === 'View')[0];
+    const legend = mapCard.findAll((n) => n.props?.testID === 'trip-map-legend' && (n.type as unknown) === 'View')[0];
+    expect(legend.findAll((n) => (n.type as unknown) === 'Text').map(hostText)).toEqual(['Alternator charging', 'Battery drawn down']);
+    const swatches = legend.findAll((n) => (n.type as unknown) === 'View' && StyleSheet.flatten(n.props.style)?.width === 14);
+    expect(swatches.map((n) => StyleSheet.flatten(n.props.style).backgroundColor)).toEqual([lightTheme.good, lightTheme.bad]);
+    expect(flat(r)).not.toContain('location fixes · about');
+    // The Distance tile is the caption's figure.
+    await open(r, 'trip-route-toggle');
+    const miles = tiles(r)[0].value;
+    expect(flat(r)).toContain(`121 location fixes · about ${miles} mi travelled. The line is green where the alternator was charging and red where the battery was being drawn down.`);
   });
 
   it('every other card is a closed drop-down that says what is under it', async () => {
     const r = await mount(tGained);
     for (const id of DROP_DOWNS) expect([id, vehicleToggle(r, id)?.props.accessibilityState.expanded]).toEqual([id, false]);
-    for (const id of ['trip-charge', 'trip-started', 'trip-current', 'trip-ended', 'trip-electrical', 'trip-starts']) {
+    for (const id of ['trip-charge', 'trip-started', 'trip-current', 'trip-route', 'trip-ended', 'trip-electrical', 'trip-starts']) {
       expect([id, r.root.findAll((n) => n.props?.testID === id).length]).toEqual([id, 0]);
     }
     const text = flat(r);
@@ -215,6 +262,7 @@ describe('E37: the drive screen, collapsed', () => {
     expect(text).not.toContain('terminal voltage (not rested)');
     expect(summaryOf(r, 'trip-charge-toggle').text).toBe('Net, put in and taken out, each with its band');
     expect(summaryOf(r, 'trip-current-toggle').text).toMatch(/^\d+ readings$/);
+    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: '121 location fixes', color: lightTheme.textDim });
     expect(summaryOf(r, 'trip-ended-toggle').text).toMatch(/^Engine off /);
     expect(summaryOf(r, 'trip-electrical-toggle')).toEqual({ text: 'Alternator, average 14.10 V', color: lightTheme.textDim });
     expect(summaryOf(r, 'trip-starts-toggle').text).toBe('No crank was recorded for this drive');
@@ -226,20 +274,64 @@ describe('E37: the drive screen, collapsed', () => {
     expect(flat(r)).not.toContain('That is low for a running engine');
   });
 
+  it('the summary carries the alternator caution when the code raises it, and no word for the charging system otherwise', async () => {
+    const low = await mount(tLow);
+    expect(summaryPills(low)).toEqual([
+      { label: 'No clear gain or loss', color: lightTheme.textDim },
+      { label: 'Charging voltage was low', color: lightTheme.watch },
+    ]);
+    await act(async () => { low.unmount(); });
+    tree = null;
+    // Not raised: no "normal" - nothing judges that.
+    const gained = await mount(tGained);
+    expect(summaryPills(gained).map((p) => p.label)).toEqual(['Battery gained charge']);
+    expect(summaryText(gained)).not.toMatch(/normal|Charging/);
+  });
+
+  it('a drive with no route says so in its tile and its Route row, and draws no legend', async () => {
+    const r = await mount(tLow);
+    expect(tiles(r)[0]).toEqual({ label: 'Distance', prefix: undefined, value: '—', unit: undefined, hint: 'no route recorded' });
+    expect(summaryOf(r, 'trip-route-toggle').text).toBe('No route recorded');
+    expect(r.root.findAll((n) => n.props?.testID === 'trip-map-legend')).toHaveLength(0);
+    await open(r, 'trip-route-toggle');
+    expect(flat(r)).toContain('The route is drawn here when the phone recorded locations during the drive.');
+  });
+
+  it('a location setting that cuts the route short is the Route row\'s closed summary, in the watch colour', async () => {
+    Object.assign(require('expo-location').__perm, { bg: 'denied' });
+    const r = await mount(tGained);
+    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location is set to "While Using"', color: lightTheme.watch });
+    expect(flat(r)).not.toContain('so the route stops whenever the phone is locked');
+    await open(r, 'trip-route-toggle');
+    expect(flat(r)).toContain('Location is set to "While Using", so the route stops whenever the phone is locked. Allow "Always" for BatteryBuddy in Settings to record whole drives - tap here.');
+  });
+
   it('a closed row still says the bad news: a partly recorded start, in the pill\'s colour', async () => {
     const r = await mount(tPartial);
     expect(summaryOf(r, 'trip-started-toggle')).toEqual({ text: 'crank #13, partly recorded - no dip measured', color: lightTheme.watch });
     expect(summaryOf(r, 'trip-starts-toggle')).toEqual({ text: '1 of 1 partly recorded', color: lightTheme.watch });
+    expect(tiles(r)[2]).toEqual({ label: 'Starts', prefix: undefined, value: '1', unit: undefined, hint: undefined });
     expect(flat(r)).toContain('1 start');
     expect(flat(r)).not.toContain('dipped to 11.38');
   });
 
-  it('a drive in an excluded window shows its refusal in full on the simple view, and no direction in words', async () => {
+  it('a drive in an excluded window: "Charge not judged" on top, the window on its closed row, the refusal in full under it', async () => {
     const r = await mount(tExcluded);
+    // No direction and no figure on top: only that its charge is not judged, in the neutral colour.
+    expect(summaryPills(r)).toEqual([{ label: 'Charge not judged on this drive', color: lightTheme.textDim }]);
+    expect(summaryText(r)).not.toMatch(/gained|lost|gain or loss/);
+    expect(flat(r)).not.toContain('This drive falls in a window excluded for current');
+    // Closed, its row names the window in the watch colour (the Trips tab's line).
+    expect(summaryOf(r, 'trip-charge-toggle')).toEqual({ text: 'In a window excluded for current (ground test) - not comparable', color: lightTheme.watch });
+    await open(r, 'trip-charge-toggle');
     const text = flat(r);
     expect(text).toContain('This drive falls in a window excluded for current (ground test): its amps and amp-hours come from a different measurement setup and are not comparable with other drives.');
     expect(text).toContain('No direction is read off this drive: its current was measured under a different setup.');
-    expect(r.root.findAll((n) => typeof n.props?.label === 'string' && /charge|gain or loss|judged/.test(n.props.label))).toHaveLength(0);
+  });
+
+  it('the summary\'s words are the Trips tab\'s, and an excluded drive\'s say less than its refusal, never more', () => {
+    for (const v of ['gained', 'lost', 'unclear', 'unbanded'] as DriveNetVerdict[]) expect(driveSummaryWords(v)).toBe(driveNetWords(v));
+    expect(driveSummaryWords('excluded')).toBe('Charge not judged on this drive');
   });
 });
 
@@ -257,6 +349,20 @@ describe('E37: the drive screen, opened', () => {
     const charge = r.root.findAll((n) => n.props?.testID === 'trip-charge' && (n.type as unknown) === 'View')[0];
     const net = charge.findAll((n) => (n.type as unknown) === 'Text' && /^\+\d+\.\d$/.test(hostText(n)))[0];
     expect(StyleSheet.flatten(net.props.style).color).toBe(lightTheme.good);
+    // The words' sentence and the calibration caveat, beside the figures they explain.
+    expect(text).toContain('The alternator replaced more than the drive used, which is what a healthy charging system does.');
+    expect(text).toMatch(/Amp-hours are approximate This monitor's current channel has never been zeroed.*either way/);
+  });
+
+  it('the caveat is a tap inside Charge in and out, closed until asked for', async () => {
+    const r = await mount(tGained);
+    await open(r, 'trip-charge-toggle');
+    const caveat = vehicleToggle(r, 'trip-caveat-toggle');
+    expect(caveat.props.accessibilityState.expanded).toBe(false);
+    expect(flat(r)).toContain('Amp-hours are approximate');
+    expect(flat(r)).not.toContain('either way');
+    await act(async () => { caveat.props.onPress(); });
+    expect(flat(r)).toMatch(/This monitor's current channel has never been zeroed.*either way/);
   });
 
   it('opening and closing a drop-down does not redraw the map', async () => {

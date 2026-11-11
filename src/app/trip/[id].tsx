@@ -27,8 +27,8 @@ import { routePermission, type RoutePermission } from '../../lib/locationPermiss
 import { ALTERNATOR_LOW_NOT_CHARGING_A, tripAlternatorLow, tripAlternatorWatchV } from '../../domain/alerts';
 import { Linking } from 'react-native';
 import { useLocalDay } from '../../lib/clock';
-import { Body, Caption, Card, Divider, Heading, KeyValue, MoreText, Pill, Row, Screen, SectionRow, Stat } from '../../ui/components';
-import { driveNetColor, driveNetVerdict, driveNetWords } from '../../ui/driveVerdict';
+import { Body, Caption, Card, Divider, Heading, KeyValue, MoreText, Pill, Row, Screen, SectionHeader, SectionRow, Stat, Title } from '../../ui/components';
+import { driveExcludedText, driveNetColor, driveNetVerdict, driveSummaryWords } from '../../ui/driveVerdict';
 import { space, useTheme } from '../../ui/theme';
 import { crankName, crankRef } from '../../domain/crankKey';
 import { partlyRecorded, PARTLY_RECORDED_TEXT } from '../../domain/sohEstimation';
@@ -46,6 +46,29 @@ import { partlyRecorded, PARTLY_RECORDED_TEXT } from '../../domain/sohEstimation
 /** Wall-clock time of day, in the phone's own zone. */
 const clockLabel = (epochS: number) =>
   new Date(epochS * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+
+/**
+ * The route's length as the map's caption has always given it (miles from a mile up, else feet), as a figure and its
+ * unit for the summary's Distance tile (E37). The caption's "about 2.5 mi" is built from the same parts, so the tile
+ * and the caption cannot disagree.
+ */
+function distanceParts(metres: number): { value: string; unit: string } {
+  return metres >= 1609
+    ? { value: (metres / 1609.34).toFixed(1), unit: 'mi' }
+    : { value: String(Math.round(metres * 3.28084)), unit: 'ft' };
+}
+
+/** humanDuration's words as the Duration tile's figure and unit: "7" min, "45" s, "5 h 43" min (E37). */
+function durationParts(s: number): { value: string; unit: string } {
+  const text = humanDuration(s);
+  const cut = text.lastIndexOf(' ');
+  return { value: text.slice(0, cut), unit: text.slice(cut + 1) };
+}
+
+/** A short stroke in a route colour, for the map's legend. */
+function Swatch({ color }: { color: string }) {
+  return <View style={{ width: 14, height: 4, borderRadius: 2, backgroundColor: color }} />;
+}
 
 /**
  * Current over the drive, coloured by direction.
@@ -207,11 +230,19 @@ const CurrentTrace = React.memo(function CurrentTrace({ points, t0, t1 }: { poin
  * One drive.
  *
  * E37 (Chris, 2026-11-11: "update this trip screen, you know, like we have been with the rest of the stuff. The map
- * should, you know, be just as detailed as it was, you know, before, but improve this screen"): the car screen's
- * pattern (E25) and the Trips tab's (E30). The simple view is when, which car, how long, the direction in words and in
- * its colour (ui/driveVerdict.ts), and the map, every fix of it. Everything else is under a drop-down in the order the
- * cards had - Charge in and out, Started, Current through the drive, Ended, Electrical, the starts - inset with the
- * rule down the left. Nothing was removed: with every drop-down open the screen shows every string it showed before.
+ * should, you know, be just as detailed as it was, you know, before, but improve this screen"), revised on his second
+ * look the same day: "Do just a clean summary up top, the map, and then below that you could have, you know, the
+ * grimy information ... either hidden or whatever you think is best ... We should be following good UI, UX laws."
+ *
+ * Three tiers, top to bottom:
+ *   1. the summary: when, which car, three plain facts (Distance, Duration, Starts) and one battery line in words
+ *      (ui/driveVerdict.ts), plus the alternator caution when it fires - no amp-hour figure, so none without its band;
+ *   2. the map, every fix of it, with a one-line legend;
+ *   3. Details: every other line the screen has ever shown, under closed drop-downs - Charge in and out (the figures,
+ *      their bands, the verdict's sentence, the calibration caveat, an excluded window's refusal), Started, Current
+ *      through the drive, Route, Ended, Electrical and the starts.
+ * Nothing was removed: with every drop-down open the screen shows every string it showed before, bar the header line
+ * "car · duration", whose two facts are now the subtitle and the Duration tile.
  */
 export default function TripScreen() {
   const t = useTheme();
@@ -440,15 +471,17 @@ export default function TripScreen() {
   // B3.4 acceptance: the caption gets the device, its shunt and a VALID board temperature; a drive measured
   // after the zero gets the drift caveat instead.
   const caveat = currentCaveat(zeroed, { cal: caveatCal, tempC: tempNow, ratedAh }) ?? zeroDriftCaveat(caveatCal, tempNow);
-  const distanceLabel = metres >= 1609
-    ? `${(metres / 1609.34).toFixed(1)} mi`
-    : `${Math.round(metres * 3.28084)} ft`;
+  const distance = distanceParts(metres);
+  const distanceLabel = `${distance.value} ${distance.unit}`;
+  const duration = durationParts(trip.durationS);
   // E37: the drive's direction in words and its colour, from ONE verdict (ui/driveVerdict.ts, the Trips tab's): the
-  // pill on the simple view and the net figure under "Charge in and out" never disagree, and both follow the printed
-  // number - a net that prints 0.0 is not a gain or a loss.
+  // pill on the summary and the net figure under "Charge in and out" never disagree, and both follow the printed
+  // number - a net that prints 0.0 is not a gain or a loss. A drive in an excluded window says only that its charge
+  // is not judged; its refusal is under "Charge in and out", whose closed row names the window (driveExcludedText).
   const netVerdict = driveNetVerdict(trip, bands);
   const netColor = driveNetColor(t, netVerdict);
-  const netWords = driveNetWords(netVerdict);
+  const summaryWords = driveSummaryWords(netVerdict);
+  const excludedText = driveExcludedText(bands);
   // The Started section's "Start" line, also its closed row's summary, so the two never disagree.
   // A partly recorded start's lowest voltage is not its dip (sohEstimation.partlyRecorded).
   const startPartial = !!story?.start.crank && cranks.some((c) => c.seq === story.start.crank!.seq && partlyRecorded(c));
@@ -472,7 +505,7 @@ export default function TripScreen() {
          * used to fire on any phone disconnect during the drive - but the board
          * keeps recording, and once those rows sync the drive is complete
          * (domain/tripStory.ts). FIRST ON THE SCREEN when it does fire, above
-         * the totals it undermines. */}
+         * the totals it undermines - the summary's tiles and words included. */}
         {story && story.end.inProgress ? (
           <Card>
             <Heading>Drive in progress</Heading>
@@ -489,91 +522,72 @@ export default function TripScreen() {
           </Card>
         ) : null}
 
-        {/* ---------------- the simple view: the drive in words, then its route ---------------- *
-         * E37 (Chris, 2026-11-11: "update this trip screen ... like we have been with the rest of the stuff. The map
-         * should ... be just as detailed as it was before"): when, which car, how long, and one line in words in its
-         * colour, as on the Trips tab (E30). ⚠️ NO AMP-HOUR FIGURE ON THE SIMPLE VIEW, SO NONE WITHOUT ITS BAND: the
-         * three figures are under "Charge in and out", each beside its band, and the calibration caveat that explains
-         * the bands is named here in a line and said in full on a tap (the Trips tab's "Amp-hours are approximate").
-         * The refusal for a drive in a window excluded for current and the implausible-readings count stay here, never
-         * behind a drop-down, so the line in words is never read without them. */}
+        {/* ---------------- 1. the summary ---------------- *
+         * E37, Chris 2026-11-11: "Do just a clean summary up top ... you could do miles traveled, time, etc." When,
+         * which car, three plain facts and one line in words - the Trips tab's card, with the facts a drive has.
+         * ⚠️ NO AMP-HOUR FIGURE HERE, SO NONE WITHOUT ITS BAND, and no sentence: the words are the verdict
+         * (ui/driveVerdict.ts) and say no more than the figures under "Charge in and out" support.
+         * ⚠️ NO AVERAGE SPEED. The route is the phone's, joined by time, and it often does not span the drive: on the
+         * 2026-11-11 pull (37 drives) the first fix came over a minute after the start on 19 of the 34 with a route,
+         * and on 1c8f5733cfae's 11-07 4:28 PM drive 36 min into 49 - "about 2.2 mi" over 49 min would print 2.7 mph.
+         * Nothing here can tell a stopped car from a phone that stopped recording, so a speed would be a wrong number
+         * that looks right. */}
         <Card testID="trip-summary">
-          <Heading>{whenLabel(trip.startedAt, today)}</Heading>
-          <Caption>{vehicleName} · {humanDuration(trip.durationS)}</Caption>
-          <Divider />
-          {/* D20: a drive inside a window excluded for current (the 10-18 ground test) is from another setup. Its
-              refusal in full, in place of the words (driveNetWords gives none for it). */}
-          {bands && bands.currentExcludedBy.length ? (
-            <Caption style={{ color: t.watch }}>{`This drive falls in a window excluded for current (${bands.currentExcludedBy.map((k) => k.toLowerCase().replace(/_/g, ' ')).join(', ')}): its amps and amp-hours come from a different measurement setup and are not comparable with other drives.`}</Caption>
-          ) : netWords ? (
-            <View style={{ alignItems: 'flex-start' }}><Pill label={netWords} color={netColor} /></View>
-          ) : null}
-          {/* SOC-8: the count beside the words (the Trips tab's line); in full beside the figures it qualifies. */}
-          {trip.flaggedSamples > 0 ? (
-            <Caption style={{ marginTop: 4 }}>{`${trip.flaggedSamples} implausible reading${trip.flaggedSamples === 1 ? '' : 's'} excluded`}</Caption>
-          ) : null}
-          <Caption style={{ marginTop: space.xs, color: t.textDim }}>
-            {/* ⚠️ A NET WHOSE BAND SPANS ZERO HAS NO DIRECTION (tripBands.netVerdict): no verdict is read off it. */}
-            {/* ⚠️ NO BAND, NO DIRECTION (review round 3): the bare sign of the net is never the verdict. */}
-            {!bands
-              ? 'No direction is read off this drive until its band is worked out.'
-              : bands.netVerdict === 'unknown'
-              ? `The net is within its band (${bandText(bands.net, 'Ah')}) of zero, so this drive cannot say whether the alternator put back more than it used.`
-              // ⚠️ NO DIRECTION FROM ANOTHER MEASUREMENT SETUP (B4.2 review round 2): a drive inside a window excluded
-              // for current (the 10-18 ground test) gets no in/out verdict, only the "not comparable" caption above.
-              : bands.currentExcludedBy.length
-                ? 'No direction is read off this drive: its current was measured under a different setup.'
-                : bands.netVerdict === 'in'
-                ? 'The alternator replaced more than the drive used, which is what a healthy charging system does.'
-                : 'The drive took out more than the alternator put back. Short trips do this; a long one that does is worth watching.'}
-          </Caption>
-          {/* The caveat used to come first, before the verdict, when an unzeroed channel's 200 mA could flip a small
-              net's sign unseen. The words above are read off the band, which already holds that offset (tripBands),
-              so the caveat now explains the amp-hour figures and is a tap away, as on the Trips tab. */}
-          {caveat ? (
-            <MoreText testID="trip-caveat-toggle" title="Amp-hours are approximate" color={t.watch} style={{ marginTop: space.sm }}>
-              <Caption style={{ color: t.watch }}>{caveat}</Caption>
-            </MoreText>
-          ) : null}
-        </Card>
-
-        {/* ⚠️ THE MAP IS ON THE SIMPLE VIEW, AND IT IS THE SAME MAP (E37). Every recorded fix in the drive's window,
-            the same colour runs (routeRuns) and the same pins; only its height grew. Route density is set at capture
-            (lib/tripTracker.ts), untouched here. */}
-        <Card testID="trip-map">
-          <DriveMap points={route} starts={startPins} height={300} />
-          {perm && perm !== 'always' ? (
-            <Pressable onPress={() => { void Linking.openSettings(); }} accessibilityRole="button"
-              accessibilityLabel="Open Settings to allow location Always" style={{ marginTop: space.sm }}>
-              <Caption style={{ color: t.watch }}>
-                {perm === 'while-using'
-                  ? 'Location is set to "While Using", so the route stops whenever the phone is locked. Allow "Always" for BatteryBuddy in Settings to record whole drives - tap here.'
-                  : 'Location is off for BatteryBuddy, so no route can be recorded. Allow it in Settings - tap here.'}
-              </Caption>
-            </Pressable>
-          ) : null}
-          <Caption style={{ marginTop: space.sm }}>
+          <Title>{whenLabel(trip.startedAt, today)}</Title>
+          <Body dim style={{ marginTop: 2 }}>{vehicleName}</Body>
+          <View testID="trip-summary-stats" style={{ flexDirection: 'row', gap: space.md, marginTop: space.lg, alignItems: 'flex-start' }}>
+            {/* The route's length as its caption under Details > Route says it: "about", or that the car barely
+                moved; none without a route (RouteMap says why). */}
             {route.length < 2
-              ? 'The route is drawn here when the phone recorded locations during the drive.'
+              ? <Stat label="Distance" value="—" hint="no route recorded" />
               : wentNowhere
-                /* !! A DRIVE IS DERIVED FROM THE CURRENT LOG, WHICH CANNOT SEE
-                   MOVEMENT. Two minutes of idling in a driveway looks exactly
-                   like two minutes of driving to the alternator, so it is
-                   listed as a drive. Requiring movement to call it one is not
-                   available - a real drive taken without the phone has no
-                   route at all, and would be deleted by that rule. Saying so
-                   is what is available. */
-                ? `The vehicle barely moved: ${distanceLabel} over ${humanDuration(trip.durationS)}. This is what an idle or a bench test looks like — it is listed as a drive because that is decided from the charging current, which cannot tell idling from driving.`
-                : `${route.length} location fixes · about ${distanceLabel} travelled. The line is green where the alternator was charging and red where the battery was being drawn down.`}
-          </Caption>
+                ? <Stat label="Distance" value={distance.value} unit={distance.unit} hint="barely moved" />
+                : <Stat label="Distance" prefix="about" value={distance.value} unit={distance.unit} />}
+            <Stat label="Duration" value={duration.value} unit={duration.unit} />
+            {/* None recorded is not none: the engine started, the monitor did not catch it ("No crank was recorded"). */}
+            {cranks.length
+              ? <Stat label="Starts" value={String(cranks.length)} />
+              : <Stat label="Starts" value="—" hint="none recorded" />}
+          </View>
+          <Divider />
+          <Row gap={space.sm} style={{ flexWrap: 'wrap', marginTop: space.xs }}>
+            <Pill label={summaryWords} color={netColor} />
+            {/* The Electrical section's caution, as the code already judges it (altLow: the mean charging voltage
+                below tripAlternatorWatchV for its temperature, with no charge into the battery shown). No caution is
+                not called "normal": the code raises only the low caution and judges nothing else. */}
+            {altLow ? <Pill label="Charging voltage was low" color={t.watch} /> : null}
+          </Row>
+          {/* SOC-8: the words are worked out without the refused rows, so their count stays beside them (the Trips
+              tab's line); in full beside the figures under "Charge in and out". */}
+          {trip.flaggedSamples > 0 ? (
+            <Caption style={{ marginTop: space.sm }}>{`${trip.flaggedSamples} implausible reading${trip.flaggedSamples === 1 ? '' : 's'} excluded`}</Caption>
+          ) : null}
         </Card>
 
-        {/* ---------------- the drop-downs, in the order the cards had ---------------- *
-         * Each closed row says what is under it; ⚠️ A CLOSED ROW STILL SAYS THE BAD NEWS (the car screen's rule): a
-         * partly recorded start and the alternator caution ride on their row's summary in the watch colour. */}
-        <View style={{ height: space.xs }} />
+        {/* ---------------- 2. the map ---------------- *
+         * ⚠️ THE SAME MAP (E37): every recorded fix in the drive's window, the same colour runs (routeRuns), the same
+         * pins, 300 pt, memoized (DriveMap). Route density is set at capture (lib/tripTracker.ts), untouched here.
+         * Edge to edge in its card; its caption is the legend under it, and the caption in full is under Route. */}
+        <Card testID="trip-map" style={{ padding: 0, overflow: 'hidden' }}>
+          <DriveMap points={route} starts={startPins} height={300} />
+          {route.length >= 2 ? (
+            <View testID="trip-map-legend" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.lg, paddingHorizontal: space.lg, paddingVertical: space.md }}>
+              <Row gap={6}><Swatch color={t.good} /><Caption>Alternator charging</Caption></Row>
+              <Row gap={6}><Swatch color={t.bad} /><Caption>Battery drawn down</Caption></Row>
+            </View>
+          ) : null}
+        </Card>
+
+        {/* ---------------- 3. details ---------------- *
+         * Chris: "put all that like unnecessary information that's not pleasing to the consumer down below
+         * everything ... so that ... if they want to see more information, then they can." Every row closed, as on the
+         * car screen (E13) and the Trips tab (E30). ⚠️ A CLOSED ROW STILL SAYS THE BAD NEWS (the car screen's rule):
+         * an excluded window, a location setting that cuts the route short, a partly recorded start and the
+         * alternator caution ride on their row's summary in the watch colour. */}
+        <SectionHeader title="Details" />
         <SectionRow testID="trip-charge-toggle" title="Charge in and out"
-          summary={bands ? 'Net, put in and taken out, each with its band' : 'Net, put in and taken out'}
+          summary={excludedText ?? (bands ? 'Net, put in and taken out, each with its band' : 'Net, put in and taken out')}
+          summaryColor={excludedText ? t.watch : undefined}
           open={isOpen('charge')} onToggle={() => toggleSection('charge')} />
         {isOpen('charge') ? (
           <View testID="trip-charge" style={inset}>
@@ -588,9 +602,35 @@ export default function TripScreen() {
                 <Stat label="Taken out" value={fmtChargeAh(Math.abs(trip.dischargeAs) / 3600, zeroed)} unit="Ah"
                   hint={bands ? bandText(bands.discharge, 'Ah') : undefined} />
               </Row>
+              {/* D20: a drive inside a window excluded for current (the 10-18 ground test) is from another setup. Its
+                  refusal in full, beside the figures it refuses; the summary says only "Charge not judged". */}
+              {bands && bands.currentExcludedBy.length ? (
+                <Caption style={{ marginTop: space.sm, color: t.watch }}>{`This drive falls in a window excluded for current (${bands.currentExcludedBy.map((k) => k.toLowerCase().replace(/_/g, ' ')).join(', ')}): its amps and amp-hours come from a different measurement setup and are not comparable with other drives.`}</Caption>
+              ) : null}
               {/* SOC-8: a refused row's current is left out of every amp-hour, and the drive says how many. */}
               {trip.flaggedSamples > 0 ? (
                 <Caption style={{ marginTop: space.sm }}>{`${trip.flaggedSamples} implausible reading${trip.flaggedSamples === 1 ? '' : 's'} excluded: the current guard refused ${trip.flaggedSamples === 1 ? 'it' : 'them'}, so ${trip.flaggedSamples === 1 ? 'its' : 'their'} current is not in these figures.`}</Caption>
+              ) : null}
+              <Caption style={{ marginTop: space.sm, color: t.textDim }}>
+                {/* ⚠️ A NET WHOSE BAND SPANS ZERO HAS NO DIRECTION (tripBands.netVerdict): no verdict is read off it. */}
+                {/* ⚠️ NO BAND, NO DIRECTION (review round 3): the bare sign of the net is never the verdict. */}
+                {!bands
+                  ? 'No direction is read off this drive until its band is worked out.'
+                  : bands.netVerdict === 'unknown'
+                  ? `The net is within its band (${bandText(bands.net, 'Ah')}) of zero, so this drive cannot say whether the alternator put back more than it used.`
+                  // ⚠️ NO DIRECTION FROM ANOTHER MEASUREMENT SETUP (B4.2 review round 2): a drive inside a window
+                  // excluded for current (the 10-18 ground test) gets no in/out verdict, only the refusal above.
+                  : bands.currentExcludedBy.length
+                    ? 'No direction is read off this drive: its current was measured under a different setup.'
+                    : bands.netVerdict === 'in'
+                    ? 'The alternator replaced more than the drive used, which is what a healthy charging system does.'
+                    : 'The drive took out more than the alternator put back. Short trips do this; a long one that does is worth watching.'}
+              </Caption>
+              {/* The calibration caveat explains the bands above; said in full on a tap, as on the Trips tab. */}
+              {caveat ? (
+                <MoreText testID="trip-caveat-toggle" title="Amp-hours are approximate" color={t.watch} style={{ marginTop: space.sm }}>
+                  <Caption style={{ color: t.watch }}>{caveat}</Caption>
+                </MoreText>
               ) : null}
             </Card>
           </View>
@@ -633,6 +673,46 @@ export default function TripScreen() {
           <CurrentTrace points={points} t0={trip.startedAt} t1={trip.endedAt} />
           <Caption>
             {points.length} readings. Green is charge going in, red is current being drawn.
+          </Caption>
+        </Card>
+        </View>
+        ) : null}
+
+        {/* ---------------- route ---------------- *
+         * The map's caption in full and the location setting, under the map's own row. Closed, the row still says a
+         * setting that cuts the route short, in its colour: the map above is missing what it did not record. */}
+        <SectionRow testID="trip-route-toggle" title="Route"
+          summary={perm === 'while-using' ? 'Location is set to "While Using"'
+            : perm === 'off' ? 'Location is off for BatteryBuddy'
+            : route.length >= 2 ? `${route.length} location fixes` : 'No route recorded'}
+          summaryColor={perm && perm !== 'always' ? t.watch : undefined}
+          open={isOpen('route')} onToggle={() => toggleSection('route')} />
+        {isOpen('route') ? (
+        <View testID="trip-route" style={inset}>
+        <Card>
+          {perm && perm !== 'always' ? (
+            <Pressable onPress={() => { void Linking.openSettings(); }} accessibilityRole="button"
+              accessibilityLabel="Open Settings to allow location Always" style={{ marginBottom: space.sm }}>
+              <Caption style={{ color: t.watch }}>
+                {perm === 'while-using'
+                  ? 'Location is set to "While Using", so the route stops whenever the phone is locked. Allow "Always" for BatteryBuddy in Settings to record whole drives - tap here.'
+                  : 'Location is off for BatteryBuddy, so no route can be recorded. Allow it in Settings - tap here.'}
+              </Caption>
+            </Pressable>
+          ) : null}
+          <Caption>
+            {route.length < 2
+              ? 'The route is drawn here when the phone recorded locations during the drive.'
+              : wentNowhere
+                /* !! A DRIVE IS DERIVED FROM THE CURRENT LOG, WHICH CANNOT SEE
+                   MOVEMENT. Two minutes of idling in a driveway looks exactly
+                   like two minutes of driving to the alternator, so it is
+                   listed as a drive. Requiring movement to call it one is not
+                   available - a real drive taken without the phone has no
+                   route at all, and would be deleted by that rule. Saying so
+                   is what is available. */
+                ? `The vehicle barely moved: ${distanceLabel} over ${humanDuration(trip.durationS)}. This is what an idle or a bench test looks like — it is listed as a drive because that is decided from the charging current, which cannot tell idling from driving.`
+                : `${route.length} location fixes · about ${distanceLabel} travelled. The line is green where the alternator was charging and red where the battery was being drawn down.`}
           </Caption>
         </Card>
         </View>

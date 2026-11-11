@@ -22,9 +22,10 @@ const REQUIRED_OPEN = ['vehicle-battery'];
 const REQUIRED_NESTED = ['vehicle-how-calculated-toggle'];
 /**
  * The drop-downs every loaded drive screen has (E37), whatever the drive: Started and Ended need the drive's story,
- * and Amp-hours are approximate needs a caveat, so those are opened when present but not required.
+ * and Amp-hours are approximate (inside Charge in and out) needs a caveat, so those are opened when present but not
+ * required.
  */
-const DRIVE_REQUIRED = ['trip-charge-toggle', 'trip-current-toggle', 'trip-electrical-toggle', 'trip-starts-toggle'];
+const DRIVE_REQUIRED = ['trip-charge-toggle', 'trip-current-toggle', 'trip-route-toggle', 'trip-electrical-toggle', 'trip-starts-toggle'];
 const IS_TOGGLE = /^(vehicle|fleet-card|trips|trip|history|rests)-.*-toggle$/;
 
 const pressables = (tree: ReactTestRenderer) => tree.root.findAll((n) => typeof n.props?.testID === 'string'
