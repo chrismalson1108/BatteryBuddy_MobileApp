@@ -37,7 +37,8 @@ import { crankRRefusal } from './crankRRefusal';
 import { CAP_TEXT, qualify, TIER_LABEL, type Qualified } from './qualifier';
 import {
   internalResistance, LOADED_START_MIN_PRELOAD_A, loadedStart, loadedStartCheck, partlyRecorded,
-  preCrankCurrent, SOFT_REFUSALS, type CrankMarks, type LoadedStartInput, type MeasurementRefusal,
+  preCrankCurrent, SOFT_REFUSALS, TEMP_GATE_REFUSALS, temperatureRefusal, type CrankMarks, type GradedCrank, type LoadedStartInput,
+  type MeasurementRefusal,
 } from './sohEstimation';
 import { crankTempVoid } from './vehicleView';
 
@@ -217,4 +218,51 @@ export function healthUseText(
     return 'The health figure shown for this vehicle is provisional and does read this start, Rough and with its own allowance for it; a full health figure leaves it out.';
   }
   return 'The health figure leaves this start out.';
+}
+
+/* ------------------------------------------------------------------ *
+ * PR #118 review, 118-1: the temperature R25 may be normalised at
+ * ------------------------------------------------------------------ */
+
+/** The temperature the crank screen normalises a shown R to 25 °C at, or none and why (r25Temperature). */
+export type R25Temperature = { tempC: number; why: null } | { tempC: null; why: string };
+
+/**
+ * The temperature a crank's R may be normalised to 25 °C at on the crank screen, or null with the few words the
+ * screen prints in its place (PR #118 ship-gate review, 118-1).
+ *
+ * R25 is shown wherever R is, a start refused only for its charge ('below-soc-gate', 'loaded-no-anchor') included:
+ * it is the same measurement on the CDR curve, not a health figure. It is NEVER taken at a temperature the screen
+ * refuses or doubts, and that is decided from the same verdicts the screen prints:
+ *  - the refusal it prints, when that is a temperature refusal (TEMP_GATE_REFUSALS);
+ *  - else the gate's own temperature checks run alone (sohEstimation.temperatureRefusal), so a crank refused first
+ *    for something else (an unknown chemistry, a rail, a rest too low to read) is not normalised at a temperature
+ *    those checks refuse - the log median it is judged against is a mark on the crank, the same one the gate reads,
+ *    from the raw rows or, once they are pruned, the hourly rollups;
+ *  - the screen's own marks: a window that excludes 'temperature' (a boot burst as well as the temperature kinds),
+ *    and data-quality marks that could not be read.
+ * ⚠️ THE REVIEWER'S CONTRADICTION. Before this, R25 needed only a temperature not marked stuck or excluded. A start
+ * refused 'temp-implausible' on its first view (markCrankContext writes its TEMP_INVALID row after reading the
+ * annotations, so the row is not among this view's marks), or from the hourly rollups (no row is ever written for
+ * those), printed an R25 normalised at the very temperature its refusal sentence calls a spurious read.
+ * `refusal` undefined is "not graded yet": no figure until it is.
+ */
+export function r25Temperature(
+  c: GradedCrank, refusal: MeasurementRefusal | null | undefined, opts: { marksFailed?: boolean } = {},
+): R25Temperature {
+  const none = (why: string): R25Temperature => ({ tempC: null, why });
+  if (opts.marksFailed) return none('not while this start\'s data-quality marks are unread');
+  if (refusal === undefined) return none('…');
+  const verdict = (refusal != null && TEMP_GATE_REFUSALS.includes(refusal.reason) ? refusal : null) ?? temperatureRefusal(c);
+  switch (verdict?.reason) {
+    case 'dq-temperature': return none('not at a temperature that is not a measurement here');
+    case 'temp-frozen': return none('not at a stuck temperature');
+    case 'no-temperature': return none('not without a temperature');
+    case 'too-cold': return none('not at or below 0 °C, where the temperature curve was never checked');
+    case 'temp-implausible': return none('not at a temperature treated as a spurious read');
+    default: break;
+  }
+  if (crankDqExcludedBy(c.dqKinds, 'temperature').length) return none('not at a temperature that is not a measurement here');
+  if (c.tempC == null || !Number.isFinite(c.tempC)) return none('not without a temperature');
+  return { tempC: c.tempC, why: null };
 }

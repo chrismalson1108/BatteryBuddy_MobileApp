@@ -22,7 +22,7 @@ import { qualify, type Qualified } from '../../domain/qualifier';
 import { tierWord } from '../../domain/socCharge';
 import { crankRRefusal } from '../../domain/crankRRefusal';
 import {
-  crankFormula, crankShown, crankTierHint, healthUseText, loadedStartText, restUncertainText, SHOW_SHUNT_CAVEAT,
+  crankFormula, crankShown, crankTierHint, healthUseText, loadedStartText, r25Temperature, restUncertainText, SHOW_SHUNT_CAVEAT,
 } from '../../domain/crankShown';
 import { crankCcaShown, crankDqExcludedBy, crankRExcludedBy, crankRExclusionText, dqWindowWords } from '../../domain/history';
 import { LAG_MIN_HISTORY_S, LAG_RESTART_GAP_S, LAG_TEMP_CAPTION, LAG_TEMP_LABEL, lagTempDetail, type LagResult } from '../../domain/batteryTemp';
@@ -281,11 +281,17 @@ export default function CrankDetailScreen() {
   const rRefusal = crankRRefusal(event, { marksFailed });
   const rCurrentExcluded = !rExcluded.length && currentExcluded.length > 0;
   const rShown = r && sound && !rExcluded.length && !clipped && !marksFailed && rRefusal == null ? r : null;
-  const r25 = rShown && admitted && tempShown != null ? resistanceAt25C_Cdr(rShown, tempShown) : null;
   // E34: R normalised to 25 °C is shown wherever R is and the temperature is a measurement - the same measurement on
-  // the CDR curve, not a health figure (the vehicle screen's temperature panel gives it the same way). Only the CCA
-  // below, which reads R as cranking ability, waits for the health gate.
-  const r25Shown = rShown && tempShown != null ? resistanceAt25C_Cdr(rShown, tempShown) : null;
+  // the CDR curve, not a health figure (the vehicle screen's temperature panel gives it the same way), so a start
+  // refused only for its charge has one. Only the CCA below, which reads R as cranking ability, waits for the gate.
+  // ⚠️ PR #118 REVIEW 118-1: "THE TEMPERATURE IS A MEASUREMENT" IS DECIDED BY THE SAME VERDICTS THIS SCREEN PRINTS
+  // (crankShown.r25Temperature): its temperature refusal, the gate's temperature checks, the stuck / excluded marks.
+  // It read `tempShown` alone, so a start refused 'temp-implausible' on its first view (its TEMP_INVALID row not yet
+  // among the marks) or from the hourly rollups printed an R25 normalised at the temperature it called spurious.
+  const r25Temp = r25Temperature(event, refusal, { marksFailed });
+  const r25Shown = rShown && r25Temp.tempC != null ? resistanceAt25C_Cdr(rShown, r25Temp.tempC) : null;
+  // The CCA's R25: the same figure, from an admitted start only.
+  const r25 = admitted ? r25Shown : null;
   const ccaRange = r25 != null ? impliedCcaRange(r25) : null;
   // R in mΩ with its qualifier (crank repeatability and condition; the shunt is unverified: Estimated at best).
   const rQ: Qualified | null = rShown ? (() => { const b = crankRTerms(rShown * 1000); return qualify('r_mohm', rShown * 1000, b.terms, b.caps); })() : null;
@@ -318,6 +324,8 @@ export default function CrankDetailScreen() {
     : clipped ? 'not from a start whose current was clipped'
     : tempShown == null ? 'not without a temperature'
       : refusal === undefined ? '…' : 'not from a start the health figure refuses';
+  // Why R25 alone is not given: R's own reasons above when R is not shown, else the temperature's (118-1).
+  const r25Why = rShown ? r25Temp.why ?? derivedWhy : derivedWhy;
   const chartW = width - space.lg * 4;
 
   return (
@@ -567,12 +575,13 @@ export default function CrankDetailScreen() {
           {r && sound ? (
             <>
               <Divider />
-              {/* E34: R normalised to 25 °C on the CDR curve, wherever R is shown and the temperature is a measurement. */}
+              {/* E34: R normalised to 25 °C on the CDR curve, wherever R is shown and the temperature is a measurement
+                  (118-1: by the verdicts this screen prints, crankShown.r25Temperature). */}
               <KeyValue
                 k="Resistance at 25 °C"
                 v={r25Shown != null
-                  ? `${(r25Shown * 1000).toFixed(2)} mΩ (CDR temperature curve${tempShown != null && tempShown < CDR_CHECKED_MIN_C ? ', not checked against data below 21 °C' : ''})`
-                  : derivedWhy}
+                  ? `${(r25Shown * 1000).toFixed(2)} mΩ (CDR temperature curve${r25Temp.tempC != null && r25Temp.tempC < CDR_CHECKED_MIN_C ? ', not checked against data below 21 °C' : ''})`
+                  : r25Why}
               />
               <KeyValue
                 k="Implied cranking ability"

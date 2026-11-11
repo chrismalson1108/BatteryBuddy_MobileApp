@@ -823,6 +823,67 @@ export function sohSocGate(c: Pick<CrankEvent, 'vRest' | 'tempC'>, chem: Chemist
   return { socCrank, socAnchor, soc, boundV };
 }
 
+/**
+ * The gate's first two temperature checks: a temperature the data-quality layer refuses ('dq-temperature'), then a
+ * frozen sensor ('temp-frozen'). refusalCore runs them first; temperatureRefusal runs them alone.
+ */
+function tempMarkRefusal(c: GradedCrank): MeasurementRefusal | null {
+  const dqTemp = (c.dqKinds ?? []).filter(isDqKind).filter((k) => dqRefusalFor(k) === 'dq-temperature');
+  if (dqTemp.length) return { reason: 'dq-temperature', kinds: dqTemp };
+  // ⚠️ A FROZEN SENSOR IS NO TEMPERATURE EITHER (data review 2026-10-20 5.1):
+  // 733a read 19.625 C for 55 h through six drives, flagged valid, and fed
+  // nine of the headline's ten cranks. lib/tempHealth.ts marks such cranks
+  // from the log too, so a phone whose detectors have not run still refuses.
+  if (c.tempFrozen) return { reason: 'temp-frozen' };
+  return null;
+}
+
+/**
+ * The gate's checks on the temperature reading itself, in order: none ('no-temperature'), at or below 0 °C
+ * ('too-cold'), or too far from the log before it ('temp-implausible'). refusalCore runs them after the
+ * resistance gates; temperatureRefusal runs them alone.
+ */
+function tempReadingRefusal(c: GradedCrank): MeasurementRefusal | null {
+  // ⚠️ NO TEMPERATURE, NO GRADE. This read `c.tempC ?? 25`, which normalised a
+  // crank from a board whose P3T1755 never answered as if it were a 25 C
+  // crank - up to 1.55x wrong at -20 C - and published a health figure with
+  // no qualifier change. The firmware gate (est::sohGate NoTemp) refuses the
+  // same crank; so does this. Cranks that CAN be graded still are.
+  if (c.tempC == null || !Number.isFinite(c.tempC)) return { reason: 'no-temperature' };
+  // D15: the CDR's "Temp > 0 °C" and the firmware's Cold gate. The cold end of
+  // the curve has never been checked on this hardware.
+  if (c.tempC <= TOO_COLD_C) return { reason: 'too-cold', tempC: c.tempC };
+  // SOH-5: a single spurious temperature read would be normalised in.
+  const med = c.preTempMedianC;
+  if (med != null && Number.isFinite(med) && (c.preTempRows ?? 0) >= TEMP_IMPLAUSIBLE_MIN_ROWS
+      && Math.abs(c.tempC - med) > TEMP_IMPLAUSIBLE_C) {
+    return c.preTempSource === 'rollup'
+      ? { reason: 'temp-implausible', tempC: c.tempC, logMedianC: med, source: 'rollup' }
+      : { reason: 'temp-implausible', tempC: c.tempC, logMedianC: med };
+  }
+  return null;
+}
+
+/**
+ * The health gate's five temperature refusals (118-1), in its order: any of them means the crank is not normalised
+ * to 25 °C on the crank screen. Not exportBuilder's private list of the same purpose: the archive's unadmitted
+ * columns keep a sub-zero reading ('too-cold' is a measurement the CDR does not grade), and leave it out on purpose.
+ */
+export const TEMP_GATE_REFUSALS: readonly MeasurementRefusal['reason'][] = ['dq-temperature', 'temp-frozen', 'no-temperature', 'too-cold', 'temp-implausible'];
+
+/**
+ * The gate's verdict on a crank's TEMPERATURE alone (PR #118 review, 118-1): the first of its five temperature
+ * checks that refuses (TEMP_GATE_REFUSALS, in the gate's own order), or null when the temperature passes all five.
+ *
+ * ⚠️ WHATEVER THE GATE'S FIRST REFUSAL IS. measurementRefusal stops at the first gate that fails, so a crank
+ * refused earlier (an unknown chemistry, a clipped current, a rail, a rest too low to read) is never asked about
+ * its temperature there. A figure normalised at the temperature - the crank screen's R25 - must still not use one
+ * these checks refuse. The same two helpers as refusalCore, so the two cannot drift apart.
+ */
+export function temperatureRefusal(c: GradedCrank): MeasurementRefusal | null {
+  return tempMarkRefusal(c) ?? tempReadingRefusal(c);
+}
+
 function refusalCore(
   c: GradedCrank, chemArg: unknown, anchor: ResolvedAnchor | RestedAnchor | number | null | undefined, skipSoft: boolean,
 ): MeasurementRefusal | null {
@@ -845,13 +906,9 @@ function refusalCore(
   // exactly the ones tempFrozen marks (#85-95): equivalence, sohUniversality.
   const kinds = (c.dqKinds ?? []).filter(isDqKind);
   const byReason = (r: DqRefusalReason) => kinds.filter((k) => dqRefusalFor(k) === r);
-  const dqTemp = byReason('dq-temperature');
-  if (dqTemp.length) return { reason: 'dq-temperature', kinds: dqTemp };
-  // ⚠️ A FROZEN SENSOR IS NO TEMPERATURE EITHER (data review 2026-10-20 5.1):
-  // 733a read 19.625 C for 55 h through six drives, flagged valid, and fed
-  // nine of the headline's ten cranks. lib/tempHealth.ts marks such cranks
-  // from the log too, so a phone whose detectors have not run still refuses.
-  if (c.tempFrozen) return { reason: 'temp-frozen' };
+  // 118-1: the two checks live in tempMarkRefusal, which temperatureRefusal shares.
+  const tempMark = tempMarkRefusal(c);
+  if (tempMark) return tempMark;
   // ⚠️ A PARTLY RECORDED RECORD IS NOT A MEASUREMENT OF ITS START (partlyRecorded): HARD, AND BEFORE THE SOFT
   // GATES. 1c8f5733cfae #13 (2026-11-10 15:50) also carries REST_UNCERTAIN, which provisionalSoh reads past
   // (skipSoft): with no banded figure to show, it could have published that record's 0.44 mOhm - a dip read
@@ -875,23 +932,9 @@ function refusalCore(
   }
   // SAMPLES_LOST is deliberately NOT a gate - see the note under CFLAG_SAMPLES_LOST.
   if (c.vRest < MIN_REST_V) return { reason: 'rest-too-low', vRest: c.vRest };
-  // ⚠️ NO TEMPERATURE, NO GRADE. This read `c.tempC ?? 25`, which normalised a
-  // crank from a board whose P3T1755 never answered as if it were a 25 C
-  // crank - up to 1.55x wrong at -20 C - and published a health figure with
-  // no qualifier change. The firmware gate (est::sohGate NoTemp) refuses the
-  // same crank; so does this. Cranks that CAN be graded still are.
-  if (c.tempC == null || !Number.isFinite(c.tempC)) return { reason: 'no-temperature' };
-  // D15: the CDR's "Temp > 0 °C" and the firmware's Cold gate. The cold end of
-  // the curve has never been checked on this hardware.
-  if (c.tempC <= TOO_COLD_C) return { reason: 'too-cold', tempC: c.tempC };
-  // SOH-5: a single spurious temperature read would be normalised in.
-  const med = c.preTempMedianC;
-  if (med != null && Number.isFinite(med) && (c.preTempRows ?? 0) >= TEMP_IMPLAUSIBLE_MIN_ROWS
-      && Math.abs(c.tempC - med) > TEMP_IMPLAUSIBLE_C) {
-    return c.preTempSource === 'rollup'
-      ? { reason: 'temp-implausible', tempC: c.tempC, logMedianC: med, source: 'rollup' }
-      : { reason: 'temp-implausible', tempC: c.tempC, logMedianC: med };
-  }
+  // 118-1: no-temperature, too-cold and temp-implausible, in that order, live in tempReadingRefusal.
+  const tempReading = tempReadingRefusal(c);
+  if (tempReading) return tempReading;
   if (skipSoft) return null;
   const g = sohSocGate(c, chem, anchor);
   if (loaded) {
@@ -1252,7 +1295,7 @@ export function baselineFromCranks(
 
 /**
  * SOH-9 "Change since monitoring began": the median R25 of the newest 10
- * rested starts over that of the first 10, in the newest capture segment,
+ * rested starts (never a loaded start: E34, PR #118 review 118-3) over that of the first 10, in the newest capture segment,
  * with the interval their two rank intervals give. Relative, not health: it
  * cancels the derate but carries the season. Null under 3 starts in either
  * set, or when the two sets overlap.
@@ -1264,6 +1307,9 @@ export function changeSinceMonitoringBegan(
   if (!isChemistry(chemistry)) return null;
   const graded = cranks
     .filter((c) => c.restClass === 'rested' && isMeasurementGrade(c, chemistry, restedAnchorBefore(restedOcv, c.epochS)))
+    // ⚠️ PR #118 REVIEW 118-3: NOT FROM A LOADED START, as the baseline. A loaded start after 8 h parked is 'rested',
+    // so it passed here, and this figure carries no qualifier the 'loaded-start' cap could reach.
+    .filter((c) => !loadedStart(c))
     .slice().sort((a, b) => ((b.epochS ?? 0) - (a.epochS ?? 0)) || (b.seq - a.seq));
   if (!graded.length) return null;
   const seg = crankSegmentKey(graded[0]);

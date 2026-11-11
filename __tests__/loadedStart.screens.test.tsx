@@ -49,7 +49,7 @@ jest.mock('react-native-safe-area-context', () => require('react-native-safe-are
 import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 import * as DB from '../src/db';
 import { Chemistry, type CrankEvent } from '../src/device/contract';
-import { resistanceAt25C_Cdr } from '../src/domain/estimation';
+import { computeSoh, resistanceAt25C_Cdr, withStartGaps } from '../src/domain/estimation';
 import { fixtureStore, resetFixture, seedDatabase } from '../test-utils/storeFixture';
 
 const setParams = (p: Record<string, string>) => { require('expo-router').__params.current = p; };
@@ -205,6 +205,166 @@ describe('the crank screen', () => {
     const C = require('../src/app/crank/[id]').default;
     const text = flat(await mount(<C />));
     expect(text).toContain('It came 6 s after the previous start, so the battery was still recovering. The health figure shown for this vehicle is provisional and does read this start');
+  });
+});
+
+/*
+ * PR #118 ship-gate review, finding 118-1. R25 is shown wherever R is - a start refused only for its charge included -
+ * and NEVER at a temperature the screen refuses or doubts. The reviewer's contradiction: a start refused
+ * 'temp-implausible' (on first view, before markCrankContext's TEMP_INVALID row is read back; or from the hourly
+ * rollups, which write none) showed an R25 normalised at the very temperature its refusal sentence calls spurious.
+ * The temperatures and logs below are synthetic; the cranks are Corolla #1 and #2 as stored.
+ */
+describe('review 118-1: R25 on the crank screen', () => {
+  const R25_VALUE = /Resistance at 25 °C \d+\.\d\d mΩ/;
+  const r25Text = (r: number, t: number) => `Resistance at 25 °C ${(resistanceAt25C_Cdr(r, t) * 1000).toFixed(2)} mΩ (CDR temperature curve)`;
+  const corollaAt = (at: number) => [COROLLA_1(at), COROLLA_2(at)];
+  async function crankText(dev: string, seq: number, vid: string): Promise<string> {
+    setParams({ id: `${dev}:${seq}`, vehicle: vid });
+    const C = require('../src/app/crank/[id]').default;
+    return flat(await mount(<C />));
+  }
+  const ann = (dev: string, kind: string, fromS: number, toS: number) => ({
+    id: `${dev}:${kind}:${fromS}`, device_id: dev, kind, from_s: fromS, to_s: toS, source: 'owner', detector: null,
+    detector_version: null, params: null, note: 'review 118-1 test', retracted_at: null, created_at: NOW, updated_at: NOW,
+  } as any);
+
+  it('Corolla #1 and #2 (loaded, no rested reading, refused "loaded-no-anchor"): R25 shown with R', async () => {
+    const dev = 'loaded000011';
+    const at = NOW - 6 * H;
+    const { vid } = await addVehicle(dev, corollaAt(at));
+    const t1 = await crankText(dev, 1, vid);
+    expect(t1).toContain('Not a health measurement: This start was made with a load already flowing');
+    expect(t1).toContain(r25Text(0.003834, 34.25));
+    const t2 = await crankText(dev, 2, vid);
+    expect(t2).toContain('Not a health measurement: This start was made with a load already flowing');
+    expect(t2).toContain(r25Text(0.003879, 44.31));
+  });
+
+  it('a start refused only for its charge ("below-soc-gate"): R25 shown, the CCA still withheld', async () => {
+    const dev = 'loaded000012';
+    const at = NOW - 6 * H;
+    // A rested reading 3 h before #2 at 12.30 V: a flooded battery well under 70 %.
+    const low = { epochS: at + 1941 - 3 * H, volts: 12.3, tempC: 25, restedS: 8 * H };
+    const { vid } = await addVehicle(dev, corollaAt(at), [low]);
+    const text = await crankText(dev, 2, vid);
+    expect(text).toMatch(/Not a health measurement: This crank was taken at about \d+% charge, below the 70%/);
+    expect(text).toContain(r25Text(0.003879, 44.31));
+    expect(text).toMatch(/Implied cranking ability not from a start the health figure refuses/);
+  });
+
+  it('"temp-implausible" on first view, before the TEMP_INVALID row is read back: no R25 - then "dq-temperature", still none', async () => {
+    const dev = 'loaded000013';
+    const at = NOW - 6 * H;
+    const t2 = at + 1941;
+    const { vid } = await addVehicle(dev, corollaAt(at));
+    // Ten log rows at 20 °C in the ten minutes before #2 (44.31 °C): 24 °C off, more than the 15 °C bar.
+    await DB.insertSamples(dev, Array.from({ length: 10 }, (_, k) => ({ epochS: t2 - 590 + k * 60, volts: 12.55, amps: -0.4, tempC: 20, soc: null })));
+    expect((await DB.listAnnotations(dev)).filter((a) => a.kind === 'TEMP_INVALID')).toHaveLength(0);
+    const first = await crankText(dev, 2, vid);
+    expect(first).toContain('Not a health measurement: The temperature recorded with this crank (44.3 °C) is more than 15 °C from the monitor\'s own readings in the ten minutes before it (20.0 °C), so it is treated as a spurious read');
+    // R is still a measurement and still shown; its 25 °C figure is not, at the temperature just called spurious.
+    expect(first).toContain('3.104 V ÷ 800 A = 3.88 ± 0.19 mΩ');
+    expect(first).not.toMatch(R25_VALUE);
+    expect(first).toContain('Resistance at 25 °C not at a temperature treated as a spurious read');
+    // The verdict was written as a TEMP_INVALID point (markCrankContext): read back, it refuses as dq-temperature.
+    expect((await DB.listAnnotations(dev)).filter((a) => a.kind === 'TEMP_INVALID')).toHaveLength(1);
+    const again = await crankText(dev, 2, vid);
+    expect(again).toContain('Not a health measurement: The monitor\'s temperature at this crank is not a measurement (temp invalid)');
+    expect(again).not.toMatch(R25_VALUE);
+  });
+
+  it('"temp-implausible" from the hourly rollups (no raw rows, so no TEMP_INVALID row is ever written): no R25', async () => {
+    const dev = 'loaded000014';
+    const at = NOW - 6 * H;
+    const t2 = at + 1941;
+    const { vid } = await addVehicle(dev, corollaAt(at));
+    const h = Math.floor(t2 / 3600) * 3600;
+    await DB.insertRollups(dev, [h - 3600, h].map((hour_s) => ({
+      hour_s, v_min: 12.5, v_max: 12.6, v_avg: 12.55, a_min: -0.5, a_max: -0.3, a_avg: -0.4, temp_avg: 20, soc_avg: null, n: 60,
+    })));
+    const text = await crankText(dev, 2, vid);
+    expect(text).toContain('averaged over the hour before it and the hour it was in (20.0 °C), so it is treated as a spurious read');
+    expect(text).not.toMatch(R25_VALUE);
+    expect(text).toContain('Resistance at 25 °C not at a temperature treated as a spurious read');
+    expect((await DB.listAnnotations(dev)).filter((a) => a.kind === 'TEMP_INVALID')).toHaveLength(0);
+  });
+
+  it('"dq-temperature" (a TEMP_INVALID window over the start): no R25', async () => {
+    const dev = 'loaded000015';
+    const at = NOW - 6 * H;
+    const t2 = at + 1941;
+    const { vid } = await addVehicle(dev, corollaAt(at));
+    await DB.upsertAnnotation(ann(dev, 'TEMP_INVALID', t2 - 60, t2 + 60));
+    const text = await crankText(dev, 2, vid);
+    expect(text).toContain('Not a health measurement: The monitor\'s temperature at this crank is not a measurement (temp invalid)');
+    expect(text).not.toMatch(R25_VALUE);
+    expect(text).toContain('Resistance at 25 °C not at a temperature that is not a measurement here');
+  });
+
+  it('"temp-frozen" (the log holds 44.31 °C for three hours, through a drive): no R25', async () => {
+    const dev = 'loaded000016';
+    const at = NOW - 6 * H;
+    const t2 = at + 1941;
+    const { vid } = await addVehicle(dev, corollaAt(at));
+    // One row a minute from 3 h before #2 to 15 min after, all at #2's 44.31 °C; 30 min of it at a charging 14.2 V.
+    const rows = [];
+    for (let s = t2 - 3 * H; s <= t2 + 900; s += 60) {
+      const driving = s >= t2 - 2 * H && s < t2 - 1.5 * H;
+      rows.push({ epochS: s, volts: driving ? 14.2 : 12.6, amps: driving ? 10 : -0.4, tempC: 44.31, soc: null });
+    }
+    await DB.insertSamples(dev, rows);
+    const text = await crankText(dev, 2, vid);
+    expect(text).toContain('Not a health measurement: The monitor\'s temperature reading was stuck at this crank\'s value for hours');
+    expect(text).not.toMatch(R25_VALUE);
+    expect(text).toContain('Resistance at 25 °C not at a stuck temperature');
+  });
+});
+
+/*
+ * PR #118 ship-gate review, finding 118-2: the Corolla's health card had "no health figure yet" and no reason once its
+ * provisional figure went (both starts 'loaded-no-anchor'). One short line now says why, under the dial.
+ */
+describe('review 118-2: the health card explains itself', () => {
+  it('the Corolla, both starts refused "loaded-no-anchor": "2 starts, neither graded yet: ..." under the dial', async () => {
+    const dev = 'loaded000021';
+    const at = NOW - 6 * H;
+    const cs = [COROLLA_1(at), COROLLA_2(at)];
+    const { vid } = await addVehicle(dev, cs);
+    // The store's figure for these two starts: none, neither usable, no provisional figure.
+    const soh = computeSoh({
+      cranks: withStartGaps(cs, cs).reverse(), ratedCca: 680, chemistry: Chemistry.Flooded, baselineResistance: null,
+      installedAt: null, restedOcv: [], now: NOW,
+    });
+    expect([soh.cranksSeen, soh.cranksUsable]).toEqual([2, 0]);
+    const s = fixtureStore.getState().fleet[0];
+    fixtureStore.setState({ fleet: [{ ...s, soh, sohProvisional: null }] });
+    setParams({ id: vid });
+    const V = require('../src/app/vehicle/[id]').default;
+    const r = await mount(<V />);
+    const why = r.root.findAll((n) => n.props && n.props.testID === 'gauge-health-why');
+    expect(why.length).toBeGreaterThan(0);
+    expect(textOf(why[0].props.children)).toBe('2 starts, neither graded yet: loaded start with no rested reading for its charge.');
+    const text = flat(r);
+    expect(text).toContain('no health figure yet');
+    expect(text).not.toMatch(/will grade/);
+  });
+
+  it('the same starts with a provisional figure shown: no such line (the provisional figure gives its own reason)', async () => {
+    const dev = 'loaded000022';
+    const at = NOW - 6 * H;
+    const cs = [COROLLA_1(at), COROLLA_2(at)];
+    const { vid } = await addVehicle(dev, cs);
+    const soh = computeSoh({
+      cranks: withStartGaps(cs, cs).reverse(), ratedCca: 680, chemistry: Chemistry.Flooded, baselineResistance: null,
+      installedAt: null, restedOcv: [], now: NOW,
+    });
+    const s = fixtureStore.getState().fleet[0];
+    fixtureStore.setState({ fleet: [{ ...s, soh, sohProvisional: { soh: 0.8, estimatedCca: 500, reason: 'r', lo: null, hi: null, source: 'soft', q: null, n: 1, seqs: [2] } }] });
+    setParams({ id: vid });
+    const V = require('../src/app/vehicle/[id]').default;
+    const r = await mount(<V />);
+    expect(r.root.findAll((n) => n.props && n.props.testID === 'gauge-health-why')).toHaveLength(0);
   });
 });
 

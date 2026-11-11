@@ -15,7 +15,7 @@ import { tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { exclusionIndex, type DqAnnotation } from '../../domain/dataQuality';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { chargeFigure, displaySoh, internalResistance, notAStart, partlyRecorded, PARTLY_RECORDED_TEXT, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedOcvForDisplay, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
+import { chargeFigure, displaySoh, headlineWindow, internalResistance, notAStart, partlyRecorded, PARTLY_RECORDED_TEXT, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedOcvForDisplay, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
 import { ALTERNATOR_OK, isChemistry } from '../../domain/chemistry';
 import { alternatorLowFloorV } from '../../domain/alerts';
 import { parkedDraw, type ParkedDraw, type ParkTempRow } from '../../domain/parasitic';
@@ -49,7 +49,7 @@ import { findGroup } from '../../domain/batteryCatalog';
 import {
   headlineCcaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
   chargeEmptyHint, movedBoardText, plainFigure, wideFigureRange, closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, restLogWindowFromS, rowsBackToLastDrive, REST_LOG_LOOKBACK_S, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
-  staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
+  noHealthFigureLine, staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
 } from '../../domain/vehicleView';
 import { eolAboutText, eolHeading, eolStrengthText, eolTrendText } from '../../domain/eolPreliminary';
@@ -779,6 +779,14 @@ export default function VehicleScreen() {
   // (untieredProvisionalLine).
   const shownHv = hq ? hv : pv;
   const healthReason = shownHv ? tierReasonLine(shownHv, [prov?.reason, soh?.caption]) : null;
+  // ⚠️ PR #118 REVIEW 118-2: WITH NO FIGURE ON THE DIAL, SAY WHY. "no health figure yet" alone said nothing once the
+  // Corolla lost its provisional figure (both starts 'loaded-no-anchor'). The gate's verdict on each start the health
+  // figure saw - its headline window (to the board's last start when it has moved on, as the store grades it), the
+  // store's own anchors - and nothing when this screen's set is not the figure's (noHealthFigureLine checks the count).
+  const noHealthLine = !hq && !prov && soh != null && soh.cranksSeen > 0 && soh.cranksUsable === 0
+    ? noHealthFigureLine(headlineWindow(historyCranks.length ? historyCranks : cranks, untilS ?? nowS)
+      .map((c) => measurementRefusal(c, chem, restedAnchorBefore(restedOcv, c.epochS))), soh.cranksSeen)
+    : null;
   // The health number on the dial, and whether it is an early one: provisional, or a withheld qualifier shown anyway
   // as its wide range (gaugeView's wideRangeFigure). Its plain-English line says "(early estimate)" then.
   const healthShown01 = hq ? hv.value01 : prov ? (pv ? pv.value01 : prov.soh) : null;
@@ -1206,6 +1214,9 @@ export default function VehicleScreen() {
                 <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>
                   {soh?.cranksSeen ? 'no health figure yet' : 'needs crank data'}
                 </Caption>
+              ) : null}
+              {noHealthLine ? (
+                <Caption testID="gauge-health-why" style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>{noHealthLine}</Caption>
               ) : null}
               {untieredProvisionalLine(prov) ? (
                 <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.watch }}>{`Provisional, ${untieredProvisionalLine(prov)}.`}</Caption>

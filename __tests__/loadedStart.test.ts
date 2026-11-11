@@ -11,15 +11,18 @@
  */
 import { CFlag, Chemistry, type CrankEvent } from '../src/device/contract';
 import {
-  baselineFromCranks, computeSoh, internalResistance, isMeasurementGrade, LOADED_START_MIN_GAP_S, LOADED_START_MIN_PRELOAD_A,
+  baselineFromCranks, changeSinceMonitoringBegan, computeSoh, internalResistance, isMeasurementGrade, LOADED_START_MIN_GAP_S, LOADED_START_MIN_PRELOAD_A,
   LOADED_START_MIN_UPTIME_S, loadedStart, loadedStartCheck, measurementRefusal, measurementRefusalHint, preCrankCurrent, provisionalSoh,
-  resistanceAt25C_Cdr, withLoadedCap, withStartGaps, type GradedCrank, type RestedAnchor,
+  resistanceAt25C_Cdr, TEMP_GATE_REFUSALS, temperatureRefusal, withLoadedCap, withStartGaps, type GradedCrank, type MeasurementRefusal,
+  type RestedAnchor,
 } from '../src/domain/estimation';
 import { crankRRefusal } from '../src/domain/crankRRefusal';
-import { crankFormula, crankShown, healthUseText, loadedStartText, restUncertainText } from '../src/domain/crankShown';
+import { crankFormula, crankShown, healthUseText, loadedStartText, r25Temperature, restUncertainText } from '../src/domain/crankShown';
 import { CAP_CEILING, qualify, TIER_ORDER } from '../src/domain/qualifier';
-import { REFUSAL_SHORT } from '../src/domain/vehicleView';
+import { noHealthFigureLine, REFUSAL_SHORT } from '../src/domain/vehicleView';
 import { sohMethods } from '../src/domain/methods';
+import { eolMethods } from '../src/domain/methodsSoh';
+import { wearTrend } from '../src/domain/wearTrend';
 
 
 /** 1c8f5733ce4a #1, 2026-11-10 19:03:57 CST, as stored. */
@@ -325,5 +328,203 @@ describe('what the crank screen says (crankShown)', () => {
     expect(healthUseText(r, 2, [2, 5])).toMatch(/^The health figure shown for this vehicle is provisional and does read this start/);
     // A hard refusal is never read by the provisional figure.
     expect(healthUseText({ reason: 'loaded-no-anchor' }, 2, [2])).toBe('The health figure leaves this start out.');
+  });
+});
+
+/*
+ * PR #118 ship-gate review, finding 118-1: the temperature the crank screen normalises R to 25 °C at
+ * (crankShown.r25Temperature). R25 is shown wherever R is, a start refused only for its charge included, and never at
+ * a temperature a gate refuses or a mark doubts - whatever the gate's FIRST refusal is. The screens test renders it.
+ */
+describe('review 118-1: the temperature R25 is normalised at (r25Temperature)', () => {
+  /** Corolla #2 with ten log rows at 20 °C before it: 24 °C off its 44.31 °C, over the 15 °C bar. */
+  const implausible = (source?: 'rollup'): GradedCrank => ({ ...c2(), preTempMedianC: 20, preTempRows: 10, ...(source ? { preTempSource: source } : {}) });
+
+  it('a start refused only for its charge keeps R25: Corolla #1 and #2 with no anchor, Corolla #2 below the gate', () => {
+    for (const c of [c1(), c2()]) {
+      const why = measurementRefusal(c, Chemistry.AGM, null);
+      expect(why?.reason).toBe('loaded-no-anchor');
+      expect(r25Temperature(c, why)).toEqual({ tempC: c.tempC, why: null });
+    }
+    const low = measurementRefusal(c2(), Chemistry.AGM, anchorAt(COROLLA_2.epochS!, 12.2));
+    expect(low?.reason).toBe('below-soc-gate');
+    expect(r25Temperature(c2(), low)).toEqual({ tempC: 44.31, why: null });
+    // An unflagged start below the gate on its own v_rest, too.
+    const clean = { ...L733A_1, vRest: 12.1 } as GradedCrank;
+    const cleanWhy = measurementRefusal(clean, Chemistry.Flooded, null);
+    expect(cleanWhy?.reason).toBe('below-soc-gate');
+    expect(r25Temperature(clean, cleanWhy).tempC).toBe(46.5);
+    // And an admitted one.
+    expect(r25Temperature(c2(), null).tempC).toBe(44.31);
+  });
+
+  it('"temp-implausible" refuses R25 - from the raw rows or the hourly rollups, with or without its TEMP_INVALID row', () => {
+    for (const source of [undefined, 'rollup'] as const) {
+      const c = implausible(source);
+      const why = measurementRefusal(c, Chemistry.AGM, anchorAt(COROLLA_2.epochS!, 12.95));
+      expect(why?.reason).toBe('temp-implausible');
+      expect(r25Temperature(c, why)).toEqual({ tempC: null, why: 'not at a temperature treated as a spurious read' });
+      // The TEMP_INVALID row written for it, once read back: 'dq-temperature', still no R25.
+      const annotated = { ...c, dqKinds: ['TEMP_INVALID'] } as GradedCrank;
+      expect(measurementRefusal(annotated, Chemistry.AGM, null)?.reason).toBe('dq-temperature');
+      expect(r25Temperature(annotated, measurementRefusal(annotated, Chemistry.AGM, null)).tempC).toBeNull();
+    }
+  });
+
+  it('whatever the gate refused FIRST: an implausible temperature behind an earlier refusal is still not used', () => {
+    const c = implausible('rollup');
+    // An unknown chemistry stops the gate before any temperature check; so does a clipped current, or a rail.
+    expect(measurementRefusal(c, 9, null)?.reason).toBe('chemistry-unknown');
+    expect(r25Temperature(c, measurementRefusal(c, 9, null)).tempC).toBeNull();
+    const clipped = { ...c, flags: c.flags | CFlag.CURRENT_CLIPPED, prevStartGapS: 1941 } as GradedCrank;
+    expect(r25Temperature(clipped, { reason: 'current-clipped' }).tempC).toBeNull();
+    expect(temperatureRefusal(c)).toEqual({ reason: 'temp-implausible', tempC: 44.31, logMedianC: 20, source: 'rollup' });
+  });
+
+  it('"temp-frozen", "dq-temperature", "no-temperature" and "too-cold" refuse R25 too', () => {
+    const cases: [GradedCrank, MeasurementRefusal['reason'], string][] = [
+      [{ ...c2(), tempFrozen: true }, 'temp-frozen', 'not at a stuck temperature'],
+      [{ ...c2(), dqKinds: ['TEMP_INVALID'] } as GradedCrank, 'dq-temperature', 'not at a temperature that is not a measurement here'],
+      [{ ...c2(), dqKinds: ['INTERLEAVED'] } as GradedCrank, 'dq-temperature', 'not at a temperature that is not a measurement here'],
+      [{ ...c2(), tempC: null }, 'no-temperature', 'not without a temperature'],
+      [{ ...c2(), tempC: -2 }, 'too-cold', 'not at or below 0 °C, where the temperature curve was never checked'],
+    ];
+    for (const [c, reason, why] of cases) {
+      const refusal = measurementRefusal(c, Chemistry.AGM, anchorAt(COROLLA_2.epochS!, 12.95));
+      expect(refusal?.reason).toBe(reason);
+      expect(temperatureRefusal(c)?.reason).toBe(reason);
+      expect(r25Temperature(c, refusal)).toEqual({ tempC: null, why });
+    }
+  });
+
+  it('every temperature refusal the screen prints withholds R25, and so do its own marks', () => {
+    expect([...TEMP_GATE_REFUSALS].sort()).toEqual(['dq-temperature', 'no-temperature', 'temp-frozen', 'temp-implausible', 'too-cold']);
+    // Even if the crank's own marks were to disagree with the refusal printed, the printed one wins.
+    for (const reason of TEMP_GATE_REFUSALS) {
+      expect(r25Temperature(c2(), { reason } as MeasurementRefusal).tempC).toBeNull();
+    }
+    // A window excluding 'temperature' whose refusal is not 'dq-temperature' (a boot burst is 'dq-boot').
+    const boot = { ...c2(), dqKinds: ['BOOT_BURST'] } as GradedCrank;
+    expect(measurementRefusal(boot, Chemistry.AGM, anchorAt(COROLLA_2.epochS!, 12.95))?.reason).toBe('dq-boot');
+    expect(r25Temperature(boot, { reason: 'dq-boot', kinds: ['BOOT_BURST'] }).tempC).toBeNull();
+    // Marks unread, or the gate not run yet: no figure.
+    expect(r25Temperature(c2(), null, { marksFailed: true }).tempC).toBeNull();
+    expect(r25Temperature(c2(), undefined)).toEqual({ tempC: null, why: '…' });
+  });
+
+  it('temperatureRefusal is the gate\'s own: wherever measurementRefusal gives a temperature reason, it gives the same one', () => {
+    const variants: GradedCrank[] = [
+      c1(), c2(), implausible(), implausible('rollup'), { ...c2(), tempFrozen: true }, { ...c2(), tempC: null }, { ...c2(), tempC: 0 },
+      { ...c2(), dqKinds: ['TEMP_INVALID'], tempFrozen: true } as GradedCrank, { ...c2(), preTempMedianC: 30, preTempRows: 10 },
+      { ...c2(), preTempMedianC: 20, preTempRows: 4 }, l733a([L733A_1, L733A_2])[0],
+    ];
+    for (const c of variants) {
+      for (const a of [null, anchorAt(c.epochS!, 12.95)]) {
+        const r = measurementRefusal(c, Chemistry.AGM, a);
+        if (r != null && TEMP_GATE_REFUSALS.includes(r.reason)) expect(temperatureRefusal(c)).toEqual(r);
+        if (r == null) expect(temperatureRefusal(c)).toBeNull();
+      }
+    }
+  });
+});
+
+/*
+ * PR #118 ship-gate review, finding 118-2: with no headline and no provisional figure, the health card says why in
+ * one line built from REFUSAL_SHORT (vehicleView.noHealthFigureLine) - and never that the next start will grade.
+ */
+describe('review 118-2: why there is no health figure (noHealthFigureLine)', () => {
+  it('the Corolla: both starts refused "loaded-no-anchor", as computeSoh saw them', () => {
+    const refusals = corolla().map((c) => measurementRefusal(c, Chemistry.AGM, null));
+    const soh = computeSoh({ cranks: corolla().reverse(), ratedCca: 680, chemistry: Chemistry.AGM, baselineResistance: null, installedAt: null, restedOcv: [], now: COROLLA_2.epochS! + 600 });
+    expect([soh.cranksSeen, soh.cranksUsable]).toEqual([2, 0]);
+    expect(noHealthFigureLine(refusals, soh.cranksSeen)).toBe('2 starts, neither graded yet: loaded start with no rested reading for its charge.');
+    expect(noHealthFigureLine(refusals, soh.cranksSeen)).not.toMatch(/will grade|next start/);
+  });
+
+  it('one start, three or more, one reason in the majority, and a mix with none', () => {
+    const low = { reason: 'below-soc-gate', socPct: 55 } as const;
+    const frozen = { reason: 'temp-frozen' } as const;
+    const re = { reason: 'rest-uncertain' } as const;
+    expect(noHealthFigureLine([low], 1)).toBe('1 start, not graded yet: battery under 70 % charge.');
+    expect(noHealthFigureLine([low, low, low], 3)).toBe('3 starts, none graded yet: battery under 70 % charge.');
+    expect(noHealthFigureLine([low, low, frozen], 3)).toBe('3 starts, none graded yet: mostly battery under 70 % charge.');
+    expect(noHealthFigureLine([low, frozen], 2)).toBe('2 starts, neither graded yet: battery under 70 % charge; temperature sensor stuck.');
+    expect(noHealthFigureLine([low, low, frozen, frozen, re], 5))
+      .toBe('5 starts, none graded yet: battery under 70 % charge; temperature sensor stuck; and other reasons.');
+  });
+
+  it('nothing to add when a start was admitted, when there are none, or when the set is not the health figure\'s', () => {
+    expect(noHealthFigureLine([{ reason: 'below-soc-gate', socPct: 50 }, null], 2)).toBeNull();
+    expect(noHealthFigureLine([], 0)).toBeNull();
+    expect(noHealthFigureLine([{ reason: 'below-soc-gate', socPct: 50 }], 2)).toBeNull();
+  });
+});
+
+/*
+ * PR #118 ship-gate review, finding 118-3: the wear trend (and so the months eolMethods qualifies from it) and "change
+ * since monitoring began" admitted any rested start the gate admits - and a loaded start after 8 h parked is one - with
+ * no 'loaded-start' cap on either. They now leave loaded starts out, as the commissioning baseline does. Synthetic: a
+ * Corolla #2-like start once a day for 120 days, R rising 2.6 -> 2.9 mOhm with the 10.6 A pre-load kept, each rested
+ * (8 h parked) with a full rested reading 3 h before it.
+ */
+describe('review 118-3: the wear trend, its months and the change since monitoring began leave loaded starts out', () => {
+  const DAYS = 120;
+  const t0 = COROLLA_2.epochS!;
+  /** Day d's start: loaded (REST_UNCERTAIN, 10.6 A already flowing) or, `clean`, the same start without the flag. */
+  const dayStart = (d: number, clean = false): GradedCrank => {
+    const r = 0.0026 + 0.0003 * (d / (DAYS - 1)) + (d % 3 - 1) * 0.000004;
+    const dI = 800.08;
+    const vMin = COROLLA_2.vRest - r * dI;
+    return {
+      ...COROLLA_2, seq: 100 + d, epochS: t0 + d * 86400, uptimeMs: 3_600_000, vMin, rInt: r, tempC: 30,
+      iAtVmin: -(dI + 10.62), flags: clean ? COROLLA_2.flags & ~CFlag.REST_UNCERTAIN : COROLLA_2.flags,
+      restClass: 'rested', captureRev: 4, prevStartGapS: 86400,
+    } as GradedCrank;
+  };
+  const anchorsFor = (cs: GradedCrank[]) => cs.map((c) => anchorAt(c.epochS!, 12.95));
+  const opts = (cs: GradedCrank[]) => ({ ratedCca: 680, chemistry: Chemistry.AGM, anchors: anchorsFor(cs), nowS: t0 + DAYS * 86400, tzOffsetS: 0 });
+  const series = (clean: boolean) => Array.from({ length: DAYS }, (_, d) => dayStart(d, clean)).reverse();
+
+  it('the synthetic starts: loaded (or clean), rested, and each admitted by the gate', () => {
+    const loaded = series(false);
+    expect(loaded.every((c) => loadedStart(c) && c.restClass === 'rested')).toBe(true);
+    expect(loaded.every((c) => isMeasurementGrade(c, Chemistry.AGM, anchorAt(c.epochS!, 12.95)))).toBe(true);
+    expect(series(true).every((c) => !loadedStart(c) && isMeasurementGrade(c, Chemistry.AGM, anchorAt(c.epochS!, 12.95)))).toBe(true);
+  });
+
+  it('the wear trend publishes from the clean starts, and from the loaded ones takes no day at all; so eolMethods gives no months', () => {
+    const clean = series(true);
+    const wc = wearTrend(clean, opts(clean));
+    expect(wc.status).toBe('published');
+    expect(wc.nDays).toBe(DAYS);
+    expect(eolMethods({ wear: wc })[0].value).not.toBeNull();
+    const loaded = series(false);
+    const wl = wearTrend(loaded, opts(loaded));
+    expect(wl.nDays).toBe(0);
+    expect(wl.status).not.toBe('published');
+    expect(eolMethods({ wear: wl })[0].value).toBeNull();
+    expect(eolMethods({ wear: wl })[0].qualified).toBeUndefined();
+  });
+
+  it('one loaded start after 8 h parked among clean ones is not a day of the trend', () => {
+    // Clean starts on even days; one loaded start alone on day 61.
+    const mixed = Array.from({ length: DAYS }, (_, d) => d).filter((d) => d % 2 === 0).map((d) => dayStart(d, true));
+    const withLoaded = [...mixed, dayStart(61)].sort((a, b) => b.epochS! - a.epochS!);
+    expect(loadedStart(dayStart(61)) && dayStart(61).restClass === 'rested').toBe(true);
+    const a = wearTrend(mixed.slice().reverse(), opts(mixed));
+    const b = wearTrend(withLoaded, opts(withLoaded));
+    expect(b.nDays).toBe(a.nDays);
+    expect(b.slopePctPerYr).toBe(a.slopePctPerYr);
+    expect(b.monthsMid).toBe(a.monthsMid);
+  });
+
+  it('"change since monitoring began": none from loaded starts; the clean ones give one, unmoved by a loaded start among them', () => {
+    const clean = series(true);
+    const x = changeSinceMonitoringBegan(clean, Chemistry.AGM, anchorsFor(clean));
+    expect(x).not.toBeNull();
+    expect(changeSinceMonitoringBegan(series(false), Chemistry.AGM, anchorsFor(series(false)))).toBeNull();
+    // The newest start loaded: the newest 10 are still the clean ones.
+    const newestLoaded = [dayStart(DAYS), ...clean];
+    expect(changeSinceMonitoringBegan(newestLoaded, Chemistry.AGM, anchorsFor(newestLoaded))).toEqual(x);
   });
 });
