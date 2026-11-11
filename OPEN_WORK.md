@@ -25,7 +25,7 @@ section Z for the current state.
 
 At 09:00 on 11-11, Luke v2.2's card on My Vehicles showed "—" and "no reading yet". The car screen showed 100 %, "last rest, 21 h ago · has been driven since · Well charged". The two read charge through different paths: the list goes through `state/fleetCharge.ts` and `vehicleView.chargeEmptyHint`, the car screen through `chargeFigure`. Make the list show what the car screen shows, with the reading's age. Never a figure the car screen withholds, and never an old figure without its age.
 
-## E34. Asked by Chris, 2026-11-11: why the normalized internal resistance is not shown for the Silverback Corolla's starts. ANSWERED; change PROPOSED, awaiting Chris
+## E34. Asked by Chris, 2026-11-11: why the normalized internal resistance is not shown for the Silverback Corolla's starts. APPROVED by Chris 2026-11-11 ("go ahead and make the fix"), IN PROGRESS, branch `feat/loaded-start-resistance`; publish only with the batch, on his word
 
 Board 1c8f5733ce4a, 2021 Corolla, firmware 0.46.0, zeroed 11-10 at 27 C. Both starts carry REST_UNCERTAIN because the earliest quarter of the pre-window carried load:
 - #1: 18.8 A; r_int 3.83 mOhm at 34 C;
