@@ -129,7 +129,13 @@ test('the reviewer\'s case: a drive, then 13 h parked at one logged value (18.00
   expect(f.lastRest?.tempC ?? null).toBeNull();
 });
 
-test('a stored 12 h reading older than the fleet\'s 26 h log, inside a frozen run the phone still holds: judged on its own rest (tempValidAt), no temperature quoted', async () => {
+// RETITLED (E35, ship-gate review of #117), assertions unchanged. It was written for a fleet that read the 26 h before
+// NOW, so a reading 30 h old lay outside the rows the fleet held and only tempValidAt (on the log a day either side)
+// could see its frozen run. The fleet now reads the day before the NEWEST STORED SAMPLE (restInputs.loadRestInputs): this
+// log ends 27.5 h ago, so the reading and the run around it are INSIDE the window, and the window's own frozen-run
+// verdict (tempInvalidAtFor) refuses the temperature. What this pins today is that verdict. The reading OUTSIDE the
+// window, which only the tempValidAt re-judgement reaches, is fleetChargeHonestyGuards.test.ts (A10).
+test('a stored 12 h reading 30 h old, inside a frozen run the phone still holds (in the rest window, which ends at the newest stored sample): no temperature quoted', async () => {
   const vid = await h.DB.createVehicle({ name: 'Car' });
   await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1', firmware: '0.30.1' });
   const nowS = Math.floor(Date.now() / 1000);

@@ -79,7 +79,15 @@ export function chargeAlertInputs(s: ChargeSummaryInputs, nowS: number): { charg
       cal: ci?.cal ?? (s.deviceId ? { deviceId: s.deviceId } : null),
     });
     charge = f.q ?? null;
-    boardShown = f.kind === 'measured' && (f as { source?: string }).source === 'board';
+    // Keeps the alerts where D51 left them before the fleet summary's rest was widened. An alert speaks of the battery
+    // NOW, and a rest the car has been driven since is not that. The summary's lastRest used to be built from a 26 h
+    // log window, so a days-old rest never reached this function; since state/restInputs.ts it does, and a
+    // settled rest days old could raise soc_low "Low car: battery is low" with nothing in the alert body saying how old
+    // the reading is. The card and the vehicle screen print "last rest, 3 days ago · has been driven since"; an
+    // alert cannot. So no charge input from a driven-since rest, at any age (the phone's count, the live reading and
+    // a rest the car has NOT been driven since raise as before).
+    if (f.kind === 'last-rest' && s.lastRest?.drivenSince) charge = null;
+    boardShown =f.kind === 'measured' && (f as { source?: string }).source === 'board';
   } catch { charge = null; }
   let chargeCeiling: { hiPct: number } | null = null;
   const c = s.socState?.count;

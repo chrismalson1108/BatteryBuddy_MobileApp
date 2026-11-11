@@ -63,8 +63,12 @@ export { isTransportFailure, isMissingRelation };
 export interface SyncResult {
   pushed: { vehicles: number; batteries: number; cranks: number; rollups: number; alerts: number;
             waveforms: number; samples: number; ocv: number };
-  /** What the pull wrote. `readings`: new samples and estimator rows (the other phone's log; S1 repaints on them). */
-  pulled: { vehicles: number; cranks: number; waveforms: number; ocv: number; readings: number };
+  /**
+   * What the pull wrote. `readings`: new samples and estimator rows (the other phone's log; S1 repaints on them).
+   * `quality` (E35): the rows every figure is judged by - data-quality annotations (a retraction or an edit made
+   * elsewhere, or a row the detectors wrote after the pull), temperature references and calibration snapshots.
+   */
+  pulled: { vehicles: number; cranks: number; waveforms: number; ocv: number; readings: number; quality: number };
   skipped?: string;
 }
 
@@ -80,7 +84,7 @@ const CHUNK = 500;
  */
 const DEFAULT_MAX_BYTES = 2_000_000;
 const WAVEFORM_MAX_BYTES = 1_000_000;
-const NOTHING_PULLED = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0, readings: 0 };
+const NOTHING_PULLED = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0, readings: 0, quality: 0 };
 
 /**
  * Retry a transport failure, never a rejection.
@@ -361,7 +365,7 @@ function batteryRatingFields(b: any): Partial<DB.BatteryRow> {
 async function pullEverything(
   sb: any, localVehicleIds: string[], acc = false,
 ): Promise<SyncResult['pulled']> {
-  const out = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0, readings: 0 };
+  const out = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0, readings: 0, quality: 0 };
   const known = new Set(localVehicleIds);
   // Anything deleted here but not yet accepted by the cloud must not come back
   // in the meantime - the push above may have failed, or been offline.
@@ -837,7 +841,7 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled'], acc = 
       remoteL.reduce((m: number, r: any) => Math.max(m, Number(r.epoch_s) || 0), locMark));
   }
 
-  if (acc) await pullAccuracyTables(sb, id);
+  if (acc) out.quality += await pullAccuracyTables(sb, id);
 
   // ⚠️ THE DETECTORS RUN LAST, OVER EVERYTHING NOW ON THE PHONE (plan B1.3). In
   // their own try: a detector failure decides nothing and must not turn a
@@ -845,6 +849,7 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled'], acc = 
   // next run.
   try {
     const run = await runDetectors(id, { fromS: Number.isFinite(pulledFrom) ? pulledFrom : null });
+    out.quality += run.written;
     if (run.failed.length) {
       logEvent({ category: 'sync', severity: 'warning', code: 'dq.detector_failed', deviceId: id,
         message: 'A data-quality check could not run; it will be retried.', detail: run.failed.join(', ') });
@@ -866,8 +871,16 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled'], acc = 
  *   so a correction made on another phone arrives; last write wins;
  * - device_calibration past read_at with the estimator's margin (it has no
  *   server stamp), INSERT OR IGNORE.
+ *
+ * Returns how many rows it changed on this phone (E35: pulled.quality). ⚠️ AN
+ * ANNOTATION-ONLY PULL REPAINTED NOTHING: 17 INTERLEAVED rows retracted in the
+ * cloud on 2026-11-11 reached the phone, the vehicle screen read them on its
+ * next open, and My Vehicles kept the fleet summary that still withheld Luke's
+ * rest until something else refreshed it. A re-read row inside the margin
+ * changes nothing and counts nothing, so an ordinary sync does not repaint.
  */
-async function pullAccuracyTables(sb: any, id: string): Promise<void> {
+async function pullAccuracyTables(sb: any, id: string): Promise<number> {
+  let changed = 0;
   const annMark = await DB.syncWatermark('pull:annotations', id);
   const remoteA = await selectPaged((from, to) => sinceSyncedAt(sb
     .from('data_annotations')
@@ -876,7 +889,7 @@ async function pullAccuracyTables(sb: any, id: string): Promise<void> {
     .eq('device_id', id), annMark, 'changed_at')
     .order('changed_at', { ascending: true }).range(from, to));
   if (remoteA.length) {
-    await DB.insertPulledAnnotations(remoteA);
+    changed += await DB.insertPulledAnnotations(remoteA);
     const seen = newestChangedAt(remoteA);
     if (seen != null) await DB.setSyncWatermark('pull:annotations', id, Math.max(annMark, seen));
   }
@@ -887,7 +900,7 @@ async function pullAccuracyTables(sb: any, id: string): Promise<void> {
   refMark, 'changed_at')
     .order('changed_at', { ascending: true }).range(from, to));
   if (remoteT.length) {
-    await DB.insertPulledTempReferences(remoteT);
+    changed += await DB.insertPulledTempReferences(remoteT);
     const seen = newestChangedAt(remoteT);
     if (seen != null) await DB.setSyncWatermark('pull:temp_references', id, Math.max(refMark, seen));
   }
@@ -899,10 +912,11 @@ async function pullAccuracyTables(sb: any, id: string): Promise<void> {
     return (calSince == null ? q : q.gt('read_at', calSince)).order('read_at', { ascending: true }).range(from, to);
   });
   if (remoteK.length) {
-    await DB.insertCloudCalibrations(remoteK);
+    changed += await DB.insertCloudCalibrations(remoteK);
     await DB.setSyncWatermark('pull:calibration', id,
       remoteK.reduce((m: number, r: any) => Math.max(m, Number(r.read_at) || 0), calMark));
   }
+  return changed;
 }
 
 /**
