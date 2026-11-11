@@ -148,6 +148,7 @@ export const NOT_A_START_TEXT =
  * The LOST_LOG2 class (crank flags bits 12-15, codec.lostClassFromFlags) from which a record is PARTLY
  * RECORDED: class 10 is 512-1023 lost conversions, about 0.13 s at the shipping 3906 SPS, and a start's
  * whole fall to its minimum takes about 0.05-0.1 s, so a record missing that much may not hold its dip at all.
+ * (The rate: firmware release/0.46.0 src/CrankRecord.h, kAdcPeriodUs = 256, one conversion per 256 us.)
  *
  * ⚠️ MEASURED, NOT CHOSEN. Across every stamped crank in the database (2026-11-10): every real start is
  * class 3-5 (4-31 lost) except 733a #106 (2026-10-28, flags 0x84c6, class 8: 128-255 lost), which is a
@@ -158,6 +159,11 @@ export const NOT_A_START_TEXT =
  * draw 2.25 s after #12 fell inside that blind window, so #13 holds only the tail of the event and its
  * catch: "rest" 11.44 V at -133 A, a "dip" of 11.38 V, -146 A. 10 sits between the worst complete record
  * and that one. A HIGHER VALUE IS LOOSER (fixtures/guardRatchet.lock.json).
+ *
+ * ⚠️ THAT CAUSE IS #13'S, AND IT IS INFERRED, NOT CHECKED: nothing here tests that a previous start came just
+ * before a record. Other firmware paths can lose 512+ conversions too (the console sampler stopping and
+ * starting, an ADC re-init, a flash or I2C stall), so what a screen says (PARTLY_RECORDED_TEXT, the
+ * 'partly-recorded' hint) names no cause.
  */
 export const PARTLY_RECORDED_MIN_LOST_CLASS = 10;
 
@@ -175,7 +181,7 @@ export function partlyRecorded(e: { flags?: number | null }): boolean {
 
 /** What a screen says about one (partlyRecorded). */
 export const PARTLY_RECORDED_TEXT =
-  'Partly recorded: the monitor missed part of this event, most likely because it was still saving the previous start, so its dip, current and resistance are not measurements of this start.';
+  'Partly recorded: the monitor missed part of this event, so its dip, current and resistance are not measurements of this start.';
 
 /**
  * Internal resistance falls as a battery warms, so a resistance measured on a
@@ -757,7 +763,7 @@ export function measurementRefusalHint(r: MeasurementRefusal): string {
     case 'dq-temperature':
       return `The monitor's temperature at this crank is not a measurement (${r.kinds.join(', ').toLowerCase().replace(/_/g, ' ')}), so this crank cannot be normalised to 25 °C. ${tail}`;
     case 'partly-recorded':
-      return `The monitor missed part of this event, most likely because it was still saving the previous start, so the rest, dip and current it recorded are not this start's and no resistance is taken from them. ${tail}`;
+      return `The monitor missed part of this event, so the rest, dip and current it recorded are not this start's and no resistance is taken from them. ${tail}`;
     case 'no-start':
       return `The board flagged this crank NO_START: the engine did not catch and the battery never rested between attempts, so its rest voltage was read while already collapsed and the resistance flatters it. ${tail}`;
     case 'rest-uncertain':

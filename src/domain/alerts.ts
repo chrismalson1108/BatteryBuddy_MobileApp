@@ -865,10 +865,12 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
         severity: 'critical',
         title: `${v}: failed to start`,
         // ⚠️ A PARTLY RECORDED RECORD'S LOWEST VOLTAGE IS NOT THE START'S (sohEstimation.partlyRecorded): the
-        // monitor missed part of the event. NO_START (no catch seen) still stands, so the alert does; it just
-        // does not quote that voltage as how far the terminal fell.
+        // monitor missed part of the event. NO_START (no catch seen) still stands, so the alert does, at the same
+        // severity; it just does not quote that voltage as how far the terminal fell, and says only that the
+        // monitor saw no catch. The catch arms only on a draw of 50 A or more seen inside the record (firmware
+        // release/0.46.0 Sampler.cpp, kCatchFromA), so a record missing part of the event may have missed it.
         body: (partlyRecorded(lastCrank)
-          ? 'The starter turned but the engine did not catch. The monitor missed part of this crank, so it has no figure for how far the voltage fell.'
+          ? 'The monitor did not see the engine catch. It missed part of this crank, so it may have missed the catch too, and it has no figure for how far the voltage fell.'
           : `The starter turned but the engine did not catch. Terminal voltage fell to ${lastCrank.vMin.toFixed(1)} V.`)
           + (runningAfterS != null
             ? ` The board did not see charging current right after this start, but the voltage shows the engine running ${runningAfterS} s later; this vehicle may delay charging after a start.`

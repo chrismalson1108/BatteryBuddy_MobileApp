@@ -2439,7 +2439,9 @@ export function CrankCard({ event, deviceId, onPress, wave, marksFailed }: {
       <Row style={{ justifyContent: 'space-between', marginBottom: space.md }}>
         <View>
           <Heading>{event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : crankIdentityText(event)}</Heading>
-          <Caption>{shown.tempText ? `${shown.tempText} · ` : ''}{event.durationMs} ms crank</Caption>
+          {/* A partly recorded record's length is how long the monitor recorded, not the start's (the crank
+              screen's "Total recorded"). */}
+          <Caption>{shown.tempText ? `${shown.tempText} · ` : ''}{event.durationMs}{shown.partlyRecorded ? ' ms recorded' : ' ms crank'}</Caption>
         </View>
         {notAStart(event) ? <Pill label="Not a start" color={t.bad} />
           : shown.partlyRecorded ? <Pill label="Partly recorded" color={t.watch} />

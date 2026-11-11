@@ -148,7 +148,9 @@ describe('measurementRefusal: partly-recorded is a HARD refusal, ahead of the so
 
   test('the hint says why, and that it is not what the health figure uses', () => {
     const h = measurementRefusalHint({ reason: 'partly-recorded' });
-    expect(h).toMatch(/^The monitor missed part of this event, most likely because it was still saving the previous start/);
+    expect(h).toMatch(/^The monitor missed part of this event, so the rest, dip and current it recorded are not this start's and no resistance is taken from them\. /);
+    // It names no cause: nothing checks that a previous start came just before the record (sohEstimation).
+    expect(h).not.toMatch(/saving|previous start|most likely/);
     expect(h).toMatch(/NOT what the health figure above is based on/);
     expect(REFUSAL_SHORT['partly-recorded']).toBe('partly recorded by the monitor');
     const asOf = PARTIAL_13.epochS! - 20 * 86400;
@@ -207,10 +209,13 @@ describe('no grade: neither weak nor normal, in the list or the alerts', () => {
     const noStart = { ...PARTIAL_13, flags: PARTIAL_13.flags | CFlag.NO_START, tCatchMs: null };
     const a = evaluateAlerts(ctx(noStart, [])).find((x) => x.kind === 'no_start');
     expect(a?.severity).toBe('critical');
-    expect(a?.body).toContain('The monitor missed part of this crank, so it has no figure for how far the voltage fell.');
+    // It says what the monitor saw (no catch), not that the engine did not catch: the catch arms only on a 50 A
+    // draw seen inside the record, and this record is missing part of the event.
+    expect(a?.body).toBe('The monitor did not see the engine catch. It missed part of this crank, so it may have missed the catch too, and it has no figure for how far the voltage fell.');
     expect(a?.body).not.toContain('11.4 V');
     const control = evaluateAlerts(ctx(withClass(noStart, 4), [])).find((x) => x.kind === 'no_start');
-    expect(control?.body).toContain('Terminal voltage fell to 11.4 V.');
+    expect(control?.severity).toBe('critical');
+    expect(control?.body).toContain('The starter turned but the engine did not catch. Terminal voltage fell to 11.4 V.');
   });
 
   test('outside a drive it is listed as a start (it was a starter-size draw), not as a full measurement', () => {
@@ -256,6 +261,6 @@ describe('the exports keep the record and flag it', () => {
   });
 });
 
-test('the screens\' sentence', () => {
-  expect(PARTLY_RECORDED_TEXT).toBe('Partly recorded: the monitor missed part of this event, most likely because it was still saving the previous start, so its dip, current and resistance are not measurements of this start.');
+test('the screens\' sentence names no cause', () => {
+  expect(PARTLY_RECORDED_TEXT).toBe('Partly recorded: the monitor missed part of this event, so its dip, current and resistance are not measurements of this start.');
 });

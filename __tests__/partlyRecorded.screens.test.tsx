@@ -6,12 +6,13 @@
  * #13 listed as an ordinary start with an 11.38 V dip and called it wrong. Each case renders the screen with both
  * records (their real values; seq 12 / 13 rather than the re-keyed stored keys, which only change the label) and
  * asserts that #13 reads "Partly recorded", is still listed, and is never given an 11.38 V dip or an R; #12 is the
- * control and keeps its figures. IN-SAMPLE PINS on those two records.
+ * control and keeps its figures. IN-SAMPLE PINS on those two records. #13's trace (TAIL_13), its class-4 copy and
+ * its NO_START variant are synthetic.
  *
  * A smoke test like screenHonestyB55.screens.test.tsx: the router, the radio and the cloud are mocked.
  */
 import React from 'react';
-import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
+import TestRenderer, { act, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 
 jest.setTimeout(120_000);
 
@@ -53,8 +54,9 @@ jest.mock('react-native-safe-area-context', () => require('react-native-safe-are
 
 import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 import * as DB from '../src/db';
-import { Chemistry, type CrankEvent } from '../src/device/contract';
+import { CFlag, Chemistry, type CrankEvent, type WaveformPoint } from '../src/device/contract';
 import { PARTLY_RECORDED_TEXT } from '../src/domain/estimation';
+import { Card, Pill } from '../src/ui/components';
 import { lightTheme } from '../src/ui/theme';
 import { fixtureStore, resetFixture, seedDatabase } from '../test-utils/storeFixture';
 
@@ -94,6 +96,15 @@ async function mount(el: React.ReactElement, open = true): Promise<ReactTestRend
   return r;
 }
 const flat = (r: ReactTestRenderer) => textOf(r.toJSON()).replace(/\s+/g, ' ');
+/** The text under one node of the tree (a card), whitespace-collapsed. */
+const textIn = (n: ReactTestInstance | string): string =>
+  (typeof n === 'string' ? n : n.children.map(textIn).join(' ')).replace(/\s+/g, ' ');
+/**
+ * The PILLS labelled `label` under `node`, each as its colour. Not the text: "Partly recorded" is also the
+ * section summary and the start of the sentence, so a text match passes with the pill gone.
+ */
+const pillsIn = (node: ReactTestInstance, label: string) =>
+  node.findAll((n) => n.type === Pill && n.props.label === label).map((n) => n.props.color);
 
 const ROUTES = [
   '../src/app/vehicle/[id]', '../src/app/crank/[id]', '../src/app/history/[id]', '../src/app/trip/[id]', '../src/app/(tabs)/trips',
@@ -115,6 +126,25 @@ const PARTIAL_13 = (at: number, seq = 13): CrankEvent => ({
   sampleCount: 2297, flags: 0xd44e, bucketMs: 0.256, prePoints: 336, vMax: 13.488577, iMax: 63.019615,
   iAtVmin: -146, tVminMs: -76, tIpeakMs: -76, tRecoverMs: 60, tCatchMs: 91,
 });
+
+/**
+ * A #13-like trace on the record's own grid (getWaveform rebuilds tMs = (i - prePoints) * bucketMs): the 336
+ * pre-trigger points read part-way through the draw at its 11.44 V "rest", then the tail it recorded up to the
+ * catch at 91 ms - the 356 points the sustained mean reads, held near 12.16 V as the real tail was, alternating
+ * 12.10 / 12.22 V so its mean (12.16) and its lowest (12.10) differ - then the alternator to 588 ms.
+ */
+const TAIL_13 = (): WaveformPoint[] => {
+  const bucket = 0.256;
+  const pre = 336;
+  const pts: WaveformPoint[] = [];
+  for (let i = 0; i < pre + Math.round(588 / bucket); i++) {
+    const tMs = Math.round((i - pre) * bucket * 1000) / 1000;
+    if (tMs < 0) pts.push({ tMs, volts: 11.444, amps: -133 });
+    else if (tMs < 91) pts.push({ tMs, volts: i % 2 ? 12.22 : 12.1, amps: -140 });
+    else pts.push({ tMs, volts: 13.4, amps: 50 });
+  }
+  return pts;
+};
 
 /** A vehicle of its own: rows in SQLite, and a fleet summary the screens read (the default fixture's, re-keyed). */
 async function addVehicle(dev: string): Promise<{ vid: string; summary: any }> {
@@ -174,6 +204,28 @@ describe('the vehicle screen', () => {
     expect(text).toMatch(/Peak draw — A partly recorded/);
     expect(text).toMatch(/Resistance — mΩ partly recorded/);
     expect(text).not.toContain('Normal');
+    // The pill itself, in the last start's card (the summary and the sentence say the same words).
+    const { CrankCard } = require('../src/app/vehicle/[id]');
+    const card = r.root.findByType(CrankCard);
+    expect(pillsIn(card, 'Partly recorded')).toEqual([lightTheme.watch]);
+    // Its length is what the monitor recorded, not the start's (the crank screen's "Total recorded").
+    expect(textIn(card)).toMatch(/588 ms recorded/);
+    expect(textIn(card)).not.toMatch(/ms crank/);
+  });
+
+  it('control: a complete last start has no "Partly recorded" pill and reads as the crank\'s own length', async () => {
+    const dev = 'partrec00008';
+    const v = await addVehicle(dev);
+    await DB.insertCranks(dev, { id: `bat-${dev}`, startEpoch: null }, [START_12(NOW - 9 * H)]);
+    only(v.summary);
+    setParams({ id: v.vid });
+    const V = require('../src/app/vehicle/[id]').default;
+    const r = await mount(<V />);
+    const { CrankCard } = require('../src/app/vehicle/[id]');
+    const card = r.root.findByType(CrankCard);
+    expect(pillsIn(card, 'Partly recorded')).toEqual([]);
+    expect(textIn(card)).toMatch(/1139 ms crank/);
+    expect(textIn(card)).not.toMatch(/ms recorded/);
   });
 });
 
@@ -184,15 +236,24 @@ describe('the crank screen', () => {
     return hits[0].props;
   };
 
+  /** The crank's header card: its date, its sentence and its pills. */
+  const headerCard = (r: ReactTestRenderer) => r.root.findAllByType(Card)[0];
+
   it('#13: the pill and the sentence; every figure marked as not the start\'s; no R, no CCA, no weak/normal', async () => {
     const dev = 'partrec00002';
     await withBothStarts(dev, NOW - 6 * H);
+    // Its trace, so the sustained / held-above dashes below are the guard's and not just "no waveform".
+    await DB.saveWaveform(dev, 13, TAIL_13());
     setParams({ id: `${dev}:13` });
     const C = require('../src/app/crank/[id]').default;
     const r = await mount(<C />);
     const text = flat(r);
     expect(text).toContain('Partly recorded');
     expect(text).toContain(PARTLY_RECORDED_TEXT);
+    // The pill itself, in the header card (the sentence also starts "Partly recorded").
+    expect(pillsIn(headerCard(r), 'Partly recorded')).toEqual([lightTheme.watch]);
+    expect(pillsIn(headerCard(r), 'No start')).toEqual([]);
+    expect(text).not.toContain('The waveform has not been downloaded yet');
     // The recorded figures stay, each marked: never read as the start's rest, dip or draw.
     for (const label of ['Rest, before', 'Lowest', 'Sag', 'Peak draw', 'At the dip']) {
       const s = statOf(r, label);
@@ -200,9 +261,9 @@ describe('the crank screen', () => {
     }
     expect(statOf(r, 'Lowest').value).toBe('11.380');
     expect(text).toMatch(/Lowest 11\.380 V not this start's - partly recorded/);
-    // Nothing judged on the tail: no sustained voltage, no weak/normal verdict.
-    expect(statOf(r, 'Sustained').value).toBe('—');
-    expect(statOf(r, 'Held above').value).toBe('—');
+    // Nothing judged on the tail it holds (12.16 V, 12.10 at worst): no sustained voltage, no weak/normal verdict.
+    expect([statOf(r, 'Sustained').value, statOf(r, 'Sustained').hint]).toEqual(['—', 'partly recorded']);
+    expect([statOf(r, 'Held above').value, statOf(r, 'Held above').hint]).toEqual(['—', 'partly recorded']);
     expect(text).not.toContain('Normal');
     expect(text).not.toContain('Weak');
     // No resistance from it, and the reason - not the rest-uncertain caveat about a soft resistance.
@@ -214,6 +275,37 @@ describe('the crank screen', () => {
     // Its timings are what it recorded, not the start's; the "lowest point before the trigger" story is not told.
     expect(text).toContain('these are the times of what it did record');
     expect(text).not.toContain('before the recorder triggered');
+  });
+
+  it('control, #13\'s numbers and trace at class 4: the sustained and held-above values do appear', async () => {
+    const dev = 'partrec00009';
+    const v = await addVehicle(dev);
+    await DB.insertCranks(dev, { id: `bat-${dev}`, startEpoch: null },
+      [{ ...PARTIAL_13(NOW - 10 * H), flags: (0xd44e & ~0xf000) | (4 << 12) }]);
+    await DB.saveWaveform(dev, 13, TAIL_13());
+    only(v.summary);
+    setParams({ id: `${dev}:13` });
+    const C = require('../src/app/crank/[id]').default;
+    const r = await mount(<C />);
+    expect(flat(r)).not.toContain('Partly recorded');
+    expect([statOf(r, 'Sustained').value, statOf(r, 'Sustained').hint]).toEqual(['12.16', 'mean while cranking']);
+    expect([statOf(r, 'Held above').value, statOf(r, 'Held above').hint]).toEqual(['12.10', 'worst compression']);
+    expect(pillsIn(headerCard(r), 'Normal')).toEqual([lightTheme.good]);
+    expect(pillsIn(headerCard(r), 'Partly recorded')).toEqual([]);
+  });
+
+  it('a partly recorded NO_START keeps its red "No start" pill beside "Partly recorded"', async () => {
+    const dev = 'partrec00010';
+    const v = await addVehicle(dev);
+    await DB.insertCranks(dev, { id: `bat-${dev}`, startEpoch: null },
+      [{ ...PARTIAL_13(NOW - 11 * H), flags: 0xd44e | CFlag.NO_START, tCatchMs: null }]);
+    only(v.summary);
+    setParams({ id: `${dev}:13` });
+    const C = require('../src/app/crank/[id]').default;
+    const r = await mount(<C />);
+    expect(pillsIn(headerCard(r), 'Partly recorded')).toEqual([lightTheme.watch]);
+    expect(pillsIn(headerCard(r), 'No start')).toEqual([lightTheme.bad]);
+    expect(flat(r)).toContain(PARTLY_RECORDED_TEXT);
   });
 
   it('control, #12: an ordinary start keeps its figures and its resistance', async () => {
@@ -234,8 +326,10 @@ describe('the history list', () => {
     const { vid } = await withBothStarts('partrec00004', NOW - 8 * H);
     setParams({ id: vid });
     const Hs = require('../src/app/history/[id]').default;
-    const text = flat(await mount(<Hs />));
+    const r = await mount(<Hs />);
+    const text = flat(r);
     expect(text).toContain('2 recorded starts');
+    expect(pillsIn(r.root, 'Partly recorded')).toEqual([lightTheme.watch]);
     expect(text).toContain('Partly recorded - the monitor missed part of this event, so its dip and current are not this start\'s');
     expect(text).not.toContain('dipped to 11.38');
     expect(text).not.toContain('146 A');
@@ -247,8 +341,10 @@ describe('the trips tab and a drive', () => {
   it('starts with no drive: #13 is a start, "Partly recorded", not a full measurement, and no 11.38 V dip', async () => {
     await withBothStarts('partrec00005', NOW - 30 * H);
     const T = require('../src/app/(tabs)/trips').default;
-    const text = flat(await mount(<T />));
+    const r = await mount(<T />);
+    const text = flat(r);
     expect(text).toContain('2 starts with no drive');
+    expect(pillsIn(r.root, 'Partly recorded')).toEqual([lightTheme.watch]);
     expect(text).toContain('Partly recorded');
     expect(text).toContain('not a full crank measurement - partly recorded');
     expect(text).not.toContain('11.38 V dip');
@@ -271,10 +367,16 @@ describe('the trips tab and a drive', () => {
     await seedDrive(dev, t0, 20);
     setParams({ id: `${dev}:${t0}` });
     const D = require('../src/app/trip/[id]').default;
-    const text = flat(await mount(<D />));
+    const r = await mount(<D />);
+    const text = flat(r);
     expect(text).toContain('2 starts');
     expect(text).toContain('Partly recorded');
+    expect(pillsIn(r.root, 'Partly recorded')).toEqual([lightTheme.watch]);
+    expect(text).toContain(PARTLY_RECORDED_TEXT);
     expect(text).toContain('dip — — A');
+    // Its length is what the monitor recorded, not the start's; #12's is its own.
+    expect(text).toContain('dip — — A 588 ms recorded');
+    expect(text).toMatch(/877 A 1139 ms (?!recorded)/);
     expect(text).not.toContain('dip 11.38 V');
     expect(text).not.toContain('-146 A');
     expect(text).toContain('dip 8.16 V');

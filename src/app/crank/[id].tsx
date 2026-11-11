@@ -304,8 +304,17 @@ export default function CrankDetailScreen() {
               {notAStart(event) ? <Caption style={{ marginTop: 4, color: t.bad }}>{NOT_A_START_TEXT}</Caption>
                 : partial ? <Caption style={{ marginTop: 4, color: t.watch }}>{PARTLY_RECORDED_TEXT}</Caption> : null}
             </View>
+            {/* A partly recorded NO_START keeps its red "No start" beside the pill: the board saw no catch, and
+                the alert still raises "failed to start" for it. */}
             {notAStart(event) ? <Pill label="Not a start" color={t.bad} />
-              : partial ? <Pill label="Partly recorded" color={t.watch} />
+              : partial ? (noStart
+                ? (
+                  <View style={{ gap: 4, alignItems: 'flex-end' }}>
+                    <Pill label="Partly recorded" color={t.watch} />
+                    <Pill label="No start" color={t.bad} />
+                  </View>
+                )
+                : <Pill label="Partly recorded" color={t.watch} />)
               : noStart ? <Pill label="No start" color={t.bad} />
               : weak == null ? null
               : <Pill label={weak ? 'Weak' : 'Normal'} color={weak ? t.watch : t.good} />}
