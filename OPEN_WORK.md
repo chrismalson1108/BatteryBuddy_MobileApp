@@ -19,7 +19,7 @@ section Z for the current state.
 
 ---
 
-## E38. Found 2026-11-11 (added to Chris's list): a phone that never connected to a board shows it as never zeroed. IN PROGRESS
+## E38. Found 2026-11-11 (added to Chris's list): a phone that never connected to a board shows it as never zeroed. BUILT, draft PR #119 (`domain/zeroState.ts`: synced snapshots decide; the local flag only when there are none)
 
 **What happens.** The Corolla's 11-10 19:36 drive reads differently depending on the phone:
 - on Chris's phone (connected to 1c8f5733ce4a): "Zeroed at 27 °C … 405 mA", "+0.10 Ah ± 0.07", "Battery gained charge";
@@ -62,7 +62,7 @@ At 09:00 on 11-11, Luke v2.2's card on My Vehicles showed "—" and "no reading 
 
 **Fix:** one loader (`state/restInputs.ts`) and one figure function (`domain/shownCharge.ts`) for both screens. Annotation, temperature-reference, calibration and detector pulls now refresh the fleet. Ages read "N min ago", "21 h ago", "5 days ago", then weeks.
 
-## E34. Asked by Chris, 2026-11-11: why the normalized internal resistance is not shown for the Silverback Corolla's starts. APPROVED by Chris 2026-11-11 ("go ahead and make the fix"), IN PROGRESS, branch `feat/loaded-start-resistance`; publish only with the batch, on his word
+## E34. Asked by Chris, 2026-11-11: why the normalized internal resistance is not shown for the Silverback Corolla's starts. APPROVED by Chris 2026-11-11 ("go ahead and make the fix"), BUILT, draft PR #118; publish only with the batch, on his word
 
 Board 1c8f5733ce4a, 2021 Corolla, firmware 0.46.0, zeroed 11-10 at 27 C. Both starts carry REST_UNCERTAIN because the earliest quarter of the pre-window carried load:
 - #1: 18.8 A; r_int 3.83 mOhm at 34 C;
