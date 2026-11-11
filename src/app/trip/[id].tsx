@@ -28,7 +28,7 @@ import { Linking } from 'react-native';
 import { Body, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
 import { crankName, crankRef } from '../../domain/crankKey';
-import { partlyRecorded } from '../../domain/sohEstimation';
+import { partlyRecorded, PARTLY_RECORDED_TEXT } from '../../domain/sohEstimation';
 
 /*
  * An alternator that AVERAGES below tripAlternatorWatchV over a drive, with
@@ -475,7 +475,8 @@ export default function TripScreen() {
           </Card>
         ) : cranks.map((c) => {
           // A partly recorded start (sohEstimation.partlyRecorded): listed, but its lowest voltage and current are
-          // not the start's, so neither is printed as its dip or draw.
+          // not the start's, so neither is printed as its dip or draw; and its length is how long the monitor
+          // recorded, not how long the start took (the crank screen's "Total recorded").
           const partial = partlyRecorded(c);
           return (
           <Pressable key={c.seq} onPress={() => router.push(`/crank/${trip.deviceId}:${c.seq}`)}
@@ -489,10 +490,10 @@ export default function TripScreen() {
               <Row style={{ justifyContent: 'space-between' }}>
                 <Caption>{partial ? 'dip —' : `dip ${c.vMin.toFixed(2)} V`}</Caption>
                 <Caption>{partial ? '— A' : `${c.iPeak.toFixed(0)} A`}</Caption>
-                <Caption>{c.durationMs} ms</Caption>
+                <Caption>{c.durationMs}{partial ? ' ms recorded' : ' ms'}</Caption>
                 <Caption>{crankTemps.get(`${trip.deviceId}:${c.seq}`) ?? '—'}</Caption>
               </Row>
-              {partial ? <Caption style={{ marginTop: 4, color: t.watch }}>The monitor missed part of this event, most likely because it was still saving the previous start.</Caption> : null}
+              {partial ? <Caption style={{ marginTop: 4, color: t.watch }}>{PARTLY_RECORDED_TEXT}</Caption> : null}
             </Card>
           </Pressable>
           );
