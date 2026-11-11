@@ -15,11 +15,13 @@ import { chargeEmptyHint, chargeLabelLine, headlineCcaRangeShort, gaugeView, mov
 import { ago, lastUpdatedAt, staleSyncShort } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
 import { Mark, Wordmark } from '../../ui/Wordmark';
+import { useRenderOnResume } from '../../lib/clock';
 
 /** Coming back to Home re-grades the fleet only when the last refresh is older than this. */
 export const HOME_FOCUS_REFRESH_MS = 60_000;
 
 export default function FleetScreen() {
+  useRenderOnResume();
   const t = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();

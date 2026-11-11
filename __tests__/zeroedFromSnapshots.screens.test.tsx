@@ -59,6 +59,7 @@ import type { CrankRow } from '../src/db';
 import { deriveTrips, type Trip } from '../src/domain/trips';
 import { clearBoardTripsCache } from '../src/lib/tripsData';
 import { fixtureStore, resetFixture } from '../test-utils/storeFixture';
+import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 
 const FX = require('./fixtures/corollaZero_1c8f5733ce4a_2026-11-10.json') as {
   header: { device: string; vehicle: string; battery: { rated_ah: number; rated_cca: number; chemistry: number; installed_at: number } };
@@ -153,7 +154,11 @@ async function driveScreen(dev: string): Promise<string> {
   const t = await theDrive(dev);
   setParams({ id: `${dev}:${t.startedAt}` });
   const D = require('../src/app/trip/[id]').default;
-  return flat(await mount(<D />));
+  const tree = await mount(<D />);
+  // E37 (#116): the drive's figures are under its drop-downs.
+  await openVehicleDisclosures(tree);
+  await settle();
+  return flat(tree);
 }
 /** Press the first control with this testID under `node`. */
 async function press(node: ReactTestInstance, testID: string) {
