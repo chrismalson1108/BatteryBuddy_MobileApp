@@ -19,7 +19,136 @@ section Z for the current state.
 
 ---
 
-## E27. Asked for by Chris, 2026-11-10: a renumbered board never loses a start; "Recover missing starts". BUILT, branch `fix/crank-seq-reuse` (not merged, not published)
+## E33. Asked for by Chris, 2026-11-10: two starts recorded at 15:50 on Luke's board (0.46.0) where one was expected. Diagnosed; app fix BUILT (PR #110, not merged, not published), firmware proposal NOT BUILT
+
+"Take a look at the new starts that Luke did with version 46. It looks like there was 2 starts at 350. There's only one. And like one looks correct, one looks wrong."
+
+Board `1c8f5733cfae`, 2016 Camry. Stored as re-keyed seqs because the phone already held a #12 and a #13 from 11-08. Nothing was dropped, so the PR #105 re-key worked. The board restarted at #12 because 0.46.0's NVS floor started at 0 over the old store.
+
+- **#12, 15:50:45, a normal start.** 12.70 V to 8.163 V, -877 A, caught at 626 ms. Flags 0x4446, LOST_LOG2 class 4. The same shape as all of this car's other 12 starts.
+- **#13, 2.25 s later, the tail of a second starter-size draw.** The record opens at 11.44 V / -133 A, current reverses at +91 ms, and the voltage climbs to 13.43 V / +50 A, the same catch profile as #12's tail. Its v_rest 11.444, v_min 11.38, -146 A, r_int and cca_est are not the event's. Flags 0xd44e: REST_UNCERTAIN, SAMPLES_LOST, LOST_LOG2 class 13 (at least 4096 conversions missing). pre_points is 336, not 976.
+- **Why it was half-seen.** The sampler task writes each finished crank to flash itself (finishCrank, then Store.saveCrank) and takes no conversions meanwhile: about 1.58 s after #12 (#12 ended at uptime 132640 ms; #13's history begins at about 134220). The second draw began inside that blind window. With g_v_rest still 12.70, the trigger fired as soon as sampling resumed.
+- **What the draw was cannot be read off the data.** A second key turn after a stumble is the likeliest fit: a starter-size draw, then a catch. Ask Luke.
+- **What already protected the health figure.** REST_UNCERTAIN keeps #13 out of SOH (`measurementRefusal` 'rest-uncertain'). But the record was still listed and summarised as an ordinary start with an 11.38 V dip, and `provisionalSoh` skips soft refusals.
+- **App fix (`fix/partly-recorded-starts`).** LOST_LOG2 class >= 10 (at least 512 conversions, about 0.13 s) means "Partly recorded": a hard measurement refusal, no resistance, and a pill and sentence instead of start numbers. Across every stamped crank in the database, real starts are class 3-5 (worst complete record: 733a #106, class 8), and #13 is the only one at 9 or above.
+- **Firmware, NOT BUILT, Chris's call.** The ~1.6 s blind window follows every start, so a quick re-crank (the case that matters most for a weak battery) is half-missed. The proper fix moves the flash write off the sampler: hand the finished record to loopTask, keep sampling, and give a trigger during the save a summary-only record. That needs a second 33 KB record buffer or a waveform-less path, and flash writes still stall non-IRAM code briefly. Bump kCaptureRev if the trigger or record contents change.
+- **Separate, not new in 0.46.0.** One watchdog reset at 15:48:32 with no valid crash crumbs (reset_reason 7, crash_flags 0x01). The same kind appears on this board on 10-29, 11-03 and 11-05 under older firmware. It did not affect either start.
+- **Luke, optional.** `crank floor 21` over the console makes the next start #22, so new starts stop being re-keyed.
+- **Follow-up, not built.** On a partly recorded NO_START the crank screen still says "no catch - the engine did not start" and "ran much longer than a normal start". Neither is known when the front of the record is missing. No record in the data is both: #13 caught.
+
+## E32. Asked for by Chris, 2026-11-10: on the car screen, Battery and monitor is always open, below the drop-downs, and Manage this vehicle is a drop-down at the very bottom. BUILT, PR #109 (not merged, not published)
+
+"Under all the drop downs, it should have the battery and monitor part not as a drop down and there all the time. Then a manage this vehicle as a drop down at the very bottom. Make this change after everything else."
+
+Order: Last start, Parked current, End of life, Technical details (drop-downs), then Battery and monitor shown in full with no toggle, then the actions, then Manage this vehicle (drop-down, last). The collapsed-default contract test changes deliberately: "Rated cold cranking amps" becomes visible while the screen is collapsed.
+
+## E31. Asked for by Chris, 2026-11-10: Luke's car withholds state of charge for "interleaved log streams". BUILT, branch `fix/interleave-false-positives` (not merged, not published; the cloud retraction not run)
+
+The fault: Luke v2.2 (1c8f5733cfae) showed charge withheld - "the last rest is inside a data-quality window that excludes resting
+voltage (interleaved log streams)". Classified from the raw samples, all 51 INTERLEAVED rows in the cloud:
+
+- **18 are the board's own stream** (16 spike-only on cfae, 733a's bench step 10-29 17:44:50, cfae 11-06 06:47 'undecided'). The
+  spike pass's voltage branch read quiet rows 12-110 mV off both neighbours as interlopers: every one at the board's 10 s cadence or
+  its cadence restart (firmware 0.34+ writes a row >= 1.1 s after a parked load edge, LogTrigger.h, and the classifier calls a 0.20 V
+  dip a load with no current on the shunt), temperature within 0.07 C of the neighbours' range. 11-06 06:47: 12 rows all 12.553 V,
+  31.0-31.2 C, split into two streams by edge rows' cadence restarts (current flapping at the 0.5 A threshold).
+- **32 are real** (all 15 analysis seeds; ce6a x2, cfae 10-27..11-03 on the bench and during the install, 11-05 21:58, 733a 10-21,
+  10-22 x2, 10-29 17:52): temperature 1.5-25 C off, or two series alternating 1-8 s apart at different volts or current. **1 is unclear**
+  (cfae 11-09 16:29 overlap while driving, two rows 2 s apart at the phone connect, 0.9 C apart); left live.
+
+**Built (ship-gate review: SHIP, retract all 18):**
+- `streamTracker` rule 4 (`sameStreamStep`): the spike pass's voltage branch never flags a row whose temperature is a measurement
+  within 0.13 C of both neighbours' range AND which is one cadence (+/- 1 s) from a neighbour.
+- Rule 5 (`oneStreamOverlap`): an overlap whose tracked rows together are one firmware sequence - cadence gaps (+/- 1 s), edge rows
+  each followed by the restarted cadence, edge rows at most 1/3 of the rows, consecutive rows within 0.13 C and 30 mV, every
+  temperature measured - is not two streams. It closes the 11-06 case: v3 drops none of its rows, and nothing else on cfae changes.
+- `DETECT_INTERLEAVE_VERSION` 3; `TRACKER_SAME_STREAM` in the ratchet (`tracker.sameStream`, any-change).
+- On 733a / 7402 neither rule changes the drop sets (229 / 2,068; all 25 / 64 reference spike rows, the 2 non-reference 733a 10-18
+  rows, 7402's second 60 s stream on 09-26 02:43-03:10 at 0.00-0.31 C still dropped).
+- Tests: `__tests__/interleaveSameStream.test.ts`, on production windows covering all 18 retracted rows and 10 real ones
+  (`fixtures/interleaveSameStream_2026-11-10.json`), and an end to end on Luke's rows: withheld as stored; with the 18 retracted and
+  v3 run, last rest 98 %, Rough ("only one observation").
+
+**What rule 4's margin does not cover** (header of `streamTracker.ts`): the 1.12 C margin is among interlopers already on the
+cadence. A randomly timed interloper passes the timing test by chance about 2 in 9 at 10 s and 8 in 59 at 60 s, leaving only the
+temperature test; a +/-1 s SetTime step can put a row on the cadence; a frozen sensor not yet annotated reads as continuous
+(`detectFrozen` runs after `detectInterleave`). Only isolated 1-2-row interlopers reach rule 4.
+
+**What rule 5's legs do and do not cover** (header of `streamTracker.ts`; ship-gate review): a real second stream does not reliably
+double the row rate or sit 2-8 s off the cadence. 733a 10-01 01:57:23-01:58:34 is a real stream 1 s before the main one (3 of 11 rows
+edge-shaped, 0.273): only continuity rejects it (3.06 C, 82 mV). 7402 09-26 00:33:58-00:34:23 is a real stream at 0.12 C / 18 mV
+(limits 0.13 C / 30 mV): only its 5 s phase rejects it. The 1/3 share limit is fitted to one case (cfae 11-06, 0.231). Residual risk:
+a second stream both +/- 1 s off the cadence and within 0.13 C / 30 mV, with at most 1/3 edge rows, would be accepted as one stream
+and nothing in it dropped; each half has occurred separately, the combination has not been seen.
+
+**Needs Chris:**
+- Run the one-time retraction, `retract.sql` (one DO block; it RAISEs and changes nothing unless exactly 18 rows match).
+  retracted_at = now, so each row still judges its whole interval and a v1 phone writes nothing back; from_s would let it.
+  Phones pull it past `changed_at`; no app release needed.
+- Optionally `bench_1105.sql`: one BENCH row for cfae 2026-11-05 17:52:44Z-21:59:05Z (USB reflash, 11.99 V supply).
+- Publish the OTA. Until then every installed build runs v1 and writes NEW false rows on new parked data. Afterwards run the
+  second pass (`second_pass.sql` / `second_pass.js`): live detector rows written since the retraction by a pre-v3 build or holding
+  'undecided' rows, re-judged with v3 over +/- 1 h. Retract only rows v3 drops nothing in and that read as one stream by hand -
+  never by version alone. Run today with no date bound, it names exactly the 18.
+
+**Open, not built:**
+- `scripts/backtest/build_dataset.py`'s tracker has neither rule. They change nothing on the two dataset boards, so the fixtures
+  stand; a dataset rebuilt from a 0.34+ board would differ from the app there.
+
+## E30. Asked for by Chris, 2026-11-10: a cleaner Trips page, like the car screen (E25). BUILT, branch `feat/trips-redesign` PR #111 (not merged, not published)
+
+"Update it like we did the vehicles so that it is cleaner, easier to read. We can still see all the information we want, but with a
+nice drop-down ... professional and clean and modern and easy to use for a normal individual. But if someone wants to see more
+detail, then they certainly can."
+
+- **Simple view, per drive:** when, how long, which car, and one line in words in the colour the net always had: "Battery gained
+  charge", "Battery lost charge", "No clear gain or loss", "Not judged yet" (`ui/driveVerdict.ts`, the list's old colour rule). A drive
+  in a window excluded for current shows that refusal in full instead; the implausible-readings count stays beside it. No amp-hour
+  figure is on the simple view, so none is shown without its band. The colour now also follows the printed number (a net printed
+  0.0 has no direction); on the real pull that changed no drive.
+- **Details, per drive (inset, as Technical details):** Net charge with its band, Alternator, Starts, unchanged. The card's top opens
+  the drive; Details sits outside that Pressable (the fleet card's VoiceOver rule).
+- **Drop-downs, closed:** "N starts with no drive" and "N events that were not a start", each with its caption and rows in one inset card.
+- **Nothing removed:** on the real pull (28 drives, 34 starts with no drive, 6 not starts), with everything open, the old and new tab
+  show the same strings: 0 removed, 0 shown fewer times, 5 added ("Details", two of the words, two section summaries), every net
+  figure the same text and colour. `tripsScreen.test` opens the starts section before reading a row; nothing else re-pinned.
+
+Not done: the drive screen (`trip/[id].tsx`) is not redesigned; E28 work was landing on it at the same time.
+## E29. Asked for by Chris, 2026-11-10: hide routine connection losses on Problems and events. BUILT, PR #106 (not merged, not published)
+
+"Have a button for the lost connections to the board, because anytime you walk away from the vehicle, it's going to lose connection ... like you do show connection attempts, so that we're actually seeing real problems and events and not just standard use."
+- **Follow-up, not built.** `loadTimeline` also caps link rows (`listAllLinkEvents(sinceS, 2000)`). If that cap is hit, the oldest drops could lose the "run of drops" check and be hidden. Real data is well under it (1,327 rows in 40 days across three boards). Handle it the way the 1000-row app_events cap is handled.
+
+## E28. Asked for by Chris, 2026-11-10: "the mobile app feels pretty slow" (Trips, a large drive, vehicle -> Last start). BUILT, branch `perf/smooth-screens` (not merged, not published)
+
+Chris: "If I go to trips, sometimes it'll take a second to load. If I go to a larger trip, the phone will freeze until it
+updates. When I go to vehicle details and then to last start, it lags ... Is it data stored on the phone versus the cloud?"
+
+**Not the cloud.** Every slow screen reads only the phone's SQLite; sync runs behind it and no screen awaits the network
+(the crank screen fetches a trace from the cloud only when the phone holds none). The time was JS on the phone's one JS
+thread. Measured in node on a phone database pulled through the real sync.ts from production rows (1c8f5733cfae: 31,485
+samples, 33,256 location fixes; 441d644f733a and 1cc3abf50692 merged in; `__tests__/screenLoads.bench.test.ts`, opt-in):
+- Per-row annotation filtering: `ocvTempValid` and `coveringAnnotations`/`excludedAt` re-filtered all ~185 annotations
+  for every logged row (Trips tab, drive, vehicle screen, refreshFleet). Now indexed once (`spanIndex`, `exclusionIndex`,
+  `tempValidityJudge`), equivalence pinned on random inputs (`annotationIndex.test.ts`).
+- A 5 h 43 min drive drew 14,403 native map polylines (one per pair of fixes) and ~3,000 SVG paths. Now 867 runs of one
+  colour and 2 paths, same lines and colours (`routeRuns.test.ts`).
+- The drive screen reloaded the whole log on every refreshFleet; now on its board's owner, battery, zeroed flag or newest
+  sample, on any change to the inputs key its load stamps, and on every refresh while in progress
+  (`tripDetailReload.test.ts`). Ship-gate fix: the key (`lib/boardInputs.ts`, shared with the Trips tab) is the log's
+  content stamp, cranks, calibration, annotations, estimator reads, rollups, and the fixes and link events in the drive's
+  windows, so an annotation or calibration edit with no new sample no longer leaves the old verdict on screen.
+- The Trips tab re-derived every board's drives on every focus; now kept per board until the log (content stamp), cranks,
+  annotations, calibration or zeroed flag change (`lib/tripsData.ts`, `tripsData.test.ts`), and it says "Loading drives..."
+  instead of "No drives yet" before its first load.
+Node, before -> after (same data, every screen's text identical with all sections open): refreshFleet warm 872 -> 166 ms;
+Trips 475-565 -> 200 first / ~32 ms after; largest drive 480-540 -> ~125 ms (38,023 -> 1,999 rendered nodes); vehicle
+2.5-2.7 s -> 0.33-0.48 s; crank 50-61 -> 23-33 ms. A phone is slower (Hermes, no JIT); not measured on one.
+
+Not done: the vehicle screen still re-runs its whole load (~0.35 s node) on every refreshFleet; the trip, vehicle and
+history loads are still recomputed from raw rows on open (not persisted); no InteractionManager deferral. JS only: ships by OTA.
+
+## E27. Asked for by Chris, 2026-11-10: a renumbered board never loses a start; "Recover missing starts". SHIPPED (PR #105, JS build 74, published 2026-11-10 20:55Z; the build number repeats the 11-06 publish).
 
 The fault: 1c8f5733cfae was USB-flashed on 11-05 with a build that formatted LittleFS, so its crank numbering restarted at #1 while the
 phone and cloud held its #1-#11. Its new #1-#11 (11-05 22:16Z to 11-08, about eight drives) were dropped by `INSERT OR IGNORE` on
@@ -35,11 +164,85 @@ phone and cloud held its #1-#11. Its new #1-#11 (11-05 22:16Z to 11-08, about ei
 - **"Recover missing starts from the monitor"** (car screen, Battery and monitor; and Developer Mode): it re-lists from 0, stores only
   missing records at or below the watermark, and fetches traces by board seq. It never changes a row and never moves the watermark.
 - **Luke's 11 come back** when he taps it, connected. Only #9-#11 can still get a trace (the board keeps its newest 12: #9-#20).
+- **Drive start order (fixed in batch/js-build-75):** re-keyed seqs are negative, so seq order is not time order; `deriveTrips` sorted a drive's starts by seq and Luke's 11-10 15:50 drive named its 15:50:47 partial record (#13) as the start, not the 15:50:45 start (#12). A drive's starts are now by start time, then board number, and the drive screen lists them earliest first.
 
 **Open gaps, not built:**
 - A phone that hears a renumbered board BEFORE it restored that board's history from the cloud stores the new era under plain numbers.
   Its push then OVERWRITES the mirror's older rows of those numbers, because the upsert merges. That risk existed before this branch.
 - An untimed start (epoch 0) whose number is already held cannot be keyed. It is logged (`sync.cranks_unplaceable`), not stored.
+
+## E26. Asked for by Chris, 2026-11-06: did V2's ground (S- isolated, GND on B-) change the readings vs V1 (GND on S-)? ANSWERED, data only
+
+Same battery, Luke's Camry. V1 `441d644f733a` 10-02 to 10-29, excluding the ground test. V2 `1c8f5733cfae` 11-03 to 11-05, excluding bench and install windows. Analysis and scripts are in the session scratchpad, `v1v2/`.
+- R25 through the app's gate: V1 5.415 mOhm (n=58, robust CV 1.7 %), V2 5.434 (n=7, 1.1 %). The difference is +0.3 %, 95 % CI [-0.8, +2.1] %. No level shift, and "more consistent" is not significant at n=7.
+- V2's starts drew 2.6 % more current and dipped 4.1 % deeper at matched rest voltage and temperature, with R unchanged. That is not a ground effect (no crank current flows in the board ground). Cause unknown: install or cables, engine state, or current scale.
+- Parked current is not trustworthy on either board. V1 was never zeroed (-143 mA, +9.6 mA/C). V2 reads +125 mA while parked because its forced zero (712 counts) was taken with the car awake.
+- Rest voltage, the charging plateau and the drive V-I slope agree within scatter. Resets: V1 8 in 25 days, V2 0 in 2 days (too short to compare).
+- Premise: V1's PCB keeps SHUNT- and GND as separate nets; the S--GND short was a V2.2 schematic error that V2.8 removed. V1's tie was in the harness, so the only expected effect is the lug-to-post contact, 0 to -1 % on R.
+- Settling test: a DMM between the S- lug and the ground point during cranks; an ABAB ground swap, 4 cranks each; a clamp meter on the cable for the current scale.
+
+## E25. Asked for by Chris, 2026-11-05 (evening): a cleaner car detail screen. SHIPPED in JS build 74 (PR #103, published 2026-11-06 01:16 UTC)
+
+"Can you make the car detail UI better? I like the numbers and the scale ... the best graphs, data and show that is clean and easy to read for customers that know nothing about batteries ... dont get rid of any information ... put X graph first easy to read and digest then put a drop down for more detail ... allow for detail that is for us testers."
+
+Plan: keep the two big gauges, put a plain-language summary and the one or two easiest graphs first, and move everything else behind collapsible sections, defaulting to closed. Nothing is removed. Verify on the simulator before publishing.
+
+## E24. Asked for by Chris, 2026-11-05 (evening): colour charge and health by the number. SHIPPED in JS build 74 (PR #103)
+
+"Just color by the number anyways." This reverses the 2026-11-04 decisions that kept a last-rest charge muted (E13) and a wide-range health figure grey with no verdict (E12). Charge colours by `chargeColor` on its point, whatever its age. Health colours by its point on the replace (46 %) and watch (75 %) lines, even when its range spans both. On 2026-11-05 that range was 2-76 % around 45 %, so the figure now shows red. Chris's call, made knowing this. The verdict pills, the edge bar and alerts keep their own rules.
+
+## E23. Asked for by Chris, 2026-11-05 (evening): bring back 16 MB, then WiFi, then the ADC resolution, one stage at a time. IN PROGRESS
+
+"Can you fix the 16mb flash issue so I can try it again on a PCB ... make sure everything you do for the wifi and 16mb flash is good and proper ... 16mb flash but not wifi first ... then we can add in wifi? then we can add in the adc resolution?"
+
+- Stage A, 0.45.1: the 16 MB table and header, `BB_WIFI=0`, OSR 1024. A USB test build, not main.
+- Stage B, 0.45.2: A plus `BB_WIFI=1`.
+- Stage C: A and B plus OSR 512. Proposed, not built. 0.44.0 with OSR 512 never ran `loop()` on `cfae`.
+- An upload guard refuses a 16 MB build on a chip that reads smaller. A 4 MB DevKit plugged in by mistake cost most of 2026-11-05.
+- Built and pushed: stage A (PR #52, `test/16mb-a-nowifi`) and stage B (PR #53, `test/16mb-b-wifi`, stacked on A). An Opus xhigh review said flash both, with B only after A reaches `loop()`. Its fixes are in bdc3b77/8ade1fd. On Luke's laptop the guard refused COM3 at "4 MB" before writing anything, and it now names the board by Device ID.
+- Data rule from the review: a board that only ever had the 4 MB table has no store at 0x610000. A 16 MB flash formats it there, and crank numbering restarts at #1, so the phone drops new cranks up to its old maximum. Sync, then `crank clear`, then flash. `733a` (0.44.3, 107 cranks) is the case to watch. `cfae`'s old store at 0x610000 is intact.
+- RESULT, stage B on the new board `1cc3abf5a9fe` (BBUD-A9FE, 16 MB): the serial boot log shows `loop()` running, the ADC online at OSR 1024 (CLOCK 0x030E), the sampler at about 3906 SPS, BLE-only controller, and boot in 4.74 s. Stage A ran on the same board with readings reaching the cloud and 3 boots in total.
+- ⚠️ WIFI CANNOT RUN ON THIS FIRMWARE'S MEMORY. Measured at boot: `heap now 26920 B free, largest block 26612 B`. The uplink gate needs 72 KB free and 20 KB in one block (PROVISIONAL); a scan needs 48 KB (WifiPolicy.h:142-144). The gate refuses before switching the radio on (Result::LowMemory), so it is safe, but it never connects. No `device_live` rows are visible, so no board has shown an upload since 0.35.0. The largest static RAM user is `g_live` at 32,864 B (the crank record buffer). Making WiFi work needs about 50 KB of RAM freed, or a different design. A decision for Chris.
+- Also in that log: the P3T1755 missed its boot probe (I2C error 263 twice), then read 30.19 C 100 ms later and the fault cleared. The current zero is -24282 counts (about 3.5 A), a bench zero with no shunt, so re-zero before trusting amps.
+- Stage C BUILT: 0.45.3, PR #54, `test/16mb-c-osr512` (2f8a33a). It has OSR 512, the watchdog armed before `Sampler.begin()`, the 2 ms sampler bound (SamplerBudget.h), pass stats on `sampler`, and the CLOCK check on loopTask, never during a crank. An Opus xhigh review said "C: FLASH", and its two fixes are in. CONDITION: capture rev 5. App `main` maps only revs 1-4 (`src/domain/firmwareTimeline.ts`), so C stays on the bench (BBUD-A9FE) until the app maps rev 5. Not on `cfae`, which is in Luke's car. Keep the laptop's `firmware.elf` from the C upload: a watchdog core dump decodes only against it.
+- On the WiFi memory finding, the usual fix is NimBLE in place of Bluedroid (NimBLE-Arduino's own docs claim about 100 KB less RAM). Proposed to Chris, not started. The wire contract would not change.
+- Stage C plan (review): arm the task watchdog before `Sampler.begin()`; measure the sampler's busy time and its never-blocked passes, first on B at OSR 1024; bound the sampler with a `vTaskDelay(1)` after about 2 ms without blocking, counted as lost conversions; no CLOCK read or reinit on the sampler task; deliver C by OTA from B so the rollback can catch it.
+
+## E22. Asked for by Chris, 2026-11-05: remove the ADC clock change to test a dark board. TEST BUILD UP, NOT FLASHED
+
+Board `1c8f5733cfae` on firmware 0.44.0: LED dark, no telemetry, connecting only some of the time. Chris suspected the clock change or the 16 MB partition and asked for the clock change to come out.
+
+Test build: firmware PR #49, branch `fix/test-adc-osr-1024`, version 0.44.1, OSR 1024. DO NOT MERGE: a merge to `main` publishes. Only flashing it decides this.
+
+Evidence, not proof:
+- All four recorded 0.44.0 boots report uptime 4.88-4.92 s. There are no `estimator_state` or `samples` rows on 0.44.0, including during a 59 s link. The LED, telemetry and STATUS refresh are all driven from `loop()`.
+- No board has ever produced a telemetry row or a capture rev 5 crank on 0.43.0 or 0.44.0. Both are live on `stable-wifi16`.
+- The board reported 0.35.0 with telemetry working until 18:06 UTC, and first reported 0.44.0 at 18:15 UTC. That is the same 16 MB table (no row changed since 0.35.0).
+- Serial log, 12:36 local (18:36 UTC), COM12: `Detected size(4096k) smaller than the size in the binary image header(16384k). Probe failed`, then `assert failed: do_core_init startup.c:328` and a reboot, in a loop. This is before `setup()`, so no LED and no Bluetooth, and neither the clock nor WiFi can be the cause of it. Every build since 0.35.0 sets a 16 MB header, including 0.44.1 and 0.44.2, so neither test build boots on that chip. The module that connected at 12:23 on 0.44.0 passed this check, so this is most likely a different module or a flash fault. Which one is not known yet: `esptool.py flash_id` decides. The app's "16 MB" comes from `ESP.getFlashChipSize()`, which reads the image header, not the chip.
+- The clock theory is still untested. It concerns the 0.44.0 boots that reached Bluetooth, and needs a module that passes this check.
+- Hypothesis: the sampler (priority 5, core 1) takes all of core 1 at 128 us per conversion, so `setup()` in loopTask never finishes, and no watchdog is armed yet to reset the board. The sampler's pass time has never been measured.
+- Separate and unexplained: BROWNOUT resets at 17:52, 18:05, 18:06 and 18:15 UTC.
+
+Also asked the same day: remove WiFi as well. Done for this test only, as 0.44.2 on the same branch, by building with `BB_WIFI=0`. The code stays in the repo and the app is unchanged. Chris has not said whether he wants WiFi gone for good.
+
+Decision, same day: Chris asked to "fix everything based on the terminal", with no WiFi, the clock change reverted, and the result pushed to main. That is firmware 0.45.0 (PR #51, merge 74b49d8): the 4 MB table and header, `BB_WIFI=0`, and OSR 1024 (capture rev 4). PUBLISHED to `stable-wifi16` 2026-11-05 19:24 UTC, 1,425,888 B. Chris ran the equivalent test build 0.44.3 on the V2 PCB, and it worked. An Opus xhigh review returned "ship with notes", and its doc fixes are in fcd6888. Correction: `DeviceInfo.flashMb` reads the chip's JEDEC ID, not the header, so the "16 MB" at 12:23 was cfae's real chip. CORRECTED by Chris: the board that crash-looped on COM12 was a spare V1 PCB with a 4 MB DevKit. Luke's board `cfae` (the V2 PCB, 16 MB) had a separate fault: on 0.44.0 it never ran `loop()`.
+
+Open:
+- Chris reported `f1f09ca` (0.44.1) "didn't work" on that module, no detail yet. It has the same 16 MB header, so it does not test the clock. Test build 0.44.3 (`fix/test-4mb-no-wifi`, 4 MB header and table, no WiFi, OSR 1024) is up for it, not flashed.
+- RESULT 2026-11-05 19:49 UTC: `cfae` on test build 0.44.3 (OSR 1024, no WiFi, 4 MB table) runs `loop()`. There are estimator rows and 53 samples since 19:29 UTC, the first from any firmware after 0.39.0. On 0.44.0 the same board never got there. The app's SPI flash row (JEDEC ID) reads 16 MB. The 12:36 crash log that read 4 MB came from a different board (Chris), so there is no flash fault on `cfae`.
+- `cfae` RESTARTS ON EVERY BUILD, NOT ONLY 16 MB ONES: 21 distinct boots seen by the phone 19:14-19:55 UTC on 0.44.3 (BROWNOUT x3, WDT x6, POWERON x11, SDIO x1). Its NVS reboot counter went 77 (18:06) -> 173 (19:14) -> 199 (19:52). POWERON can be flashing or the serial monitor; BROWNOUT and WDT cannot. Power is the suspect, not proven: what feeds the board on the bench is unknown. 0.44.1 and 0.44.2 never reported from any board.
+- ⚠️ `cfae` reached the 4 MB table by USB, so its LittleFS was formatted. The phone and the cloud hold its starts up to #11 (last 16:39 UTC). If its counter restarted, its next starts up to #11 are dropped by INSERT OR IGNORE. No console command raises the seq floor. Proposed: `crank floor <n>`, upward only, before it goes back in the car. Awaiting Chris. The old store probably still sits untouched at 0x610000.
+- (superseded) Luke's V1 (`cfae`, 16 MB, stuck on 0.44.0): update it to 0.45.0 by OTA, which keeps its table and store. A USB flash formats its LittleFS and restarts crank numbering, and the phone drops new cranks up to #11. `crank clear` first needs the console, which a hung loop() does not serve.
+- The V2 PCB: USB-flash `main` (0.45.0) over the 0.44.3 test build. It is already on the 4 MB table, so its store is unaffected.
+- Chris: capture rev 4 for 0.45.0 (the 0.42.0 capture plus the no-print fix) or a new rev with an app change.
+- App, cosmetic: the WiFi screens still offer a 16 MB board "the wifi16 build". It changes two things at once, so if the board recovers, flash 0.44.1 (`f1f09ca`, clock only) to tell them apart.
+- 0.45.0 on `stable-wifi16` supersedes 0.43.0 and 0.44.0 there, so no withdrawal is needed.
+- Before the next firmware release: a board on 0.45.0 has no GATT.WIFI, so the app asks plain `stable` (frozen at 0.41.0). Publish there too, or change `firmwareChannelFor`.
+- If the clock is confirmed: measure the sampler's pass time before any OSR 512 returns.
+- Whatever the result: `setup()` has no watchdog after `Sampler.begin()`, so a hang there never resets the board. Not fixed.
+- Some `estimator_state` rows at 17:52-17:54 UTC say 0.35.0 and 0.39.0 at the same reboot count. Not explained.
+- Also asked and not done: set up Cursor on Luke's Windows laptop to pull, build, flash and monitor.
+
 
 ## E21. Asked for by Chris, 2026-11-05: no health range on screen
 

@@ -11,12 +11,14 @@ import { buildTimeline, type ProblemEntry } from '../domain/problems';
 
 /** How far back the timeline reaches. app_events itself keeps 90 days. */
 export const TIMELINE_DAYS = 30;
+/** The newest app_events the timeline reads. */
+export const APP_EVENTS_READ = 1000;
 const SEEN_SCOPE = 'problems:seen';
 
 export async function loadTimeline(nowMs = Date.now()): Promise<ProblemEntry[]> {
   const sinceS = Math.floor(nowMs / 1000) - TIMELINE_DAYS * 86_400;
   const [events, links, devices, vehicles, reboots] = await Promise.all([
-    DB.listAppEvents(1000),
+    DB.listAppEvents(APP_EVENTS_READ),
     DB.listAllLinkEvents(sinceS, 2000),
     DB.listDevices(),
     DB.listAllVehicles(),
@@ -31,7 +33,16 @@ export async function loadTimeline(nowMs = Date.now()): Promise<ProblemEntry[]> 
     firmware.set(d.device_id, d.firmware);
   }
   const cutoffMs = sinceS * 1000;
-  return buildTimeline(events.filter((e) => e.epoch_ms >= cutoffMs), links, names, firmware, reboots);
+  // ⚠️ A FULL READ MAY STOP SHORT OF THE CUTOFF. With APP_EVENTS_READ rows
+  // back, older ones may exist that were not read, and a download or update
+  // that a drop interrupted could be among them. routineDrops is told where
+  // the read stopped and shows any drop it therefore cannot check, rather than
+  // counting a check it never made as passed. Taken before the cutoff filter.
+  const appEventsFromMs = events.length >= APP_EVENTS_READ
+    ? events.reduce((m, e) => Math.min(m, e.epoch_ms), Infinity)
+    : null;
+  return buildTimeline(events.filter((e) => e.epoch_ms >= cutoffMs), links, names, firmware, reboots,
+    appEventsFromMs);
 }
 
 export async function seenMs(): Promise<number> {
@@ -52,4 +63,17 @@ export async function showRoutine(): Promise<boolean> {
 }
 export async function setShowRoutine(on: boolean): Promise<void> {
   await DB.setSyncWatermark(ROUTINE_SCOPE, '', on ? 1 : 0);
+}
+
+/**
+ * Whether the page shows ordinary lost connections (see routineDrops in
+ * domain/problems.ts). Off by default; per phone, kept in sync_state as 0/1
+ * exactly like show-routine.
+ */
+const DROPS_SCOPE = 'problems:show-link-lost';
+export async function showLinkLost(): Promise<boolean> {
+  return (await DB.syncWatermark(DROPS_SCOPE, '')) === 1;
+}
+export async function setShowLinkLost(on: boolean): Promise<void> {
+  await DB.setSyncWatermark(DROPS_SCOPE, '', on ? 1 : 0);
 }

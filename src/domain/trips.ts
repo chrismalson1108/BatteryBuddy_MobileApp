@@ -22,6 +22,7 @@
  */
 
 import { CHARGING_VOLTS, type CrankEvent } from '../device/contract';
+import { boardSeqOf } from './crankKey';
 import { isImplausibleCurrentSample } from './plausibility';
 
 export interface LogPoint {
@@ -39,9 +40,9 @@ export interface Trip {
   startedAt: number;
   endedAt: number;
   durationS: number;
-  /** The crank that started it, when one is within the window. */
+  /** The crank that started it, when one is within the window: the earliest by start time. */
   startCrankSeq: number | null;
-  /** Every crank inside the trip — a stall and restart gives more than one. */
+  /** Every crank inside the trip — a stall and restart gives more than one — earliest first (by time, not key). */
   crankSeqs: number[];
   /** Amp-seconds in and out across the drive, integrated from the log. */
   chargeAs: number;
@@ -142,11 +143,15 @@ export function deriveTrips(
       if (!bad && p.amps > peakChg) peakChg = p.amps;
     }
 
+    // ⚠️ IN TIME ORDER, NOT KEY ORDER. A start stored re-keyed (crankKey.ts) has a NEGATIVE key,
+    // -(epoch_s * 1e6 + boardSeq), so ascending keys run BACKWARDS in time among re-keyed starts: on
+    // 1c8f5733cfae's 2026-11-10 15:50 drive the 15:50:47 partial record was named as the start ahead of the
+    // 15:50:45 complete start. By start time, then the board's own number (two starts in one second).
     const inTrip = cranks
       .filter((c) => c.epochS != null && c.epochS > 0
                   && c.epochS >= startedAt - 120 && c.epochS <= endedAt)
-      .map((c) => c.seq)
-      .sort((a, b) => a - b);
+      .sort((a, b) => (a.epochS! - b.epochS!) || (boardSeqOf(a.seq) - boardSeqOf(b.seq)) || (a.seq - b.seq))
+      .map((c) => c.seq);
 
     out.push({
       id: `${deviceId}:${startedAt}`,

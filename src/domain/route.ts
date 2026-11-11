@@ -87,6 +87,31 @@ export function routeSegments(points: RoutePoint[]): RouteSegment[] {
   return out;
 }
 
+/** A stretch of consecutive segments of one colour: drawn as ONE polyline through `points`. */
+export interface RouteRun {
+  points: RoutePoint[];
+  charging: boolean | null;
+}
+
+/**
+ * routeSegments, joined into runs of one colour: run k ends on the fix run k+1 starts on, so the line is
+ * continuous and every pair keeps exactly the colour routeSegments gives it (pinned by routeRuns.test.ts).
+ *
+ * ⚠️ WHY (perf/smooth-screens, Chris: "if I go to a larger trip, the phone will freeze until it updates").
+ * One native map overlay per PAIR put 14,403 MKPolylines on the map for a 5 h 43 min drive of 1c8f5733cfae
+ * (14,404 fixes); a run per colour is a few hundred. This is not the "two polylines split at zero" the note on
+ * routeSegments rules out: runs are in order, share their end fixes, and keep grey for an unknown stretch.
+ */
+export function routeRuns(points: RoutePoint[]): RouteRun[] {
+  const out: RouteRun[] = [];
+  for (const s of routeSegments(points)) {
+    const last = out[out.length - 1];
+    if (last && last.charging === s.charging && last.points[last.points.length - 1] === s.from) last.points.push(s.to);
+    else out.push({ points: [s.from, s.to], charging: s.charging });
+  }
+  return out;
+}
+
 /** Metres between two fixes. Haversine; the earth is not flat enough over a drive. */
 export function metresBetween(
   a: { lat: number; lng: number }, b: { lat: number; lng: number },

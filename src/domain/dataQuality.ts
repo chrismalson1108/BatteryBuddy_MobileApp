@@ -260,6 +260,46 @@ export function coveringAnnotations(
     .sort((a, b) => a.from_s - b.from_s);
 }
 
+/**
+ * A stabbing index over [from, end] spans: `(lo, hi)` answers exactly
+ * `spans.some((s) => s.from <= hi && s.end >= lo)`, in O(log n) instead of O(n).
+ *
+ * ⚠️ SPEED ONLY, NEVER A DIFFERENT ANSWER (perf/smooth-screens). The screens asked that question once per logged
+ * row - 31k rows against 185 annotations on 1c8f5733cfae - and it was most of the time the Trips tab, a drive and
+ * the vehicle screen spent. Sorted by `from` with a running maximum of `end`: some span overlaps [lo, hi] iff the
+ * largest `end` among the spans starting at or before `hi` reaches `lo`. A NaN bound overlaps nothing, as the plain
+ * comparison would have it; `annotationIndex.test.ts` pins the equivalence on random spans and queries.
+ */
+export function spanIndex(spans: readonly { from: number; end: number }[]): (lo: number, hi: number) => boolean {
+  const xs = spans.map((s) => ({ from: +s.from, end: +s.end }))
+    .filter((s) => !Number.isNaN(s.from) && !Number.isNaN(s.end))
+    .sort((a, b) => a.from - b.from);
+  const from = xs.map((s) => s.from);
+  const maxEnd: number[] = [];
+  for (let i = 0; i < xs.length; i++) maxEnd.push(i ? Math.max(maxEnd[i - 1], xs[i].end) : xs[i].end);
+  return (lo, hi) => {
+    if (!xs.length || Number.isNaN(lo) || Number.isNaN(hi)) return false;
+    // The last span whose from is <= hi.
+    let a = 0, b = from.length;
+    while (a < b) { const m = (a + b) >> 1; if (from[m] <= hi) a = m + 1; else b = m; }
+    return a > 0 && maxEnd[a - 1] >= lo;
+  };
+}
+
+/**
+ * excludedOverlap for many queries against the same annotations: `(fromS, toS)` answers exactly
+ * `coveringAnnotations(anns, deviceId, fromS, toS, purpose).some((a) => kind == null || a.kind === kind)`.
+ * Build it once per screen load, not once per row.
+ */
+export function exclusionIndex(
+  anns: readonly DqAnnotation[], deviceId: string, purpose: DqPurpose, kind?: DqKind,
+): (fromS: number, toS: number) => boolean {
+  const idx = spanIndex(live(anns, deviceId)
+    .filter((a) => excludes(a, purpose) && (kind == null || a.kind === kind))
+    .map((a) => ({ from: a.from_s, end: endOf(a) })));
+  return (fromS, toS) => Number.isFinite(fromS) && Number.isFinite(toS) && idx(Math.min(fromS, toS), Math.max(fromS, toS));
+}
+
 /** Is the row at `epochS` excluded for `purpose`? Always false for 'trend_boundary'. */
 export function excludedAt(
   anns: readonly DqAnnotation[], deviceId: string, epochS: number, purpose: DqPurpose,

@@ -1417,6 +1417,61 @@ describe('problems - Settings -> Problems & events (JS build 40)', () => {
     await DB.setSyncWatermark('problems:show-routine', '', 0);
   });
 
+  it('hides ordinary lost connections until "Show lost connections" is on, says how many, and remembers it', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    expect(await DB.syncWatermark('problems:show-link-lost', '')).toBe(0);   // default off
+    // A walk away from the car: connected to a board up for days, lost, back an hour later.
+    await DB.recordLinkEvent(FIX.deviceId, 'up', 'boot=POWERON uptime=418434.2s', nowS - 7200,
+      { resetReason: 1, uptimeMs: 418_434_222 });
+    await DB.recordLinkEvent(FIX.deviceId, 'down', 'link lost; BLE stack gave no error', nowS - 6000);
+    await DB.recordLinkEvent(FIX.deviceId, 'up', 'boot=POWERON uptime=421340.1s', nowS - 3000,
+      { resetReason: 1, uptimeMs: 418_434_222 + 4_200_000 });
+    const P = Screen();
+    const { tree, text } = await render(<P />);
+    // Earlier tests in this file leave other drops in the shared database (some
+    // of them kept), so count: turning the switch on adds exactly this one.
+    const lostCount = (s: string) => s.split('Lost the connection to the board').length - 1;
+    expect(text).toContain('Show lost connections');
+    const hiddenCount = lostCount(text);
+    // Firmware with no crash report: the reconnect after the drop goes with it.
+    expect(text).toMatch(/1 routine disconnect and 1 reconnect hidden\./);
+    // The caption says what is hidden and that everything else is shown.
+    expect(text).toContain('Every other drop is shown');
+
+    // A shared list says rows were hidden.
+    const { Share } = require('react-native');
+    const shareSpy = jest.spyOn(Share, 'share').mockResolvedValue({ action: 'sharedAction' } as any);
+    try {
+      const shareBtn = () => tree.root.findAll((n) => n.props?.label === 'Share this list' && typeof n.props?.onPress === 'function')[0];
+      await act(async () => { await shareBtn().props.onPress(); });
+      expect(shareSpy).toHaveBeenCalledTimes(1);
+      expect((shareSpy.mock.calls[0][0] as { message: string }).message)
+        .toContain('1 routine disconnect and 1 reconnect hidden ("Show lost connections" is off)');
+
+      const sw = tree.root.findAll((n) => n.props?.testID === 'problems-show-link-lost' && typeof n.props?.onValueChange === 'function')[0];
+      expect(sw.props.value).toBe(false);
+      await act(async () => { sw.props.onValueChange(true); });
+      await settle();
+      expect(lostCount(textOf(tree.toJSON()))).toBe(hiddenCount + 1);
+      expect(await DB.syncWatermark('problems:show-link-lost', '')).toBe(1);
+      // ...and it is its own switch: "Show connection attempts" did not move, on screen or on disk.
+      const attempts = tree.root.findAll((n) => n.props?.testID === 'problems-show-routine' && typeof n.props?.onValueChange === 'function')[0];
+      expect(attempts.props.value).toBe(false);
+      expect(await DB.syncWatermark('problems:show-routine', '')).toBe(0);
+
+      // Shown now, so the shared list no longer says they were hidden.
+      await act(async () => { await shareBtn().props.onPress(); });
+      expect((shareSpy.mock.calls[1][0] as { message: string }).message).not.toContain('"Show lost connections" is off');
+    } finally {
+      shareSpy.mockRestore();
+    }
+
+    // Remembered: a fresh render opens with them shown.
+    const again = await render(<P />);
+    expect(lostCount(again.text)).toBe(hiddenCount + 1);
+    await DB.setSyncWatermark('problems:show-link-lost', '', 0);
+  });
+
   it('opening the screen marks everything seen', async () => {
     await DB.setSyncWatermark('problems:seen', '', 0);
     const P = Screen();
@@ -2310,6 +2365,10 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     // Chris, 2026-11-05 ("easy to read for customers ... but also allow for detail that is for us testers"): Resting
     // voltage, Health evidence and How this is calculated moved into one closed Technical details group, deliberately.
     for (const row of ['Last start', 'Parked current', 'Technical details', 'Battery and monitor', 'Manage this vehicle']) expect(flat).toContain(row);
+    // E32 (Chris, 2026-11-10): the drop-downs, then Battery and monitor in full with no toggle, then Manage this vehicle
+    // as the last drop-down.
+    expect(flat.indexOf('Technical details')).toBeLessThan(flat.indexOf('Battery and monitor'));
+    expect(flat.indexOf('Battery and monitor')).toBeLessThan(flat.indexOf('Manage this vehicle'));
     const rowTitled = (title: string) => tree.root.findAll((n) => n.props?.title === title && typeof n.props?.testID === 'string' && typeof n.props?.onToggle === 'function');
     for (const row of ['Resting voltage', 'Health evidence', 'How this is calculated']) expect(rowTitled(row)).toHaveLength(0);
     expect(flat).not.toContain('Health evidence');
@@ -2320,7 +2379,9 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     expect(tree.root.findAll((n) => n.props?.testID === 'vehicle-soc-history').length).toBeGreaterThan(0);
     expect(tree.root.findAll((n) => n.props?.testID === 'vehicle-soh-history').length).toBeGreaterThan(0);
     expect(flat).not.toContain('Archive this vehicle');
-    expect(flat).not.toContain('Rated cold cranking amps');
+    // ⚠️ CHANGED ON PURPOSE (E32, Chris 2026-11-10): "the battery and monitor part not as a drop down and there all
+    // the time". This was `not.toContain` while Battery and monitor was a closed row; it is now open by default.
+    expect(flat).toContain('Rated cold cranking amps');
     expect(flat).not.toContain(DEFINITION);
     expect(flat).not.toContain('Resistance-jump check');
     expect(tree.root.findAll((n) => n.props?.title === 'State of charge' && Array.isArray(n.props?.methods))).toHaveLength(0);
@@ -2363,10 +2424,39 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     setParams({ id: FIX.vehicleId });
     const V = require('../src/app/vehicle/[id]').default;
     const { tree, text } = await render(<V />, { collapsed: true });
-    expect(text).not.toContain('Rated cold cranking amps');
-    expect(await press(tree, 'vehicle-battery-toggle')).toContain('Rated cold cranking amps');
-    expect(await press(tree, 'vehicle-battery-toggle')).not.toContain('Rated cold cranking amps');
+    // E32 (Chris, 2026-11-10): Battery and monitor is no longer a row. It is open from the start with no toggle, so
+    // the open-and-close check that used it moves to Manage this vehicle, the drop-down at the bottom.
+    expect(text).toContain('Rated cold cranking amps');
+    expect(vehicleToggle(tree, 'vehicle-battery-toggle')).toBeUndefined();
+    expect(text).not.toContain('Archive this vehicle');
     expect(await press(tree, 'vehicle-manage-toggle')).toContain('Archive this vehicle');
+    expect(await press(tree, 'vehicle-manage-toggle')).not.toContain('Archive this vehicle');
+    // Opening and closing Manage leaves Battery and monitor shown.
+    expect(textOf(tree.toJSON())).toContain('Rated cold cranking amps');
+  });
+
+  // E32: the closed Battery and monitor row said "Monitor update available" with or without a battery set up. The row is
+  // gone, so the card has to say it in both cases, or a vehicle with no battery configured stops hearing about updates.
+  it('Battery and monitor says an update is waiting, with a battery set up and without one', async () => {
+    const FU = require('../src/lib/firmwareUpdate');
+    const latest = { version: '0.99.0', version_code: 9900, bin_path: 'x.bin', size_bytes: 1, sha256: 'x', crc32: 1, notes: null, published_at: null };
+    const spy = jest.spyOn(FU, 'checkForUpdate').mockResolvedValue({ state: 'available', installed: '0.31.0', latest });
+    try {
+      patchFixtureDevice({ firmware: '0.31.0' });
+      setParams({ id: FIX.vehicleId });
+      const V = require('../src/app/vehicle/[id]').default;
+      const withBattery = (await render(<V />, { collapsed: true })).text.replace(/\s+/g, ' ');
+      expect(withBattery).toContain('Rated cold cranking amps');
+      expect(withBattery.match(/v ?0\.99\.0 is available/g)).toHaveLength(1);
+      const s = fixtureStore.getState();
+      await act(async () => { fixtureStore.setState({ fleet: s.fleet.map((f: any) => ({ ...f, battery: null })) }); });
+      const noBattery = (await render(<V />, { collapsed: true })).text.replace(/\s+/g, ' ');
+      expect(noBattery).toContain('No battery configured for this vehicle.');
+      expect(noBattery).not.toContain('Rated cold cranking amps');
+      expect(noBattery.match(/v ?0\.99\.0 is available/g)).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('a sharp rise and a stuck sensor are warnings: both stay on the default view', async () => {

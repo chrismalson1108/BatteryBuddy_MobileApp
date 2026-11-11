@@ -3,21 +3,20 @@ import { ScrollView, View, Pressable, RefreshControl } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useRouter } from '../../ui/nav';
 
-import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { boardsOf } from '../../state/fleetSort';
-import { dqKindsAt } from '../../domain/sohEstimation';
-import { deriveTrips, cranksWithoutTrip, type Trip } from '../../domain/trips';
+import { partlyRecorded } from '../../domain/sohEstimation';
+import { cranksWithoutTrip, type Trip } from '../../domain/trips';
 import type { CrankEvent } from '../../device/contract';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { currentMeasuredTempC } from '../../domain/measuredTemp';
-import { bandText, tripBands, type TripBands } from '../../domain/tripBands';
-import { offsetCalFrom } from '../../lib/tripParkData';
-import type { TripCal } from '../../domain/tripBands';
-import type { DqAnnotation } from '../../domain/dataQuality';
-import { tempInvalidAtFor } from '../../lib/tempHealth';
+import { bandText, type TripBands } from '../../domain/tripBands';
+import { boardTrips } from '../../lib/tripsData';
 import { looseCrankVerdict, looseStartsCaption, NOT_STARTS_CAPTION, type LooseVerdict } from '../../domain/looseStarts';
-import { Body, Caption, Card, Divider, Heading, Row, Screen, SectionHeader, MoreText } from '../../ui/components';
+import {
+  Body, Caption, Card, Chevron, DetailsToggle, Divider, Heading, MoreText, Pill, Row, Screen, SectionHeader, SectionRow,
+} from '../../ui/components';
+import { driveExcludedText, driveNetColor, driveNetVerdict, driveNetWords } from '../../ui/driveVerdict';
 import { space, useTheme } from '../../ui/theme';
 import { crankName } from '../../domain/crankKey';
 
@@ -29,13 +28,6 @@ export function humanDuration(s: number): string {
   return `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
-/** The first index whose epoch_s is at or after `t` (rows sorted by epoch_s, as DB.listSamples returns them). */
-function lowerBound(rows: readonly { epoch_s: number }[], t: number): number {
-  let lo = 0, hi = rows.length;
-  while (lo < hi) { const m = (lo + hi) >> 1; if (rows[m].epoch_s < t) lo = m + 1; else hi = m; }
-  return lo;
-}
-
 export function whenLabel(epochS: number): string {
   const d = new Date(epochS * 1000);
   const today = new Date();
@@ -43,6 +35,8 @@ export function whenLabel(epochS: number): string {
   const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   return sameDay ? `Today ${time}` : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${time}`;
 }
+
+type Loose = { crank: CrankEvent; deviceId: string; verdict: LooseVerdict };
 
 /**
  * Every drive the monitor has recorded.
@@ -55,7 +49,14 @@ export function whenLabel(epochS: number): string {
  * ⚠️ AND CRANKS WITHOUT A TRIP GET THEIR OWN SECTION RATHER THAN BEING HIDDEN.
  * During testing that is most of them: a bench crank in a driveway is a real
  * measurement that belongs to no journey, and a page that only showed trips
- * would look empty while the work was going fine.
+ * would look empty while the work was going fine. Since E30 each section is a
+ * row that names its count and opens in place, so it is still on the page.
+ *
+ * E30 (Chris, 2026-11-10: "Update it like we did the vehicles so that it is cleaner, easier to read. We can still see
+ * all the information we want, but with a nice drop-down"): the car screen's pattern (E25). Each drive shows when,
+ * how long, which car and one line in words; its figures are under its own Details, inset as the car screen's
+ * Technical details are. The starts with no drive and the events that were not a start are drop-downs. Nothing was
+ * removed: with everything open the tab shows every string it showed before.
  */
 export default function TripsScreen() {
   const t = useTheme();
@@ -79,7 +80,7 @@ export default function TripsScreen() {
   // ⚠️ THE DEVICE TRAVELS WITH THE CRANK. `seq` is only unique within one
   // monitor, and the crank screen is addressed as deviceId:seq - passing the
   // bare seq navigated to a screen that said "Crank event not found".
-  const [loose, setLoose] = useState<{ crank: CrankEvent; deviceId: string; verdict: LooseVerdict }[]>([]);
+  const [loose, setLoose] = useState<Loose[]>([]);
   // ⚠️ THE SPINNER IS FOR A PULL, NOT FOR EVERY LOAD. A focus or fleet reload
   // showing it looked like the tab refreshing itself for no reason.
   const [pulling, setPulling] = useState(false);
@@ -89,13 +90,25 @@ export default function TripsScreen() {
   // figure where the board is known). The precision (APP-CURRENT) follows the drive's own band.
   const [bandsBy, setBandsBy] = useState<Record<string, TripBands>>({});
   const [caveatBy, setCaveatBy] = useState<Record<string, string[]>>({});
+  // ⚠️ "NO DRIVES YET" ONLY ONCE A LOAD HAS SAID SO (perf/smooth-screens). Before the first load landed the empty
+  // lists printed "No drives yet" over a board with 28 of them, for as long as the load took.
+  const [loaded, setLoaded] = useState(false);
+  // E30: the two sections below the drives start closed, as the car screen's do (E13). A closed section renders
+  // nothing under its row, so up to 40 rows are not built until someone asks for them.
+  const [openSections, setOpenSections] = useState<ReadonlySet<string>>(() => new Set());
+  const isOpen = (key: string) => openSections.has(key);
+  const toggleSection = (key: string) => setOpenSections((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  });
 
   const load = useCallback(async (byUser: boolean) => {
     const mine = ++generation.current;
     if (byUser) setPulling(true);
     try {
       const all: Trip[] = [];
-      const orphans: { crank: CrankEvent; deviceId: string; verdict: LooseVerdict }[] = [];
+      const orphans: Loose[] = [];
       const nameBy: Record<string, string> = {};
       const bandBy: Record<string, TripBands> = {};
       const cavBy: Record<string, string[]> = {};
@@ -106,36 +119,19 @@ export default function TripsScreen() {
         seenBoards.add(dev);
         const earlierBoard = f.device?.device_id !== dev && f.movedBoard?.deviceId !== dev;
         nameBy[dev] = f.vehicle.name;
-        // From 0 on purpose: rollupAndPrune keeps raw samples for 14 days (longer
-        // only while the cloud mirror has not seen them), so this is bounded.
-        const log = await DB.listSamples(dev, 0);
-        const cranks = await DB.listCranks(dev, 500, null);
-        let cal: TripCal = { deviceId: dev };
-        try { cal = offsetCalFrom(await DB.listDeviceCalibration(dev), dev).cal; } catch { /* the unknown board's band */ }
-        let invalid: ((e: number, t: number | null) => boolean) | null = null;
-        try { invalid = await tempInvalidAtFor(dev, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }))); } catch { invalid = null; }
-        const tempValidAt = (e: number, t: number | null) => t != null && Number.isFinite(t) && invalid != null && !invalid(e, t);
-        let anns: DqAnnotation[] = [];
-        let annsFailed = false;
-        try { anns = await DB.listAnnotations(dev); } catch { anns = []; annsFailed = true; }
-        // The drives this vehicle made: on a board that moved on, none that began after its last start here.
-        // None inside a bench session either: a supply's voltage reads as an alternator.
-        const ts = deriveTrips(dev, log, cranks, { shuntMicroOhm: cal.shuntMicroOhm ?? null })
-          .filter((tr) => (madeUntil == null || tr.startedAt <= madeUntil + 60) && !dqKindsAt(anns, dev, tr.startedAt).includes('BENCH'));
-        // ⚠️ EACH DRIVE UNDER THE CALIBRATION IT WAS MEASURED UNDER (tripBands.tripCalAt, B4.2 review): a zero made
-        // after a drive does not narrow its band. Each drive gets its own slice of the log (sorted by epoch_s),
-        // not the whole log once per drive.
-        for (const tr of ts) {
-          const lo = lowerBound(log, tr.startedAt);
-          const hi = lowerBound(log, tr.endedAt + 1);
-          bandBy[tr.id] = tripBands(tr, log.slice(lo, hi), cal, { tempValidAt, annotations: anns, deviceZeroed: zeroed });
-        }
+        // The board's drives and their bands (lib/tripsData.ts): the log read, the temperature verdicts, deriveTrips
+        // and tripBands, computed as they always were but only when the log, the cranks, the annotations or the
+        // calibration have changed since the last load - not on every focus (perf/smooth-screens).
+        const { trips: ts, bandBy: boardBands, cranks, annotations: anns, annotationsFailed: annsFailed, tempValidAt, newest } =
+          await boardTrips(dev, { madeUntil, zeroed });
+        Object.assign(bandBy, boardBands);
         // ⚠️ THE CURRENT TEMPERATURE, OR NONE (B5.4, D11). This walked back to the newest VALID row, so on 733a's
         // stuck sensor it quoted the band "at the current temperature (20 °C)" (439 mA) where the unknown-temperature
         // band is 795 mA, and the Falcon's line cited 30 °C from a log that ended on 10-01. Only the newest row,
         // only when it is a measurement and current (measuredTemp.currentMeasuredTempC); otherwise null, and the
         // caveat gives the invalid-temperature band and says the board temperature is unknown.
-        const tempC = currentMeasuredTempC(log, tempValidAt, Math.floor(Date.now() / 1000));
+        // Only the newest row counts (currentMeasuredTempC), so it is the only one kept; worked out on every load.
+        const tempC = currentMeasuredTempC(newest ? [newest] : [], tempValidAt, Math.floor(Date.now() / 1000));
         const ratedAh = boardAh ?? f.battery?.rated_ah ?? null;
         // One caveat per calibration the listed drives were measured under; when there is more than one (drives
         // either side of a zero), each says which drives it covers.
@@ -164,6 +160,7 @@ export default function TripsScreen() {
       setNames(nameBy);
       setBandsBy(bandBy);
       setCaveatBy(cavBy);
+      setLoaded(true);
     } finally {
       // A superseded pull still stops its spinner; the newer load's result follows.
       if (byUser) setPulling(false);
@@ -173,23 +170,38 @@ export default function TripsScreen() {
   }, [fleetKey]);
 
   useFocusEffect(useCallback(() => { void load(false); }, [load]));
+  // Stable, so a drive card (memo) is not rebuilt when a section above or below it opens.
+  const openDrive = useCallback((id: string) => router.push(`/trip/${encodeURIComponent(id)}`), [router]);
   const looseStarts = loose.filter((l) => l.verdict.start);
   const looseNot = loose.filter((l) => !l.verdict.start);
-  const looseRow = ({ crank: c, deviceId, verdict }: { crank: CrankEvent; deviceId: string; verdict: LooseVerdict }) => (
-    <Pressable
-      key={`${deviceId}:${c.seq}`}
-      onPress={() => router.push(`/crank/${deviceId}:${c.seq}`)}
-      accessibilityRole="button"
-      accessibilityLabel={`Crank ${crankName(c)}, ${verdict.start ? 'dipped to' : 'lowest'} ${c.vMin.toFixed(2)} volts`}>
-      <Card>
+  // One row of a section's list, a hairline between rows (E30: one card per section, not one per row).
+  // A partly recorded start (sohEstimation.partlyRecorded) is still listed - it was a starter-size draw - but its
+  // lowest voltage is not the start's dip, so it gets a pill instead; its `why` says it is not a full measurement.
+  const looseRow = ({ crank: c, deviceId, verdict }: Loose, i: number) => {
+    const partial = verdict.start && partlyRecorded(c);
+    return (
+    <View key={`${deviceId}:${c.seq}`}>
+      {i ? <Divider /> : null}
+      <Pressable
+        onPress={() => router.push(`/crank/${deviceId}:${c.seq}`)}
+        accessibilityRole="button"
+        accessibilityLabel={partial ? `Crank ${crankName(c)}, partly recorded`
+          : `Crank ${crankName(c)}, ${verdict.start ? 'dipped to' : 'lowest'} ${c.vMin.toFixed(2)} volts`}
+        style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1, paddingVertical: space.xs })}>
         <Row style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
           <Body>{c.epochS ? whenLabel(c.epochS) : `Crank ${crankName(c)}`}</Body>
-          <Caption>{`${c.vMin.toFixed(2)} V ${verdict.start ? 'dip' : 'lowest'}  ›`}</Caption>
+          {partial
+            ? <Row gap={6}><Pill label="Partly recorded" color={t.watch} /><Caption>›</Caption></Row>
+            : <Caption>{`${c.vMin.toFixed(2)} V ${verdict.start ? 'dip' : 'lowest'}  ›`}</Caption>}
         </Row>
+        {/* ⚠️ THE REASON STAYS UNDER ITS ROW: the dip printed above is not a full measurement without it. */}
         {verdict.why ? <Caption style={{ marginTop: 4, color: t.watch }}>{verdict.why}</Caption> : null}
-      </Card>
-    </Pressable>
-  );
+      </Pressable>
+    </View>
+    );
+  };
+  // The car screen's inset for what sits inside a drop-down (vehicle/[id].tsx, vehicle-technical): a rule down the left.
+  const inset = { gap: space.md, marginLeft: space.xs, paddingLeft: space.md, borderLeftWidth: 2, borderLeftColor: t.border } as const;
 
   return (
     <Screen>
@@ -197,7 +209,10 @@ export default function TripsScreen() {
         contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}
         refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => void load(true)} />}
       >
-        {trips.length === 0 && loose.length === 0 ? (
+        {!loaded ? (
+          <Card><Body dim>Loading drives…</Body></Card>
+        ) : null}
+        {loaded && trips.length === 0 && loose.length === 0 ? (
           <Card>
             <Heading>No drives yet</Heading>
             <Body dim>
@@ -230,65 +245,119 @@ export default function TripsScreen() {
           );
         })()}
         {trips.map((trip) => (
-          <Pressable key={trip.id} onPress={() => router.push(`/trip/${encodeURIComponent(trip.id)}`)}
-            accessibilityRole="button"
-            accessibilityLabel={`Drive on ${whenLabel(trip.startedAt)}, ${humanDuration(trip.durationS)}`}>
-            <Card>
-              <Row style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-                <Heading>{whenLabel(trip.startedAt)}</Heading>
-                <Body dim>{humanDuration(trip.durationS)}</Body>
-              </Row>
-              <Caption>{names[trip.deviceId] ?? trip.deviceId}</Caption>
-              <Divider />
-              <Row style={{ justifyContent: 'space-between' }}>
-                <View>
-                  <Caption>Net charge</Caption>
-                  <Body style={{ color: !bandsBy[trip.id] || bandsBy[trip.id].netVerdict === 'unknown' || bandsBy[trip.id].currentExcludedBy.length > 0 ? t.textDim : bandsBy[trip.id].netVerdict === 'in' ? t.good : t.bad }}>
-                    {trip.netAh >= 0 ? '+' : ''}{fmtChargeAh(trip.netAh, bandsBy[trip.id]?.calApplied.zeroed === true)} Ah
-                  </Body>
-                  {bandsBy[trip.id] ? <Caption>{bandText(bandsBy[trip.id].net, 'Ah')}</Caption> : null}
-                </View>
-                <View>
-                  <Caption>Alternator</Caption>
-                  <Body>{trip.meanChargingVolts != null ? `${trip.meanChargingVolts.toFixed(2)} V` : '—'}</Body>
-                </View>
-                <View>
-                  <Caption>Starts</Caption>
-                  <Body>{trip.crankSeqs.length || '—'}</Body>
-                </View>
-              </Row>
-              {bandsBy[trip.id]?.currentExcludedBy.length ? (
-                <Caption style={{ marginTop: 4, color: t.watch }}>{`In a window excluded for current (${bandsBy[trip.id].currentExcludedBy.map((k) => k.toLowerCase().replace(/_/g, ' ')).join(', ')}) - not comparable`}</Caption>
-              ) : null}
-              {trip.flaggedSamples > 0 ? (
-                <Caption style={{ marginTop: 4 }}>{`${trip.flaggedSamples} implausible reading${trip.flaggedSamples === 1 ? '' : 's'} excluded`}</Caption>
-              ) : null}
-            </Card>
-          </Pressable>
+          <DriveCard key={trip.id} trip={trip} bands={bandsBy[trip.id]} name={names[trip.deviceId] ?? trip.deviceId} onOpen={openDrive} />
         ))}
 
         {/* ⚠️ B5.5 (NEW-2): A FAULT IS NOT A START, AND THE CAPTION CLAIMS ONLY WHAT EVERY ROW BACKS. This list said
             "They are full crank measurements either way" over 733a's six "Not a start" faults and three 0.00 V bench
             captures. The crank screen's rule now sorts them (domain/looseStarts.ts). */}
+        {looseStarts.length || looseNot.length ? <View style={{ height: space.sm }} /> : null}
         {looseStarts.length ? (
           <>
-            <SectionHeader title={`${looseStarts.length} start${looseStarts.length === 1 ? '' : 's'} with no drive`} />
-            <Card>
-              <Caption>{looseStartsCaption(looseStarts.map((l) => l.verdict))}</Caption>
-            </Card>
-            {looseStarts.map(looseRow)}
+            <SectionRow testID="trips-loose-starts-toggle"
+              title={`${looseStarts.length} start${looseStarts.length === 1 ? '' : 's'} with no drive`}
+              summary="The engine turned over, but no drive followed"
+              open={isOpen('looseStarts')} onToggle={() => toggleSection('looseStarts')} />
+            {isOpen('looseStarts') ? (
+              <View testID="trips-loose-starts" style={inset}>
+                <Caption>{looseStartsCaption(looseStarts.map((l) => l.verdict))}</Caption>
+                <Card style={{ paddingVertical: space.sm }}>{looseStarts.map(looseRow)}</Card>
+              </View>
+            ) : null}
           </>
         ) : null}
         {looseNot.length ? (
           <>
-            <SectionHeader title={`${looseNot.length} event${looseNot.length === 1 ? '' : 's'} that ${looseNot.length === 1 ? 'was' : 'were'} not a start`} />
-            <Card>
-              <Caption>{NOT_STARTS_CAPTION}</Caption>
-            </Card>
-            {looseNot.map(looseRow)}
+            {/* A CLOSED ROW STILL SAYS WHAT THESE ARE, in the colour each row's reason is printed in. */}
+            <SectionRow testID="trips-not-starts-toggle"
+              title={`${looseNot.length} event${looseNot.length === 1 ? '' : 's'} that ${looseNot.length === 1 ? 'was' : 'were'} not a start`}
+              summary="Recorded as cranks, but not engine starts" summaryColor={t.watch}
+              open={isOpen('notStarts')} onToggle={() => toggleSection('notStarts')} />
+            {isOpen('notStarts') ? (
+              <View testID="trips-not-starts" style={inset}>
+                <Caption>{NOT_STARTS_CAPTION}</Caption>
+                <Card style={{ paddingVertical: space.sm }}>{looseNot.map(looseRow)}</Card>
+              </View>
+            ) : null}
           </>
         ) : null}
       </ScrollView>
     </Screen>
   );
 }
+
+/**
+ * One drive (E30). The simple view: when, how long, which car, and one line - the net charge's direction in words
+ * and in its colour, or, for a drive in a window excluded for current, that refusal in full. The figures (net charge
+ * with its band, the alternator's voltage, the starts) are under Details.
+ *
+ * ⚠️ NO AMP-HOUR FIGURE IN THE SIMPLE VIEW, SO NONE WITHOUT ITS BAND. The net prints only under Details, beside its
+ * band, below the refusal or the implausible-readings count that qualifies it; those two stay in the simple view,
+ * so the line in words is never read without them either.
+ *
+ * ⚠️ Details IS NOT INSIDE THE CARD'S PRESSABLE (the fleet card's rule): a Pressable is one element to VoiceOver,
+ * so a control nested in it cannot be reached. The top of the card opens the drive; the row under it opens Details.
+ */
+const DriveCard = React.memo(function DriveCard({ trip, bands, name, onOpen }: {
+  trip: Trip; bands: TripBands | undefined; name: string; onOpen: (id: string) => void;
+}) {
+  const t = useTheme();
+  const [open, setOpen] = useState(false);
+  const verdict = driveNetVerdict(trip, bands);
+  const color = driveNetColor(t, verdict);
+  const words = driveNetWords(verdict);
+  const excluded = driveExcludedText(bands);
+  return (
+    <Card style={{ padding: 0, overflow: 'hidden' }}>
+      <Pressable onPress={() => onOpen(trip.id)}
+        accessibilityRole="button"
+        accessibilityLabel={`Drive on ${whenLabel(trip.startedAt)}, ${humanDuration(trip.durationS)}`}
+        style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1, padding: space.lg, paddingBottom: 0 })}>
+        <Row style={{ justifyContent: 'space-between' }} gap={space.sm}>
+          <Heading numberOfLines={1} style={{ flexShrink: 1 }}>{whenLabel(trip.startedAt)}</Heading>
+          <Row gap={space.sm}>
+            <Body dim>{humanDuration(trip.durationS)}</Body>
+            <Chevron />
+          </Row>
+        </Row>
+        <Caption numberOfLines={1}>{name}</Caption>
+      </Pressable>
+      <View style={{ paddingHorizontal: space.lg, paddingBottom: space.lg }}>
+        <Row style={{ marginTop: space.md, justifyContent: 'space-between', alignItems: 'flex-start' }}>
+          <View style={{ flexShrink: 1, alignItems: 'flex-start' }}>
+            {excluded
+              ? <Caption style={{ color: t.watch }}>{excluded}</Caption>
+              : words ? <Pill label={words} color={color} /> : null}
+          </View>
+          <View style={{ paddingTop: 3 }}>
+            <DetailsToggle testID="trips-drive-details-toggle" title="Details" open={open} onPress={() => setOpen((o) => !o)} />
+          </View>
+        </Row>
+        {trip.flaggedSamples > 0 ? (
+          <Caption style={{ marginTop: 4 }}>{`${trip.flaggedSamples} implausible reading${trip.flaggedSamples === 1 ? '' : 's'} excluded`}</Caption>
+        ) : null}
+        {open ? (
+          <View testID="trips-drive-details" style={{ marginTop: space.md, marginLeft: space.xs, paddingLeft: space.md, borderLeftWidth: 2, borderLeftColor: t.border }}>
+            <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <View>
+                <Caption>Net charge</Caption>
+                <Body style={{ color }}>
+                  {trip.netAh >= 0 ? '+' : ''}{fmtChargeAh(trip.netAh, bands?.calApplied.zeroed === true)} Ah
+                </Body>
+                {bands ? <Caption>{bandText(bands.net, 'Ah')}</Caption> : null}
+              </View>
+              <View>
+                <Caption>Alternator</Caption>
+                <Body>{trip.meanChargingVolts != null ? `${trip.meanChargingVolts.toFixed(2)} V` : '—'}</Body>
+              </View>
+              <View>
+                <Caption>Starts</Caption>
+                <Body>{trip.crankSeqs.length || '—'}</Body>
+              </View>
+            </Row>
+          </View>
+        ) : null}
+      </View>
+    </Card>
+  );
+});

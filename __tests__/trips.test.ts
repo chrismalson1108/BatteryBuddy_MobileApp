@@ -7,6 +7,7 @@
  * tests is worse than no trips page at all.
  */
 import { deriveTrips, cranksWithoutTrip, CHARGING_VOLTS, MIN_DRIVE_S } from '../src/domain/trips';
+import { rekeyedSeq } from '../src/domain/crankKey';
 
 const T0 = 1_790_000_000;
 
@@ -144,5 +145,68 @@ describe('the awkward shapes', () => {
 
   test('the threshold is the firmware\'s, not a second opinion', () => {
     expect(CHARGING_VOLTS).toBe(13.2);
+  });
+});
+
+/**
+ * A drive's starts in TIME order. Since JS build 74 a start whose board number was already taken is stored re-keyed,
+ * under -(epoch_s * 1e6 + boardSeq) (crankKey.ts), so ascending keys run backwards in time among re-keyed starts.
+ * Luke's board 1c8f5733cfae, 2026-11-10 15:50 (CST): the complete start at 15:50:45 is stored as -1794347445000012,
+ * the partly recorded record 2 s later as -1794347447000013; sorted by key, the drive named the later one its start.
+ */
+describe('a drive orders its starts by time, not by stored key', () => {
+  const LUKE_T = 1_794_347_445;   // 2026-11-10 15:50:45 CST
+  const driveFrom = (t: number) => [
+    ...rows(t - 120, 6, 10, 12.6, -0.2),        // parked
+    ...rows(t + 10, 90, 10, 14.3, 18),          // 15 minutes of driving
+    ...rows(t + 950, 30, 10, 12.7, -0.2),       // parked again
+  ];
+
+  test('two re-keyed starts 2 s apart: the earlier is the start, and they are listed earliest first', () => {
+    const k12 = rekeyedSeq(LUKE_T, 12)!;
+    const k13 = rekeyedSeq(LUKE_T + 2, 13)!;
+    // The stored keys of the real records, so this is the case that went wrong and not a stand-in for it.
+    expect([k12, k13]).toEqual([-1794347445000012, -1794347447000013]);
+    // Both input orders: listCranks gives newest first, a sync page oldest first.
+    for (const cranks of [[crank(k13, LUKE_T + 2), crank(k12, LUKE_T)], [crank(k12, LUKE_T), crank(k13, LUKE_T + 2)]]) {
+      const trips = deriveTrips('1c8f5733cfae', driveFrom(LUKE_T), cranks);
+      expect(trips).toHaveLength(1);
+      expect(trips[0].startCrankSeq).toBe(k12);
+      expect(trips[0].crankSeqs).toEqual([k12, k13]);
+    }
+  });
+
+  test('control: plain board numbers come out as they always did', () => {
+    const cranks = [crank(13, T0 + 57), crank(12, T0 + 55), crank(14, T0 + 400)];
+    const trips = deriveTrips('dev1', driveFrom(T0 + 50), cranks);
+    expect(trips).toHaveLength(1);
+    expect(trips[0].startCrankSeq).toBe(12);
+    expect(trips[0].crankSeqs).toEqual([12, 13, 14]);
+    // The same as the old ascending-key order, which for one numbering IS time order.
+    expect(trips[0].crankSeqs).toEqual(cranks.map((c) => c.seq).sort((a, b) => a - b));
+  });
+
+  test('plain and re-keyed together: by time whichever side of zero the key is', () => {
+    // A board renumbered mid-history: its old #20 is plain, the new #1 and #2 collided and were re-keyed.
+    const t = T0 + 50;
+    const rk1 = rekeyedSeq(t + 60, 1)!;
+    const rk2 = rekeyedSeq(t + 300, 2)!;
+    const a = deriveTrips('d', driveFrom(t), [crank(rk2, t + 300), crank(rk1, t + 60), crank(20, t + 5)]);
+    expect(a[0].startCrankSeq).toBe(20);
+    expect(a[0].crankSeqs).toEqual([20, rk1, rk2]);
+    // And the other way round: a re-keyed #11 first, then a plain #12 whose slot was free.
+    const rk11 = rekeyedSeq(t + 5, 11)!;
+    const b = deriveTrips('d', driveFrom(t), [crank(12, t + 200), crank(rk11, t + 5)]);
+    expect(b[0].startCrankSeq).toBe(rk11);
+    expect(b[0].crankSeqs).toEqual([rk11, 12]);
+  });
+
+  test('two re-keyed starts stamped in the same second go in the board\'s own order', () => {
+    const t = T0 + 50;
+    const k4 = rekeyedSeq(t + 5, 4)!;
+    const k5 = rekeyedSeq(t + 5, 5)!;
+    const trips = deriveTrips('d', driveFrom(t), [crank(k5, t + 5), crank(k4, t + 5)]);
+    expect(trips[0].crankSeqs).toEqual([k4, k5]);
+    expect(trips[0].startCrankSeq).toBe(k4);
   });
 });

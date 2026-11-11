@@ -6,8 +6,14 @@
  */
 import { act, type ReactTestRenderer } from 'react-test-renderer';
 
-/** The sections every full vehicle screen has on its default view, whatever data it holds. */
-const REQUIRED = ['vehicle-gauge-details-toggle', 'vehicle-technical-toggle', 'vehicle-parked-toggle', 'vehicle-battery-toggle'];
+/**
+ * The sections every full vehicle screen has on its default view, whatever data it holds. E32 (Chris, 2026-11-10):
+ * Battery and monitor lost its toggle and is always open, so it is required as a shown section instead, and Manage
+ * this vehicle, the last drop-down on the screen, joins the required toggles.
+ */
+const REQUIRED = ['vehicle-gauge-details-toggle', 'vehicle-technical-toggle', 'vehicle-parked-toggle', 'vehicle-manage-toggle'];
+/** Shown in full with no toggle, so its body is on the screen before anything is pressed. */
+const REQUIRED_OPEN = ['vehicle-battery'];
 /**
  * And the ones nested inside a group, checked once everything is open. How this is calculated sits inside Technical
  * details since Chris's 2026-11-05 redesign; it is still required, one level further in.
@@ -29,6 +35,9 @@ export async function openVehicleDisclosures(tree: ReactTestRenderer): Promise<v
   if (fullVehicle) {
     for (const id of REQUIRED) {
       if (!vehicleToggle(tree, id)) throw new Error(`vehicle screen without its ${id}: its assertions would read a collapsed screen`);
+    }
+    for (const id of REQUIRED_OPEN) {
+      if (!tree.root.findAll((n) => n.props?.testID === id).length) throw new Error(`vehicle screen without its ${id} section: its assertions would read a screen without it`);
     }
   }
   // Opening a section can reveal another toggle, so look again after every press.

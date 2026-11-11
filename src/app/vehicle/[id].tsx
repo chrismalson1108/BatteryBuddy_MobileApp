@@ -13,9 +13,9 @@ import { markCrankContext, markFrozenAnchors, markFrozenTemps, tempInvalidAtFor,
 import { CHARGING_VOLTS, CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import { tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
-import { excludedAt, type DqAnnotation } from '../../domain/dataQuality';
+import { exclusionIndex, type DqAnnotation } from '../../domain/dataQuality';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { chargeFigure, displaySoh, internalResistance, notAStart, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedOcvForDisplay, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
+import { chargeFigure, displaySoh, internalResistance, notAStart, partlyRecorded, PARTLY_RECORDED_TEXT, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedOcvForDisplay, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
 import { ALTERNATOR_OK, isChemistry } from '../../domain/chemistry';
 import { alternatorLowFloorV } from '../../domain/alerts';
 import { parkedDraw, type ParkedDraw, type ParkTempRow } from '../../domain/parasitic';
@@ -448,9 +448,10 @@ export default function VehicleScreen() {
         if (tc == null || !Number.isFinite(tc)) return true;
         try { return judge(e, tc); } catch { return true; }
       };
+      const chargeExcluded = exclusionIndex(annRows, deviceId, 'charge');   // excludedAt's answer, indexed once
       hoursSummary = socHistoryHours(histLog.map((r) => ({
         epoch_s: r.epoch_s, volts: r.volts, amps: r.amps, temp_c: r.temp_c,
-        tempValid: !histInvalid(r.epoch_s, r.temp_c), excluded: excludedAt(annRows, deviceId, r.epoch_s, 'charge'),
+        tempValid: !histInvalid(r.epoch_s, r.temp_c), excluded: chargeExcluded(r.epoch_s, r.epoch_s),
       })), rollups, { shuntMicroOhm: histCal?.shuntMicroOhm ?? null });
     } catch { hoursSummary = null; histInvalid = () => true; }
     if (!trendRaw) setTrendRecent('unread');
@@ -1456,13 +1457,16 @@ export default function VehicleScreen() {
 
         {/* ---------------- last crank ---------------- */}
         {/* ⚠️ A CLOSED ROW STILL SAYS THE BAD NEWS. Closing a section hides the explanation, never the verdict: the
-            card's own "Not a start" and "Weak" pills are repeated here, in their colours. */}
+            card's own "Not a start", "Partly recorded" and "Weak" pills are repeated here, in their colours. A partly
+            recorded record's lowest voltage is not the start's dip (partlyRecorded), so it is not printed as one. */}
         <SectionRow testID="vehicle-cranking-toggle" title="Last start"
           summary={lastCrank
             ? `${lastCrank.epochS ? `${clock(lastCrank.epochS)} · ` : ''}${notAStart(lastCrank) ? 'Not a start'
+              : partlyRecorded(lastCrank) ? 'Partly recorded'
               : `dipped to ${lastCrank.vMin.toFixed(2)} V${isWeakCrank(lastCrank, lastWave) ? ' · Weak' : ''}`}`
             : 'No starts recorded yet'}
-          summaryColor={lastCrank && notAStart(lastCrank) ? t.bad : lastCrank && isWeakCrank(lastCrank, lastWave) ? t.watch : undefined}
+          summaryColor={lastCrank && notAStart(lastCrank) ? t.bad
+            : lastCrank && (partlyRecorded(lastCrank) || isWeakCrank(lastCrank, lastWave)) ? t.watch : undefined}
           open={crankingOpen} onToggle={() => toggleSection('cranking')} />
         {crankingOpen ? (
         <>
@@ -1539,96 +1543,6 @@ export default function VehicleScreen() {
               </Card>
             ) : null}
           </>
-        ) : null}
-
-        {/* ---------------- battery ---------------- */}
-        <SectionRow testID="vehicle-battery-toggle" title="Battery and monitor"
-          summary={fwUpdate?.state === 'available' ? `Monitor update available: v${fwUpdate.latest.version}`
-            : battery ? [battery.rated_cca ? `${battery.rated_cca} CCA` : null, battery.rated_ah ? `${battery.rated_ah} Ah` : null, device?.firmware ? `firmware v${device.firmware}` : null].filter(Boolean).join(' · ') || null
-              : 'No battery configured'}
-          summaryColor={fwUpdate?.state === 'available' ? t.accent : undefined}
-          open={isOpen('battery')} onToggle={() => toggleSection('battery')} />
-        {isOpen('battery') ? (
-        <>
-        <Pressable onPress={() => router.push({ pathname: '/commission', params: { vehicleId: vehicle.id } })} hitSlop={8} accessibilityRole="button" style={{ alignSelf: 'flex-end' }}>
-          <Caption style={{ color: t.accent, fontWeight: '600' }}>Edit</Caption>
-        </Pressable>
-        <Card>
-          {battery ? (
-            <>
-              <KeyValue k="Type" v={CHEMISTRY_LABEL[(battery.chemistry ?? 0) as Chemistry]} />
-              <KeyValue k="Rated cold cranking amps" v={battery.rated_cca ? `${battery.rated_cca} CCA` : '—'} />
-              <KeyValue k="Capacity" v={battery.rated_ah ? `${battery.rated_ah} Ah` : '—'} />
-              {battery.group_size ? <KeyValue k="Group size" v={battery.group_size} /> : null}
-              {battery.brand ? <KeyValue k="Brand" v={battery.brand} /> : null}
-              <KeyValue k="Installed" v={battery.installed_at ? new Date(battery.installed_at * 1000).toLocaleDateString() : '—'} />
-              {/* ⚠️ THE FIRMWARE VERSION BELONGS HERE, NOT ONLY IN LIVE
-                  DIAGNOSTICS. Diagnostics requires an active BLE connection,
-                  so the one place it was shown is the one place you cannot
-                  look when the car is not in front of you - and "which
-                  firmware is on that board" is exactly the question asked
-                  afterwards. It is stored on the device row at every sync and
-                  is readable from anywhere. */}
-              {/* ⚠️ ALWAYS TAPPABLE, NOT ONLY WHEN AN UPDATE IS WAITING. The
-                  firmware screen was reachable exclusively through the
-                  "Update available" pill below, so the moment you were up to
-                  date there was no way back to it — no way to see what version
-                  you are on, when it was published, or to re-check. A route
-                  nothing navigates to is a feature that only exists when the
-                  app feels like it.
-
-                  ⚠️ AND IT MUST CARRY THE DEVICE. Both pushes here were bare,
-                  so /firmware fell back to devices[0] - ordered created_at ASC,
-                  i.e. the OLDEST board ever paired, whatever vehicle you came
-                  from. Measured 2026-09-26: this row read v0.15.0 for
-                  Millennium Falcon while the screen behind it read v0.14.0,
-                  because it was describing the Toyota's monitor. That screen is
-                  where Update is pressed, so it is not a cosmetic mismatch. */}
-              {device?.firmware ? (
-                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device.device_id } })}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Monitor firmware v${device.firmware}, tap to check for updates`}>
-                  <KeyValue k="Monitor firmware" v={`v${device.firmware}  ›`} />
-                </Pressable>
-              ) : null}
-              {/* Only 'available' says anything. up_to_date, no_releases and a
-                  failed check are all deliberately SILENT here - this is a
-                  battery screen, and a permanent "firmware OK" line is noise
-                  that trains people to stop reading the section. The failure
-                  state is not hidden, it is just not shouted from here: the
-                  update screen reports it plainly when opened. */}
-              {fwUpdate?.state === 'available' ? (
-                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device?.device_id ?? '' } })}>
-                  <Row style={{ marginTop: space.sm, alignItems: 'center', gap: space.xs }}>
-                    <Pill label="Update" color={t.accent} />
-                    <Caption>v{fwUpdate.latest.version} is available</Caption>
-                  </Row>
-                </Pressable>
-              ) : null}
-              {battery.installed_at ? (
-                <KeyValue k="Age" v={`${((Math.floor(Date.now() / 1000) - battery.installed_at) / (365.25 * 86400)).toFixed(1)} years`} />
-              ) : null}
-              {battery.baseline_resistance ? (
-                <KeyValue k="Baseline resistance" v={`${(battery.baseline_resistance * 1000).toFixed(1)} mΩ`} />
-              ) : null}
-            </>
-          ) : (
-            <>
-              <Body dim>No battery configured for this vehicle.</Body>
-              {/* The row above can say an update is available with no battery set up, so the way to it is here too. */}
-              {device?.firmware ? (
-                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device.device_id } })}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Monitor firmware v${device.firmware}, tap to check for updates`}>
-                  <KeyValue k="Monitor firmware" v={`v${device.firmware}  ›`} />
-                </Pressable>
-              ) : null}
-            </>
-          )}
-          {device?.device_id ? <KeyValue k="Monitor ID" v={device.label ?? device.device_id} /> : null}
-          {device?.device_id ? <RecoverStarts deviceId={device.device_id} /> : null}
-        </Card>
-        </>
         ) : null}
 
         {/* ---------------- technical details ---------------- *
@@ -2086,6 +2000,102 @@ export default function VehicleScreen() {
           </View>
         ) : null}
 
+        {/* ---------------- battery and monitor ---------------- *
+         * E32, Chris 2026-11-10: "Under all the drop downs, it should have the battery and monitor part not as a drop
+         * down and there all the time. Then a manage this vehicle as a drop down at the very bottom." So it sits below
+         * the drop-downs, shown in full, with no toggle; Manage this vehicle stays the last drop-down. */}
+        <View testID="vehicle-battery">
+        <SectionHeader title="Battery and monitor" action={(
+          <Pressable onPress={() => router.push({ pathname: '/commission', params: { vehicleId: vehicle.id } })} hitSlop={8} accessibilityRole="button">
+            <Caption style={{ color: t.accent, fontWeight: '600' }}>Edit</Caption>
+          </Pressable>
+        )} />
+        <Card>
+          {battery ? (
+            <>
+              <KeyValue k="Type" v={CHEMISTRY_LABEL[(battery.chemistry ?? 0) as Chemistry]} />
+              <KeyValue k="Rated cold cranking amps" v={battery.rated_cca ? `${battery.rated_cca} CCA` : '—'} />
+              <KeyValue k="Capacity" v={battery.rated_ah ? `${battery.rated_ah} Ah` : '—'} />
+              {battery.group_size ? <KeyValue k="Group size" v={battery.group_size} /> : null}
+              {battery.brand ? <KeyValue k="Brand" v={battery.brand} /> : null}
+              <KeyValue k="Installed" v={battery.installed_at ? new Date(battery.installed_at * 1000).toLocaleDateString() : '—'} />
+              {/* ⚠️ THE FIRMWARE VERSION BELONGS HERE, NOT ONLY IN LIVE
+                  DIAGNOSTICS. Diagnostics requires an active BLE connection,
+                  so the one place it was shown is the one place you cannot
+                  look when the car is not in front of you - and "which
+                  firmware is on that board" is exactly the question asked
+                  afterwards. It is stored on the device row at every sync and
+                  is readable from anywhere. */}
+              {/* ⚠️ ALWAYS TAPPABLE, NOT ONLY WHEN AN UPDATE IS WAITING. The
+                  firmware screen was reachable exclusively through the
+                  "Update available" pill below, so the moment you were up to
+                  date there was no way back to it — no way to see what version
+                  you are on, when it was published, or to re-check. A route
+                  nothing navigates to is a feature that only exists when the
+                  app feels like it.
+
+                  ⚠️ AND IT MUST CARRY THE DEVICE. Both pushes here were bare,
+                  so /firmware fell back to devices[0] - ordered created_at ASC,
+                  i.e. the OLDEST board ever paired, whatever vehicle you came
+                  from. Measured 2026-09-26: this row read v0.15.0 for
+                  Millennium Falcon while the screen behind it read v0.14.0,
+                  because it was describing the Toyota's monitor. That screen is
+                  where Update is pressed, so it is not a cosmetic mismatch. */}
+              {device?.firmware ? (
+                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device.device_id } })}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Monitor firmware v${device.firmware}, tap to check for updates`}>
+                  <KeyValue k="Monitor firmware" v={`v${device.firmware}  ›`} />
+                </Pressable>
+              ) : null}
+              {/* Only 'available' says anything. up_to_date, no_releases and a
+                  failed check are all deliberately SILENT here - this is a
+                  battery screen, and a permanent "firmware OK" line is noise
+                  that trains people to stop reading the section. The failure
+                  state is not hidden, it is just not shouted from here: the
+                  update screen reports it plainly when opened. */}
+              {fwUpdate?.state === 'available' ? (
+                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device?.device_id ?? '' } })}>
+                  <Row style={{ marginTop: space.sm, alignItems: 'center', gap: space.xs }}>
+                    <Pill label="Update" color={t.accent} />
+                    <Caption>v{fwUpdate.latest.version} is available</Caption>
+                  </Row>
+                </Pressable>
+              ) : null}
+              {battery.installed_at ? (
+                <KeyValue k="Age" v={`${((Math.floor(Date.now() / 1000) - battery.installed_at) / (365.25 * 86400)).toFixed(1)} years`} />
+              ) : null}
+              {battery.baseline_resistance ? (
+                <KeyValue k="Baseline resistance" v={`${(battery.baseline_resistance * 1000).toFixed(1)} mΩ`} />
+              ) : null}
+            </>
+          ) : (
+            <>
+              <Body dim>No battery configured for this vehicle.</Body>
+              {/* With no battery set up, the way to the firmware screen is here too, and so is the update notice (E32: the
+                  closed row that said "Monitor update available", battery or not, is gone). */}
+              {device?.firmware ? (
+                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device.device_id } })}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Monitor firmware v${device.firmware}, tap to check for updates`}>
+                  <KeyValue k="Monitor firmware" v={`v${device.firmware}  ›`} />
+                </Pressable>
+              ) : null}
+              {fwUpdate?.state === 'available' ? (
+                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device?.device_id ?? '' } })}>
+                  <Row style={{ marginTop: space.sm, alignItems: 'center', gap: space.xs }}>
+                    <Pill label="Update" color={t.accent} />
+                    <Caption>v{fwUpdate.latest.version} is available</Caption>
+                  </Row>
+                </Pressable>
+              ) : null}
+            </>
+          )}
+          {device?.device_id ? <KeyValue k="Monitor ID" v={device.label ?? device.device_id} /> : null}
+          {device?.device_id ? <RecoverStarts deviceId={device.device_id} /> : null}
+        </Card>
+        </View>
+
         {/* ---------------- actions ---------------- */}
         {isLive ? (
           <View style={{ gap: space.sm }}>
@@ -2429,18 +2439,24 @@ export function CrankCard({ event, deviceId, onPress, wave, marksFailed }: {
       <Row style={{ justifyContent: 'space-between', marginBottom: space.md }}>
         <View>
           <Heading>{event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : crankIdentityText(event)}</Heading>
-          <Caption>{shown.tempText ? `${shown.tempText} · ` : ''}{event.durationMs} ms crank</Caption>
+          {/* A partly recorded record's length is how long the monitor recorded, not the start's (the crank
+              screen's "Total recorded"). */}
+          <Caption>{shown.tempText ? `${shown.tempText} · ` : ''}{event.durationMs}{shown.partlyRecorded ? ' ms recorded' : ' ms crank'}</Caption>
         </View>
         {notAStart(event) ? <Pill label="Not a start" color={t.bad} />
+          : shown.partlyRecorded ? <Pill label="Partly recorded" color={t.watch} />
           : weak == null ? null : <Pill label={weak ? 'Weak' : 'Normal'} color={weak ? t.watch : t.good} />}
       </Row>
       <Row gap={space.lg}>
-        <Stat label="Dipped to" value={event.vMin.toFixed(2)} unit="V" color={weak ? t.watch : undefined} />
+        {/* A partly recorded record's lowest voltage is not the start's dip (crankShown.partlyRecorded). */}
+        <Stat label="Dipped to" value={shown.partlyRecorded ? '—' : event.vMin.toFixed(2)} unit="V"
+          hint={shown.partlyRecorded ? 'partly recorded' : undefined} color={weak ? t.watch : undefined} />
         <Stat label="Peak draw" value={shown.currentExcluded ? '—' : Math.abs(event.iPeak).toFixed(0)} unit="A"
           hint={shown.currentNote || undefined} />
         <Stat label="Resistance" value={shown.rOhm != null ? (shown.rOhm * 1000).toFixed(1) : '—'} unit="mΩ"
           hint={shown.rQ ? crankTierHint(shown.rQ) ?? undefined : shown.rWhy ?? undefined} />
       </Row>
+      {shown.partlyRecorded && !notAStart(event) ? <Caption style={{ marginTop: space.sm, color: t.watch }}>{PARTLY_RECORDED_TEXT}</Caption> : null}
     </Card>
   );
 }

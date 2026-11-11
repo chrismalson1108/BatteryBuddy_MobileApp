@@ -12,7 +12,7 @@ import React, { useMemo } from 'react';
 import { View } from 'react-native';
 import { Caption } from './components';
 import { radius, space, useTheme } from './theme';
-import { boundsOf, routeSegments, type RoutePoint } from '../domain/route';
+import { boundsOf, routeRuns, type RoutePoint } from '../domain/route';
 
 type MapsModule = {
   default: React.ComponentType<any>;
@@ -49,7 +49,7 @@ export interface RouteMapProps {
 export function RouteMap({ points, starts = [], height = 240 }: RouteMapProps) {
   const t = useTheme();
   const region = useMemo(() => boundsOf([...points, ...starts]), [points, starts]);
-  const segments = useMemo(() => routeSegments(points), [points]);
+  const runs = useMemo(() => routeRuns(points), [points]);
 
   if (!mapsAvailable()) {
     return (
@@ -84,17 +84,17 @@ export function RouteMap({ points, starts = [], height = 240 }: RouteMapProps) {
         toolbarEnabled={false}
         accessibilityLabel="Route of this drive, coloured green where the battery was charging and red where it was being drawn down"
       >
-        {/* !! ONE POLYLINE PER PAIR. Two long polylines split at zero current
-            leave a gap at every crossing and put the colour on the wrong side
-            of it - the same reason CurrentTrace draws per-pair. An unknown
-            stretch is drawn in the muted colour rather than guessed. */}
-        {segments.map((s, i) => (
+        {/* !! EACH PAIR KEEPS ITS OWN COLOUR. Two long polylines split at zero
+            current leave a gap at every crossing and put the colour on the
+            wrong side of it - the same reason CurrentTrace colours per pair.
+            An unknown stretch is drawn in the muted colour rather than guessed.
+            Consecutive pairs of one colour are ONE polyline (routeRuns): one
+            per pair was 14,403 native overlays on a long drive, and froze the
+            phone (perf/smooth-screens). */}
+        {runs.map((s, i) => (
           <Polyline
             key={i}
-            coordinates={[
-              { latitude: s.from.lat, longitude: s.from.lng },
-              { latitude: s.to.lat, longitude: s.to.lng },
-            ]}
+            coordinates={s.points.map((p) => ({ latitude: p.lat, longitude: p.lng }))}
             strokeColor={s.charging == null ? t.textDim : s.charging ? t.good : t.bad}
             strokeWidth={5}
           />

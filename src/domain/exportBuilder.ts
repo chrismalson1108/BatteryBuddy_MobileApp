@@ -21,7 +21,7 @@ import type { ExportSelection } from './exportSelection';
 import { has, inRange } from './exportSelection';
 import {
   ccaFromResistance, computeSoh, dqKindsAt, dqRefusalFor, headlineWindow, HEADLINE_CRANK_WINDOW, internalResistance, measurementRefusal,
-  notAStart, preCrankTemp, preCrankTempFromRollups, qualifiedRestedAnchors, resistanceAt25C, resistanceAt25C_Cdr,
+  notAStart, partlyRecorded, preCrankTemp, preCrankTempFromRollups, qualifiedRestedAnchors, resistanceAt25C, resistanceAt25C_Cdr,
   restedAnchorBefore, TEMP_IMPLAUSIBLE_C, TEMP_IMPLAUSIBLE_MIN_ROWS, type GradedCrank, type MeasurementRefusal, type RestedAnchor,
   type SocState,
 } from './estimation';
@@ -759,6 +759,8 @@ function gradeCranks(d: ExportInput, ctx: DeviceCtx, cranks: readonly Crank[]): 
     const qCca = admitted && cca != null && r25Cdr != null ? qualifyCrankCca(cca, r25Cdr, t!, domain) : null;
     const rx: string[] = [];
     if (notAStart(c)) rx.push('not-a-start');
+    // The board's r_int and cca_est on a partly recorded record come from a dip read part-way through the event.
+    if (partlyRecorded(c)) rx.push('partly-recorded');
     if (c.flags & CFlag.CURRENT_CLIPPED) rx.push('current-clipped');
     if (fin(e)) for (const a of coveringAnnotations(live, dev, e, e, 'crank_r')) if (!rx.includes(a.kind)) rx.push(a.kind);
     const stored = c.captureRev != null;
@@ -2057,8 +2059,9 @@ function readme(
     '  refusal_reason says why a crank\'s derived columns are blank: not-a-start',
     '  (current INTO the battery at the dip), no-battery, no-resistance, or the',
     '  health gate\'s own reason (measurementRefusal: dq-temperature, temp-frozen,',
-    '  no-start, rest-uncertain, current-clipped, dq-rail, dq-setup, dq-boot,',
-    '  rest-too-low, no-temperature, too-cold, temp-implausible, below-soc-gate);',
+    '  partly-recorded, no-start, rest-uncertain, current-clipped, dq-rail,',
+    '  dq-setup, dq-boot, rest-too-low, no-temperature, too-cold,',
+    '  temp-implausible, below-soc-gate);',
     '  gate_refusal is the gate\'s reason even when not-a-start comes first, and',
     '  refusal_kinds the data-quality kinds behind a dq-* reason.',
     '  r25_cdr_unadmitted and cca_from_r_cdr_unadmitted hold what the derived',
@@ -2069,6 +2072,8 @@ function readme(
     '  admitted column.',
     '  r_int_raw_excluded names every reason the board\'s own r_int (and',
     '  cca_est_device, which is computed from it) is not a measurement: not-a-start,',
+    '  partly-recorded (the monitor missed part of the event: LOST_LOG2, flags',
+    '  bits 12-15, is 10 or more, so at least 512 conversions are missing),',
     '  current-clipped, or a data-quality kind excluding crank resistance there',
     '  (GROUND_TEST, RAIL, BOOT_BURST, BENCH, INSTALL_CHANGE). The raw value is',
     '  kept as recorded.',

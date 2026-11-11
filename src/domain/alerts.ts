@@ -37,7 +37,7 @@ import { ALTERNATOR_OK, OVERCHARGE_VOLTAGE, CRANK_FLOOR_V } from './chemistry';
 import {
   PARASITIC_NORMAL_A, parasiticAlertSeverity, fmtMilliamps, type ParkedDraw,
 } from './parasitic';
-import { notAStart, SOH_CLEAR_ABOVE, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
+import { notAStart, partlyRecorded, SOH_CLEAR_ABOVE, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
 import { bandVerdict, currentOffsetBandA, type OffsetCal } from './bands';
 import { CAP_CEILING, LINEAR_FALLBACK, TIER_CONFIDENCE, combine, displayRange, displayText, type Qualified } from './qualifier';
 import { CHARGING_VOLTS, TFlag, CFlag, type WaveformPoint, type CrankEvent, type Telemetry } from '../device/contract';
@@ -864,7 +864,14 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
         kind: 'no_start',
         severity: 'critical',
         title: `${v}: failed to start`,
-        body: `The starter turned but the engine did not catch. Terminal voltage fell to ${lastCrank.vMin.toFixed(1)} V.`
+        // ⚠️ A PARTLY RECORDED RECORD'S LOWEST VOLTAGE IS NOT THE START'S (sohEstimation.partlyRecorded): the
+        // monitor missed part of the event. NO_START (no catch seen) still stands, so the alert does, at the same
+        // severity; it just does not quote that voltage as how far the terminal fell, and says only that the
+        // monitor saw no catch. The catch arms only on a draw of 50 A or more seen inside the record (firmware
+        // release/0.46.0 Sampler.cpp, kCatchFromA), so a record missing part of the event may have missed it.
+        body: (partlyRecorded(lastCrank)
+          ? 'The monitor did not see the engine catch. It missed part of this crank, so it may have missed the catch too, and it has no figure for how far the voltage fell.'
+          : `The starter turned but the engine did not catch. Terminal voltage fell to ${lastCrank.vMin.toFixed(1)} V.`)
           + (runningAfterS != null
             ? ` The board did not see charging current right after this start, but the voltage shows the engine running ${runningAfterS} s later; this vehicle may delay charging after a start.`
             : ''),
@@ -876,8 +883,10 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
       // cranks and zero of them failed the sustained test. crank_weak was 75 of
       // the 80 alerts this app has ever raised. The crank detail screen already
       // computed it correctly; the alert never got the fix.
-      const q = crankQuality(lastCrank, ctx.lastCrankWave);
-      if (q.sustained != null && q.sustained < CRANK_FLOOR_V) {
+      // ⚠️ NOT FROM A PARTLY RECORDED RECORD (sohEstimation.partlyRecorded): its trace starts part-way through
+      // the event, so its "sustained" voltage is not the start's - no weak-start verdict, as isWeakCrank.
+      const q = partlyRecorded(lastCrank) ? null : crankQuality(lastCrank, ctx.lastCrankWave);
+      if (q && q.sustained != null && q.sustained < CRANK_FLOOR_V) {
         out.push({
           kind: 'crank_weak',
           severity: 'warn',
