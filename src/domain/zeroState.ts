@@ -31,12 +31,29 @@
  *     snapshot, on a board whose series also holds an older unzeroed read. That takes a lost write AND a cleared zero;
  *     the next connect that records a snapshot settles it.
  *
+ *  6. ⚠️ A FORCED ZERO IS NOT A ZERO (ship-gate review 119-1; socCharge.snapshotZeroed is the one predicate). A snapshot
+ *     whose `zero_forced` is 1 does not report a zero the app can credit: the board says the stored zero was forced past
+ *     the amplifier-offset band, with no usable temperature, or by the Developer Mode bench override, so it "may hold real
+ *     current" (Diagnostics' "Zero forced" row, tone bad). Luke's v2.2 board 1c8f5733cfae has held one at 16 C since
+ *     2026-11-08 13:00 CST and reads about +125 mA parked. So:
+ *       - the NEWEST snapshot is a forced zero: not zeroed, from every phone, whatever the local flag says (basis
+ *         'forced'). Every drive and park after that read is banded unzeroed - the wider side;
+ *       - a forced snapshot ends a run: a real (unforced) zero after it is zeroed from THAT zero's first read, or its
+ *         calibrated_at when later, never from the forced zero's;
+ *       - a real zero followed by a forced one is unzeroed again: the board's current zero is the forced one;
+ *       - NULL `zero_forced` (firmware before 0.34, a mirror row without the column) is "not reported", not "forced":
+ *         judged as before the bit existed.
+ *     What this does not see: the local flag with NO snapshot (rule 2) cannot say whether the zero it read was forced.
+ *     The Config read that writes the flag records a snapshot of the same frame (store.ts), so that is only a lost write.
+ *     Rule 5 reads the RAW `zeroed` of each snapshot on purpose: the local flag is written from the raw cfg.zeroed,
+ *     so the snapshot that accounts for a local 0 is one whose `zeroed` is 0, forced or not.
+ *
  * The local flag is never written from the snapshots (a pull does not touch devices.zeroed): it stays this phone's own
  * observation, which is what rule 5 places in time.
  *
  * Pure.
  */
-import { chargeCalFromSnapshots, type CalSnapshot, type ChargeCal } from './socCharge';
+import { chargeCalFromSnapshots, snapshotZeroForced, type CalSnapshot, type ChargeCal } from './socCharge';
 
 /** Where the answer came from. */
 export type ZeroBasis =
@@ -46,6 +63,8 @@ export type ZeroBasis =
   | 'local'
   /** Snapshots say zeroed, this phone says not, and no recorded read accounts for it (rule 5): unzeroed. */
   | 'local-unplaced'
+  /** The newest snapshot's zero was forced (rule 6): unzeroed, from every phone. */
+  | 'forced'
   /** No snapshots and no local read: nothing is known, so unzeroed. */
   | 'unknown';
 
@@ -64,9 +83,9 @@ const yes = (v: number | boolean | null | undefined) => v === 1 || v === true;
 const no = (v: number | boolean | null | undefined) => v === 0 || v === false;
 
 /**
- * The zero decision for one board, from its Config snapshots (any order) and this phone's devices.zeroed (0 / 1 /
- * NULL, or a boolean; undefined = not passed, the same as NULL). `nowS`: with no snapshot, the latest a locally read
- * zero can have taken effect (fleetCharge passes it; absent, such a zero has no time).
+ * The zero decision for one board, from its Config snapshots (any order; a forced zero is not one, rule 6) and this
+ * phone's devices.zeroed (0 / 1 / NULL, or a boolean; undefined = not passed, the same as NULL). `nowS`: with no
+ * snapshot, the latest a locally read zero can have taken effect (fleetCharge passes it; absent, such a zero has no time).
  */
 export function boardZeroState(
   snaps: readonly CalSnapshot[] | null | undefined,
@@ -82,7 +101,11 @@ export function boardZeroState(
     return { zeroed: false, zeroedAtS: null, basis: no(localZeroed) ? 'local' : 'unknown' };
   }
   const c = chargeCalFromSnapshots(s, null);
-  if (c.zeroed !== true) return { zeroed: false, zeroedAtS: null, basis: 'snapshots' };
+  if (c.zeroed !== true) {
+    // Rule 6: the newest read is a zero the board says it forced - unzeroed, and said so (the README names it).
+    const newest = s.reduce((a, r) => (r.read_at >= a.read_at ? r : a));
+    return { zeroed: false, zeroedAtS: null, basis: snapshotZeroForced(newest) ? 'forced' : 'snapshots' };
+  }
   if (no(localZeroed) && !s.some((r) => no(r.zeroed))) return { zeroed: false, zeroedAtS: null, basis: 'local-unplaced' };
   return { zeroed: true, zeroedAtS: c.zeroedAtS ?? null, basis: 'snapshots' };
 }

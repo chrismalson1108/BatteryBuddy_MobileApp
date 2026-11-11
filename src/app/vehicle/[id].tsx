@@ -7,7 +7,7 @@ import { useShallow } from 'zustand/react/shallow';
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { liveEngineWatch } from '../../state/liveEngine';
-import { phoneCountQualified, stopForReading, voltsCalibratedAt, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
+import { phoneCountQualified, snapshotZeroed, stopForReading, voltsCalibratedAt, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
 import { historyAnchors } from '../../lib/crankAnchors';
 import { markCrankContext, markFrozenAnchors, markFrozenTemps, tempInvalidAtFor, tempValidAt } from '../../lib/tempHealth';
 import { CHARGING_VOLTS, CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
@@ -626,7 +626,7 @@ export default function VehicleScreen() {
   // parked card use (offsetCal below). The history band took devices.zeroed alone, so a stale
   // devices.zeroed = 1 under an unzeroed Config dropped the whole band (socHistory draws none when zeroed).
   const zeroedFlag: boolean = summary?.chargeInputs?.cal?.zeroed
-    ?? (latestCal?.zeroed != null ? latestCal.zeroed === 1 : (summary?.device?.zeroed ?? summary?.movedBoard?.zeroed) === 1);
+    ?? (latestCal?.zeroed != null ? snapshotZeroed(latestCal) : (summary?.device?.zeroed ?? summary?.movedBoard?.zeroed) === 1);   // a forced zero is not one (socCharge.snapshotZeroed, E38 review 119-1)
   // The band's clock: when the board's count was re-anchored (OCV-6 / SOC-6). Before 0.34.0 every
   // published reading re-anchors (main.cpp setSoc on an OCV-method change); from 0.34.0 the decoded anchor
   // byte decides, and a reading whose read carried OCV_UNANCHORED never counts (vehicleView.reanchorEpochs).

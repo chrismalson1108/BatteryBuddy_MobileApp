@@ -54,7 +54,7 @@ import { captureRevFor, firmwareTimeline, type CaptureRevSource, type FirmwareSp
 import { lagFromSeries, lagTempSeries, thermallySettled, type LagPoint, type LagResult } from './batteryTemp';
 import { accuracyRawFields, rawStateMeaning } from './rawState';
 import {
-  boardCountFromEstimator, boardCountQualified, chargeCalFromSnapshots, phoneCountQualified, voltsCalibratedAt,
+  boardCountFromEstimator, boardCountQualified, chargeCalFromSnapshots, phoneCountQualified, snapshotZeroed, voltsCalibratedAt,
   withheldCharge, type ChargeCal,
 } from './socCharge';
 import { isImplausibleCurrentSample } from './plausibility';
@@ -175,6 +175,8 @@ export interface ExportInput {
                                   reinits: number | null;
                                   /** v22, firmware 0.34+: NULL = not reported. */
                                   itc_counts_per_c?: number | null; shunt_verified?: number | null;
+                                  /** v22, firmware 0.34+: 1 = the stored zero was forced (socCharge.snapshotZeroed refuses it). */
+                                  zero_forced?: number | null;
                                   self_current_set?: number | null }[]>;
   /** Keyed by device_id. Empty unless the user asked for routes. */
   locations?: Record<string, { epoch_s: number; lat: number; lng: number;
@@ -563,7 +565,8 @@ function deviceCtx(d: ExportInput, dv: ExportInput['devices'][number]): DeviceCt
       const c = k >= 0 ? cal[k] : null;
       if (!c) return { deviceId: dev, shuntMicroOhm: firstShunt, zeroed: false };
       return {
-        deviceId: dev, shuntMicroOhm: c.shunt_micro_ohm ?? firstShunt, zeroed: c.zeroed === 1, zeroTempC: c.zero_temp_c,
+        // ⚠️ A FORCED ZERO IS NOT A ZERO (socCharge.snapshotZeroed, OPEN_WORK E38 review 119-1): the per-row band follows it too.
+        deviceId: dev, shuntMicroOhm: c.shunt_micro_ohm ?? firstShunt, zeroed: snapshotZeroed(c), zeroTempC: c.zero_temp_c,
         itcCountsPerC: c.itc_counts_per_c ?? null, shuntVerified: c.shunt_verified == null ? null : c.shunt_verified === 1,
       };
     },
@@ -1965,6 +1968,12 @@ function readme(
     unzeroed.push(
       `CURRENT NOT ZEROED - device ${dv.device_id}${zero.basis === 'unknown' ? ' (zero state never read)' : ''}:`,
       `  ${caveat}`,
+      // A forced zero (socCharge.snapshotZeroed): calibration.csv shows zeroed = 1, so say why it is not credited.
+      ...(zero.basis === 'forced' ? [
+        '  The newest Config read in calibration.csv reports a zero (zeroed = 1) that the board says was FORCED:',
+        '  forced past the amplifier-offset band, with no usable temperature, or by the bench override. A forced',
+        '  zero may hold real current, so it is not credited and the channel is treated as unzeroed.',
+      ] : []),
       '  The figure is the offset band of plan 4.5 (src/domain/bands.ts) at an',
       '  unknown board temperature. Until zero is run with the vehicle cable off the',
       '  busbar it applies to amps (samples, locations), a_min, a_max and a_avg',
