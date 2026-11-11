@@ -19,6 +19,22 @@ section Z for the current state.
 
 ---
 
+## E40. Asked for by Chris, 2026-11-11 (evening): "Why is it being withheld now? It should always be showing the latest SOC". IN PROGRESS
+
+**Cause.** At 19:49Z, just after JS 76 went out, a phone running detectInterleave v3 wrote `1c8f5733cfae:INTERLEAVED:1794419510` (11-11 11:51:50-11:52:27 CST, `overlap: 5`) at the start of Luke's rest after an 11:48 engine run. The log shows ONE stream:
+- a 25 s gap (11:51:25 → 11:51:50) where the cadence is 10 s;
+- across it, the voltage settling 101 mV (12.792 → 12.691 V), as a battery does after a drive;
+- temperature 45.25 → 45.19 °C and current −0.6 A unchanged on both sides;
+- then the normal cadence with edge rows (7 s, 1 s).
+
+Nothing alternates: stream "A" has no row after "B" begins. Rule 5 rejects it on the 25 s gap and the 101 mV step. The flag withheld the rest's charge on both screens, which now agree (E35).
+
+**Retracted** 2026-11-11 23:48Z via execute_sql, with Chris's approval: one row, guarded to exactly 1.
+
+**To build:**
+1. The detector must not call a handover interleaving. A gap, with a settled step across it and no alternation, is one stream. Re-run v3 against the production corpus so real second streams (which alternate) are still caught.
+2. My Vehicles and the vehicle screen must never show a bare "withheld" when an older usable rest exists. Show the newest usable rest with its age, and keep the newest rest's withheld reason in Details.
+
 ## E39. Follow-ups found in the JS 76 checks, 2026-11-11. NOT BUILT
 
 - **Forced-zero wording on older drives.** Luke's drives between 11-06 and 11-08 12:58 read "This monitor's current channel has never been zeroed", although the board had a real zero on 11-05 at 14:00 and forced zeros at 15:37 and 16:15 the same day. `calForWindow` gives the forced wording only to the newest unbroken forced run at the same temperature. The band is already the widest, so only the sentence is wrong.
