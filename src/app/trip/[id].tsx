@@ -244,8 +244,10 @@ export default function TripScreen() {
     // parked draw comes from its park accumulator through parkedDraw, and every amp figure carries its band.
     const boardOwner = summaryForBoard(fleet, deviceId);
     const ratedAh = boardsOf(boardOwner).find((b) => b.deviceId === deviceId)?.ratedAh ?? boardOwner?.battery?.rated_ah ?? null;
-    const board = await tripBoardContext(deviceId, ratedAh, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
+    // This phone's devices.zeroed goes into the board's calibration, where zeroState weighs it against the snapshots
+    // (OPEN_WORK E38) - never as a veto on its own: a phone that never connected holds NULL.
     const deviceZeroed = boardsOf(boardOwner).find((b) => b.deviceId === deviceId)?.zeroed ?? null;
+    const board = await tripBoardContext(deviceId, ratedAh, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })), deviceZeroed);
     const trips = deriveTrips(deviceId, log, all, { shuntMicroOhm: board.cal.shuntMicroOhm ?? null });   // newest first
     const idx = trips.findIndex((x) => x.startedAt === startedAt);
     const found = idx >= 0 ? trips[idx] : null;
@@ -265,7 +267,7 @@ export default function TripScreen() {
       // A band that cannot be worked out is no band: the drive still renders, with no direction and the
       // unzeroed caveat (cal null), never the bare sign of the net.
       let b: TripBands | null = null;
-      try { b = tripBands(found, inTrip, board.cal, { tempValidAt: board.tempValidAt, annotations: board.annotations, deviceZeroed }); } catch { b = null; }
+      try { b = tripBands(found, inTrip, board.cal, { tempValidAt: board.tempValidAt, annotations: board.annotations }); } catch { b = null; }
       next.bands = b;
       next.cal = b?.calApplied ?? null;
       // ⚠️ IN THE DRIVE'S ORDER, EARLIEST FIRST (Trip.crankSeqs, by start time), not listCranks' newest-first: the
@@ -295,7 +297,7 @@ export default function TripScreen() {
       // after the drive does not narrow its band or its park's (tripCalAt; the park from the drive's end, the
       // earlier and so wider side).
       const st = tripStory(found, log, first ? { seq: first.seq, vMin: first.vMin, epochS: first.epochS ?? null } : null,
-        fixes, prevEnd, nextStart, undefined, { ...board.park, cal: tripCalAt(board.cal, found.endedAt, deviceZeroed) });
+        fixes, prevEnd, nextStart, undefined, { ...board.park, cal: tripCalAt(board.cal, found.endedAt) });
       next.story = st;
       inProgress = st.end.inProgress;
       // The caption's temperature: the drive's newest logged one that is a measurement (else unknown: the wider band).

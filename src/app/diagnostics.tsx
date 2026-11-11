@@ -370,7 +370,9 @@ export default function DiagnosticsScreen() {
   const summaryCal = countSummary?.chargeInputs?.cal ?? null;
   const ocvVoltsCal = raw != null && ocvVoltsCalibratedAtReading(summaryCal, cfg, raw.lastOcvEpoch);
   const ocvTier = raw ? ocvTierText(boardOcvQualified(raw, cfg, ocvTempValid, ocvVoltsCal)) : null;
-  const zeroedNow = cfg ? cfg.zeroed : deviceRow?.zeroed ?? null;
+  // The live Config while connected; else the zero every surface decides (the fleet's calibration, zeroState: the
+  // board's snapshots, OPEN_WORK E38), the devices row only when that is not known - NULL on a phone that never connected.
+  const zeroedNow = cfg ? cfg.zeroed : summaryCal?.zeroed ?? deviceRow?.zeroed ?? null;
   // Review round 3: netAh resets only at boot (or ZeroCoulomb), never on a
   // zero, so it is credited as zeroed only when the zero predates this boot.
   // The trip counters persist across reboots and the board does not report
@@ -386,7 +388,7 @@ export default function DiagnosticsScreen() {
     tempC: tempValidNow ? telemetry?.tempC ?? null : null,
     ratedAh: raw?.capacityAh ?? null,
   };
-  const caveat = currentCaveat(cfg ? cfg.zeroed : deviceRow?.zeroed ?? null, offsetCtx);
+  const caveat = currentCaveat(zeroedNow, offsetCtx);
   const zeroDrift = cfg?.zeroed ? zeroDriftCaveat(offsetCtx.cal, offsetCtx.tempC) : null;
   const netChargeCaveat = netChargeCaveatText(caveat, zeroDrift, zeroedNow, offsetCtx, netZeroed);
   const tripCaveat = caveat ?? (zeroedNow && !tripZeroed

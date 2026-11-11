@@ -53,8 +53,14 @@ export type TripCal = ChargeCal & { itcAtS?: number | null; shuntVerifiedAtS?: n
  *  - the zero only when it took effect at or before the drive (socCharge.calForWindow);
  *  - the itc and the shunt check likewise - a time given as null (unknown) counts as not applied, the
  *    wider band; a field with no time given at all (undefined) is taken as the caller passed it;
- *  - with `deviceZeroed` given (the devices.zeroed column), a board that row does not call zeroed is
- *    unzeroed whatever the snapshot says - zeroed only when both say so, the wider side of a disagreement.
+ *  - with `deviceZeroed` given, a board it does not call zeroed is unzeroed whatever the snapshot says -
+ *    zeroed only when both say so, the wider side of a disagreement.
+ *
+ * ⚠️ deviceZeroed IS A DECIDED VALUE, NEVER THE RAW devices.zeroed COLUMN (OPEN_WORK E38). The column is this
+ * phone's own last read and is NULL on a phone that never connected, so passed here it banded a zeroed board's
+ * drives as unzeroed on every phone but the one that read it. The app's callers fold the column into `cal`
+ * (tripParkData.offsetCalFrom -> zeroState.boardZeroState) and pass nothing here; socHistory passes the screen's
+ * decided flag.
  */
 export function tripCalAt(cal: TripCal | OffsetCal | null | undefined, fromS: number, deviceZeroed?: number | boolean | null): OffsetCal {
   const c = (cal ?? {}) as TripCal;
@@ -119,7 +125,7 @@ export function tripBands(
   log: readonly Pick<LogPoint, 'epoch_s' | 'volts' | 'amps' | 'temp_c'>[],
   calIn: TripCal | OffsetCal,
   opts: {
-    /** The devices.zeroed column; given, a board it does not call zeroed is banded unzeroed (tripCalAt). */
+    /** A decided zero flag (never the raw devices.zeroed column, E38); given, a board it does not call zeroed is banded unzeroed (tripCalAt). */
     deviceZeroed?: number | boolean | null;
     tempValidAt?: (epochS: number, tempC: number | null) => boolean;
     /** The device's annotations; with them, currentExcludedBy names the windows that exclude this drive's current. */
