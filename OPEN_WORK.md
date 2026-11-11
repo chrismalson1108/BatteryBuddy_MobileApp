@@ -94,12 +94,25 @@ and nothing in it dropped; each half has occurred separately, the combination ha
 - `scripts/backtest/build_dataset.py`'s tracker has neither rule. They change nothing on the two dataset boards, so the fixtures
   stand; a dataset rebuilt from a 0.34+ board would differ from the app there.
 
-## E30. Asked for by Chris, 2026-11-10: a cleaner Trips page, like the car screen (E25). IN PROGRESS, branch `feat/trips-redesign`
+## E30. Asked for by Chris, 2026-11-10: a cleaner Trips page, like the car screen (E25). BUILT, branch `feat/trips-redesign` PR #111 (not merged, not published)
 
-"Update it like we did the vehicles so that it is cleaner, easier to read. We can still see all the information we want, but with a nice drop-down ... professional and clean and modern and easy to use for a normal individual. But if someone wants to see more detail, then they certainly can. Don't do this until everything else is done."
+"Update it like we did the vehicles so that it is cleaner, easier to read. We can still see all the information we want, but with a
+nice drop-down ... professional and clean and modern and easy to use for a normal individual. But if someone wants to see more
+detail, then they certainly can."
 
-Same approach as E25: the simple view first, everything else behind drop-downs, nothing removed, checked on the simulator with real data. Coordinate with E28, which touches the trips screens for speed.
+- **Simple view, per drive:** when, how long, which car, and one line in words in the colour the net always had: "Battery gained
+  charge", "Battery lost charge", "No clear gain or loss", "Not judged yet" (`ui/driveVerdict.ts`, the list's old colour rule). A drive
+  in a window excluded for current shows that refusal in full instead; the implausible-readings count stays beside it. No amp-hour
+  figure is on the simple view, so none is shown without its band. The colour now also follows the printed number (a net printed
+  0.0 has no direction); on the real pull that changed no drive.
+- **Details, per drive (inset, as Technical details):** Net charge with its band, Alternator, Starts, unchanged. The card's top opens
+  the drive; Details sits outside that Pressable (the fleet card's VoiceOver rule).
+- **Drop-downs, closed:** "N starts with no drive" and "N events that were not a start", each with its caption and rows in one inset card.
+- **Nothing removed:** on the real pull (28 drives, 34 starts with no drive, 6 not starts), with everything open, the old and new tab
+  show the same strings: 0 removed, 0 shown fewer times, 5 added ("Details", two of the words, two section summaries), every net
+  figure the same text and colour. `tripsScreen.test` opens the starts section before reading a row; nothing else re-pinned.
 
+Not done: the drive screen (`trip/[id].tsx`) is not redesigned; E28 work was landing on it at the same time.
 ## E29. Asked for by Chris, 2026-11-10: hide routine connection losses on Problems and events. BUILT, PR #106 (not merged, not published)
 
 "Have a button for the lost connections to the board, because anytime you walk away from the vehicle, it's going to lose connection ... like you do show connection attempts, so that we're actually seeing real problems and events and not just standard use."
