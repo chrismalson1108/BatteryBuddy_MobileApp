@@ -326,6 +326,9 @@ describe('the export: the per-row offset band and the README follow the rule', (
     const r = decode(build(DEV, 1, SNAPS, T), 'README.txt');
     expect(r).toContain(`CURRENT NOT ZEROED - device ${DEV}:`);
     expect(r).not.toContain(`CURRENT ZEROED - device ${DEV}`);
+    // The caveat itself says it as it was (not "never been zeroed"), and the note points at the csv.
+    expect(r).toContain('This monitor was zeroed with the force option');
+    expect(r).not.toContain('has never been zeroed');
     expect(r).toContain('(zeroed = 1) that the board says was FORCED');
     expect(r).toContain('is not credited and the channel is treated as unzeroed');
     // Even a phone whose own flag says zeroed (it read the forced zero): the board's snapshots decide.

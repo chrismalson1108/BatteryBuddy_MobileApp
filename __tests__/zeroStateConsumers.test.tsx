@@ -67,6 +67,9 @@ const COROLLA = require('./fixtures/corollaZero_1c8f5733ce4a_2026-11-10.json') a
 };
 const CFAE = require('./fixtures/cfaeForcedZero_1c8f5733cfae_2026-11-11.json') as { header: { device: string }; calibration: Record<string, any>[] };
 
+/** What currentCaveat says of a forced zero (bands.FORCED_ZERO_HEAD). */
+const FORCED = 'This monitor was zeroed with the force option';
+
 /** The clock every case runs at: just after the Corolla's newest sample. */
 const NOW_S = COROLLA.samples[COROLLA.samples.length - 1][0] + 600;
 
@@ -167,7 +170,10 @@ describe('earlierBoardHistory: the earlier monitor\'s zero is zeroState\'s (N10)
       forgetEarlierHistory();
       const { soc } = await loadEarlierHistory(await earlierBoard(CFAE.calibration, local), NOW_S);
       expect(soc.caveats?.zeroedNow).toBe(false);
-      expect(soc.caveats?.currentCaveat).toEqual(expect.stringContaining('never been zeroed'));
+      // Said as it was: zeroed with the force option, not "never been zeroed" (review 119-1, wording).
+      expect(soc.caveats?.zeroForced).toBe(true);
+      expect(soc.caveats?.currentCaveat).toEqual(expect.stringContaining(FORCED));
+      expect(soc.caveats?.currentCaveat).not.toContain('never been zeroed');
     }
   });
 
@@ -181,6 +187,7 @@ describe('earlierBoardHistory: the earlier monitor\'s zero is zeroState\'s (N10)
 /* ------------------------------------------------------------------ Diagnostics, disconnected (N11) */
 
 const UNZEROED = 'has never been zeroed';
+const FORCED_SENTENCE = 'This monitor was zeroed with the force option';
 
 /**
  * Diagnostics whose Config read has not answered (a transport, but `cfg` null): the fleet's calibration is `boardChargeCal(snapshots,
@@ -216,7 +223,9 @@ describe('Diagnostics, disconnected: the zero is the fleet\'s calibration, the l
   test('a newest snapshot that is a FORCED zero beside a local 1: unzeroed (review 119-1)', async () => {
     const text = await disconnected(CFAE.calibration, 1);
     expect(text).toContain('Net charge since boot');
-    expect(text).toContain(UNZEROED);
+    // Unzeroed for the band, and said as it was (not "never been zeroed").
+    expect(text).toContain(FORCED_SENTENCE);
+    expect(text).not.toContain(UNZEROED);
     expect(text).not.toContain('Net charge integrates the offset left after the zero');
   });
 });

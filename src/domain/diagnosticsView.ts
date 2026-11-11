@@ -40,7 +40,7 @@ import {
 } from './dataQuality';
 import { isZeroed, offsetSentence, type CaveatContext } from './currentCaveat';
 import { qualifiedReading } from './ocvQuality';
-import { voltsCalibratedAt, type ChargeCal } from './socCharge';
+import { configZeroed, voltsCalibratedAt, type ChargeCal } from './socCharge';
 import { displayRange, displayText, type Qualified } from './qualifier';
 import { firmwareAtLeast } from './resetReason';
 
@@ -658,13 +658,15 @@ export const BOARD_CLOCK_MARGIN_S = 120;
 export function zeroCoversWindow(x: {
   zeroedNow: number | boolean | null | undefined;
   summaryCal: ChargeCal | null | undefined;
-  cfg: Pick<DeviceConfig, 'zeroed' | 'calibratedAt' | 'itcCountsPerC'> | null | undefined;
+  cfg: Pick<DeviceConfig, 'zeroed' | 'zeroForced' | 'calibratedAt' | 'itcCountsPerC'> | null | undefined;
   fromS: number | null | undefined;
 }): boolean {
   if (!isZeroed(x.zeroedNow) || !finite(x.fromS)) return false;
   const c = x.summaryCal;
   if (c?.zeroed === true && finite(c.zeroedAtS) && c.zeroedAtS <= x.fromS - BOARD_CLOCK_MARGIN_S) return true;
-  return x.cfg?.zeroed === true && boardStampPrecedes(x.cfg, x.fromS, BOARD_CLOCK_MARGIN_S);
+  // ⚠️ THE LIVE CONFIG'S ZERO IS configZeroed: a FORCED zero (cfg.zeroForced) is not a zero that covers any window
+  // (OPEN_WORK E38, review 119-1), as socCharge.snapshotZeroed refuses it in the snapshots.
+  return configZeroed(x.cfg) && boardStampPrecedes(x.cfg!, x.fromS, BOARD_CLOCK_MARGIN_S);
 }
 
 const TIER_WORD: Readonly<Record<Qualified['tier'], string>> = {

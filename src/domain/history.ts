@@ -58,7 +58,7 @@
  * Pure; __tests__/history.test.ts.
  */
 import { CHARGING_VOLTS, type Chemistry } from '../device/contract';
-import { cdrCurveUncertainty, currentOffsetBandA, counterTerms, impliedCcaRange, type OffsetCal } from './bands';
+import { cdrCurveUncertainty, currentOffsetBandA, counterTerms, FORCED_ZERO_HEAD, impliedCcaRange, type OffsetCal } from './bands';
 import { isChemistry } from './chemistry';
 import { currentCaveat, isZeroed, zeroDriftCaveat } from './currentCaveat';
 import { coveringAnnotations, DQ_POLICY, isDqKind, type DqAnnotation, type DqKind, type DqPurpose } from './dataQuality';
@@ -358,7 +358,7 @@ export interface SocHistory {
    * unzeroed or once the itc is set); `zeroedNow` which of the two applies. Absent from an old caller's
    * result; the caption then falls back to the generic sentence.
    */
-  caveats?: { zeroedNow: boolean; currentCaveat: string | null; driftCaveat: string | null };
+  caveats?: { zeroedNow: boolean; currentCaveat: string | null; driftCaveat: string | null; zeroForced?: boolean };
 }
 
 /** A row of the board's log as socHistoryHours reads it (DB SampleRow fits). */
@@ -868,13 +868,18 @@ export function socHistory(a: {
   // current fields, zeroed only when the calibration says so AND a passed devices.zeroed agrees. The zero's
   // time does not matter here - a zero of unknown age is still in effect now.
   const zeroedNow = baseCal.zeroed === true && (a.zeroed === undefined || isZeroed(a.zeroed));
+  // ⚠️ A FORCED ZERO IS SAID AS IT WAS (bands.FORCED_ZERO_HEAD, E38 review 119-1): the channel is unzeroed for the band, and
+  // the caveat must not say "never been zeroed" of a board that was zeroed with the force option.
+  const zeroForcedNow = !zeroedNow && baseCal.zeroForced === true;
   const caveatCal: OffsetCal = {
     shuntMicroOhm: baseCal.shuntMicroOhm, zeroed: zeroedNow, zeroTempC: baseCal.zeroTempC,
     itcCountsPerC: baseCal.itcCountsPerC, shuntVerified: baseCal.shuntVerified, deviceId,
+    ...(zeroForcedNow ? { zeroForced: true } : {}),
   };
   const tCav = tNow == null ? null : (currentOffsetBandA(caveatCal, tNow + 1).a > currentOffsetBandA(caveatCal, tNow).a ? tNow + 1 : tNow);
   const caveats = {
     zeroedNow,
+    ...(zeroForcedNow ? { zeroForced: true } : {}),
     currentCaveat: currentCaveat(zeroedNow, { cal: caveatCal, tempC: tCav, ratedAh: cap?.ah ?? null }),
     driftCaveat: zeroDriftCaveat(caveatCal, tCav),
   };
@@ -934,7 +939,9 @@ export function socHistoryCaption(h: SocHistory, zeroed: number | boolean | null
       parts.push(`The shaded band is the count's range since its last re-anchor this phone knows of (${tierWord(q.tier)} at the newest banded hour), `
         + `widest from: ${names.join('; ')}.`);
       if (!zeroedNow && h.offsetPtsPerDay != null) {
-        parts.push(`The current channel has never been zeroed, so the offset part alone grows by up to ${h.offsetPtsPerDay.toFixed(1)} points a day at the newest logged temperature; zeroing it (vehicle cable off the busbar) is what shrinks it.`);
+        // A forced zero is not "never zeroed" (bands.FORCED_ZERO_HEAD, E38 review 119-1): said as it was.
+        const head = h.caveats?.zeroForced === true ? FORCED_ZERO_HEAD : 'The current channel has never been zeroed';
+        parts.push(`${head}, so the offset part alone grows by up to ${h.offsetPtsPerDay.toFixed(1)} points a day at the newest logged temperature; ${h.caveats?.zeroForced === true ? 're-zeroing' : 'zeroing'} it (vehicle cable off the busbar) is what shrinks it.`);
       }
     }
     const b = h.breaks;

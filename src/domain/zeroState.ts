@@ -43,6 +43,11 @@
  *       - a real zero followed by a forced one is unzeroed again: the board's current zero is the forced one;
  *       - NULL `zero_forced` (firmware before 0.34, a mirror row without the column) is "not reported", not "forced":
  *         judged as before the bit existed.
+ *       - the calibration carries `zeroForced` (and `zeroForcedAtS`, when the forced zero can have taken effect) so every caveat
+ *         SAYS it as it was - "zeroed with the force option, the zero is not trusted", never "has never been zeroed" - for a
+ *         window that began under it (socCharge.calForWindow);
+ *       - the live Config gets the same rule (socCharge.configZeroed / configZeroForced: zeroed and not forced) wherever a
+ *         screen holds it while connected (Diagnostics, zeroCoversWindow), and the alerts' point rule asks pointRuleZeroed.
  *     What this does not see: the local flag with NO snapshot (rule 2) cannot say whether the zero it read was forced.
  *     The Config read that writes the flag records a snapshot of the same frame (store.ts), so that is only a lost write.
  *     Rule 5 reads the RAW `zeroed` of each snapshot on purpose: the local flag is written from the raw cfg.zeroed,
@@ -124,4 +129,20 @@ export function boardChargeCal(
   const z = boardZeroState(s, localZeroed, opts);
   if (!s.length) return { deviceId, zeroed: z.zeroed, zeroedAtS: z.zeroedAtS };
   return { ...chargeCalFromSnapshots(s, deviceId), zeroed: z.zeroed, zeroedAtS: z.zeroedAtS };
+}
+
+/**
+ * ⚠️ THE ALERTS' POINT RULE (store.ts runAlertPass -> AlertContext.zeroed -> parasitic.pointRuleSeverity): `true` lets
+ * parasitic_drain accuse the car from ONE telemetry reading, on a board whose zero is credited. It has always read this
+ * phone's devices.zeroed (a live pass runs after this connect's Config read wrote the flag and a snapshot together), and a
+ * forced zero is a zero in that flag (written from the raw cfg.zeroed). It must not accuse a car from a zero the board
+ * says was forced - one that "may hold real current" (OPEN_WORK E38, review 119-1) - so the flag is refused when the fleet's
+ * calibration for the board (boardChargeCal) says its newest zero is forced. Otherwise unchanged: NULL stays null (never
+ * read), a 0 stays false, a 1 stays true. The wider side.
+ */
+export function pointRuleZeroed(
+  localZeroed: number | boolean | null | undefined, cal: { zeroForced?: boolean | null } | null | undefined,
+): boolean | null {
+  if (localZeroed == null) return null;
+  return yes(localZeroed) && cal?.zeroForced !== true;
 }

@@ -31,6 +31,7 @@ import { PHONE_LIVE_SOC_METHOD, capacityFor, freshenLoadedSocState, freshestCoun
 import type { WearTrend } from '../domain/wearTrend';
 import type { PreliminaryEol } from '../domain/eolPreliminary';
 import { gapShowsActivity, type ChargeInputs } from '../domain/socCharge';
+import { pointRuleZeroed } from '../domain/zeroState';
 import { noteLiveEngine, resetLiveEngine } from './liveEngine';
 import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
 import { clearGapUnverified, loadPersistedSocState, markGapUnverified, persistSocState, unverifiedGapFrom } from './socPersist';
@@ -2732,8 +2733,10 @@ export async function runAlertPass(): Promise<number> {
       installedAt: f.battery?.installed_at ?? null,
       lastSeenAt: f.device.last_seen_at,
       now,
-      // null = never read Config from this board; the rule treats it as unzeroed.
-      zeroed: f.device.zeroed == null ? null : f.device.zeroed === 1,
+      // null = never read Config from this board; the rule treats it as unzeroed. ⚠️ A FORCED ZERO IS NOT A ZERO for the
+      // point rule either (zeroState.pointRuleZeroed, OPEN_WORK E38 review 119-1): the flag is the raw cfg.zeroed, 1 after a
+      // forced zero, and one reading must not accuse the car from a zero the board says may hold real current.
+      zeroed: pointRuleZeroed(f.device.zeroed, f.chargeInputs?.cal),
       firmware: f.device.firmware,
       recentBoots: boots ? { n6h: boots.n, lastResetReason: boots.lastResetReason } : null,
       rinJump: rinJumpFromFlags(est?.flags),

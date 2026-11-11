@@ -177,6 +177,12 @@ export interface CountContext {
 export type ChargeCal = OffsetCal & {
   voltsCalibrated?: boolean | null; selfCurrentSet?: boolean | null; zeroedAtS?: number | null;
   /**
+   * The LATEST the board's FORCED zero (zeroForced) can have taken effect, epoch s, as zeroedAtS is for a real one: the
+   * first read of the newest unbroken run of forced-zero snapshots at the same zero temperature, or calibrated_at when
+   * later. A window that began before it was not under that zero (calForWindow drops zeroForced for it).
+   */
+  zeroForcedAtS?: number | null;
+  /**
    * The LATEST the voltage calibration can have taken effect, epoch s (chargeCalFromSnapshots). A reading
    * older than this - or any reading when it is unknown - was taken with the gain uncalibrated
    * (voltsCalibratedAt).
@@ -207,9 +213,14 @@ export function voltsCalibratedAt(cal: ChargeCal | null | undefined, readingEpoc
  * the caller says when the zero took effect (zeroedAtS); the app always does (chargeCalFromSnapshots).
  */
 export function calForWindow(cal: ChargeCal | null | undefined, windowFromS: number | null): OffsetCal {
-  const c: ChargeCal = cal ?? {};
+  let c: ChargeCal = cal ?? {};
   if (c.zeroed === true && c.zeroedAtS !== undefined && !(finite(c.zeroedAtS) && finite(windowFromS) && c.zeroedAtS <= windowFromS)) {
-    return { ...c, zeroed: false };
+    c = { ...c, zeroed: false };
+  }
+  // The same rule for the WORDING of a forced zero: a window that began before the forced zero was not under it, so it
+  // is plainly unzeroed, not "zeroed with the force option".
+  if (c.zeroForced === true && c.zeroForcedAtS !== undefined && !(finite(c.zeroForcedAtS) && finite(windowFromS) && c.zeroForcedAtS <= windowFromS)) {
+    c = { ...c, zeroForced: false };
   }
   return c;
 }
@@ -939,6 +950,19 @@ export function snapshotZeroForced(r: Pick<CalSnapshot, 'zeroed' | 'zero_forced'
 }
 
 /**
+ * The same rule on the LIVE Config (DeviceConfig: zeroed, zeroForced - NULL / absent = not reported, never forced), for a
+ * screen that holds the board's answer while connected (Diagnostics): zeroed and not forced.
+ */
+export function configZeroed(c: { zeroed?: boolean | null; zeroForced?: boolean | null } | null | undefined): boolean {
+  return c != null && c.zeroed === true && c.zeroForced !== true;
+}
+
+/** The live Config reports a zero the board says was forced: the case configZeroed refuses. */
+export function configZeroForced(c: { zeroed?: boolean | null; zeroForced?: boolean | null } | null | undefined): boolean {
+  return c != null && c.zeroed === true && c.zeroForced === true;
+}
+
+/**
  * The board's calibration from its Config snapshots, as chargeFigure's cal (fleetCharge, the screens, the
  * replay): the newest snapshot's zero, zero temperature and voltage calibration, the newest shunt any
  * snapshot reported, voltsCalibratedAtS (built as zeroedAtS is, from the volts_calibrated run), and zeroedAtS - the LATEST the zero can have taken effect: the first read of the
@@ -975,8 +999,18 @@ export function chargeCalFromSnapshots(snaps: readonly CalSnapshot[], deviceId: 
     zeroedAtS = s[k].read_at;
     if (finite(newest.calibrated_at) && newest.calibrated_at <= newest.read_at) zeroedAtS = Math.max(zeroedAtS, newest.calibrated_at);
   }
+  // A forced zero is unzeroed (zeroed false, no zeroedAtS) but a different thing to SAY: it was zeroed, with the force
+  // option. Carried only when it is so, with when it can have taken effect (the run's first read, as for a real zero).
+  let forced: { zeroForced: true; zeroForcedAtS: number | null } | null = null;
+  if (snapshotZeroForced(newest)) {
+    let k = s.length - 1;
+    while (k > 0 && snapshotZeroForced(s[k - 1]) && (s[k - 1].zero_temp_c ?? null) === (newest.zero_temp_c ?? null)) k--;
+    let at: number = s[k].read_at;
+    if (finite(newest.calibrated_at) && newest.calibrated_at <= newest.read_at) at = Math.max(at, newest.calibrated_at);
+    forced = { zeroForced: true, zeroForcedAtS: at };
+  }
   return {
     deviceId, shuntMicroOhm: shunt, zeroed, zeroTempC: newest?.zero_temp_c ?? null, voltsCalibrated,
-    zeroedAtS, voltsCalibratedAtS,
+    zeroedAtS, voltsCalibratedAtS, ...(forced ?? {}),
   };
 }

@@ -72,6 +72,8 @@ export function tripCalAt(cal: TripCal | OffsetCal | null | undefined, fromS: nu
   return {
     shuntMicroOhm: out.shuntMicroOhm, zeroed: out.zeroed, zeroTempC: out.zeroTempC,
     itcCountsPerC: out.itcCountsPerC, shuntVerified: out.shuntVerified, deviceId: out.deviceId,
+    // The wording of a forced zero, for a window that began under it (calForWindow); absent otherwise, as ever.
+    ...(out.zeroForced === true ? { zeroForced: true } : {}),
   };
 }
 

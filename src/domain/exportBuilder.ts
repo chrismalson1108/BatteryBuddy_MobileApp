@@ -1957,7 +1957,8 @@ function readme(
     // exporting phone's last read, NULL on one that never connected, and this said "CURRENT NOT ZEROED (zero state
     // never read)" above a calibration.csv that records the zero.
     const zero = boardZeroState(ctxOf(dv).cal, dv.zeroed ?? null);
-    const caveat = currentCaveat(zero.zeroed, { cal: { deviceId: dv.device_id } });
+    // A forced zero is said as it was, not "never been zeroed" (zeroState basis 'forced', currentCaveat's forced sentence).
+    const caveat = currentCaveat(zero.zeroed, { cal: { deviceId: dv.device_id, ...(zero.basis === 'forced' ? { zeroForced: true } : {}) } });
     if (!caveat) {
       // A zeroed board keeps the drift caveat until its itc is set (B3.4: zeroDriftCaveat wherever
       // currentCaveat appears).

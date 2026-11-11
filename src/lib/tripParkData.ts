@@ -67,6 +67,9 @@ export function offsetCalFrom(
   const cal: TripCal = {
     deviceId, shuntMicroOhm: c.shuntMicroOhm ?? null, zeroed: c.zeroed === true, zeroTempC: c.zeroTempC ?? null,
     zeroedAtS: c.zeroedAtS ?? null,
+    // A forced zero (socCharge.snapshotZeroed): unzeroed, but said as it was - zeroed with the force option - for a window
+    // that began under it. Carried only when so.
+    ...(c.zeroForced === true ? { zeroForced: true, zeroForcedAtS: c.zeroForcedAtS ?? null } : {}),
     itcCountsPerC: itc,
     itcAtS: itc != null ? runStartS(s, (r) => r.itc_counts_per_c ?? null) : null,
     shuntVerified: verified,

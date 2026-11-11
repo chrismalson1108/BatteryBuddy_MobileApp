@@ -7,7 +7,7 @@ import { useShallow } from 'zustand/react/shallow';
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { liveEngineWatch } from '../../state/liveEngine';
-import { phoneCountQualified, snapshotZeroed, stopForReading, voltsCalibratedAt, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
+import { phoneCountQualified, snapshotZeroed, snapshotZeroForced, stopForReading, voltsCalibratedAt, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
 import { historyAnchors } from '../../lib/crankAnchors';
 import { markCrankContext, markFrozenAnchors, markFrozenTemps, tempInvalidAtFor, tempValidAt } from '../../lib/tempHealth';
 import { CHARGING_VOLTS, CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
@@ -834,6 +834,8 @@ export default function VehicleScreen() {
     // The newest Config snapshot before the devices row, which can lag it (B4.1 review round 2): the same
     // order the live caveat uses, so the band, the caveat and the Ah precision agree.
     zeroed: zeroedFlag,
+    // A forced zero is said as it was (bands.FORCED_ZERO_HEAD, E38 review 119-1): the fleet's calibration says so, else the newest snapshot.
+    ...((ci?.cal ? ci.cal.zeroForced === true : snapshotZeroForced(latestCal)) ? { zeroForced: true } : {}),
     zeroTempC: latestCal?.zero_temp_c ?? ci?.cal?.zeroTempC ?? null,
     itcCountsPerC: latestCal?.itc_counts_per_c ?? null,
     shuntVerified: latestCal?.shunt_verified === 1,
