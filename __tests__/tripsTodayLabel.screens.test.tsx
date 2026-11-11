@@ -185,6 +185,37 @@ describe('E36: the Trips tab names the day, and the day moves', () => {
     expect(flat(r)).not.toContain('Yesterday 7:36 PM');
   });
 
+  it('a midnight timer that fires with the day UNCHANGED (clock set back, or the time zone moved west) is re-armed, and still moves the day at the next midnight', async () => {
+    // Ship-gate review of #115: the timer was re-armed only when the day key changed. refresh() on an unchanged day sets
+    // the same string, nothing renders, the effect does not run again, and the tab had no midnight timer from then on.
+    const r = await mount();
+    expect(flat(r)).toContain('Today 7:36 PM');
+    const armed = jest.getTimerCount();
+    expect(armed).toBeGreaterThan(0);
+    const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+
+    // 23:30 on 11-10, the timer set for 00:00:00.5. The phone's clock is set back to 20:00 (a fake clock keeps a timer's
+    // remaining delay when the system time moves), so the timer fires 30 min later at 20:30 - still 11-10.
+    jest.setSystemTime(at(11, 10, 20, 0));
+    await act(async () => { jest.advanceTimersByTime(30 * 60 * 1000 + 500); });
+    await settle();
+    expect(localDayKey()).toBe('2026-11-10');
+    expect(flat(r)).toContain('Today 7:36 PM');   // the day did not move: nothing to change on screen ...
+
+    // ... but the timer was fired, and a new one is armed for the midnight that is now 3.5 h away.
+    const midnight = msUntilLocalMidnight() + 500;
+    expect(midnight).toBeGreaterThan(3 * 60 * 60 * 1000);
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === midnight)).toBe(true);
+    expect(jest.getTimerCount()).toBe(armed);
+
+    // Across that midnight the day moves with nothing else happening: "Yesterday", not a stale "Today".
+    await act(async () => { jest.advanceTimersByTime(4 * 60 * 60 * 1000); });
+    await settle();
+    expect(localDayKey()).toBe('2026-11-11');
+    expect(flat(r)).toContain('Yesterday 7:36 PM');
+    expect(flat(r)).not.toContain('Today');
+  });
+
   it('the timer is cleared when the tab unmounts, and the foreground listener is removed', async () => {
     const r = await mount();
     expect(jest.getTimerCount()).toBeGreaterThan(0);

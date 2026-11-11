@@ -58,12 +58,14 @@ export function useLocalDay(): { today: string; refresh: () => void } {
   const [today, setToday] = useState(() => localDayKey());
   const refresh = useCallback(() => setToday(localDayKey()), []);
   useOnResume(refresh);
-  // Re-armed each time the day moves; cleared on unmount. A timer set before the phone slept may fire late or not at
-  // all - the foreground hook above covers that.
+  // Re-armed after every fire, whether or not the day moved (a clock set back or a zone change leaves the key as it
+  // was, and a timer keyed on the day alone would then never be set again); cleared on unmount. A timer set before the
+  // phone slept may fire late or not at all - the foreground hook above covers that.
+  const [fired, setFired] = useState(0);
   useEffect(() => {
-    const id = setTimeout(refresh, msUntilLocalMidnight() + MIDNIGHT_MARGIN_MS);
+    const id = setTimeout(() => { refresh(); setFired((n) => n + 1); }, msUntilLocalMidnight() + MIDNIGHT_MARGIN_MS);
     return () => clearTimeout(id);
-  }, [today, refresh]);
+  }, [today, fired, refresh]);
   return { today, refresh };
 }
 
