@@ -30,6 +30,7 @@ import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Scr
 import { CrankWaveformChart } from '../../ui/charts';
 import { space, type as T, useTheme } from '../../ui/theme';
 import { crankIdentityText } from '../../domain/crankKey';
+import { rest8hFromFlags } from '../../device/codec';
 
 export default function CrankDetailScreen() {
   const { id, vehicle } = useLocalSearchParams<{ id: string; vehicle?: string }>();
@@ -635,7 +636,11 @@ export default function CrankDetailScreen() {
               {restUncertain && !partial ? (
                 <Caption>
                   {loaded
-                    ? '• A load was already drawing current when the starter engaged, so the rest voltage was read under load. The resistance takes the change in current from that load, and the charge the health gate needs comes only from a rested reading before the start, never from this voltage.'
+                    // A loaded start's flag is about the moment of the start, not the parking before it: when the board
+                    // stamped REST_8H (8 h or more since the engine last ran, on a synced clock) the battery itself had
+                    // rested, and the screen says so rather than leave "rest uncertain" to read as a short rest (Chris,
+                    // 2026-11-11, Corolla #3 after 17 h parked).
+                    ? `• ${rest8hFromFlags(event.flags) ? 'The car had been parked for 8 hours or more before this start, so the battery itself had rested. But a' : 'A'} load was already drawing current when the starter engaged, so the rest voltage was read under load. The resistance takes the change in current from that load, and the charge the health gate needs comes only from a rested reading before the start, never from this voltage.`
                     : '• The battery had not been at rest long before this start, so the rest voltage — and therefore the resistance — is softer than usual.'}
                 </Caption>
               ) : null}

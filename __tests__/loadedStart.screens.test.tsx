@@ -104,6 +104,12 @@ const COROLLA_2 = (at: number): CrankEvent => ({
   rInt: 0.003879, ccaEst: 1373, tempC: 44.31, sampleCount: 6162, flags: 0x444e, bucketMs: 0.256, prePoints: 976,
   vMax: 12.538, iMax: 20.097544, iAtVmin: -810.700012, tVminMs: -5, tIpeakMs: -5, tRecoverMs: 996, tCatchMs: 1015,
 });
+/** 1c8f5733ce4a #3 as stored: 2026-11-11 12:58 CST after about 17 h parked; REST_8H and REST_UNCERTAIN (10.7 A pre-load). */
+const COROLLA_3 = (at: number): CrankEvent => ({
+  seq: 3, uptimeMs: 66044752, epochS: at, vRest: 12.317595, vMin: 9.229, iPeak: -804.5, durationMs: 1561,
+  rInt: 0.003952, ccaEst: 1295, tempC: 32, sampleCount: 6092, flags: 17614, bucketMs: 0.256, prePoints: 976,
+  vMax: 12.326, iMax: 18.316414, iAtVmin: -792.200012, tVminMs: -4, tIpeakMs: -5, tRecoverMs: 945, tCatchMs: 1106,
+});
 /** 441d644f733a #1 and #2 as stored, 6 s apart. */
 const L733A_1 = (at: number): CrankEvent => ({
   seq: 1, uptimeMs: 512558, epochS: at, vRest: 12.693978, vMin: 8.458, iPeak: -873.799988, durationMs: 1074,
@@ -165,6 +171,19 @@ describe('the crank screen', () => {
     expect(text).toContain(`Resistance at 25 °C ${(resistanceAt25C_Cdr(0.003879, 44.31) * 1000).toFixed(2)} mΩ (CDR temperature curve)`);
     expect(text).toMatch(/Implied cranking ability not from a start the health figure refuses/);
     expect(text).toContain('A load was already drawing current when the starter engaged, so the rest voltage was read under load.');
+    expect(text).not.toContain('softer than usual');
+  });
+
+  it('Corolla #3 after 17 h parked: the caveat says the battery had rested (REST_8H) and that the load was at the start', async () => {
+    const dev = 'loaded000083';
+    const at = NOW - 30 * H;
+    const { vid } = await addVehicle(dev, [COROLLA_1(at), COROLLA_2(at), COROLLA_3(at + 17 * H + 2 * 1941)]);
+    setParams({ id: `${dev}:3`, vehicle: vid });
+    const C = require('../src/app/crank/[id]').default;
+    const text = flat(await mount(<C />));
+    expect(text).toContain('Measured from a loaded start: about 10.7 A was already flowing when the starter engaged');
+    expect(text).toContain('The car had been parked for 8 hours or more before this start, so the battery itself had rested. But a load was already drawing current when the starter engaged, so the rest voltage was read under load.');
+    expect(text).not.toContain('had not been at rest long');
     expect(text).not.toContain('softer than usual');
   });
 
