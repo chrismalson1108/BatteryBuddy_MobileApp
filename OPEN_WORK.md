@@ -19,7 +19,67 @@ section Z for the current state.
 
 ---
 
-## E33. Asked for by Chris, 2026-11-10: two starts recorded at 15:50 on Luke's board (0.46.0) where one was expected. Diagnosed; app fix BUILT (PR #110, not merged, not published), firmware proposal NOT BUILT
+## E38. Found 2026-11-11 (added to Chris's list): a phone that never connected to a board shows it as never zeroed. BUILT, draft PR #119 (`domain/zeroState.ts`: synced snapshots decide; the local flag only when there are none)
+
+**What happens.** The Corolla's 11-10 19:36 drive reads differently depending on the phone:
+- on Chris's phone (connected to 1c8f5733ce4a): "Zeroed at 27 °C … 405 mA", "+0.10 Ah ± 0.07", "Battery gained charge";
+- on a database built from the cloud: "never been zeroed … 992 mA", "± 0.14 Ah", "No clear gain or loss".
+
+**Cause.** `devices.zeroed` is local-only. `sync.ts` says "zeroed has no cloud column", and only `store.ts setDeviceZeroed` sets it, when this phone reads the board's config. `tripCalAt(cal, fromS, deviceZeroed)` treats any deviceZeroed that is not undefined and not zeroed (null included) as unzeroed. That vetoes the synced `device_calibration` snapshots, which do record the zero (calibrated_at 1794351923, zero_counts 543, 27 °C).
+
+**Affected.** A second phone, a reinstall, or a phone that has not connected since the zero. `earlierBoardHistory.ts` already prefers the snapshots; other consumers need checking.
+
+## E37. Asked for by Chris, 2026-11-11: redesign the Drive screen like the others. BUILT per Chris's 2026-11-11 direction (below), draft PR #116 at 8615a36: summary (when, car, distance, duration, starts, one battery pill), the map, then DETAILS with every row closed. No average speed: the phone route often starts minutes into a drive (19 of 34 real drives), so it would understate speed
+
+"When you're done with all that, you're supposed to update this trip screen, you know, like we have been with the rest of the stuff. The map should, you know, be just as detailed as it was, you know, before, but improve this screen."
+
+Same approach as E25 and E30:
+- the simple view first, everything else behind drop-downs;
+- nothing removed, proven by a string inventory;
+- checked on the simulator with real data.
+
+The map keeps every recorded fix and its colours. `routeRuns` draws every consecutive pair of fixes, as verified in the PR #108 review. Route density is set at capture: `tripTracker.ts`, `DISTANCE_M` 25 m, `INTERVAL_MS` 10 s, Balanced accuracy. The Corolla's 11-10 19:36 drive has 52 fixes in 7 min (median gap 4 s, one gap of 53 s), which is why its route reads as straight segments.
+
+Chris, 2026-11-11, on the first build of #116: "Do just a clean summary up top, the map, and then below that you could have, you know, the grimy information. Like you could do miles traveled, time, etc. for the summary, but then put all that like unnecessary information that's not pleasing to the consumer down below everything, and, you know, either hidden or whatever you think is best ... We should be following good UI, UX laws." Sentences like "The net is within its band (± 0.14 Ah) of zero, so this drive cannot say…" do not belong in the summary.
+
+## E36. Asked for by Chris, 2026-11-11: the Trips tab labels yesterday's drives "Today". BUILT, draft PR #115 (not merged, not published)
+
+At 09:04 CST on 11-11 (JS build 75), every drive from 11-10 read "Today 7:36 PM", "Today 7:04 PM", and so on down the list. Two JS 75 changes are suspects:
+- PR #111 rebuilds a drive card only when its own data changes;
+- PR #108 caches each board's drives until its data changes.
+
+Either can keep a "Today" worked out yesterday after midnight passes, or after the app resumes on a new day. Day-relative labels must follow the clock, not the data.
+
+## E35. Asked for by Chris, 2026-11-11: My Vehicles must always show state of charge, with its age. BUILT, draft PR #117 (not merged, not published)
+
+"Why is it showing the state of charge on Luke's detailed vehicle screen, but not on the main vehicle screen? It should always show the state of charge, even if it's quite a bit ago. It should then just say, you know, maybe 5 days ago, 20 hours ago, etc."
+
+At 09:00 on 11-11, Luke v2.2's card on My Vehicles showed "—" and "no reading yet". The car screen showed 100 %, "last rest, 21 h ago · has been driven since · Well charged". The two read charge through different paths: the list goes through `state/fleetCharge.ts` and `vehicleView.chargeEmptyHint`, the car screen through `chargeFigure`. Make the list show what the car screen shows, with the reading's age. Never a figure the car screen withholds, and never an old figure without its age.
+
+**Cause, found on production rows (PR #117):**
+1. The two screens built the last rest from different windows. The list used the 26 h before now, so it began 12 h into Luke's 17.4 h rest, read the rest as 5.4 h old, failed the settling bound and fell through to "not measured".
+2. The 01:41Z retraction arrived in an annotation-only pull that never refreshed the fleet.
+
+**Fix:** one loader (`state/restInputs.ts`) and one figure function (`domain/shownCharge.ts`) for both screens. Annotation, temperature-reference, calibration and detector pulls now refresh the fleet. Ages read "N min ago", "21 h ago", "5 days ago", then weeks.
+
+## E34. Asked by Chris, 2026-11-11: why the normalized internal resistance is not shown for the Silverback Corolla's starts. APPROVED by Chris 2026-11-11 ("go ahead and make the fix"), BUILT, draft PR #118; publish only with the batch, on his word
+
+Board 1c8f5733ce4a, 2021 Corolla, firmware 0.46.0, zeroed 11-10 at 27 C. Both starts carry REST_UNCERTAIN because the earliest quarter of the pre-window carried load:
+- #1: 18.8 A; r_int 3.83 mOhm at 34 C;
+- #2: 10.6 A; r_int 3.88 mOhm at 44 C.
+
+The limit is 5 A (`RestWindow.h kMaxRestAmps`). The app then withholds R and therefore R25.
+
+On 733a, seven load-flagged starts minutes to hours after the previous start sit -3.3 % to +5.2 % from the clean-start fit, mean +0.6 %. The clean residual sd is 2.5 %. The re-crank 6 s after an attempt is -6.5 %. The board's r_int already takes dI from the pre-crank current.
+
+Proposed, NOT BUILT (it loosens a guard, so Chris decides):
+- Admit R for a REST_UNCERTAIN start whose previous start is more than 120 s earlier and whose pre-window load is steady, labelled as measured from a loaded start.
+- Take SOC for the SOH gate from the last rested anchor, never from the loaded v_rest.
+- Keep refusing re-cranks.
+- Show dI from the pre-crank current in the formula.
+- Mark the Corolla's figures Estimated: its loads (10-19 A) exceed the 733a evidence (5-8 A).
+
+## E33. Asked for by Chris, 2026-11-10: two starts recorded at 15:50 on Luke's board (0.46.0) where one was expected. Diagnosed; app fix SHIPPED in JS build 75 (release PR #112, published 2026-11-11 01:40Z) via PR #110; firmware proposal NOT BUILT
 
 "Take a look at the new starts that Luke did with version 46. It looks like there was 2 starts at 350. There's only one. And like one looks correct, one looks wrong."
 
@@ -36,13 +96,13 @@ Board `1c8f5733cfae`, 2016 Camry. Stored as re-keyed seqs because the phone alre
 - **Luke, optional.** `crank floor 21` over the console makes the next start #22, so new starts stop being re-keyed.
 - **Follow-up, not built.** On a partly recorded NO_START the crank screen still says "no catch - the engine did not start" and "ran much longer than a normal start". Neither is known when the front of the record is missing. No record in the data is both: #13 caught.
 
-## E32. Asked for by Chris, 2026-11-10: on the car screen, Battery and monitor is always open, below the drop-downs, and Manage this vehicle is a drop-down at the very bottom. BUILT, PR #109 (not merged, not published)
+## E32. Asked for by Chris, 2026-11-10: on the car screen, Battery and monitor is always open, below the drop-downs, and Manage this vehicle is a drop-down at the very bottom. SHIPPED in JS build 75 (release PR #112, published 2026-11-11 01:40Z) via PR #109
 
 "Under all the drop downs, it should have the battery and monitor part not as a drop down and there all the time. Then a manage this vehicle as a drop down at the very bottom. Make this change after everything else."
 
 Order: Last start, Parked current, End of life, Technical details (drop-downs), then Battery and monitor shown in full with no toggle, then the actions, then Manage this vehicle (drop-down, last). The collapsed-default contract test changes deliberately: "Rated cold cranking amps" becomes visible while the screen is collapsed.
 
-## E31. Asked for by Chris, 2026-11-10: Luke's car withholds state of charge for "interleaved log streams". BUILT, branch `fix/interleave-false-positives` (not merged, not published; the cloud retraction not run)
+## E31. Asked for by Chris, 2026-11-10: Luke's car withholds state of charge for "interleaved log streams". SHIPPED in JS build 75 (release PR #112, published 2026-11-11 01:40Z) via PR #107; the 18 rows retracted and the 11-05 BENCH row added in Supabase, 2026-11-11 01:41Z
 
 The fault: Luke v2.2 (1c8f5733cfae) showed charge withheld - "the last rest is inside a data-quality window that excludes resting
 voltage (interleaved log streams)". Classified from the raw samples, all 51 INTERLEAVED rows in the cloud:
@@ -95,7 +155,7 @@ and nothing in it dropped; each half has occurred separately, the combination ha
 - `scripts/backtest/build_dataset.py`'s tracker has neither rule. They change nothing on the two dataset boards, so the fixtures
   stand; a dataset rebuilt from a 0.34+ board would differ from the app there.
 
-## E30. Asked for by Chris, 2026-11-10: a cleaner Trips page, like the car screen (E25). BUILT, branch `feat/trips-redesign` PR #111 (not merged, not published)
+## E30. Asked for by Chris, 2026-11-10: a cleaner Trips page, like the car screen (E25). SHIPPED in JS build 75 (release PR #112, published 2026-11-11 01:40Z) via PR #111
 
 "Update it like we did the vehicles so that it is cleaner, easier to read. We can still see all the information we want, but with a
 nice drop-down ... professional and clean and modern and easy to use for a normal individual. But if someone wants to see more
@@ -114,12 +174,12 @@ detail, then they certainly can."
   figure the same text and colour. `tripsScreen.test` opens the starts section before reading a row; nothing else re-pinned.
 
 Not done: the drive screen (`trip/[id].tsx`) is not redesigned; E28 work was landing on it at the same time.
-## E29. Asked for by Chris, 2026-11-10: hide routine connection losses on Problems and events. BUILT, PR #106 (not merged, not published)
+## E29. Asked for by Chris, 2026-11-10: hide routine connection losses on Problems and events. SHIPPED in JS build 75 (release PR #112, published 2026-11-11 01:40Z) via PR #106
 
 "Have a button for the lost connections to the board, because anytime you walk away from the vehicle, it's going to lose connection ... like you do show connection attempts, so that we're actually seeing real problems and events and not just standard use."
 - **Follow-up, not built.** `loadTimeline` also caps link rows (`listAllLinkEvents(sinceS, 2000)`). If that cap is hit, the oldest drops could lose the "run of drops" check and be hidden. Real data is well under it (1,327 rows in 40 days across three boards). Handle it the way the 1000-row app_events cap is handled.
 
-## E28. Asked for by Chris, 2026-11-10: "the mobile app feels pretty slow" (Trips, a large drive, vehicle -> Last start). BUILT, branch `perf/smooth-screens` (not merged, not published)
+## E28. Asked for by Chris, 2026-11-10: "the mobile app feels pretty slow" (Trips, a large drive, vehicle -> Last start). SHIPPED in JS build 75 (release PR #112, published 2026-11-11 01:40Z) via PR #108
 
 Chris: "If I go to trips, sometimes it'll take a second to load. If I go to a larger trip, the phone will freeze until it
 updates. When I go to vehicle details and then to last start, it lags ... Is it data stored on the phone versus the cloud?"
