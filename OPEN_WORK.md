@@ -50,11 +50,17 @@ At 09:04 CST on 11-11 (JS build 75), every drive from 11-10 read "Today 7:36 PM"
 
 Either can keep a "Today" worked out yesterday after midnight passes, or after the app resumes on a new day. Day-relative labels must follow the clock, not the data.
 
-## E35. Asked for by Chris, 2026-11-11: My Vehicles must always show state of charge, with its age. IN PROGRESS
+## E35. Asked for by Chris, 2026-11-11: My Vehicles must always show state of charge, with its age. BUILT, draft PR #117 (not merged, not published)
 
 "Why is it showing the state of charge on Luke's detailed vehicle screen, but not on the main vehicle screen? It should always show the state of charge, even if it's quite a bit ago. It should then just say, you know, maybe 5 days ago, 20 hours ago, etc."
 
 At 09:00 on 11-11, Luke v2.2's card on My Vehicles showed "—" and "no reading yet". The car screen showed 100 %, "last rest, 21 h ago · has been driven since · Well charged". The two read charge through different paths: the list goes through `state/fleetCharge.ts` and `vehicleView.chargeEmptyHint`, the car screen through `chargeFigure`. Make the list show what the car screen shows, with the reading's age. Never a figure the car screen withholds, and never an old figure without its age.
+
+**Cause, found on production rows (PR #117):**
+1. The two screens built the last rest from different windows. The list used the 26 h before now, so it began 12 h into Luke's 17.4 h rest, read the rest as 5.4 h old, failed the settling bound and fell through to "not measured".
+2. The 01:41Z retraction arrived in an annotation-only pull that never refreshed the fleet.
+
+**Fix:** one loader (`state/restInputs.ts`) and one figure function (`domain/shownCharge.ts`) for both screens. Annotation, temperature-reference, calibration and detector pulls now refresh the fleet. Ages read "N min ago", "21 h ago", "5 days ago", then weeks.
 
 ## E34. Asked by Chris, 2026-11-11: why the normalized internal resistance is not shown for the Silverback Corolla's starts. APPROVED by Chris 2026-11-11 ("go ahead and make the fix"), IN PROGRESS, branch `feat/loaded-start-resistance`; publish only with the batch, on his word
 
