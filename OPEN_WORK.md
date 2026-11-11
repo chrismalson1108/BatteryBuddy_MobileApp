@@ -19,7 +19,7 @@ section Z for the current state.
 
 ---
 
-## E37. Asked for by Chris, 2026-11-11: redesign the Drive screen like the others. QUEUED: after E34, E35 and E36
+## E37. Asked for by Chris, 2026-11-11: redesign the Drive screen like the others. BUILT, draft PR #116 (on PR #115; not merged, not published)
 
 "When you're done with all that, you're supposed to update this trip screen, you know, like we have been with the rest of the stuff. The map should, you know, be just as detailed as it was, you know, before, but improve this screen."
 
@@ -30,7 +30,7 @@ Same approach as E25 and E30:
 
 The map keeps every recorded fix and its colours. `routeRuns` draws every consecutive pair of fixes, as verified in the PR #108 review. Route density is set at capture: `tripTracker.ts`, `DISTANCE_M` 25 m, `INTERVAL_MS` 10 s, Balanced accuracy. The Corolla's 11-10 19:36 drive has 52 fixes in 7 min (median gap 4 s, one gap of 53 s), which is why its route reads as straight segments.
 
-## E36. Asked for by Chris, 2026-11-11: the Trips tab labels yesterday's drives "Today". IN PROGRESS
+## E36. Asked for by Chris, 2026-11-11: the Trips tab labels yesterday's drives "Today". BUILT, draft PR #115 (not merged, not published)
 
 At 09:04 CST on 11-11 (JS build 75), every drive from 11-10 read "Today 7:36 PM", "Today 7:04 PM", and so on down the list. Two JS 75 changes are suspects:
 - PR #111 rebuilds a drive card only when its own data changes;
