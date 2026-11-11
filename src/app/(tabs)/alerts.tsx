@@ -8,9 +8,12 @@ import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { Body, Button, Caption, Card, Divider, EmptyState, Heading, Pill, Row, Screen, SectionHeader } from '../../ui/components';
 import { severityColor, space, type as T, useTheme } from '../../ui/theme';
+import { useRenderOnResume } from '../../lib/clock';
 
 export default function AlertsScreen() {
   const t = useTheme();
+  // E36: the clock is read in this body, so it is read again when the app comes back to the foreground (lib/clock).
+  useRenderOnResume();
   const router = useRouter();
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
   // screen on every store write, including 2 Hz telemetry it never shows.
