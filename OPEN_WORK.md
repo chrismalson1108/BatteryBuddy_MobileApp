@@ -19,7 +19,7 @@ section Z for the current state.
 
 ---
 
-## E33. Asked for by Chris, 2026-11-10: two starts recorded at 15:50 on Luke's board (0.46.0) where one was expected. Diagnosed; app fix BUILT (PR #110, not merged, not published), firmware proposal NOT BUILT
+## E33. Asked for by Chris, 2026-11-10: two starts recorded at 15:50 on Luke's board (0.46.0) where one was expected. Diagnosed; app fix SHIPPED in JS build 75 (release PR #112, published 2026-11-11 01:40Z) via PR #110; firmware proposal NOT BUILT
 
 "Take a look at the new starts that Luke did with version 46. It looks like there was 2 starts at 350. There's only one. And like one looks correct, one looks wrong."
 
@@ -36,13 +36,13 @@ Board `1c8f5733cfae`, 2016 Camry. Stored as re-keyed seqs because the phone alre
 - **Luke, optional.** `crank floor 21` over the console makes the next start #22, so new starts stop being re-keyed.
 - **Follow-up, not built.** On a partly recorded NO_START the crank screen still says "no catch - the engine did not start" and "ran much longer than a normal start". Neither is known when the front of the record is missing. No record in the data is both: #13 caught.
 
-## E32. Asked for by Chris, 2026-11-10: on the car screen, Battery and monitor is always open, below the drop-downs, and Manage this vehicle is a drop-down at the very bottom. BUILT, PR #109 (not merged, not published)
+## E32. Asked for by Chris, 2026-11-10: on the car screen, Battery and monitor is always open, below the drop-downs, and Manage this vehicle is a drop-down at the very bottom. SHIPPED in JS build 75 (release PR #112, published 2026-11-11 01:40Z) via PR #109
 
 "Under all the drop downs, it should have the battery and monitor part not as a drop down and there all the time. Then a manage this vehicle as a drop down at the very bottom. Make this change after everything else."
 
 Order: Last start, Parked current, End of life, Technical details (drop-downs), then Battery and monitor shown in full with no toggle, then the actions, then Manage this vehicle (drop-down, last). The collapsed-default contract test changes deliberately: "Rated cold cranking amps" becomes visible while the screen is collapsed.
 
-## E31. Asked for by Chris, 2026-11-10: Luke's car withholds state of charge for "interleaved log streams". BUILT, branch `fix/interleave-false-positives` (not merged, not published; the cloud retraction not run)
+## E31. Asked for by Chris, 2026-11-10: Luke's car withholds state of charge for "interleaved log streams". SHIPPED in JS build 75 (release PR #112, published 2026-11-11 01:40Z) via PR #107; the 18 rows retracted and the 11-05 BENCH row added in Supabase, 2026-11-11 01:41Z
 
 The fault: Luke v2.2 (1c8f5733cfae) showed charge withheld - "the last rest is inside a data-quality window that excludes resting
 voltage (interleaved log streams)". Classified from the raw samples, all 51 INTERLEAVED rows in the cloud:
@@ -95,7 +95,7 @@ and nothing in it dropped; each half has occurred separately, the combination ha
 - `scripts/backtest/build_dataset.py`'s tracker has neither rule. They change nothing on the two dataset boards, so the fixtures
   stand; a dataset rebuilt from a 0.34+ board would differ from the app there.
 
-## E30. Asked for by Chris, 2026-11-10: a cleaner Trips page, like the car screen (E25). BUILT, branch `feat/trips-redesign` PR #111 (not merged, not published)
+## E30. Asked for by Chris, 2026-11-10: a cleaner Trips page, like the car screen (E25). SHIPPED in JS build 75 (release PR #112, published 2026-11-11 01:40Z) via PR #111
 
 "Update it like we did the vehicles so that it is cleaner, easier to read. We can still see all the information we want, but with a
 nice drop-down ... professional and clean and modern and easy to use for a normal individual. But if someone wants to see more
@@ -114,12 +114,12 @@ detail, then they certainly can."
   figure the same text and colour. `tripsScreen.test` opens the starts section before reading a row; nothing else re-pinned.
 
 Not done: the drive screen (`trip/[id].tsx`) is not redesigned; E28 work was landing on it at the same time.
-## E29. Asked for by Chris, 2026-11-10: hide routine connection losses on Problems and events. BUILT, PR #106 (not merged, not published)
+## E29. Asked for by Chris, 2026-11-10: hide routine connection losses on Problems and events. SHIPPED in JS build 75 (release PR #112, published 2026-11-11 01:40Z) via PR #106
 
 "Have a button for the lost connections to the board, because anytime you walk away from the vehicle, it's going to lose connection ... like you do show connection attempts, so that we're actually seeing real problems and events and not just standard use."
 - **Follow-up, not built.** `loadTimeline` also caps link rows (`listAllLinkEvents(sinceS, 2000)`). If that cap is hit, the oldest drops could lose the "run of drops" check and be hidden. Real data is well under it (1,327 rows in 40 days across three boards). Handle it the way the 1000-row app_events cap is handled.
 
-## E28. Asked for by Chris, 2026-11-10: "the mobile app feels pretty slow" (Trips, a large drive, vehicle -> Last start). BUILT, branch `perf/smooth-screens` (not merged, not published)
+## E28. Asked for by Chris, 2026-11-10: "the mobile app feels pretty slow" (Trips, a large drive, vehicle -> Last start). SHIPPED in JS build 75 (release PR #112, published 2026-11-11 01:40Z) via PR #108
 
 Chris: "If I go to trips, sometimes it'll take a second to load. If I go to a larger trip, the phone will freeze until it
 updates. When I go to vehicle details and then to last start, it lags ... Is it data stored on the phone versus the cloud?"
