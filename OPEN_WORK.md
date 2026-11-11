@@ -19,6 +19,16 @@ section Z for the current state.
 
 ---
 
+## E38. Found 2026-11-11 (added to Chris's list): a phone that never connected to a board shows it as never zeroed. IN PROGRESS
+
+**What happens.** The Corolla's 11-10 19:36 drive reads differently depending on the phone:
+- on Chris's phone (connected to 1c8f5733ce4a): "Zeroed at 27 °C … 405 mA", "+0.10 Ah ± 0.07", "Battery gained charge";
+- on a database built from the cloud: "never been zeroed … 992 mA", "± 0.14 Ah", "No clear gain or loss".
+
+**Cause.** `devices.zeroed` is local-only. `sync.ts` says "zeroed has no cloud column", and only `store.ts setDeviceZeroed` sets it, when this phone reads the board's config. `tripCalAt(cal, fromS, deviceZeroed)` treats any deviceZeroed that is not undefined and not zeroed (null included) as unzeroed. That vetoes the synced `device_calibration` snapshots, which do record the zero (calibrated_at 1794351923, zero_counts 543, 27 °C).
+
+**Affected.** A second phone, a reinstall, or a phone that has not connected since the zero. `earlierBoardHistory.ts` already prefers the snapshots; other consumers need checking.
+
 ## E37. Asked for by Chris, 2026-11-11: redesign the Drive screen like the others. BUILT, draft PR #116 (on PR #115; not merged, not published)
 
 "When you're done with all that, you're supposed to update this trip screen, you know, like we have been with the rest of the stuff. The map should, you know, be just as detailed as it was, you know, before, but improve this screen."
