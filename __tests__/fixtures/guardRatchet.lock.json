@@ -192,6 +192,7 @@
     "dq-rail",
     "dq-setup",
     "dq-temperature",
+    "loaded-no-anchor",
     "no-start",
     "no-temperature",
     "partly-recorded",
@@ -202,7 +203,7 @@
     "too-cold"
    ],
    "looserIs": "removed",
-   "why": "Snapshot of measurementRefusal's reasons, one probe crank per gate. Removing a reason is looser; a rename needs supersession with a map.",
+   "why": "Snapshot of measurementRefusal's reasons, one probe crank per gate. Removing a reason is looser; a rename needs supersession with a map. E34 (OPEN_WORK.md E34, approved by Chris 2026-11-11 (\"go ahead and make the fix\")): 'loaded-no-anchor' appended - a LOADED start (sohEstimation.loadedStart) with no rested anchor to take its charge from; its own v_rest was read under load and is never used. 'rest-uncertain' stays, for every REST_UNCERTAIN start that is not a loaded start.",
    "addedBy": "B0.1"
   },
   {
@@ -218,6 +219,7 @@
     "dq-rail",
     "dq-setup",
     "dq-temperature",
+    "loaded-no-anchor",
     "no-start",
     "no-temperature",
     "partly-recorded",
@@ -228,7 +230,7 @@
     "too-cold"
    ],
    "looserIs": "removed",
-   "why": "Each refusal probe crank (one per gate) stays refused, whatever the reason is called.",
+   "why": "Each refusal probe crank (one per gate) stays refused, whatever the reason is called. E34 (OPEN_WORK.md E34, approved by Chris 2026-11-11 (\"go ahead and make the fix\")): the probe 'loaded-no-anchor' appended (1c8f5733ce4a #2's real record, a loaded start, with no anchor).",
    "addedBy": "B0.1"
   },
   {
@@ -1221,10 +1223,12 @@
     "stretch:733a@1792350744:b18868fa403741ed",
     "stretch:733a@1792369991:a274767bf7d17776",
     "stretch:733a@1792386807:a4cc9e7029ae2fd2",
-    "stretch:733a@1792437468:7c75f4debd818873"
+    "stretch:733a@1792437468:7c75f4debd818873",
+    "uptimes:441d644f733a:048f0aa421c36db4",
+    "uptimes:441d644f7402:a015919e5d1bf0c3"
    ],
    "looserIs": "removed",
-   "why": "sha256 (16 hex) of every input behind the verdict entries: each real crank, stretch, anchor set, r3 log and frozen log in guardRatchet.vectors.json and each rest/board of the shared real fixtures. Editing or deleting an input loses its element even when the verdicts stay green, so inputs cannot be nudged to keep a loosened gate refusing; appending one is a tightening.",
+   "why": "sha256 (16 hex) of every input behind the verdict entries: each real crank, stretch, anchor set, r3 log and frozen log in guardRatchet.vectors.json and each rest/board of the shared real fixtures. Editing or deleting an input loses its element even when the verdicts stay green, so inputs cannot be nudged to keep a loosened gate refusing; appending one is a tightening. E34 (OPEN_WORK.md E34, approved by Chris 2026-11-11 (\"go ahead and make the fix\")): appended uptimes:441d644f733a and uptimes:441d644f7402 - each crank's real capture uptime_ms, kept apart from cranks[] so no pinned crank input changed. The verdicts now grade every vector with its uptime and the gap to the board's previous crank (withStartGaps), as the app does, so a loaded start is judged as on the phone. No verdict moved: 733a #76 is a loaded start but has no rested anchor within 12 h in these vectors ('loaded-no-anchor'), and #93 is refused for its frozen temperature first.",
    "addedBy": "B0.1"
   },
   {
@@ -2108,10 +2112,12 @@
     "unwatched-time:not-estimated",
     "few-starts:not-confirmed",
     "few-starts:not-good",
-    "few-starts:not-estimated"
+    "few-starts:not-estimated",
+    "loaded-start:not-confirmed",
+    "loaded-start:not-good"
    ],
    "looserIs": "removed",
-   "why": "CAP_CEILING as '<cap>:not-<tier>' for every tier above each cap's ceiling. Raising a ceiling loses elements (looser); lowering one adds them; removing a cap loses all of its claims. B5.3 tightened the lock with its two new Rough caps: unwatched-time (unwatched phone-count time, which temperature-invalid's ratcheted Rough ceiling covered before) and few-starts (a health figure from 1-2 rested starts).",
+   "why": "CAP_CEILING as '<cap>:not-<tier>' for every tier above each cap's ceiling. Raising a ceiling loses elements (looser); lowering one adds them; removing a cap loses all of its claims. B5.3 tightened the lock with its two new Rough caps: unwatched-time (unwatched phone-count time, which temperature-invalid's ratcheted Rough ceiling covered before) and few-starts (a health figure from 1-2 rested starts). E34 (OPEN_WORK.md E34, approved by Chris 2026-11-11 (\"go ahead and make the fix\")): the cap 'loaded-start' appended, Estimated at best - a health figure that includes a loaded start. The Corolla's pre-loads (10-19 A) go past the 5-8 A that 733a's evidence covers.",
    "addedBy": "B1.5"
   },
   {
@@ -5712,6 +5718,24 @@
     "liveSeed:live-volts-13.0-charging-rail:fd2f562909e8a85a",
     "liveSeed:live-volts-20:837f7810388993ac",
     "liveSeed:live-volts-null:67a2c239d3d2d242",
+    "loaded:733a-2-recrank-6s:071bfe9a614e42d7",
+    "loaded:733a-94-loaded-recrank-108s:30a18d4d713774b1",
+    "loaded:boot-120s:eede82ee97c480b1",
+    "loaded:clipped:d2807829fec1d950",
+    "loaded:corolla-1:800ab6b84220f488",
+    "loaded:corolla-2:d486c4f5f0f9802a",
+    "loaded:gap-unknown:9d135e2926a39439",
+    "loaded:no-r-int:3ef243944190445a",
+    "loaded:no-start:741698e5167ad6b4",
+    "loaded:partly-recorded:3f0fc34f73d321fa",
+    "loaded:pre-sign-fix:c5b2203e0c8180f7",
+    "loaded:preload-5a:4126b9657437822e",
+    "loaded:preload-charging-10a:18e32630856628b8",
+    "loaded:recrank-120s:873856e38696697a",
+    "loaded:uptime-unknown:4ba953a8f2dcfdec",
+    "loadedGate:loaded-anchor-temp-invalid:793f8c5f3981118c",
+    "loadedGate:loaded-low-anchor-high-own-v-rest:2a63a30c7243c5ed",
+    "loadedGate:loaded-no-anchor:81a855e60191ed48",
     "neverRaise:alternator-unsustained:cbbbbc26e7c05697",
     "neverRaise:crank-weak-no-wave:ed2097f6ab863500",
     "neverRaise:no-readings:13c9d1f143a2fec9",
@@ -5786,14 +5810,15 @@
     "refusal:dq-rail:79aa606ea2006098",
     "refusal:dq-setup:638926ec34025453",
     "refusal:dq-temperature:7d4ef9893a5c56b6",
+    "refusal:loaded-no-anchor:efe60ced6cf9a990",
     "refusal:no-start:e5a1a5d8ce595e2f",
     "refusal:no-temperature:4932f2da054f482e",
+    "refusal:partly-recorded:905ae630cc147df3",
     "refusal:rest-too-low:ae7fe53c8509a586",
     "refusal:rest-uncertain:82a6986c0e9e148a",
     "refusal:temp-frozen:fa60f120af4c5561",
     "refusal:temp-implausible:ab0ac0da357b5a87",
     "refusal:too-cold:453656276634f79c",
-    "refusal:partly-recorded:905ae630cc147df3",
     "socProducer:__args__:5cb61b6a27683c70",
     "socProducer:synthetic-12h-12.10V-25C:b0345f7bb920d427",
     "socProducer:synthetic-12h-12.20V-25C:1b19cc5886def650",
@@ -5806,7 +5831,7 @@
     "uncheckedSegment:__input__:eb8572167fa859eb"
    ],
    "looserIs": "removed",
-   "why": "sha256 (16 hex) of every synthetic probe input in guardRatchet.test.ts: each alert raise/never-raise/hold-open context, refusal probe, gate-input vector spec, R3 log and crank, SoC producer row, live-seed frame (and its control), SoH producer history with its rating, chemistry and baseline, the real SoH and SoC producers' and healthUsable's fixed arguments, and boundary-probe context. Editing or deleting one loses its element, so a vector cannot be nudged to keep a loosened gate green; appending one is a tightening. Successor after the E8 restatement of five health inputs. Further edit, OPEN_WORK.md E8 / L-0119 (2026-11-04): 'qNeverRaise:soh-withheld-q-replace' and 'qNeverRaise:soh-withheld-q-watch' are renamed (their fixtures are unchanged; only the expected-kinds list each is checked against narrowed, per alerts.qualifiedNeverRaiseVectors), and 'qRaise:soh-ceiling-replace' / 'qRaise:soh-ceiling-watch' are added (new vectors proving the same two contexts now raise their other kind).",
+   "why": "sha256 (16 hex) of every synthetic probe input in guardRatchet.test.ts: each alert raise/never-raise/hold-open context, refusal probe, gate-input vector spec, R3 log and crank, SoC producer row, live-seed frame (and its control), SoH producer history with its rating, chemistry and baseline, the real SoH and SoC producers' and healthUsable's fixed arguments, and boundary-probe context. Editing or deleting one loses its element, so a vector cannot be nudged to keep a loosened gate green; appending one is a tightening. Successor after the E8 restatement of five health inputs. Further edit, OPEN_WORK.md E8 / L-0119 (2026-11-04): 'qNeverRaise:soh-withheld-q-replace' and 'qNeverRaise:soh-withheld-q-watch' are renamed (their fixtures are unchanged; only the expected-kinds list each is checked against narrowed, per alerts.qualifiedNeverRaiseVectors), and 'qRaise:soh-ceiling-replace' / 'qRaise:soh-ceiling-watch' are added (new vectors proving the same two contexts now raise their other kind). E34 (OPEN_WORK.md E34, approved by Chris 2026-11-11 (\"go ahead and make the fix\")): appended the loaded-start probe inputs (loaded:*, loadedGate:*, refusal:loaded-no-anchor), so none can be nudged to keep a loosened rule green.",
    "addedBy": "E8"
   },
   {
@@ -5867,6 +5892,71 @@
    "looserIs": "higher",
    "why": "A stamped crank whose LOST_LOG2 class (flags bits 12-15) is at or above this is partly recorded: refused as a measurement ('partly-recorded'), no resistance, no weak/normal verdict. Class 10 is 512+ lost conversions, about 0.13 s at 3906 SPS, longer than a start's fall to its minimum. Every complete stamped start in the database is class 3-5, the worst (733a #106) class 8; 1c8f5733cfae #13 (2026-11-10 15:50) is class 13. Higher lets a record that may not hold its dip be graded as a start.",
    "addedBy": "partly-recorded (2026-11-10)"
+  },
+  {
+   "id": "soh.loadedStartMinGapS",
+   "module": "src/domain/estimation",
+   "export": "LOADED_START_MIN_GAP_S",
+   "value": 120,
+   "looserIs": "lower",
+   "why": "OPEN_WORK.md E34, approved by Chris 2026-11-11 (\"go ahead and make the fix\"). A REST_UNCERTAIN start is a LOADED start (its resistance shown and graded from the board's dI-from-pre-load r_int) only when the previous crank on the same board, by time and any battery, is MORE than this many seconds earlier (or none is on record). The firmware's own settle timer is 10 s after a boot or a crank; 120 s is where the evidence starts. Evidence (production, bb-read): 1c8f5733ce4a \"Silverback Corolla\" #1 and #2 (firmware 0.46.0, REST_UNCERTAIN, 18.8 A and 10.6 A in the earliest quarter of the pre-window) read r_int 3.834 and 3.879 mOhm, the board's own dI-from-pre-load measurement; on 441d644f733a, 75 clean starts fit r = 5.695 - 0.0102 T mOhm (residual sd 2.5 %) and its REST_UNCERTAIN starts more than 120 s after the previous start sit at -3.3, -0.5, +3.3, +0.3, -3.0, +2.5, +5.2 % (pre-loads 5-8 A), while its 6 s re-crank reads -6.5 %. Lower admits a re-crank on a battery that is still recovering.",
+   "addedBy": "E34 (2026-11-11)"
+  },
+  {
+   "id": "soh.loadedStartMinUptimeS",
+   "module": "src/domain/estimation",
+   "export": "LOADED_START_MIN_UPTIME_S",
+   "value": 120,
+   "looserIs": "lower",
+   "why": "OPEN_WORK.md E34, approved by Chris 2026-11-11 (\"go ahead and make the fix\"). A loaded start also needs its capture uptime known and MORE than this many seconds, so the firmware's 10 s settle timer after a boot cannot have set REST_UNCERTAIN. An unknown uptime stays refused. Lower admits a start the monitor had not watched settle.",
+   "addedBy": "E34 (2026-11-11)"
+  },
+  {
+   "id": "soh.loadedStartMinPreloadA",
+   "module": "src/domain/estimation",
+   "export": "LOADED_START_MIN_PRELOAD_A",
+   "value": 5,
+   "looserIs": "lower",
+   "why": "OPEN_WORK.md E34, approved by Chris 2026-11-11 (\"go ahead and make the fix\"). A loaded start needs the current already flowing before the starter, I_pre = i_at_vmin + (v_rest - v_min) / r_int (the board's own r_int, firmware 0.31+), to be a DISCHARGE of MORE than this - the firmware's own load test, RestWindow.h kMaxRestAmps - so a steady load is confirmed as the cause of the flag. Lower admits a REST_UNCERTAIN start whose cause the record does not show.",
+   "addedBy": "E34 (2026-11-11)"
+  },
+  {
+   "id": "soh.loadedStartVerdicts",
+   "module": "src/domain/estimation",
+   "export": "loadedStart",
+   "probe": "soh.loadedStartVerdicts",
+   "value": [
+    "733a-2-recrank-6s",
+    "733a-94-loaded-recrank-108s",
+    "boot-120s",
+    "clipped",
+    "gap-unknown",
+    "no-r-int",
+    "no-start",
+    "partly-recorded",
+    "pre-sign-fix",
+    "preload-5a",
+    "preload-charging-10a",
+    "recrank-120s",
+    "uptime-unknown"
+   ],
+   "looserIs": "removed",
+   "why": "OPEN_WORK.md E34, approved by Chris 2026-11-11 (\"go ahead and make the fix\"). What a loaded start is, on the rule: 1c8f5733ce4a #1 and #2 (real) are loaded starts and are not listed; every listed vector is NOT one - a re-crank (120 s; 733a's real #2 6 s after #1, and #94 108 s after #93 with 11.2 A already flowing), a boot (120 s of uptime), an unknown uptime or gap, a pre-load of 5 A or a charging one, no r_int, and a loaded start that is also partly recorded, a no-start, clipped or pre-sign-fix. Evidence (production, bb-read): 1c8f5733ce4a \"Silverback Corolla\" #1 and #2 (firmware 0.46.0, REST_UNCERTAIN, 18.8 A and 10.6 A in the earliest quarter of the pre-window) read r_int 3.834 and 3.879 mOhm, the board's own dI-from-pre-load measurement; on 441d644f733a, 75 clean starts fit r = 5.695 - 0.0102 T mOhm (residual sd 2.5 %) and its REST_UNCERTAIN starts more than 120 s after the previous start sit at -3.3, -0.5, +3.3, +0.3, -3.0, +2.5, +5.2 % (pre-loads 5-8 A), while its 6 s re-crank reads -6.5 %. Losing one admits a REST_UNCERTAIN start the approved rule refuses.",
+   "addedBy": "E34 (2026-11-11)"
+  },
+  {
+   "id": "soh.loadedSocGateVectors",
+   "module": "src/domain/estimation",
+   "export": "measurementRefusal",
+   "probe": "soh.loadedSocGateVectors",
+   "value": [
+    "loaded-anchor-temp-invalid",
+    "loaded-low-anchor-high-own-v-rest",
+    "loaded-no-anchor"
+   ],
+   "looserIs": "removed",
+   "why": "OPEN_WORK.md E34, approved by Chris 2026-11-11 (\"go ahead and make the fix\"). A loaded start's charge comes only from a rested anchor, never from its own v_rest, which was read under load (12.229 V on the Corolla's #1 with 18 A out). Each listed vector must stay refused by the health gate: no anchor ('loaded-no-anchor'), an anchor whose temperature is not a measurement, and a low anchor under a high own v_rest (the same start unflagged is admitted on max(own, anchor)). Losing one grades a part-discharged battery as worn.",
+   "addedBy": "E34 (2026-11-11)"
   }
  ]
 }
