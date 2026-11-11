@@ -29,7 +29,7 @@ section Z for the current state.
 
 **Affected.** A second phone, a reinstall, or a phone that has not connected since the zero. `earlierBoardHistory.ts` already prefers the snapshots; other consumers need checking.
 
-## E37. Asked for by Chris, 2026-11-11: redesign the Drive screen like the others. BUILT, draft PR #116 (on PR #115; not merged, not published)
+## E37. Asked for by Chris, 2026-11-11: redesign the Drive screen like the others. REVISING per Chris 2026-11-11 (below), draft PR #116
 
 "When you're done with all that, you're supposed to update this trip screen, you know, like we have been with the rest of the stuff. The map should, you know, be just as detailed as it was, you know, before, but improve this screen."
 
@@ -39,6 +39,8 @@ Same approach as E25 and E30:
 - checked on the simulator with real data.
 
 The map keeps every recorded fix and its colours. `routeRuns` draws every consecutive pair of fixes, as verified in the PR #108 review. Route density is set at capture: `tripTracker.ts`, `DISTANCE_M` 25 m, `INTERVAL_MS` 10 s, Balanced accuracy. The Corolla's 11-10 19:36 drive has 52 fixes in 7 min (median gap 4 s, one gap of 53 s), which is why its route reads as straight segments.
+
+Chris, 2026-11-11, on the first build of #116: "Do just a clean summary up top, the map, and then below that you could have, you know, the grimy information. Like you could do miles traveled, time, etc. for the summary, but then put all that like unnecessary information that's not pleasing to the consumer down below everything, and, you know, either hidden or whatever you think is best ... We should be following good UI, UX laws." Sentences like "The net is within its band (± 0.14 Ah) of zero, so this drive cannot say…" do not belong in the summary.
 
 ## E36. Asked for by Chris, 2026-11-11: the Trips tab labels yesterday's drives "Today". BUILT, draft PR #115 (not merged, not published)
 
