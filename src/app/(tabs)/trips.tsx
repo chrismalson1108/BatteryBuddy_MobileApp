@@ -19,6 +19,7 @@ import {
 import { driveExcludedText, driveNetColor, driveNetVerdict, driveNetWords } from '../../ui/driveVerdict';
 import { space, useTheme } from '../../ui/theme';
 import { crankName } from '../../domain/crankKey';
+import { localDayKey, previousDayKey, useLocalDay } from '../../lib/clock';
 
 /** "14 min", "1 h 22 min" — durations read as words, not as 4920 s. */
 export function humanDuration(s: number): string {
@@ -28,13 +29,31 @@ export function humanDuration(s: number): string {
   return `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
-export function whenLabel(epochS: number): string {
+/**
+ * "Today 7:36 PM", "Yesterday 7:36 PM", "Nov 9 6:34 PM".
+ *
+ * ⚠️ WHICH DAY IS TODAY IS AN ARGUMENT, NOT A READ OF THE CLOCK (E36). It read `new Date()` when it ran, so a card that
+ * rendered at 7 PM and was not rendered again kept saying "Today" the next morning - and the drive cards are memoized.
+ * The Trips tab holds today's date key as state (lib/clock useLocalDay) and passes it down, so the day moving renders
+ * the cards again. Called with one argument it takes the clock as it is now, as the drive screen's own labels did.
+ */
+export function whenLabel(epochS: number, today: string = localDayKey()): string {
   const d = new Date(epochS * 1000);
-  const today = new Date();
-  const sameDay = d.toDateString() === today.toDateString();
   const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  return sameDay ? `Today ${time}` : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${time}`;
+  const day = localDayKey(d.getTime());
+  if (day === today) return `Today ${time}`;
+  if (day === previousDayKey(today)) return `Yesterday ${time}`;
+  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${time}`;
 }
+
+/**
+ * One calibration's caveat for a board's listed drives. The days it names are kept as times, not as text, so "Drives on
+ * Today 7:36 PM" is worded at render against the day it is then (whenLabel) rather than frozen at the load that made it.
+ */
+type Caveat = { text: string; span: { from: number; to: number } | null };
+const caveatLine = (c: Caveat, today: string) => (c.span
+  ? `Drives ${c.span.from === c.span.to ? `on ${whenLabel(c.span.from, today)}` : `from ${whenLabel(c.span.from, today)} to ${whenLabel(c.span.to, today)}`}: ${c.text}`
+  : c.text);
 
 type Loose = { crank: CrankEvent; deviceId: string; verdict: LooseVerdict };
 
@@ -89,7 +108,7 @@ export default function TripsScreen() {
   // calibration each drive was measured under and a VALID board temperature (B3.4 acceptance: no unknown-board
   // figure where the board is known). The precision (APP-CURRENT) follows the drive's own band.
   const [bandsBy, setBandsBy] = useState<Record<string, TripBands>>({});
-  const [caveatBy, setCaveatBy] = useState<Record<string, string[]>>({});
+  const [caveatBy, setCaveatBy] = useState<Record<string, Caveat[]>>({});
   // ⚠️ "NO DRIVES YET" ONLY ONCE A LOAD HAS SAID SO (perf/smooth-screens). Before the first load landed the empty
   // lists printed "No drives yet" over a board with 28 of them, for as long as the load took.
   const [loaded, setLoaded] = useState(false);
@@ -111,7 +130,7 @@ export default function TripsScreen() {
       const orphans: Loose[] = [];
       const nameBy: Record<string, string> = {};
       const bandBy: Record<string, TripBands> = {};
-      const cavBy: Record<string, string[]> = {};
+      const cavBy: Record<string, Caveat[]> = {};
       const seenBoards = new Set<string>();
       for (const { f, deviceId: dev, untilS: madeUntil, zeroed, ratedAh: boardAh } of fleetRef.current.flatMap((f) => boardsOf(f).map((b) => ({ f, ...b })))) {
         // A board that moved on still has this vehicle's drives; where its new vehicle is listed too, that one reads them.
@@ -143,9 +162,8 @@ export default function TripsScreen() {
           const g = groups.get(text);
           groups.set(text, g ? { from: Math.min(g.from, tr.startedAt), to: Math.max(g.to, tr.startedAt) } : { from: tr.startedAt, to: tr.startedAt });
         }
-        cavBy[dev] = [...groups.entries()].sort((a, b) => a[1].from - b[1].from).map(([text, g]) => (groups.size > 1 || earlierBoard
-          ? `Drives ${g.from === g.to ? `on ${whenLabel(g.from)}` : `from ${whenLabel(g.from)} to ${whenLabel(g.to)}`}: ${text}`
-          : text));
+        cavBy[dev] = [...groups.entries()].sort((a, b) => a[1].from - b[1].from)
+          .map(([text, g]) => ({ text, span: groups.size > 1 || earlierBoard ? g : null }));
         all.push(...ts);
         // B5.5 (NEW-2): each judged by the crank screen's rule (looseStarts): a "Not a start" fault or a capture with
         // no battery behind it is listed apart, and a start that is not a full measurement says why.
@@ -169,7 +187,12 @@ export default function TripsScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fleetKey]);
 
-  useFocusEffect(useCallback(() => { void load(false); }, [load]));
+  // ⚠️ "TODAY" IS STATE, AND THE CARDS TAKE IT AS A PROP (E36). The board's drives come from a cache that returns the
+  // same objects until the data changes, and a drive card is a memo, so after midnight - or a resume on a new day -
+  // nothing it was given had changed and "Today 7:36 PM" stayed on yesterday's drive. The day is re-read on focus
+  // here, when the app returns to the foreground and at local midnight (lib/clock).
+  const { today, refresh: refreshDay } = useLocalDay();
+  useFocusEffect(useCallback(() => { refreshDay(); void load(false); }, [load, refreshDay]));
   // Stable, so a drive card (memo) is not rebuilt when a section above or below it opens.
   const openDrive = useCallback((id: string) => router.push(`/trip/${encodeURIComponent(id)}`), [router]);
   const looseStarts = loose.filter((l) => l.verdict.start);
@@ -189,7 +212,7 @@ export default function TripsScreen() {
           : `Crank ${crankName(c)}, ${verdict.start ? 'dipped to' : 'lowest'} ${c.vMin.toFixed(2)} volts`}
         style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1, paddingVertical: space.xs })}>
         <Row style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-          <Body>{c.epochS ? whenLabel(c.epochS) : `Crank ${crankName(c)}`}</Body>
+          <Body>{c.epochS ? whenLabel(c.epochS, today) : `Crank ${crankName(c)}`}</Body>
           {partial
             ? <Row gap={6}><Pill label="Partly recorded" color={t.watch} /><Caption>›</Caption></Row>
             : <Caption>{`${c.vMin.toFixed(2)} V ${verdict.start ? 'dip' : 'lowest'}  ›`}</Caption>}
@@ -232,7 +255,7 @@ export default function TripsScreen() {
           // One caveat per board with drives listed, each from that board's own band.
           const devs = [...new Set(trips.map((tr) => tr.deviceId))].filter((d) => caveatBy[d]?.length);
           if (!devs.length) return null;
-          const lines = devs.flatMap((d) => caveatBy[d].map((text, k) => ({ key: `${d}:${k}`, text: `${devs.length > 1 ? `${names[d] ?? d}: ` : ''}${text}` })));
+          const lines = devs.flatMap((d) => caveatBy[d].map((c, k) => ({ key: `${d}:${k}`, text: `${devs.length > 1 ? `${names[d] ?? d}: ` : ''}${caveatLine(c, today)}` })));
           return (
             <Card style={{ paddingVertical: space.md }}>
               {/* Named in a line, said in full on a tap (E13): it is the same sentence above every list, every time. */}
@@ -245,7 +268,7 @@ export default function TripsScreen() {
           );
         })()}
         {trips.map((trip) => (
-          <DriveCard key={trip.id} trip={trip} bands={bandsBy[trip.id]} name={names[trip.deviceId] ?? trip.deviceId} onOpen={openDrive} />
+          <DriveCard key={trip.id} trip={trip} bands={bandsBy[trip.id]} name={names[trip.deviceId] ?? trip.deviceId} today={today} onOpen={openDrive} />
         ))}
 
         {/* ⚠️ B5.5 (NEW-2): A FAULT IS NOT A START, AND THE CAPTION CLAIMS ONLY WHAT EVERY ROW BACKS. This list said
@@ -298,8 +321,8 @@ export default function TripsScreen() {
  * ⚠️ Details IS NOT INSIDE THE CARD'S PRESSABLE (the fleet card's rule): a Pressable is one element to VoiceOver,
  * so a control nested in it cannot be reached. The top of the card opens the drive; the row under it opens Details.
  */
-const DriveCard = React.memo(function DriveCard({ trip, bands, name, onOpen }: {
-  trip: Trip; bands: TripBands | undefined; name: string; onOpen: (id: string) => void;
+const DriveCard = React.memo(function DriveCard({ trip, bands, name, today, onOpen }: {
+  trip: Trip; bands: TripBands | undefined; name: string; today: string; onOpen: (id: string) => void;
 }) {
   const t = useTheme();
   const [open, setOpen] = useState(false);
@@ -311,10 +334,10 @@ const DriveCard = React.memo(function DriveCard({ trip, bands, name, onOpen }: {
     <Card style={{ padding: 0, overflow: 'hidden' }}>
       <Pressable onPress={() => onOpen(trip.id)}
         accessibilityRole="button"
-        accessibilityLabel={`Drive on ${whenLabel(trip.startedAt)}, ${humanDuration(trip.durationS)}`}
+        accessibilityLabel={`Drive on ${whenLabel(trip.startedAt, today)}, ${humanDuration(trip.durationS)}`}
         style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1, padding: space.lg, paddingBottom: 0 })}>
         <Row style={{ justifyContent: 'space-between' }} gap={space.sm}>
-          <Heading numberOfLines={1} style={{ flexShrink: 1 }}>{whenLabel(trip.startedAt)}</Heading>
+          <Heading numberOfLines={1} style={{ flexShrink: 1 }}>{whenLabel(trip.startedAt, today)}</Heading>
           <Row gap={space.sm}>
             <Body dim>{humanDuration(trip.durationS)}</Body>
             <Chevron />

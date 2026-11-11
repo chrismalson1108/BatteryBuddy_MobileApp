@@ -7,20 +7,21 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { useApp, type VehicleSummary } from '../../state/store';
 import { msSinceFleetRefresh } from '../../state/refreshClock';
-import { stopForReading } from '../../domain/socCharge';
 import { Body, Button, Caption, Card, Chevron, DetailsToggle, Divider, EmptyState, HealthDot, Heading, Pill, ProgressBar, Row, Screen, Sparkline, Title } from '../../ui/components';
 import { chargeColor, healthColor, healthFigureColor, healthLabel, shownFraction, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
-import { MIN_CRANKS_FOR_A_BAND, chargeFigure, displaySoh } from '../../domain/estimation';
+import { MIN_CRANKS_FOR_A_BAND, displaySoh } from '../../domain/estimation';
+import { shownChargeFigure } from '../../domain/shownCharge';
 import { chargeEmptyHint, chargeLabelLine, headlineCcaRangeShort, gaugeView, movedBoardText, plainFigure, tierReasonLine, untieredProvisionalLine, wideFigureRange } from '../../domain/vehicleView';
-import { Chemistry } from '../../device/contract';
 import { ago, lastUpdatedAt, staleSyncShort } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
 import { Mark, Wordmark } from '../../ui/Wordmark';
+import { useRenderOnResume } from '../../lib/clock';
 
 /** Coming back to Home re-grades the fleet only when the last refresh is older than this. */
 export const HOME_FOCUS_REFRESH_MS = 60_000;
 
 export default function FleetScreen() {
+  useRenderOnResume();
   const t = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -162,7 +163,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
   const t = useTheme();
   // The card is the two numbers and when they are from; everything said about them is one tap away (E13).
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const { vehicle, battery, soh, socState, lastSample, worstSeverity, device, movedBoard } = summary;
+  const { vehicle, battery, soh, lastSample, worstSeverity, movedBoard } = summary;
   // B4.1 (SOH-8, TEM-6(2)): the health colour and label come from the FULL
   // interval of the qualified figure, never from its point - "Replace" is not
   // printed under a range that runs above the replace line.
@@ -174,28 +175,13 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
   const prov = displaySoh(soh) == null ? summary.sohProvisional ?? null : null;
   const pv = prov?.q ? gaugeView(prov.q) : null;
   const nowS = Math.floor(Date.now() / 1000);
-  // B3.2: the inputs fleetCharge built (chargeInputsFor): the engine stop as the log shows it, the board's
-  // count, the board's calibration.
-  const ci = summary.chargeInputs ?? null;
-  const charge = chargeFigure({
-    socState,
-    reading: lastSample
-      ? { epochS: lastSample.epoch_s, volts: lastSample.volts, amps: lastSample.amps, tempC: lastSample.temp_c, tempValid: summary.tempValid !== false }
-      : null,
-    stopS: lastSample ? stopForReading(ci?.stop, lastSample.epoch_s) : null,
-    board: ci?.board ?? null,
-    lastRest: summary.lastRest
-      ? { volts: summary.lastRest.volts, tempC: summary.lastRest.tempC, ageS: nowS - summary.lastRest.epochS,
-          restedS: summary.lastRest.restedS ?? null, drivenSince: summary.lastRest.drivenSince === true,
-          // B5.5 (NEW-1): the vehicle screen's exclusion of the same rest (fleetCharge), so both withhold it.
-          excluded: summary.lastRest.excluded ?? null }
-      : null,
-    chemistry: battery?.chemistry ?? Chemistry.Flooded,
-    nowS,
-    // B3.2: the count's capacity comes from the battery's rating; without it there is no phone count.
-    battery,
-    cal: ci?.cal ?? (device ? { deviceId: device.device_id } : null),
-  });
+  // ⚠️ E35: THE VEHICLE SCREEN'S FIGURE, FROM THE SAME FUNCTION ON THE SAME SUMMARY (domain/shownCharge.ts). This card
+  // built its own chargeFigure arguments, read its last rest from a different day of the log and gated the reading's
+  // temperature more loosely: Luke v2.2 read "—, no reading yet" here beside "100 %, last rest, 21 h ago" on the car's
+  // own screen (2026-11-11). The summary's lastRest is the screen's own (fleetCharge, state/restInputs.ts), with its
+  // exclusion (B5.5 NEW-1), its temperature verdict (B1.6) and "driven since"; the engine stop, the board's count and
+  // the calibration are fleetCharge's chargeInputsFor (B3.2).
+  const charge = shownChargeFigure(summary, nowS);
 
   // B4.1 (PRE-3): the charge figure's own text, range and tier; '—' when withheld.
   const cv = gaugeView(charge.q);

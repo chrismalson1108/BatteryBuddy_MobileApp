@@ -7,15 +7,17 @@ import { useShallow } from 'zustand/react/shallow';
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { liveEngineWatch } from '../../state/liveEngine';
-import { phoneCountQualified, stopForReading, voltsCalibratedAt, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
+import { loadRestInputs, restOcvRows } from '../../state/restInputs';
+import { chargeFigureArgs, shownRests } from '../../domain/shownCharge';
+import { phoneCountQualified, snapshotZeroed, snapshotZeroForced, voltsCalibratedAt, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
 import { historyAnchors } from '../../lib/crankAnchors';
-import { markCrankContext, markFrozenAnchors, markFrozenTemps, tempInvalidAtFor, tempValidAt } from '../../lib/tempHealth';
+import { markCrankContext, markFrozenAnchors, markFrozenTemps, markStartGaps, tempInvalidAtFor } from '../../lib/tempHealth';
 import { CHARGING_VOLTS, CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import { tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { exclusionIndex, type DqAnnotation } from '../../domain/dataQuality';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { chargeFigure, displaySoh, internalResistance, notAStart, partlyRecorded, PARTLY_RECORDED_TEXT, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedOcvForDisplay, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
+import { chargeFigure, displaySoh, headlineWindow, internalResistance, notAStart, partlyRecorded, PARTLY_RECORDED_TEXT, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
 import { ALTERNATOR_OK, isChemistry } from '../../domain/chemistry';
 import { alternatorLowFloorV } from '../../domain/alerts';
 import { parkedDraw, type ParkedDraw, type ParkTempRow } from '../../domain/parasitic';
@@ -25,7 +27,7 @@ import { ago, lastUpdatedAt, staleSyncLine } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { FROZEN_LOOK_S } from '../../domain/frozenTemp';
-import { crankShown, crankTierHint } from '../../domain/crankShown';
+import { crankShown, crankTierHint, LOADED_START_MARK } from '../../domain/crankShown';
 import { crankRRefusal } from '../../domain/crankRRefusal';
 import { CAP_TEXT } from '../../domain/qualifier';
 import { terminalTrend } from '../../domain/terminalTrend';
@@ -35,7 +37,7 @@ import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods, restVoltag
 import { currentRest, currentRestStop } from '../../domain/ocvFit';
 import { OCV_ROUGH_FROM_S, observedSettling, qualifiedReading, settlingSampleOf, type ReadingSource } from '../../domain/ocvQuality';
 import { projectionsForRests } from '../../domain/ocvProjection';
-import { buildRests, clock, hoursText, latestBest, latestSettledBest, LOG_GAP_S, mainReading65, settlingLine, unsettledHint } from '../../domain/restReadings';
+import { clock, hoursText, latestBest, latestSettledBest, LOG_GAP_S, mainReading65, settlingLine, unsettledHint } from '../../domain/restReadings';
 import { ocvEma, restEma } from '../../domain/ocvEma';
 import {
   joinBoardPoints, joinSocHistory, rebootSpansFrom, resistanceChartSeries, socAnchorsFrom, sohHistory, socHistory,
@@ -48,8 +50,8 @@ import type { TripCal } from '../../domain/tripBands';
 import { findGroup } from '../../domain/batteryCatalog';
 import {
   headlineCcaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
-  chargeEmptyHint, movedBoardText, plainFigure, wideFigureRange, closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, restLogWindowFromS, rowsBackToLastDrive, REST_LOG_LOOKBACK_S, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
-  staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
+  chargeEmptyHint, movedBoardText, plainFigure, wideFigureRange, closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restVoltsCalibrated, rinJumpCard,
+  noHealthFigureLine, staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
 } from '../../domain/vehicleView';
 import { eolAboutText, eolHeading, eolStrengthText, eolTrendText } from '../../domain/eolPreliminary';
@@ -65,6 +67,7 @@ import { showWifiPromptCard, viaWifiView, type DeviceLiveSnapshot, type ViaWifiV
 import { dismissWifiPrompt, rememberBoardWifi, useBoardWifi, wifiPromptDismissed } from '../../state/boardWifi';
 import { crankIdentityText } from '../../domain/crankKey';
 import { RecoverStarts } from '../../ui/RecoverStarts';
+import { useRenderOnResume } from '../../lib/clock';
 
 /** How often the vehicle screen looks for a newer WiFi snapshot while focused and not on BLE. */
 const DEVICE_LIVE_POLL_MS = 30_000;
@@ -89,6 +92,8 @@ const hideArrhenius = (methods: ReturnType<typeof sohMethods>) => methods.filter
 export default function VehicleScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
+  // E36: the clock is read in this body, so it is read again when the app comes back to the foreground (lib/clock).
+  useRenderOnResume();
   const router = useRouter();
   const nav = useNavigation();
   const { width } = useWindowDimensions();
@@ -313,13 +318,16 @@ export default function VehicleScreen() {
     let rows: GradedCrank[] = frozenMarked;
     let marksFailed = false;
     try { rows = await markCrankContext(deviceId, frozenMarked); } catch { rows = frozenMarked; marksFailed = true; }
+    // E34: the gap to the board's previous crank, from every crank of the board, so a loaded start's R shows here as it
+    // does one tap away (crankShown.loaded). Only that mark: the rest class above stays as it was.
+    rows = await markStartGaps(deviceId, rows);
     // B5.4 (D6): an unmarked crank has no dqKinds and would pass every window check; the card fails closed.
     setCranksMarksFailed(marksFailed);
     setCranks(rows);
     setLastWave(rows.length ? await DB.getWaveform(deviceId, rows[0].seq) : null);
     const startS = summary?.battery ? await DB.attributionStart(summary.battery.id, summary.battery.vehicle_id) : null;
     setBatteryStartS(startS);
-    const ocvRows = (await DB.listOcv(deviceId, 0, 200)).filter((r) => untilS == null || r.epoch_s <= untilS);
+    const ocvRows = await restOcvRows(deviceId, untilS);
     // A park is reported by the read after the start that ends it, so a few minutes past the last start still belong here.
     const readUntilS = untilS == null ? null : untilS + 600;
     const est = readUntilS == null
@@ -373,38 +381,10 @@ export default function VehicleScreen() {
     // the rest to find where the rest begins. Handing it only the quiet
     // samples would put t=0 wherever the query happened to start.
     const loadNowS = untilS ?? Math.floor(Date.now() / 1000);
-    // ⚠️ B5.4 (D4): THE DAY BEFORE THE NEWEST STORED SAMPLE, NOT BEFORE NOW (vehicleView.restLogWindowFromS), and
-    // back to the drive before it when the rest is longer than that day (rowsBackToLastDrive) - so the card, the
-    // rest detail and the rests list build the same rest from the same rows.
-    const newestSample = await DB.latestSample(deviceId, 0, loadNowS).catch(() => null);
-    const restFromS = restLogWindowFromS(newestSample?.epoch_s ?? null, loadNowS);
-    const windowRows = await DB.listSamples(deviceId, restFromS, loadNowS);
-    let restRows = windowRows;
-    try {
-      const before = rowsBackToLastDrive(
-        await DB.listSamples(deviceId, restFromS - REST_LOG_LOOKBACK_S, restFromS - 1), windowRows, CHARGING_VOLTS);
-      if (before.length) restRows = [...before, ...windowRows];
-    } catch { restRows = windowRows; }
-    const boardRows = (await DB.listBoardOcv(deviceId)).filter((r) => untilS == null || r.epoch_s <= untilS);
-    const readRows = (await DB.listBoardOcvReads(deviceId)).filter((r) => untilS == null || r.ocv_epoch <= untilS);
-    // Plan B1.6: a resting reading at a temperature that was not measured keeps
-    // its volts and loses its percentage - judged by the annotations AND the
-    // log (a frozen run), so a phone whose detectors have not run still
-    // refuses it (B1.6 review). The readings this screen can quote (the
-    // settled and newest rests, the stored fallback) are each re-judged on the
-    // log a day either side of them (tempValidAt), which reaches a board
-    // reading older than the 24 h held here.
-    const baseInvalid = await tempInvalidAtFor(deviceId, restRows).catch(() => null);
-    const invalidAtS = new Set<number>();
-    try {
-      const built = buildRests({ log: restRows, board: boardRows, stored: ocvRows, reads: readRows, tempInvalidAt: baseInvalid ?? undefined });
-      for (const b of [latestSettledBest(built)?.best, latestBest(built)?.best]) {
-        if (b && b.tempValid && !(await tempValidAt(deviceId, b.atS, b.tempC)).valid) invalidAtS.add(b.atS);
-      }
-      const fb = restedOcvForDisplay(ocvRows, loadNowS);
-      if (fb && !(await tempValidAt(deviceId, loadNowS - fb.ageS, fb.tempC)).valid) invalidAtS.add(loadNowS - fb.ageS);
-    } catch { /* the annotation and log verdicts above still stand */ }
-    const invalidAt = (epochS: number, tempC: number | null) => invalidAtS.has(epochS) || (baseInvalid?.(epochS, tempC) ?? false);
+    // ⚠️ B5.4 (D4) AND E35: THE DAY BEFORE THE NEWEST STORED SAMPLE, back to the drive before it, with the temperature
+    // verdict on the readings this screen can quote - read by the one loader the fleet refresh also uses
+    // (state/restInputs.ts), so My Vehicles and this screen build the same rest from the same rows.
+    const { restRows, boardRows, readRows, invalidAt } = await loadRestInputs(deviceId, { nowS: loadNowS, untilS, ocvRows });
     // ⚠️ THE READINGS AND THEIR VERDICT LAND IN ONE RENDER (B1.6 review round
     // 2). setOcv used to run before the verdict was computed, so for the
     // renders in between a stored reading from a frozen sensor was judged by
@@ -528,25 +508,15 @@ export default function VehicleScreen() {
   const restVoltsCal = voltsCalibratedAt(restCal, oldestRowS);
   const restCalOn = restCal?.voltsCalibrated === true;
   const restCalAtS = restCal?.voltsCalibratedAtS ?? null;
-  const restQualityChem = isChemistry(restChem) ? restChem : null;
-  const restsUncal = useMemo(
-    () => buildRests({
-      log: restSamples, board: boardOcv, stored: ocv, reads: boardReads, tempInvalidAt: judgedInvalidAt,
-      quality: { chemistry: restQualityChem, voltsCalibrated: false },
-    }),
-    [restSamples, boardOcv, ocv, boardReads, judgedInvalidAt, restQualityChem],
-  );
-  // The calibrated build only exists once the board reports a voltage calibration (none does today).
-  const restsCal = useMemo(
-    () => (restCalOn ? buildRests({
-      log: restSamples, board: boardOcv, stored: ocv, reads: boardReads, tempInvalidAt: judgedInvalidAt,
-      quality: { chemistry: restQualityChem, voltsCalibrated: true },
-    }) : null),
-    [restCalOn, restSamples, boardOcv, ocv, boardReads, judgedInvalidAt, restQualityChem],
-  );
+  // E35: the build the fleet refresh makes for My Vehicles too (domain/shownCharge.ts shownRests), on the rows the
+  // one loader read (state/restInputs.ts). The calibrated build only exists once the board reports a voltage
+  // calibration (none does today).
   const rests = useMemo(
-    () => restsCalibratedPerRest(restsUncal, restsCal, { voltsCalibrated: restCalOn, voltsCalibratedAtS: restCalAtS }),
-    [restsUncal, restsCal, restCalOn, restCalAtS],
+    () => shownRests({
+      log: restSamples, board: boardOcv, stored: ocv, reads: boardReads, tempInvalidAt: judgedInvalidAt,
+      chemistry: restChem, cal: { voltsCalibrated: restCalOn, voltsCalibratedAtS: restCalAtS },
+    }),
+    [restSamples, boardOcv, ocv, boardReads, judgedInvalidAt, restChem, restCalOn, restCalAtS],
   );
   // This battery's own settling (it only raises the bound), for re-qualifying the shown reading with its domain.
   const ownSettling = useMemo(() => observedSettling(rests.flatMap((r) => {
@@ -626,7 +596,7 @@ export default function VehicleScreen() {
   // parked card use (offsetCal below). The history band took devices.zeroed alone, so a stale
   // devices.zeroed = 1 under an unzeroed Config dropped the whole band (socHistory draws none when zeroed).
   const zeroedFlag: boolean = summary?.chargeInputs?.cal?.zeroed
-    ?? (latestCal?.zeroed != null ? latestCal.zeroed === 1 : (summary?.device?.zeroed ?? summary?.movedBoard?.zeroed) === 1);
+    ?? (latestCal?.zeroed != null ? snapshotZeroed(latestCal) : (summary?.device?.zeroed ?? summary?.movedBoard?.zeroed) === 1);   // a forced zero is not one (socCharge.snapshotZeroed, E38 review 119-1)
   // The band's clock: when the board's count was re-anchored (OCV-6 / SOC-6). Before 0.34.0 every
   // published reading re-anchors (main.cpp setSoc on an OCV-method change); from 0.34.0 the decoded anchor
   // byte decides, and a reading whose read carried OCV_UNANCHORED never counts (vehicleView.reanchorEpochs).
@@ -699,57 +669,32 @@ export default function VehicleScreen() {
   // newest log row; the last SETTLED rest from the full OCV list.
   const nowS = Math.floor(Date.now() / 1000);
   const newestRow = restSamples.length ? restSamples[restSamples.length - 1] : summary.lastSample;
-  // Is the board's temperature a measurement right now? The live gate (fleet
-  // summary: TEMP_STUCK, an open temperature annotation or frozen run) and the
-  // counter's own state (a frame with no temperature, the persisted "since").
-  const liveTempOk = summary?.tempValid !== false && socState?.tempValid !== false;
-  // The rested reading this screen quotes - the last settled rest, else the
-  // stored fallback - WITH its temperature verdict (plan B1.6): chargeFigure
-  // and the methods panel below both read this one object, so neither can
-  // convert a stuck temperature the other refuses (B1.6 review round 2).
-  // B3.2: restedS (its settling term) and drivenSince (an engine row is newer) travel with the reading.
-  const drivenAfter = (atS: number) => restSamples.some((r) => r.epoch_s > atS && Number.isFinite(r.volts) && r.volts >= CHARGING_VOLTS);
-  // ⚠️ B5.5 (NEW-1): THE RESTING CARD'S EXCLUSION, FOR EVERY CONSUMER OF THIS READING. Since B5.4's D4 window the
-  // Falcon's 23-day-old rest (inside CLOCK_UNRELIABLE, across the INTERLEAVED and MULTISTREAM windows) reached
-  // this object, and the gauge and the SoC panel printed "≈35 % Rough" from it while the card below withheld it.
-  // `excluded` travels with the reading (vehicleView.restChargeExclusion: 'ocv', then 'charge', over the rest).
-  const restedForDisplay = settledRest
-    ? { volts: settledRest.best.volts, tempC: settledRest.best.tempC, ageS: nowS - settledRest.best.atS, tempValid: settledRest.best.tempValid,
-        restedS: settledRest.best.restedS ?? null, drivenSince: drivenAfter(settledRest.best.atS),
-        excluded: restChargeExclusion(annotations, deviceId, settledRest.best.atS, settledRest.best.restedS,
-          settledRest.best.quality?.clockS ?? settledRest.best.parkedS ?? null) }
-    : (() => {
-      const r = restedOcvForDisplay(ocv, nowS);
-      if (!r) return null;
-      const atS = nowS - r.ageS;
-      const restedS = ocv.find((o) => o.epoch_s === atS)?.rested_s ?? null;
-      return { ...r, tempValid: !judgedInvalidAt(atS, r.tempC), restedS, drivenSince: drivenAfter(atS),
-        excluded: restChargeExclusion(annotations, deviceId, atS, restedS, null) };
-    })();
-  // ⚠️ NO CHARGE ON A VEHICLE WHOSE BOARD HAS MOVED ON, WHATEVER THIS SCREEN READ. A car with no board on it has no current
-  // reading, and the fleet card already says so: both must say the same, not a charge here and a dash there.
-  const chargeReading = movedBoard ? null : isLive && telemetry && telemetry.volts != null
-    ? { epochS: nowS, volts: telemetry.volts, amps: telemetry.amps, tempC: telemetry.tempC, tempValid: liveTempOk }
-    : newestRow ? { epochS: newestRow.epoch_s, volts: newestRow.volts, amps: newestRow.amps, tempC: newestRow.temp_c, tempValid: liveTempOk } : null;
-  // B3.2: the inputs fleetCharge built (chargeInputsFor) - the engine stop, the board's count, the calibration.
-  // Live, the frames this phone watched cover the time since the log's end, and the board's live count
-  // replaces the logged one when read with its anchor report.
-  const ci = summary?.chargeInputs ?? null;
-  const chargeCal = ci?.cal ?? (device ? { deviceId: device.device_id } : null);
-  const boardIn = isLive ? withLiveBoardSoc(ci?.board, telemetry?.soc ?? null, nowS) : (ci?.board ?? null);
-  const charge = chargeFigure({
+  // ⚠️ E35: THE SAME FIGURE MY VEHICLES SHOWS, FROM THE SAME FUNCTION ON THE SAME SUMMARY (domain/shownCharge.ts
+  // chargeFigureArgs). The card read its last rest from a different day of the log and said "no reading yet" beside
+  // this screen's "100 %, last rest, 21 h ago" (Luke v2.2, 2026-11-11). The rested reading is the summary's: fleetCharge
+  // builds it with this screen's own loader and rests (state/restInputs.ts loadShownLastRest) - the last settled rest,
+  // else the stored fallback, WITH its temperature verdict (plan B1.6), restedS, drivenSince and its data-quality
+  // exclusion (B5.5, NEW-1) - and every refresh of the fleet reloads this screen. chargeFigure and the methods panel
+  // below both read this one object, so neither can convert a stuck temperature the other refuses (B1.6 review
+  // round 2). Live, the frame, the board's live count and the engine watch are laid over it (only when it is this
+  // vehicle's board, B3.2 review round 5); a vehicle whose board has moved on has no reading and no rest.
+  const ci = summary.chargeInputs ?? null;
+  const live = isLive ? {
     socState,
-    reading: chargeReading,
-    // Plan B1.6: a reading at a temperature that was not measured gives no percentage.
-    lastRest: movedBoard ? null : restedForDisplay,
-    chemistry: chem,
-    nowS,
-    // B3.2: the count's capacity comes from the battery's rating; without it there is no phone count.
-    battery,
-    cal: chargeCal,
-    stopS: chargeReading ? stopForReading(ci?.stop, chargeReading.epochS, isLive ? liveEngineWatch(deviceId) : null) : null,
-    board: boardIn,
-  });
+    reading: telemetry && telemetry.volts != null ? { epochS: nowS, volts: telemetry.volts, amps: telemetry.amps, tempC: telemetry.tempC } : null,
+    board: withLiveBoardSoc(ci?.board, telemetry?.soc ?? null, nowS),
+    engine: liveEngineWatch(deviceId),
+  } : null;
+  const chargeArgs = chargeFigureArgs(summary, nowS, live);
+  const charge = chargeFigure(chargeArgs);
+  const chargeReading = chargeArgs.reading ?? null;
+  const chargeCal = chargeArgs.cal ?? null;
+  const boardIn = chargeArgs.board ?? null;
+  // Is the board's temperature a measurement right now? The live gate (fleet summary: TEMP_STUCK, an open
+  // temperature annotation or frozen run) and the counter's own state (a frame with no temperature, the persisted
+  // "since") - the gate chargeFigureArgs puts on the reading.
+  const liveTempOk = summary?.tempValid !== false && socState?.tempValid !== false;
+  const restedForDisplay = movedBoard ? null : chargeArgs.lastRest ?? null;
   // The methods panel's two counts (B3.2 review round 4). The monitor's: its live frame (gated on its
   // anchor by the firmware since before 0.22), else - only when chargeFigure made it the headline - the
   // logged count it read. The phone's SOC-7 count: never the legacy fields (D51 keeps those for the alert
@@ -776,6 +721,14 @@ export default function VehicleScreen() {
   // (untieredProvisionalLine).
   const shownHv = hq ? hv : pv;
   const healthReason = shownHv ? tierReasonLine(shownHv, [prov?.reason, soh?.caption]) : null;
+  // ⚠️ PR #118 REVIEW 118-2: WITH NO FIGURE ON THE DIAL, SAY WHY. "no health figure yet" alone said nothing once the
+  // Corolla lost its provisional figure (both starts 'loaded-no-anchor'). The gate's verdict on each start the health
+  // figure saw - its headline window (to the board's last start when it has moved on, as the store grades it), the
+  // store's own anchors - and nothing when this screen's set is not the figure's (noHealthFigureLine checks the count).
+  const noHealthLine = !hq && !prov && soh != null && soh.cranksSeen > 0 && soh.cranksUsable === 0
+    ? noHealthFigureLine(headlineWindow(historyCranks.length ? historyCranks : cranks, untilS ?? nowS)
+      .map((c) => measurementRefusal(c, chem, restedAnchorBefore(restedOcv, c.epochS))), soh.cranksSeen)
+    : null;
   // The health number on the dial, and whether it is an early one: provisional, or a withheld qualifier shown anyway
   // as its wide range (gaugeView's wideRangeFigure). Its plain-English line says "(early estimate)" then.
   const healthShown01 = hq ? hv.value01 : prov ? (pv ? pv.value01 : prov.soh) : null;
@@ -834,6 +787,8 @@ export default function VehicleScreen() {
     // The newest Config snapshot before the devices row, which can lag it (B4.1 review round 2): the same
     // order the live caveat uses, so the band, the caveat and the Ah precision agree.
     zeroed: zeroedFlag,
+    // A forced zero is said as it was (bands.FORCED_ZERO_HEAD, E38 review 119-1): the fleet's calibration says so, else the newest snapshot.
+    ...((ci?.cal ? ci.cal.zeroForced === true : snapshotZeroForced(latestCal)) ? { zeroForced: true } : {}),
     zeroTempC: latestCal?.zero_temp_c ?? ci?.cal?.zeroTempC ?? null,
     itcCountsPerC: latestCal?.itc_counts_per_c ?? null,
     shuntVerified: latestCal?.shunt_verified === 1,
@@ -1203,6 +1158,9 @@ export default function VehicleScreen() {
                 <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>
                   {soh?.cranksSeen ? 'no health figure yet' : 'needs crank data'}
                 </Caption>
+              ) : null}
+              {noHealthLine ? (
+                <Caption testID="gauge-health-why" style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>{noHealthLine}</Caption>
               ) : null}
               {untieredProvisionalLine(prov) ? (
                 <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.watch }}>{`Provisional, ${untieredProvisionalLine(prov)}.`}</Caption>
@@ -2453,8 +2411,10 @@ export function CrankCard({ event, deviceId, onPress, wave, marksFailed }: {
           hint={shown.partlyRecorded ? 'partly recorded' : undefined} color={weak ? t.watch : undefined} />
         <Stat label="Peak draw" value={shown.currentExcluded ? '—' : Math.abs(event.iPeak).toFixed(0)} unit="A"
           hint={shown.currentNote || undefined} />
+        {/* E34: a loaded start's R is graded like any other, with a small marker beside it (crankShown.loaded). */}
         <Stat label="Resistance" value={shown.rOhm != null ? (shown.rOhm * 1000).toFixed(1) : '—'} unit="mΩ"
-          hint={shown.rQ ? crankTierHint(shown.rQ) ?? undefined : shown.rWhy ?? undefined} />
+          hint={shown.rQ ? [crankTierHint(shown.rQ), shown.loaded ? LOADED_START_MARK : null].filter(Boolean).join(' · ') || undefined
+            : shown.rWhy ?? undefined} />
       </Row>
       {shown.partlyRecorded && !notAStart(event) ? <Caption style={{ marginTop: space.sm, color: t.watch }}>{PARTLY_RECORDED_TEXT}</Caption> : null}
     </Card>

@@ -11,7 +11,7 @@ import { deviceTimeline } from '../../state/fleetHealth';
 import { CFlag, Chemistry, type CrankEvent } from '../../device/contract';
 import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank, type ResistanceTrendPoint } from '../../domain/estimation';
 import { crankDqExcludedBy, crankRExcludedBy, dqWindowWords, resistanceChartSeries } from '../../domain/history';
-import { crankShown, crankTierHint } from '../../domain/crankShown';
+import { crankShown, crankTierHint, LOADED_START_MARK } from '../../domain/crankShown';
 import { recordIsNotAStart } from '../../domain/looseStarts';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
 import { Caption, Card, DetailsToggle, EmptyState, MoreText, Pill, Row, Screen, SectionHeader } from '../../ui/components';
@@ -370,6 +370,8 @@ export default function HistoryScreen() {
                   </Text>
                   {!r && !fault && !partial && !rExcluded.length && !marksFailed && shown.rWhy ? <Caption style={{ textAlign: 'right' }}>{shown.rWhy}</Caption> : null}
                   {r && crankTierHint(shown.rQ) ? <Caption style={{ textAlign: 'right' }}>{crankTierHint(shown.rQ)}</Caption> : null}
+                  {/* E34: a loaded start's R, marked (crankShown.loaded). */}
+                  {r && shown.loaded ? <Caption style={{ textAlign: 'right' }}>{LOADED_START_MARK}</Caption> : null}
                   <Row gap={6}>
                     {partial ? <Pill label="Partly recorded" color={t.watch} /> : null}
                     {weak === true ? <Pill label="Weak" color={t.watch} /> : null}

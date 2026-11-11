@@ -6,19 +6,20 @@
 
 import type { Chemistry } from '../device/contract';
 import * as DB from '../db';
-import { freshenLoadedSocState, restedOcvForDisplay, seedSocFromOcv, type SocState } from '../domain/estimation';
+import { freshenLoadedSocState, seedSocFromOcv, type SocState } from '../domain/estimation';
 import {
-  boardCountFromEstimator, chargeCalFromSnapshots, engineStopFromLog, gapShowsActivity, type ChargeInputs,
+  boardCountFromEstimator, engineStopFromLog, gapShowsActivity, type ChargeInputs,
 } from '../domain/socCharge';
+import { boardChargeCal } from '../domain/zeroState';
 import { rawStateMeaning } from '../domain/rawState';
 import { exclusionIndex, type DqAnnotation } from '../domain/dataQuality';
-import { countSeedExclusion, restChargeExclusion } from '../domain/vehicleView';
-import { CHARGING_VOLTS } from '../device/contract';
+import { countSeedExclusion } from '../domain/vehicleView';
 import { loadPersistedSocState, unverifiedGapFrom } from './socPersist';
 import { crankTableCompleteTo } from './crankListMark';
-import { TEMP_NOT_MEASURED, buildRests, latestBest, latestSettledBest, type Best } from '../domain/restReadings';
+import { TEMP_NOT_MEASURED, buildRests, latestBest, type Best } from '../domain/restReadings';
 import { tempInvalidAtFor, tempValidAt } from '../lib/tempHealth';
 import type { VehicleSummary } from './store';
+import { loadShownLastRest, tempVerdicts, type TempVerdict } from './restInputs';
 import { legacySeedBest, legacySeedState } from '../domain/alertInputs';
 
 export interface VehicleChargeArgs {
@@ -46,7 +47,6 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   const { device, chem, ocv, nowS } = args;
   let socState: SocState | null = null;
   let lastSample: DB.SampleRow | null = null;
-  let lastRest: VehicleSummary['lastRest'] = null;
   // B5.5: the board's annotations, read once, for the count seeds' and the last rest's exclusion (restChargeExclusion).
   // Unreadable: none, as the vehicle screen reads them (the count's own temperature check still fails closed).
   let anns: DqAnnotation[] = [];
@@ -86,12 +86,10 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   // the "last rest" (domain/restReadings.ts). A day of the log is
   // enough: a rest that began before it has met every threshold. The
   // stored pick stays the answer when there is no log at all.
-  // Two picks from one build. The SEED must come from the newest rest -
-  // a reading from before the last drive is not where the battery is
-  // now. The "last rest" a gauge quotes must have SETTLED, which in
-  // the hours after a drive the newest rest has not (latestSettledBest).
+  // The SEED must come from the newest rest - a reading from before the
+  // last drive is not where the battery is now. (The "last rest" a gauge
+  // quotes is the vehicle screen's own since E35: loadShownLastRest.)
   let picked: Best | null = null;
-  let settledPick: Best | null = null;
   let seedBest: Best | null = null;
   // ⚠️ A READING AT A TEMPERATURE NOBODY MEASURED SEEDS NOTHING AND QUOTES NO
   // PERCENTAGE (plan B1.6, D6): Best.tempValid follows the annotations AND the
@@ -135,7 +133,8 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     }
   }
   try { tempInvalidAt = await tempInvalidAtFor(device.device_id, log); } catch { tempInvalidAt = undefined; }
-  const confirm = (b: Best | null) => confirmBest(device.device_id, b);
+  const validAt = tempVerdicts(device.device_id);   // E35: shared with loadShownLastRest below
+  const confirm = (b: Best | null) => confirmBest(validAt, b);
   try {
     const rests = buildRests({
       log,
@@ -145,7 +144,6 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
       tempInvalidAt,
     });
     picked = await confirm(latestBest(rests)?.best ?? null);
-    settledPick = await confirm(latestSettledBest(rests)?.best ?? null);
     seedBest = await confirm(legacySeedBest(rests));
   } catch { /* the stored pick below still answers */ }
   // ⚠️ A REFUSED PERSISTED COUNT DOES NOT HIDE A VALID 12-HOUR SEED (the connect path's freshestCount):
@@ -184,36 +182,20 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     // legacy fields seed as before (D51).
     socState = seedFromPick();
   }
-  {
-    // ⚠️ NEVER A READING STILL SETTLING (R2). chargeFigure shows this
-    // tier only once the newest log row is 6 h old - i.e. the phone
-    // left the car - and a settling pick then sat on the card all night
-    // as "100%, last rest" from surface charge. The stored rows answer
-    // when the log has no settled rest at all.
-    const rested = settledPick ? null : restedOcvForDisplay(ocv, nowS);
-    const restedAt = rested ? nowS - rested.ageS : 0;
-    let restedTempOk = rested != null && !(tempInvalidAt?.(restedAt, rested.tempC) ?? false);
-    if (restedTempOk && rested) {
-      try { restedTempOk = (await tempValidAt(device.device_id, restedAt, rested.tempC)).valid; } catch { restedTempOk = false; }
-    }
-    // restedS: the rest it was read after (its settling term); drivenSince: an engine row is newer (B3.2).
-    const drivenAfter = (atS: number) => log.some((r) => r.epoch_s > atS && Number.isFinite(r.volts) && r.volts >= CHARGING_VOLTS);
-    lastRest = settledPick
-      ? { epochS: settledPick.atS, volts: settledPick.volts, tempC: settledPick.tempValid ? settledPick.tempC : null, restedS: settledPick.restedS ?? null, drivenSince: drivenAfter(settledPick.atS) }
-      : rested ? { epochS: restedAt, volts: rested.volts, tempC: restedTempOk ? rested.tempC : null, restedS: restedOcvRestedS(ocv, restedAt), drivenSince: drivenAfter(restedAt) } : null;
-    // ⚠️ B5.5 (NEW-1): THE VEHICLE SCREEN'S EXCLUSION, ON THE SAME READING (vehicleView.restChargeExclusion over the
-    // rest behind it, 'ocv' then 'charge'), so the home card, the alert inputs built from this summary and the
-    // vehicle screen withhold the same rest for the same reason. Unreadable annotations: none, as the screen reads.
-    if (lastRest) {
-      const clockS = settledPick ? settledPick.parkedS ?? null : null;
-      const excluded = restChargeExclusion(anns, device.device_id, lastRest.epochS, lastRest.restedS, clockS);
-      if (excluded) lastRest = { ...lastRest, excluded };
-    }
-  }
   // One row, not thirty days of them boxed into JS to read the last
   // element (W2-127). Both bounds are kept: see DB.latestSample.
   lastSample = await DB.latestSample(device.device_id, Math.floor(Date.now() / 1000) - 30 * 86400);
   const chargeInputs = await chargeInputsFor(device, log, crankEpochs, lastSample, nowS, tempInvalidAt, cranksCompleteTo);
+  // ⚠️ THE LAST REST IS THE VEHICLE SCREEN'S, BUILT BY THE SAME LOADER AND FUNCTIONS (OPEN_WORK E35). It came from the
+  // 26 h log above, which at 15:00Z began 12 h into Luke's 17.4 h rest of 2026-11-10: My Vehicles took it as 5.4 h
+  // old, its settling bound withheld the figure, and the card read "no reading yet" beside the vehicle screen's
+  // "100 %, last rest, 21 h ago". The day before the newest stored sample, back to the drive before it, judged and
+  // qualified as the screen judges it (state/restInputs.ts loadShownLastRest): never a settling reading (R2), its
+  // temperature verdict (B1.6), its data-quality exclusion (B5.5 NEW-1) and "driven since" travel with it.
+  // Unreadable annotations: none, as the screen reads them.
+  const lastRest: VehicleSummary['lastRest'] = await loadShownLastRest(device.device_id, {
+    nowS, chemistry: chem, cal: chargeInputs.cal, annotations: anns, validAt,
+  });
   return { socState, lastRest, lastSample, chargeInputs, legacySeed: legacySeedState(seedBest, chem, nowS) };
 }
 
@@ -240,9 +222,11 @@ async function chargeInputsFor(
       // Truncated (the newest snapshot not among them): only the newest is known, so the zero is taken
       // as made at that read - the latest it can have been.
       const snaps = run.length && run[run.length - 1].read_at === latest.read_at ? run : [latest];
-      cal = chargeCalFromSnapshots(snaps, id);
+      // The zero as every surface decides it (zeroState, OPEN_WORK E38): the snapshots, devices.zeroed only as placed.
+      cal = boardChargeCal(snaps, device.zeroed, id);
     } else {
-      cal = { deviceId: id, zeroed: device.zeroed === 1, zeroedAtS: device.zeroed === 1 ? nowS : null };
+      // No snapshot: this phone's own read, zeroed from now at the latest (zeroState rule 2).
+      cal = boardChargeCal([], device.zeroed, id, { nowS });
     }
   } catch {
     cal = { deviceId: id };
@@ -294,12 +278,6 @@ async function chargeInputsFor(
   return { stop, board, cal };
 }
 
-/** rested_s of the stored row restedOcvForDisplay picked (the row at that epoch), or null. */
-function restedOcvRestedS(ocv: DB.OcvRow[], epochS: number): number | null {
-  const row = ocv.find((r) => r.epoch_s === epochS);
-  return row?.rested_s ?? null;
-}
-
 /**
  * ⚠️ THE LOG, NOT ONLY THE ANNOTATIONS (B1.6 review). Annotations exist only
  * after the detectors run (the end of a cloud pull), so a phone with no cloud
@@ -309,9 +287,9 @@ function restedOcvRestedS(ocv: DB.OcvRow[], epochS: number): number | null {
  * either side of the reading, so a board reading older than that log is still
  * judged on its own rest. A failed read refuses.
  */
-async function confirmBest(deviceId: string, b: Best | null): Promise<Best | null> {
+async function confirmBest(validAt: TempVerdict, b: Best | null): Promise<Best | null> {
   if (!b || !b.tempValid) return b;
-  let ok = false;
-  try { ok = (await tempValidAt(deviceId, b.atS, b.tempC)).valid; } catch { ok = false; }
+  // tempVerdicts: an unreachable verdict is not valid, as the try/catch here said before.
+  const ok = await validAt(b.atS, b.tempC);
   return ok ? b : { ...b, tempValid: false, pctWithheld: TEMP_NOT_MEASURED };
 }

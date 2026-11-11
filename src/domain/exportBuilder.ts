@@ -22,7 +22,7 @@ import { has, inRange } from './exportSelection';
 import {
   ccaFromResistance, computeSoh, dqKindsAt, dqRefusalFor, headlineWindow, HEADLINE_CRANK_WINDOW, internalResistance, measurementRefusal,
   notAStart, partlyRecorded, preCrankTemp, preCrankTempFromRollups, qualifiedRestedAnchors, resistanceAt25C, resistanceAt25C_Cdr,
-  restedAnchorBefore, TEMP_IMPLAUSIBLE_C, TEMP_IMPLAUSIBLE_MIN_ROWS, type GradedCrank, type MeasurementRefusal, type RestedAnchor,
+  restedAnchorBefore, TEMP_IMPLAUSIBLE_C, TEMP_IMPLAUSIBLE_MIN_ROWS, withStartGaps, loadedStart, type GradedCrank, type MeasurementRefusal, type RestedAnchor,
   type SocState,
 } from './estimation';
 import { textEntry, type ZipEntry } from '../lib/zip';
@@ -54,10 +54,11 @@ import { captureRevFor, firmwareTimeline, type CaptureRevSource, type FirmwareSp
 import { lagFromSeries, lagTempSeries, thermallySettled, type LagPoint, type LagResult } from './batteryTemp';
 import { accuracyRawFields, rawStateMeaning } from './rawState';
 import {
-  boardCountFromEstimator, boardCountQualified, chargeCalFromSnapshots, phoneCountQualified, voltsCalibratedAt,
+  boardCountFromEstimator, boardCountQualified, chargeCalFromSnapshots, phoneCountQualified, snapshotZeroed, voltsCalibratedAt,
   withheldCharge, type ChargeCal,
 } from './socCharge';
 import { isImplausibleCurrentSample } from './plausibility';
+import { boardZeroState, type ZeroState } from './zeroState';
 import { wearTrend } from './wearTrend';
 import { eolMethods } from './methodsSoh';
 import { boardSeqOf, crankFileStem } from './crankKey';
@@ -174,6 +175,8 @@ export interface ExportInput {
                                   reinits: number | null;
                                   /** v22, firmware 0.34+: NULL = not reported. */
                                   itc_counts_per_c?: number | null; shunt_verified?: number | null;
+                                  /** v22, firmware 0.34+: 1 = the stored zero was forced (socCharge.snapshotZeroed refuses it). */
+                                  zero_forced?: number | null;
                                   self_current_set?: number | null }[]>;
   /** Keyed by device_id. Empty unless the user asked for routes. */
   locations?: Record<string, { epoch_s: number; lat: number; lng: number;
@@ -562,7 +565,8 @@ function deviceCtx(d: ExportInput, dv: ExportInput['devices'][number]): DeviceCt
       const c = k >= 0 ? cal[k] : null;
       if (!c) return { deviceId: dev, shuntMicroOhm: firstShunt, zeroed: false };
       return {
-        deviceId: dev, shuntMicroOhm: c.shunt_micro_ohm ?? firstShunt, zeroed: c.zeroed === 1, zeroTempC: c.zero_temp_c,
+        // ⚠️ A FORCED ZERO IS NOT A ZERO (socCharge.snapshotZeroed, OPEN_WORK E38 review 119-1): the per-row band follows it too.
+        deviceId: dev, shuntMicroOhm: c.shunt_micro_ohm ?? firstShunt, zeroed: snapshotZeroed(c), zeroTempC: c.zero_temp_c,
         itcCountsPerC: c.itc_counts_per_c ?? null, shuntVerified: c.shunt_verified == null ? null : c.shunt_verified === 1,
       };
     },
@@ -664,8 +668,11 @@ function gradeCranks(d: ExportInput, ctx: DeviceCtx, cranks: readonly Crank[]): 
   const restRows = log.map((s) => ({ epoch_s: s.epoch_s, volts: s.volts, amps: s.amps }));
   const batteryOf = (c: Crank) => (c.batteryId ? d.batteries.find((b) => b.id === c.batteryId) ?? null : null);
 
-  const marked: GradedCrank[] = cranks.map((c) => {
-    const m: GradedCrank = { ...c, dqKinds: c.dqKinds ?? dqKindsAt(live, dev, c.epochS) };
+  // E34: the gap to the board's previous crank (markCrankContext's prevStartGapS), from every crank of the device
+  // (the archive pages through all of them), so a loaded start is admitted here as on the phone.
+  const gaps = withStartGaps(cranks, deviceCranks);
+  const marked: GradedCrank[] = cranks.map((c, i) => {
+    const m: GradedCrank = { ...c, dqKinds: c.dqKinds ?? dqKindsAt(live, dev, c.epochS), prevStartGapS: gaps[i].prevStartGapS };
     const t = c.epochS;
     if (fin(t) && log.length) {
       const pt = preCrankTemp(log, t);
@@ -701,7 +708,9 @@ function gradeCranks(d: ExportInput, ctx: DeviceCtx, cranks: readonly Crank[]): 
       const c = marked[i];
       const b = batteryOf(cranks[i]);
       if (!b || !fin(c.epochS) || !log.length) continue;
-      if (measurementRefusal(c, chemOf(b), restedAnchorBefore(anchorsFor(b), c.epochS))?.reason !== 'below-soc-gate') continue;
+      // E34: a loaded start with no anchor reads the rest it ended as well (lib/crankAnchors).
+      const why = measurementRefusal(c, chemOf(b), restedAnchorBefore(anchorsFor(b), c.epochS))?.reason;
+      if (why !== 'below-soc-gate' && why !== 'loaded-no-anchor') continue;
       const lo = lowerBound(log, c.epochS - 26 * 3600, (s) => s.epoch_s);
       const hi = lowerBound(log, c.epochS, (s) => s.epoch_s);
       const slice: RestLogRow[] = log.slice(lo, hi).map((s) => ({ epoch_s: s.epoch_s, volts: s.volts, amps: s.amps, temp_c: s.temp_c }));
@@ -731,7 +740,8 @@ function gradeCranks(d: ExportInput, ctx: DeviceCtx, cranks: readonly Crank[]): 
     const e = c.epochS;
     const kinds = kindsAt(live, e);
     const t = fin(c.tempC) && !c.tempFrozen ? c.tempC : null;
-    const rApp = internalResistance(c);
+    // The marked crank: a loaded start's R is from the change in current (E34), which needs its gap mark.
+    const rApp = internalResistance(m);
     let refusal: MeasurementRefusal | null = null;
     let reason: string | null = null;
     if (notAStart(c)) reason = 'not-a-start';
@@ -1118,6 +1128,9 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         // APPENDED: the number the BOARD gave the crank. Equal to seq, except for
         // a start a renumbered board took under a number already held (crankKey.ts).
         'board_seq',
+        // APPENDED (E34): 1 when the crank is a LOADED start (sohEstimation.loadedStart): its REST_UNCERTAIN came
+        // from a steady load before the starter, so r_app_ohm takes dI from that load and it is graded.
+        'loaded_start',
       )];
       for (const c of wanted) {
         const g = gradeOf.get(c)!;
@@ -1165,6 +1178,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
           fin(g.marked.preTempMedianC) ? g.marked.preTempMedianC.toFixed(2) : '',
           lagC != null ? lagC.toFixed(2) : '', g.lag?.refusal ?? (g.lag ? '' : 'no-log'), bit01(settled),
           boardSeqOf(c.seq),
+          bit01(loadedStart(g.marked)),
         ));
       }
       add(`cranks/${nameFor(dv.device_id)}.csv`, lines.join('\n'), wanted.length);
@@ -1911,13 +1925,17 @@ function readme(
   // The sentence above each block stays the unknown-temperature bound; this line gives the band at the
   // coldest and warmest valid logged board temperatures, from the newest Config snapshot, and points to
   // the per-row figure (samples i_offset_unc_ma).
-  const atTemps = (dv: ExportInput['devices'][number]): string[] => {
+  const atTemps = (dv: ExportInput['devices'][number], zero: ZeroState): string[] => {
     const ctx = ctxOf(dv);
     const valid = ctx.log.length ? ctx.rowValid() : [];
     const temps = ctx.log.filter((_, i) => valid[i]).map((s) => s.temp_c as number);
     const newest = ctx.cal[ctx.cal.length - 1];
-    const cal: OffsetCal = newest ? ctx.offsetCalAt(newest.read_at) : ctx.offsetCalAt(-Infinity);
-    const zeroed = cal.zeroed === true;
+    const read: OffsetCal = newest ? ctx.offsetCalAt(newest.read_at) : ctx.offsetCalAt(-Infinity);
+    // The newest read's zero, credited only as zeroState decides (the block above says the same, OPEN_WORK E38).
+    const zeroed = read.zeroed === true && zero.zeroed;
+    const cal: OffsetCal = { ...read, zeroed };
+    const notCredited = read.zeroed === true && !zeroed
+      ? ' (not credited: this phone last read the board unzeroed, at a time no snapshot records)' : '';
     const out: string[] = [];
     if (temps.length) {
       let lo = Infinity;
@@ -1925,7 +1943,7 @@ function readme(
       for (const t of temps) { if (t < lo) lo = t; if (t > hi) hi = t; }
       const a = (t: number) => Math.round(offsetFigure(zeroed ? 1 : 0, { cal, tempC: t }).a * 1000);
       out.push(`  At the board temperatures this archive logged as measurements (${lo.toFixed(1)} to ${hi.toFixed(1)} C), with`,
-        `  the newest calibration read (shunt ${cal.shuntMicroOhm ?? 'not reported, 100'} uOhm${zeroed ? `, zeroed at ${cal.zeroTempC ?? '?'} C` : ', not zeroed'}),`,
+        `  the newest calibration read (shunt ${cal.shuntMicroOhm ?? 'not reported, 100'} uOhm${read.zeroed === true ? `, zeroed at ${cal.zeroTempC ?? '?'} C${notCredited}` : ', not zeroed'}),`,
         `  the band is ${a(lo)} mA at ${lo.toFixed(1)} C and ${a(hi)} mA at ${hi.toFixed(1)} C; samples/*.csv i_offset_unc_ma gives`,
         '  it row by row, at each row\'s own calibration and temperature.');
     } else {
@@ -1945,24 +1963,35 @@ function readme(
   // cannot disagree.
   const unzeroed: string[] = [];
   for (const dv of devices) {
-    const caveat = currentCaveat(dv.zeroed ?? null, { cal: { deviceId: dv.device_id } });
+    // ⚠️ THE BOARD'S OWN SNAPSHOTS DECIDE, NOT devices.zeroed ALONE (zeroState, OPEN_WORK E38): that column is the
+    // exporting phone's last read, NULL on one that never connected, and this said "CURRENT NOT ZEROED (zero state
+    // never read)" above a calibration.csv that records the zero.
+    const zero = boardZeroState(ctxOf(dv).cal, dv.zeroed ?? null);
+    // A forced zero is said as it was, not "never been zeroed" (zeroState basis 'forced', currentCaveat's forced sentence).
+    const caveat = currentCaveat(zero.zeroed, { cal: { deviceId: dv.device_id, ...(zero.basis === 'forced' ? { zeroForced: true } : {}) } });
     if (!caveat) {
       // A zeroed board keeps the drift caveat until its itc is set (B3.4: zeroDriftCaveat wherever
       // currentCaveat appears).
-      const lines = atTemps(dv);
+      const lines = atTemps(dv, zero);
       if (lines.some((l) => l.includes('drifts about'))) zeroedDrift.push(`CURRENT ZEROED - device ${dv.device_id}:`, ...lines);
       continue;
     }
     unzeroed.push(
-      `CURRENT NOT ZEROED - device ${dv.device_id}${dv.zeroed == null ? ' (zero state never read)' : ''}:`,
+      `CURRENT NOT ZEROED - device ${dv.device_id}${zero.basis === 'unknown' ? ' (zero state never read)' : ''}:`,
       `  ${caveat}`,
+      // A forced zero (socCharge.snapshotZeroed): calibration.csv shows zeroed = 1, so say why it is not credited.
+      ...(zero.basis === 'forced' ? [
+        '  The newest Config read in calibration.csv reports a zero (zeroed = 1) that the board says was FORCED:',
+        '  forced past the amplifier-offset band, with no usable temperature, or by the bench override. A forced',
+        '  zero may hold real current, so it is not credited and the channel is treated as unzeroed.',
+      ] : []),
       '  The figure is the offset band of plan 4.5 (src/domain/bands.ts) at an',
       '  unknown board temperature. Until zero is run with the vehicle cable off the',
       '  busbar it applies to amps (samples, locations), a_min, a_max and a_avg',
       '  (rollups), and park_as, park_rest_as, park_quiescent_mean_mA, trip_chg_As',
       '  and trip_dsg_As (estimator) - an amp-second integral carries it per second.',
       '  Crank currents are hundreds of amps, so it is negligible there.',
-      ...atTemps(dv),
+      ...atTemps(dv, zero),
     );
   }
   // ⚠️ THE 2026-10-18 GROUND TEST IS A SEPARATE MEASUREMENT SETUP (plan D20, provisional): the board's
@@ -2061,7 +2090,11 @@ function readme(
     '  health gate\'s own reason (measurementRefusal: dq-temperature, temp-frozen,',
     '  partly-recorded, no-start, rest-uncertain, current-clipped, dq-rail,',
     '  dq-setup, dq-boot, rest-too-low, no-temperature, too-cold,',
-    '  temp-implausible, below-soc-gate);',
+    '  temp-implausible, below-soc-gate, loaded-no-anchor: a loaded start with no',
+    '  rested reading in the 12 h before it to take its charge from);',
+    '  rest-uncertain is now only a REST_UNCERTAIN start that is not a loaded start',
+    '  (a re-crank within 120 s, a boot within 120 s, an unknown uptime or gap, or',
+    '  no confirmed load);',
     '  gate_refusal is the gate\'s reason even when not-a-start comes first, and',
     '  refusal_kinds the data-quality kinds behind a dq-* reason.',
     '  r25_cdr_unadmitted and cca_from_r_cdr_unadmitted hold what the derived',
@@ -2230,7 +2263,17 @@ function readme(
     '  r_app_ohm         cranks: the app\'s own resistance (v_rest - v_min) /',
     '                    |i_at_vmin|, the one every derived column uses; blank where',
     '                    r_int_raw_excluded names a reason (and so are the',
-    '                    *_unadmitted columns there)',
+    '                    *_unadmitted columns there). For a loaded start',
+    '                    (loaded_start 1) it is (v_rest - v_min) / (I_pre - i_at_vmin),',
+    '                    the board\'s r_int: dI is taken from the load already flowing',
+    '  loaded_start      cranks: 1 = REST_UNCERTAIN whose only flaw was a steady load',
+    '                    before the starter (OPEN_WORK E34): more than 120 s after the',
+    '                    board\'s previous crank, more than 120 s of uptime, and more',
+    '                    than 5 A already flowing by the board\'s own r_int. It is',
+    '                    graded (refusal_reason blank) unless another reason applies;',
+    '                    its charge comes only from a rested reading, never its own',
+    '                    loaded v_rest (loaded-no-anchor without one), and any health',
+    '                    figure that includes it is Estimated at best',
     '  capture_rev capture_rev_source  plan 4.3 capture revision, from the',
     '                    record\'s bits, the stored column or the firmware timeline;',
     '                    blank inside an OTA ambiguity window',

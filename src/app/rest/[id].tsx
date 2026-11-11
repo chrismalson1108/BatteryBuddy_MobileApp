@@ -22,6 +22,7 @@ import { restOcvExclusion } from '../../domain/vehicleView';
 import { Body, Caption, Card, Divider, EmptyState, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { RestCurveChart } from '../../ui/charts';
 import { radius, space, type as T, useTheme } from '../../ui/theme';
+import { useRenderOnResume } from '../../lib/clock';
 
 /**
  * One rest: every resting-voltage reading taken while the car sat, how the
@@ -30,6 +31,8 @@ import { radius, space, type as T, useTheme } from '../../ui/theme';
  * counterpart for the OTHER measurement this board makes.
  */
 export default function RestDetailScreen() {
+  // E36: the clock is read in this body, so it is read again when the app comes back to the foreground (lib/clock).
+  useRenderOnResume();
   const { id, at, vehicle } = useLocalSearchParams<{ id: string; at?: string; vehicle?: string }>();
   const [deviceId, restId] = (id ?? '').split(':');
   // The reading the link was made from (findRest): the vehicle screen's rests

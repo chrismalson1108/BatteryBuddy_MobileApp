@@ -12,6 +12,7 @@ import { exclusionIndex } from '../domain/dataQuality';
 import { chargeCalFromSnapshots, voltsCalibratedAt } from '../domain/socCharge';
 import type { RestedAnchor } from '../domain/sohEstimation';
 import { terminalTrend } from '../domain/terminalTrend';
+import { boardZeroState } from '../domain/zeroState';
 import { historyCountAnchors, reanchorEpochs, restClockFromLog } from '../domain/vehicleView';
 import { historyAnchors } from './crankAnchors';
 import { markFrozenAnchors, markFrozenTemps, tempInvalidAtFor } from './tempHealth';
@@ -46,7 +47,7 @@ export async function loadEarlierHistory(board: DB.EarlierBoard, nowS: number): 
 
   const log = await DB.listSamples(id, sinceS, untilS ?? nowS);
   const snaps = await DB.listDeviceCalibration(id);
-  const cal = offsetCalFrom(snaps, id).cal;
+  const cal = offsetCalFrom(snaps, id, board.zeroed).cal;
   const chargeCal = snaps.length ? chargeCalFromSnapshots(snaps, id) : null;
   const judge = await tempInvalidAtFor(id, log);
   const tempInvalid = (e: number, t: number | null) => (t == null || !Number.isFinite(t) ? true : judge(e, t));
@@ -70,7 +71,8 @@ export async function loadEarlierHistory(board: DB.EarlierBoard, nowS: number): 
     reads, readings, firmware: (await DB.currentFirmware(id)) ?? null, tempInvalidAt: tempInvalid,
     voltsCalibratedAt: (e) => voltsCalibratedAt(chargeCal, e),
   }), reanchorEpochs(readings, reads), { annotations, deviceId: id, restClockS: restClockFromLog(log, CHARGING_VOLTS) });
-  const zeroed = snaps.length ? snaps.reduce((a, b) => (b.read_at > a.read_at ? b : a)).zeroed === 1 : board.zeroed === 1;
+  // The zero every surface decides the same way (zeroState, OPEN_WORK E38): the snapshots, this phone's flag only as placed.
+  const zeroed = boardZeroState(snaps, board.zeroed).zeroed;
   const soc = socHistory({
     raw: (await DB.listHourlySoc(id, sinceS)).filter((r) => within(r.hour_s)), rollups, anchors, chemistry: chem, sinceS, countAnchors,
     hours, rebootSpans: rebootSpansFrom(reads), ratedAh: battery?.rated_ah ?? board.ratedAh, ratedCca: battery?.rated_cca ?? null,

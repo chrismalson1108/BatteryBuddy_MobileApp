@@ -85,8 +85,16 @@ afterAll(() => { jest.useRealTimers(); });
 async function socMethodsShown(nowMs: number, tempValid: boolean): Promise<Record<string, MethodResult>> {
   jest.setSystemTime(nowMs);
   const s = fixtureStore.getState();
+  // E35: the panel reads the fleet summary's last rest (domain/shownCharge.ts), which the store's charge block builds
+  // with the vehicle screen's own loader (state/restInputs.ts loadShownLastRest); the fixture's summary is rebuilt here
+  // the same way, on this test's rows, at this test's clock.
+  const { loadShownLastRest } = require('../src/state/restInputs');
+  const lastRests = await Promise.all(s.fleet.map(async (f: any) => (f.device ? loadShownLastRest(f.device.device_id, {
+    nowS: Math.floor(nowMs / 1000), chemistry: f.battery?.chemistry, cal: f.chargeInputs?.cal ?? null,
+    annotations: await DB.listAnnotations(f.device.device_id),
+  }) : null)));
   fixtureStore.setState({
-    fleet: s.fleet.map((f: any) => ({ ...f, tempValid })),
+    fleet: s.fleet.map((f: any, i: number) => ({ ...f, tempValid, lastRest: lastRests[i] })),
     telemetry: fixtureTelemetry({ volts: 12.55, amps: -0.03, tempC: 19.625, receivedAt: nowMs }),
   });
   const V = require('../src/app/vehicle/[id]').default;

@@ -17,7 +17,10 @@
  *    and not crank_r; it also excludes temperature, so computeSoh already refuses such a start (dq-temperature)
  *    and the headline never used its R;
  *  - clipped current (the R is an overestimate, not a measurement);
- *  - a start the firmware condemned: NO_START, REST_UNCERTAIN;
+ *  - a start the firmware condemned: NO_START, REST_UNCERTAIN - except a LOADED start (sohEstimation.loadedStart,
+ *    OPEN_WORK E34): REST_UNCERTAIN whose only cause was a steady load before the starter, measured from the change in
+ *    current. It needs the record's r_int and uptime and the gap to the board's previous crank (markCrankContext's
+ *    prevStartGapS); a crank without them stays 'rest uncertain';
  *  - B5.5 (review round 6): a capture whose voltage fell below NO_BATTERY_BELOW_V (3 V): no battery was behind
  *    the board, or the capture failed (the Falcon's 09-25 bench captures, 0.00-0.02 V). Those three carry
  *    NO_START, so it answers first for them; this refuses the same capture without the flag. Last, so no
@@ -27,11 +30,11 @@
  */
 import { CFlag, type CrankEvent } from '../device/contract';
 import { crankDqExcludedBy, crankRExcludedBy, dqWindowWords } from './history';
-import { notAStart, partlyRecorded } from './sohEstimation';
+import { loadedStart, notAStart, partlyRecorded, type CrankMarks } from './sohEstimation';
 import { NO_BATTERY_BELOW_V } from './socEstimation';
 
-export type CrankRInput = Pick<CrankEvent, 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin' | 'flags' | 'vMin'>>
-  & { dqKinds?: readonly string[] | null };
+export type CrankRInput = Pick<CrankEvent, 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin' | 'flags' | 'vMin' | 'vRest' | 'rInt' | 'uptimeMs'>>
+  & Pick<CrankMarks, 'prevStartGapS'> & { dqKinds?: readonly string[] | null };
 
 export function crankRRefusal(c: CrankRInput, opts: { marksFailed?: boolean } = {}): string | null {
   const flags = c.flags ?? 0;
@@ -44,7 +47,8 @@ export function crankRRefusal(c: CrankRInput, opts: { marksFailed?: boolean } = 
   if (curEx.length) return `current not a measurement (${dqWindowWords(curEx)} window)`;
   if ((flags & CFlag.CURRENT_CLIPPED) !== 0) return 'current clipped';
   if ((flags & CFlag.NO_START) !== 0) return 'no start';
-  if ((flags & CFlag.REST_UNCERTAIN) !== 0) return 'rest uncertain';
+  if ((flags & CFlag.REST_UNCERTAIN) !== 0 && !(c.vRest != null && c.vMin != null
+    && loadedStart({ ...c, vRest: c.vRest, vMin: c.vMin }))) return 'rest uncertain';
   if (c.vMin != null && Number.isFinite(c.vMin) && c.vMin < NO_BATTERY_BELOW_V) return `voltage fell to ${c.vMin.toFixed(2)} V - no battery behind the board`;
   return null;
 }

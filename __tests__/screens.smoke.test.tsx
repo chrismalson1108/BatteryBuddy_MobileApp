@@ -2142,7 +2142,8 @@ describe('the fleet card', () => {
       lastRest: { epochS: nowS - 23 * 86400, volts: 12.78, tempC: 21, tempValid: true, restedS: 12 * 3600, drivenSince: true, excluded: null },
       chargeInputs: { stop: null, board: null, cal: null },
     });
-    expect(flat(text)).toMatch(/last rest, 23 ?d ago/);
+    // E35 (Chris, 2026-11-11: "5 days ago, 20 hours ago"): 23 days reads in weeks (chargeAgoText); it read "23 d ago".
+    expect(flat(text)).toMatch(/last rest, 3 weeks ago/);
     const { lightTheme } = require('../src/ui/theme');
     const num = tree.root.findAll((n) => (n.type as unknown as string) === 'Text' && /^\d+%$/.test(String(n.props.children)))[0];
     expect(num).toBeDefined();

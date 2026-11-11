@@ -348,8 +348,11 @@ describe('Diagnostics (B4.3)', () => {
         expect(t).toContain('verified against a reference meter');
         expect(t).toContain('Zero forced yes');
         expect(t).toContain('measured and subtracted');
-        // Review round 2: zeroed with itc applied still carries the offset floor beside the net charge.
-        expect(t).toContain('Net charge integrates the offset left after the zero: amps and amp-hours can be out by up to');
+        // E38 review 119-1 (the one assertion changed here, on purpose): this Config is a FORCED zero (zeroForced: true), which is
+        // not a zero the app credits, so beside the net charge it says what happened instead of the zeroed board's
+        // "offset left after the zero" floor. That floor, for an unforced zero, is __tests__/zeroForcedLive.test.tsx's control.
+        expect(t).toContain('This monitor was zeroed with the force option');
+        expect(t).not.toContain('Net charge integrates the offset left after the zero');
         // B4.3 review: the board still reports a finite 19.5 °C, so by the FIRMWARE's rule it corrects with it;
         // the app's frozen verdict is said, not passed off as a hold.
         expect(t).toContain('Zero hold not holding: the board is correcting its zero with its reading of 19.5 °C, a temperature this app judges not a measurement');

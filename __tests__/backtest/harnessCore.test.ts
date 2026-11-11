@@ -562,7 +562,8 @@ describe('replaySohAtEachCrank mirrors fleetHealth.ts', () => {
     expect(ca).toMatch(/- \(14 \* 86400 \+ 26 \* 3600\)/);
     expect(ca).toMatch(/DB\.listSamples\(deviceId, c\.epochS - 26 \* 3600, c\.epochS - 1\)/);
     expect(ca).toMatch(b33
-      ? /measurementRefusal\(c, chem, restedAnchorBefore\(have, c\.epochS\)\)\?\.reason !== 'below-soc-gate'/
+      // E34 (OPEN_WORK E34, Chris 2026-11-11): a loaded start refused 'loaded-no-anchor' reads its log too; replay.ts follows.
+      ? /measurementRefusal\(c, chem, restedAnchorBefore\(have, c\.epochS\)\)\?\.reason;\s*if \(why !== 'below-soc-gate' && why !== 'loaded-no-anchor'\) continue;/
       : /measurementRefusal\(c, chem, restedVoltsBefore\(have, c\.epochS\)\)\?\.reason !== 'below-soc-gate'/);
   });
 

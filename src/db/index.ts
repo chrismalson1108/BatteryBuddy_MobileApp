@@ -1454,6 +1454,19 @@ export async function latestSample(deviceId: string, sinceEpoch: number, untilEp
 }
 
 /**
+ * The newest sample in [sinceEpoch, untilEpoch] at or above `volts` (a drive: CHARGING_VOLTS), or null. One row,
+ * found in SQLite, so the rest log (state/restInputs.ts) can reach back to the drive before a long rest without
+ * reading the 14 days in between into JS on every fleet refresh (E35). NULL volts never match, as a non-finite
+ * volts never counts as a drive in rowsBackToLastDrive.
+ */
+export async function latestSampleAtOrAbove(deviceId: string, volts: number, sinceEpoch: number, untilEpoch: number): Promise<SampleRow | null> {
+  return (await db()).getFirstAsync<SampleRow>(
+    'SELECT epoch_s,volts,amps,temp_c,soc FROM samples WHERE device_id = ? AND epoch_s BETWEEN ? AND ? AND volts >= ? ORDER BY epoch_s DESC LIMIT 1',
+    [deviceId, sinceEpoch, untilEpoch, volts]
+  );
+}
+
+/**
  * Fold raw samples into hourly buckets and drop raw rows older than the
  * retention window. Without this a device logging every minute accumulates half
  * a million rows a year and the history charts get slower every week.

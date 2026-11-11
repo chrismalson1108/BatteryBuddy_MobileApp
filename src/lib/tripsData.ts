@@ -11,7 +11,8 @@
  *     inside the window changes it;
  *   - the cranks, annotations and calibration snapshots, which are small, are read every time and compared
  *     whole (their JSON), so an edit to any field of any row is a different key;
- *   - the board's moved-on bound and zeroed flag.
+ *   - the board's moved-on bound and this phone's zeroed flag (devices.zeroed, which zeroState weighs against the
+ *     snapshots).
  * Any change recomputes exactly what the tab computed before; nothing is approximated. What depends on the
  * clock (the caveat's current temperature) is NOT cached: the caller works it out on every load from the newest
  * row, which is all currentMeasuredTempC reads.
@@ -76,7 +77,9 @@ export async function boardTrips(
   // only while the cloud mirror has not seen them), so this is bounded.
   const log = await DB.listSamples(dev, 0, nowS);
   let cal: TripCal = { deviceId: dev };
-  try { if (snaps) cal = offsetCalFrom(snaps, dev).cal; } catch { /* the unknown board's band */ }
+  // ⚠️ THE ZERO FROM THE BOARD'S SNAPSHOTS, this phone's devices.zeroed only as zeroState places it (OPEN_WORK E38):
+  // as tripBands' deviceZeroed, a NULL on a phone that never connected vetoed the snapshots' zero.
+  try { if (snaps) cal = offsetCalFrom(snaps, dev, opts.zeroed).cal; } catch { /* the unknown board's band */ }
   let invalid: ((e: number, t: number | null) => boolean) | null = null;
   try { invalid = await tempInvalidAtFor(dev, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }))); } catch { invalid = null; }
   const tempValidAt = (e: number, t: number | null) => t != null && Number.isFinite(t) && invalid != null && !invalid(e, t);
@@ -92,7 +95,7 @@ export async function boardTrips(
   for (const tr of trips) {
     const lo = lowerBound(log, tr.startedAt);
     const hi = lowerBound(log, tr.endedAt + 1);
-    bandBy[tr.id] = tripBands(tr, log.slice(lo, hi), cal, { tempValidAt, annotations: anns, deviceZeroed: opts.zeroed });
+    bandBy[tr.id] = tripBands(tr, log.slice(lo, hi), cal, { tempValidAt, annotations: anns });
   }
   let newest: BoardTrips['newest'] = null;
   for (const r of log) if (Number.isFinite(r.epoch_s) && (newest == null || r.epoch_s > newest.epoch_s)) newest = r;

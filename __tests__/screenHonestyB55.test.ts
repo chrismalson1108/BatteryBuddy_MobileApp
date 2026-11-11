@@ -59,7 +59,8 @@ describe('chargeFigure: an excluded last rest', () => {
     const f = chargeFigure({ socState: null, reading: null, lastRest: { ...rest, excluded: WHY }, chemistry: Chemistry.Flooded, nowS });
     expect([f.kind, f.pct, f.q.tier, f.q.value]).toEqual(['none', null, 'withheld', null]);
     expect(f.q.reason).toBe(`the last rest is ${WHY}`);
-    expect(f.label).toBe('last rest withheld, 2 d ago');
+    // E35 (Chris, 2026-11-11): ages in words, "5 days ago" (chargeAgoText).
+    expect(f.label).toBe('last rest withheld, 2 days ago');
     expect(f.detail).not.toContain(WHY);
   });
   // That an excluded rest never outranks the phone's count (tier 2) is pinned in socCharge.test.ts beside the

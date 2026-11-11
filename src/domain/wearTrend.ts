@@ -10,7 +10,7 @@
  *
  * THE METHOD.
  *  - Data: every crank of the battery that is measurement-grade, a RESTED
- *    start (restClass.ts), of the NEWEST capture segment (C17: rev 4 is its
+ *    start (restClass.ts), not a LOADED start (E34; PR #118 review 118-3), of the NEWEST capture segment (C17: rev 4 is its
  *    own segment until a cited check joins it to B), and after the newest
  *    trend boundary (plan 4.2: EARLY_FW_ERA, GROUND_TEST, INSTALL_CHANGE,
  *    CALIBRATION_CHANGE, CAPTURE_CHANGE - fits split there).
@@ -43,7 +43,7 @@ import { Chemistry } from '../device/contract';
 import { isChemistry } from './chemistry';
 import {
   CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_REPLACE_BELOW, crankSegmentKey, ratioFromSoh, expectedNewResistance, internalResistance,
-  isMeasurementGrade, resistanceAt25C_Cdr, restedAnchorBefore, type GradedCrank, type RestedAnchor,
+  isMeasurementGrade, loadedStart, resistanceAt25C_Cdr, restedAnchorBefore, type GradedCrank, type RestedAnchor,
 } from './sohEstimation';
 
 /** Day means a trend needs before it may be published (supersedes MONTHS_REMAINING_MIN_CRANKS, C4). */
@@ -175,6 +175,10 @@ export function wearTrend(cranks: readonly GradedCrank[], o: WearOpts): WearTren
   const graded = cranks
     .filter((c) => c.epochS != null && Number.isFinite(c.epochS) && c.epochS <= o.nowS && c.epochS >= fromS)
     .filter((c) => c.restClass === 'rested' && isMeasurementGrade(c, o.chemistry, restedAnchorBefore(anchors, c.epochS)))
+    // ⚠️ PR #118 REVIEW 118-3: NOT FROM A LOADED START (OPEN_WORK E34), as the commissioning baseline. A loaded start
+    // after 8 h parked is 'rested' and passes the gate, and neither the trend nor the months eolMethods qualifies from
+    // it carries the 'loaded-start' cap (Estimated at best) a figure that includes one must.
+    .filter((c) => !loadedStart(c))
     .slice().sort((a, b) => (b.epochS! - a.epochS!) || (b.seq - a.seq));
   const segment = graded.length ? crankSegmentKey(graded[0]) : null;
   const ctx = { segment, fromS: Number.isFinite(fromS) ? fromS : null };

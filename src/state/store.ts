@@ -29,8 +29,10 @@ import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import { PHONE_LIVE_SOC_METHOD, capacityFor, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, pickSocSeed, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ChangeSinceStart, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
 import type { WearTrend } from '../domain/wearTrend';
+import type { ShownRest } from '../domain/shownCharge';
 import type { PreliminaryEol } from '../domain/eolPreliminary';
 import { gapShowsActivity, type ChargeInputs } from '../domain/socCharge';
+import { pointRuleZeroed } from '../domain/zeroState';
 import { noteLiveEngine, resetLiveEngine } from './liveEngine';
 import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
 import { clearGapUnverified, loadPersistedSocState, markGapUnverified, persistSocState, unverifiedGapFrom } from './socPersist';
@@ -82,10 +84,12 @@ export interface VehicleSummary {
    * (restReadings.latestSettledBest: the latest one off the battery after 4 h
    * parked, else the board's 65-minute reading - never one still settling
    * after a drive), else the newest settled stored row - for the charge
-   * fallback.
+   * fallback. excluded (B5.5): why a data-quality window excludes this rest
+   * for 'ocv'/'charge' (vehicleView.restChargeExclusion).
+   * ⚠️ E35: the vehicle screen's own last rest, from the same rows and functions (state/restInputs.ts
+   * loadShownLastRest), and both screens' charge figure reads it (domain/shownCharge.ts chargeFigureArgs).
    */
-  /** excluded (B5.5): why a data-quality window excludes this rest for 'ocv'/'charge' (vehicleView.restChargeExclusion). */
-  lastRest?: { epochS: number; volts: number; tempC: number | null; restedS?: number | null; drivenSince?: boolean; excluded?: string | null } | null;
+  lastRest?: ShownRest | null;
   /** B4.4 (D51, alerts only): fleetCharge's legacySeed - today's seed, read while socState holds no anchor. */
   legacySeed?: SocState | null;
   /**
@@ -1824,7 +1828,11 @@ export const useApp = create<AppState>((set, get) => ({
       // push does not churn every screen.
       // S1: and when it brought the other phone's readings (samples, estimator rows), so its new data shows
       // up here while the app is open, not at the next tab change.
-      if (r.pulled.vehicles || r.pulled.cranks || r.pulled.waveforms || r.pulled.ocv || r.pulled.readings) {
+      // ⚠️ E35: AND WHEN IT CHANGED WHAT THE FIGURES ARE JUDGED BY (annotations, temperature references, calibration
+      // snapshots: pulled.quality). The 17 INTERLEAVED rows retracted in the cloud on 2026-11-11 arrived in a pull
+      // that brought nothing else, so the fleet summary kept withholding Luke's rest while the vehicle screen, which
+      // reads them on open, showed it.
+      if (r.pulled.vehicles || r.pulled.cranks || r.pulled.waveforms || r.pulled.ocv || r.pulled.readings || r.pulled.quality) {
         await get().refreshFleet();
       }
       // ⚠️ B5.4 (D12): the deliberate skip (no cloud in this build) is not a refusal and logs nothing. A lost
@@ -2732,8 +2740,10 @@ export async function runAlertPass(): Promise<number> {
       installedAt: f.battery?.installed_at ?? null,
       lastSeenAt: f.device.last_seen_at,
       now,
-      // null = never read Config from this board; the rule treats it as unzeroed.
-      zeroed: f.device.zeroed == null ? null : f.device.zeroed === 1,
+      // null = never read Config from this board; the rule treats it as unzeroed. ⚠️ A FORCED ZERO IS NOT A ZERO for the
+      // point rule either (zeroState.pointRuleZeroed, OPEN_WORK E38 review 119-1): the flag is the raw cfg.zeroed, 1 after a
+      // forced zero, and one reading must not accuse the car from a zero the board says may hold real current.
+      zeroed: pointRuleZeroed(f.device.zeroed, f.chargeInputs?.cal),
       firmware: f.device.firmware,
       recentBoots: boots ? { n6h: boots.n, lastResetReason: boots.lastResetReason } : null,
       rinJump: rinJumpFromFlags(est?.flags),

@@ -31,7 +31,7 @@ import {
 // the lagged estimate is display-only and must never reach a headline.
 import { checkAgainstReferences, LAG_TEMP_LABEL, PROBE_MAX_RMS_C, PROBE_MIN_EACH_CLASS, PROBE_MIN_PAIRS, type ReferenceCheck } from '../domain/batteryTemp';
 import { OCV_MAX_DECAY_RATIO } from '../domain/ocvFit';
-import { phoneCountQualified, withheldCharge } from '../domain/socCharge';
+import { configZeroed, configZeroForced, phoneCountQualified, withheldCharge } from '../domain/socCharge';
 import { isChemistry } from '../domain/chemistry';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
@@ -370,7 +370,13 @@ export default function DiagnosticsScreen() {
   const summaryCal = countSummary?.chargeInputs?.cal ?? null;
   const ocvVoltsCal = raw != null && ocvVoltsCalibratedAtReading(summaryCal, cfg, raw.lastOcvEpoch);
   const ocvTier = raw ? ocvTierText(boardOcvQualified(raw, cfg, ocvTempValid, ocvVoltsCal)) : null;
-  const zeroedNow = cfg ? cfg.zeroed : deviceRow?.zeroed ?? null;
+  // The live Config while connected; else the zero every surface decides (the fleet's calibration, zeroState: the
+  // board's snapshots, OPEN_WORK E38), the devices row only when that is not known - NULL on a phone that never connected.
+  // ⚠️ A FORCED ZERO IS NOT A ZERO, LIVE OR NOT (socCharge.configZeroed / snapshotZeroed, OPEN_WORK E38 review 119-1): while
+  // connected the Config's own zeroForced bit decides (the same bit the red "Zero forced" row below reports); otherwise the
+  // fleet's calibration, which already carries it.
+  const zeroForcedNow = cfg ? configZeroForced(cfg) : summaryCal?.zeroForced === true;
+  const zeroedNow = cfg ? configZeroed(cfg) : summaryCal?.zeroed ?? deviceRow?.zeroed ?? null;
   // Review round 3: netAh resets only at boot (or ZeroCoulomb), never on a
   // zero, so it is credited as zeroed only when the zero predates this boot.
   // The trip counters persist across reboots and the board does not report
@@ -382,12 +388,14 @@ export default function DiagnosticsScreen() {
   const netZeroed = zeroCoversWindow({ zeroedNow, summaryCal, cfg, fromS: bootS });
   const tripZeroed = zeroCoversWindow({ zeroedNow, summaryCal, cfg, fromS: null });
   const offsetCtx = {
-    cal: { ...(cfg ?? {}), deviceId: offsetDeviceId },
+    // The Config's raw `zeroed` is true for a forced zero: the band and the caveat take the decided value, and `zeroForced`
+    // makes the caveat say what happened (currentCaveat's forced sentence) rather than "never been zeroed".
+    cal: { ...(cfg ?? {}), ...(cfg ? { zeroed: configZeroed(cfg) } : {}), zeroForced: zeroForcedNow, deviceId: offsetDeviceId },
     tempC: tempValidNow ? telemetry?.tempC ?? null : null,
     ratedAh: raw?.capacityAh ?? null,
   };
-  const caveat = currentCaveat(cfg ? cfg.zeroed : deviceRow?.zeroed ?? null, offsetCtx);
-  const zeroDrift = cfg?.zeroed ? zeroDriftCaveat(offsetCtx.cal, offsetCtx.tempC) : null;
+  const caveat = currentCaveat(zeroedNow, offsetCtx);
+  const zeroDrift = configZeroed(cfg) ? zeroDriftCaveat(offsetCtx.cal, offsetCtx.tempC) : null;
   const netChargeCaveat = netChargeCaveatText(caveat, zeroDrift, zeroedNow, offsetCtx, netZeroed);
   const tripCaveat = caveat ?? (zeroedNow && !tripZeroed
     ? zeroInsideWindowSentence('the trip\'s charge in and out', 'the trip (the board does not report when it began)', offsetCtx)
@@ -894,7 +902,7 @@ export default function DiagnosticsScreen() {
                   <KeyValue
                     k="Current zero"
                     v={cfg.zeroed
-                      ? `set${cfg.zeroTempC != null ? ` at ${cfg.zeroTempC} °C` : ''}`
+                      ? `set${cfg.zeroTempC != null ? ` at ${cfg.zeroTempC} °C` : ''}${zeroForcedNow ? ' - FORCED, not trusted' : ''}`
                       : 'NEVER SET'} />
                   <KeyValue k="Battery rating on board"
                     v={cfg.ratedCca ? `${cfg.ratedCca} CCA` : 'NOT SET'} />
@@ -904,6 +912,9 @@ export default function DiagnosticsScreen() {
                       {' '}{offsetSentence(false, offsetCtx)}. Use “Zero the current channel” below with
                       the vehicle cable off the busbar.
                     </Caption>
+                  ) : zeroForcedNow ? (
+                    // Zeroed, with the force option: not "never been zeroed" (currentCaveat's forced sentence), and not credited.
+                    <Caption style={{ color: t.bad }}>{currentCaveat(false, offsetCtx)}</Caption>
                   ) : zeroDrift ? (
                     <Caption style={{ color: t.watch }}>{zeroDrift}</Caption>
                   ) : null}
@@ -992,10 +1003,12 @@ export default function DiagnosticsScreen() {
         </Card>
 
         {/* ---------------- setup changes (TEM-1) ---------------- */}
+        {/* E35: a setup change or a reference temperature changes what the charge figures are judged by, so the fleet
+            is refreshed too: My Vehicles and the vehicle screen read the summary it rebuilds. */}
         <SetupChangesCard
           deviceId={offsetDeviceId}
           annotations={allAnnotations}
-          onChanged={() => setReloadKey((k) => k + 1)}
+          onChanged={() => { setReloadKey((k) => k + 1); void useApp.getState().refreshFleet().catch(() => {}); }}
         />
 
         {/* ---------------- reference temperature (TEM-9) ---------------- */}
@@ -1003,7 +1016,7 @@ export default function DiagnosticsScreen() {
           deviceId={offsetDeviceId}
           refs={refs}
           check={refCheck}
-          onChanged={() => setReloadKey((k) => k + 1)}
+          onChanged={() => { setReloadKey((k) => k + 1); void useApp.getState().refreshFleet().catch(() => {}); }}
         />
 
         {/* ---------------- simulator controls ---------------- */}

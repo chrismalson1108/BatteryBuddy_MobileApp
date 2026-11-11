@@ -15,6 +15,7 @@ import { hoursAfterStopText, restChargeHint, restChargeText, restTierPill } from
 import { Body, Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader, MoreText } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { space, type as T, useTheme } from '../../ui/theme';
+import { useRenderOnResume } from '../../lib/clock';
 
 /**
  * Every rest for one vehicle - the resting-voltage (OCV) history, built the
@@ -29,6 +30,8 @@ import { space, type as T, useTheme } from '../../ui/theme';
 export default function RestsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
+  // E36: the clock is read in this body, so it is read again when the app comes back to the foreground (lib/clock).
+  useRenderOnResume();
   const router = useRouter();
   const nav = useNavigation();
   const { width } = useWindowDimensions();
