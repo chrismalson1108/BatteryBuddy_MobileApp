@@ -11,13 +11,13 @@ import { loadRestInputs, restOcvRows } from '../../state/restInputs';
 import { chargeFigureArgs, shownRests } from '../../domain/shownCharge';
 import { phoneCountQualified, voltsCalibratedAt, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
 import { historyAnchors } from '../../lib/crankAnchors';
-import { markCrankContext, markFrozenAnchors, markFrozenTemps, tempInvalidAtFor } from '../../lib/tempHealth';
+import { markCrankContext, markFrozenAnchors, markFrozenTemps, markStartGaps, tempInvalidAtFor } from '../../lib/tempHealth';
 import { CHARGING_VOLTS, CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import { tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { exclusionIndex, type DqAnnotation } from '../../domain/dataQuality';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { chargeFigure, displaySoh, internalResistance, notAStart, partlyRecorded, PARTLY_RECORDED_TEXT, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
+import { chargeFigure, displaySoh, headlineWindow, internalResistance, notAStart, partlyRecorded, PARTLY_RECORDED_TEXT, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
 import { ALTERNATOR_OK, isChemistry } from '../../domain/chemistry';
 import { alternatorLowFloorV } from '../../domain/alerts';
 import { parkedDraw, type ParkedDraw, type ParkTempRow } from '../../domain/parasitic';
@@ -27,7 +27,7 @@ import { ago, lastUpdatedAt, staleSyncLine } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { FROZEN_LOOK_S } from '../../domain/frozenTemp';
-import { crankShown, crankTierHint } from '../../domain/crankShown';
+import { crankShown, crankTierHint, LOADED_START_MARK } from '../../domain/crankShown';
 import { crankRRefusal } from '../../domain/crankRRefusal';
 import { CAP_TEXT } from '../../domain/qualifier';
 import { terminalTrend } from '../../domain/terminalTrend';
@@ -51,7 +51,7 @@ import { findGroup } from '../../domain/batteryCatalog';
 import {
   headlineCcaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
   chargeEmptyHint, movedBoardText, plainFigure, wideFigureRange, closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restVoltsCalibrated, rinJumpCard,
-  staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
+  noHealthFigureLine, staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
 } from '../../domain/vehicleView';
 import { eolAboutText, eolHeading, eolStrengthText, eolTrendText } from '../../domain/eolPreliminary';
@@ -318,6 +318,9 @@ export default function VehicleScreen() {
     let rows: GradedCrank[] = frozenMarked;
     let marksFailed = false;
     try { rows = await markCrankContext(deviceId, frozenMarked); } catch { rows = frozenMarked; marksFailed = true; }
+    // E34: the gap to the board's previous crank, from every crank of the board, so a loaded start's R shows here as it
+    // does one tap away (crankShown.loaded). Only that mark: the rest class above stays as it was.
+    rows = await markStartGaps(deviceId, rows);
     // B5.4 (D6): an unmarked crank has no dqKinds and would pass every window check; the card fails closed.
     setCranksMarksFailed(marksFailed);
     setCranks(rows);
@@ -718,6 +721,14 @@ export default function VehicleScreen() {
   // (untieredProvisionalLine).
   const shownHv = hq ? hv : pv;
   const healthReason = shownHv ? tierReasonLine(shownHv, [prov?.reason, soh?.caption]) : null;
+  // ⚠️ PR #118 REVIEW 118-2: WITH NO FIGURE ON THE DIAL, SAY WHY. "no health figure yet" alone said nothing once the
+  // Corolla lost its provisional figure (both starts 'loaded-no-anchor'). The gate's verdict on each start the health
+  // figure saw - its headline window (to the board's last start when it has moved on, as the store grades it), the
+  // store's own anchors - and nothing when this screen's set is not the figure's (noHealthFigureLine checks the count).
+  const noHealthLine = !hq && !prov && soh != null && soh.cranksSeen > 0 && soh.cranksUsable === 0
+    ? noHealthFigureLine(headlineWindow(historyCranks.length ? historyCranks : cranks, untilS ?? nowS)
+      .map((c) => measurementRefusal(c, chem, restedAnchorBefore(restedOcv, c.epochS))), soh.cranksSeen)
+    : null;
   // The health number on the dial, and whether it is an early one: provisional, or a withheld qualifier shown anyway
   // as its wide range (gaugeView's wideRangeFigure). Its plain-English line says "(early estimate)" then.
   const healthShown01 = hq ? hv.value01 : prov ? (pv ? pv.value01 : prov.soh) : null;
@@ -1145,6 +1156,9 @@ export default function VehicleScreen() {
                 <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>
                   {soh?.cranksSeen ? 'no health figure yet' : 'needs crank data'}
                 </Caption>
+              ) : null}
+              {noHealthLine ? (
+                <Caption testID="gauge-health-why" style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>{noHealthLine}</Caption>
               ) : null}
               {untieredProvisionalLine(prov) ? (
                 <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.watch }}>{`Provisional, ${untieredProvisionalLine(prov)}.`}</Caption>
@@ -2395,8 +2409,10 @@ export function CrankCard({ event, deviceId, onPress, wave, marksFailed }: {
           hint={shown.partlyRecorded ? 'partly recorded' : undefined} color={weak ? t.watch : undefined} />
         <Stat label="Peak draw" value={shown.currentExcluded ? '—' : Math.abs(event.iPeak).toFixed(0)} unit="A"
           hint={shown.currentNote || undefined} />
+        {/* E34: a loaded start's R is graded like any other, with a small marker beside it (crankShown.loaded). */}
         <Stat label="Resistance" value={shown.rOhm != null ? (shown.rOhm * 1000).toFixed(1) : '—'} unit="mΩ"
-          hint={shown.rQ ? crankTierHint(shown.rQ) ?? undefined : shown.rWhy ?? undefined} />
+          hint={shown.rQ ? [crankTierHint(shown.rQ), shown.loaded ? LOADED_START_MARK : null].filter(Boolean).join(' · ') || undefined
+            : shown.rWhy ?? undefined} />
       </Row>
       {shown.partlyRecorded && !notAStart(event) ? <Caption style={{ marginTop: space.sm, color: t.watch }}>{PARTLY_RECORDED_TEXT}</Caption> : null}
     </Card>

@@ -30,10 +30,10 @@
  * retracted, after the first look.
  */
 import * as DB from '../db';
-import type { CrankEvent } from '../device/contract';
+import { CFlag, type CrankEvent } from '../device/contract';
 import { DQ_POLICY, isDqKind, type DqAnnotation } from '../domain/dataQuality';
 import {
-  dqKindsAt, preCrankTemp, preCrankTempFromRollups, preCrankTempRows, TEMP_IMPLAUSIBLE_C, TEMP_IMPLAUSIBLE_MIN_ROWS, type GradedCrank, type RestedAnchor,
+  dqKindsAt, preCrankTemp, preCrankTempFromRollups, preCrankTempRows, TEMP_IMPLAUSIBLE_C, TEMP_IMPLAUSIBLE_MIN_ROWS, withStartGaps, type GradedCrank, type RestedAnchor,
 } from '../domain/estimation';
 import { annotationId } from '../domain/dataQuality';
 import { captureRevFor, type FirmwareSpan } from '../domain/firmwareTimeline';
@@ -360,7 +360,10 @@ export function tempImplausibleAnnotation(
  *  - restClass: restedStart over the log, the hourly rollups (the fallback
  *    once raw rows are pruned), every crank record of the device and the
  *    time-excluding annotations (SOH-7, C16) - "markRestClass";
- *  - captureRev: captureRevFor over `timeline` when one is passed (TEM-8).
+ *  - captureRev: captureRevFor over `timeline` when one is passed (TEM-8);
+ *  - prevStartGapS: the gap to the board's previous crank (withStartGaps, E34)
+ *    when `deviceCranks` is passed - EVERY crank of the board, any battery.
+ *    Without it the gap is not determined and no crank is a loaded start.
  * One annotation read, one log read and one rollup read per call. A failed
  * read decides nothing: the crank keeps no mark from it (so it is never
  * classed 'rested' on missing evidence).
@@ -417,9 +420,12 @@ export async function markCrankContext(
   // What this call adds to each crank, kept apart from the crank so the memo can lay it on the next call's.
   const marks: Partial<GradedCrank>[] = [];
   const done = (c: GradedCrank, m: Partial<GradedCrank>): GradedCrank => { marks.push(m); return { ...c, ...m } as GradedCrank; };
-  const marked = cranks.map((c): GradedCrank => {
+  // E34: only from every crank of the board; a partial list could miss the start just before.
+  const gapped = opts.deviceCranks ? withStartGaps(cranks, opts.deviceCranks) : null;
+  const marked = cranks.map((c, i): GradedCrank => {
     const out: Partial<GradedCrank> = { dqKinds: dqKindsAt(anns, deviceId, c.epochS) };
     if (opts.timeline) out.captureRev = captureRevFor(c, opts.timeline).rev;
+    if (gapped) out.prevStartGapS = gapped[i].prevStartGapS;
     if (c.epochS == null || !Number.isFinite(c.epochS)) return done(c, { ...out, restClass: 'unknown' });
     const key = `${deviceId}:${c.seq}:${c.epochS}`;
     if (logOk) {
@@ -499,6 +505,22 @@ export async function markCrankContext(
 const contextMemo = new Map<string, { fp: string; marks: Partial<GradedCrank>[] }>();
 /** Bumped whenever restVerdicts, preTempJudged or tempInvalidWritten change: part of the memo's fingerprint. */
 let cacheGen = 0;
+
+/**
+ * E34: only the gap to the board's previous crank (CrankMarks.prevStartGapS, withStartGaps), from EVERY crank of the
+ * board, for a caller whose cranks markCrankContext marked without `deviceCranks` (the vehicle screen's newest 40,
+ * the summary CSV). Nothing else is marked or changed. A failed read leaves every gap undetermined, so no crank
+ * becomes a loaded start on missing evidence (strict).
+ */
+export async function markStartGaps<T extends GradedCrank>(deviceId: string, cranks: T[]): Promise<T[]> {
+  if (!cranks.some((c) => c.flags & CFlag.REST_UNCERTAIN)) return cranks;
+  try {
+    const deviceCranks = (await DB.listCranks(deviceId, 100_000)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
+    return withStartGaps(cranks, deviceCranks);
+  } catch {
+    return cranks;
+  }
+}
 
 /** SOH-7's name for the rest-class pass (plan B3.3): markCrankContext marks the rest class with the rest. */
 export const markRestClass = markCrankContext;

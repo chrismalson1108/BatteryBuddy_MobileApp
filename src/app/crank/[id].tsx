@@ -4,7 +4,7 @@ import { useLocalSearchParams } from 'expo-router';
 
 import * as DB from '../../db';
 import { markCrankContext, markFrozenTemps } from '../../lib/tempHealth';
-import { deviceTimeline } from '../../state/fleetHealth';
+import { deviceTimeline, pooledSeq } from '../../state/fleetHealth';
 import { fetchCloudWaveform } from '../../lib/sync';
 import { resolveCrankTrace } from '../../lib/crankTrace';
 import { useApp } from '../../state/store';
@@ -12,7 +12,7 @@ import { summaryForBoard } from '../../state/fleetSort';
 import { exportCrank } from '../../lib/export';
 import { CFlag, Chemistry, type CrankEvent, type WaveformPoint } from '../../device/contract';
 import {
-  CRANK_R_UNCERTAINTY, internalResistance, measurementRefusal, measurementRefusalHint, notAStart, NOT_A_START_TEXT,
+  CDR_CHECKED_MIN_C, CRANK_R_UNCERTAINTY, displaySoh, internalResistance, loadedStart, measurementRefusal, measurementRefusalHint, notAStart, NOT_A_START_TEXT,
   partlyRecorded, PARTLY_RECORDED_TEXT, resistanceAt25C_Cdr, restedAnchorBefore, type GradedCrank, type MeasurementRefusal } from '../../domain/estimation';
 import { isWeakCrank } from '../../domain/crankQuality';
 import { CRANK_FLOOR_V } from '../../domain/chemistry';
@@ -21,7 +21,9 @@ import { CCA_DERATE } from '../../domain/sohReference';
 import { qualify, type Qualified } from '../../domain/qualifier';
 import { tierWord } from '../../domain/socCharge';
 import { crankRRefusal } from '../../domain/crankRRefusal';
-import { crankShown, crankTierHint, SHOW_SHUNT_CAVEAT } from '../../domain/crankShown';
+import {
+  crankFormula, crankShown, crankTierHint, healthUseText, loadedStartText, r25Temperature, restUncertainText, SHOW_SHUNT_CAVEAT,
+} from '../../domain/crankShown';
 import { crankCcaShown, crankDqExcludedBy, crankRExcludedBy, crankRExclusionText, dqWindowWords } from '../../domain/history';
 import { LAG_MIN_HISTORY_S, LAG_RESTART_GAP_S, LAG_TEMP_CAPTION, LAG_TEMP_LABEL, lagTempDetail, type LagResult } from '../../domain/batteryTemp';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
@@ -234,7 +236,12 @@ export default function CrankDetailScreen() {
   //
   // The arithmetic still renders, because seeing WHICH input was bad is the
   // useful part; only the result is withheld.
-  const sound = !restUncertain && !noStart;
+  // ⚠️ E34 (Chris, 2026-11-11): A LOADED START IS SOUND. Its REST_UNCERTAIN came from a steady load before the
+  // starter and nothing else (sohEstimation.loadedStart: more than 120 s after the previous start, more than 120 s
+  // after a boot, and more than 5 A already flowing by the board's own r_int), so its R is taken from the change in
+  // current and shown. Every other REST_UNCERTAIN start - a re-crank, a fresh boot, an unknown uptime - is not.
+  const loaded = loadedStart(event);
+  const sound = (!restUncertain || loaded) && !noStart;
   // ⚠️ NO TEMPERATURE, NO CCA. This used `event.tempC ?? 25`, so a crank the
   // board recorded without a temperature (TEMP_VALID clear - a sensor that
   // never answered this boot) was corrected as if it were 25 C, when the real
@@ -274,7 +281,17 @@ export default function CrankDetailScreen() {
   const rRefusal = crankRRefusal(event, { marksFailed });
   const rCurrentExcluded = !rExcluded.length && currentExcluded.length > 0;
   const rShown = r && sound && !rExcluded.length && !clipped && !marksFailed && rRefusal == null ? r : null;
-  const r25 = rShown && admitted && tempShown != null ? resistanceAt25C_Cdr(rShown, tempShown) : null;
+  // E34: R normalised to 25 °C is shown wherever R is and the temperature is a measurement - the same measurement on
+  // the CDR curve, not a health figure (the vehicle screen's temperature panel gives it the same way), so a start
+  // refused only for its charge has one. Only the CCA below, which reads R as cranking ability, waits for the gate.
+  // ⚠️ PR #118 REVIEW 118-1: "THE TEMPERATURE IS A MEASUREMENT" IS DECIDED BY THE SAME VERDICTS THIS SCREEN PRINTS
+  // (crankShown.r25Temperature): its temperature refusal, the gate's temperature checks, the stuck / excluded marks.
+  // It read `tempShown` alone, so a start refused 'temp-implausible' on its first view (its TEMP_INVALID row not yet
+  // among the marks) or from the hourly rollups printed an R25 normalised at the temperature it called spurious.
+  const r25Temp = r25Temperature(event, refusal, { marksFailed });
+  const r25Shown = rShown && r25Temp.tempC != null ? resistanceAt25C_Cdr(rShown, r25Temp.tempC) : null;
+  // The CCA's R25: the same figure, from an admitted start only.
+  const r25 = admitted ? r25Shown : null;
   const ccaRange = r25 != null ? impliedCcaRange(r25) : null;
   // R in mΩ with its qualifier (crank repeatability and condition; the shunt is unverified: Estimated at best).
   const rQ: Qualified | null = rShown ? (() => { const b = crankRTerms(rShown * 1000); return qualify('r_mohm', rShown * 1000, b.terms, b.caps); })() : null;
@@ -289,6 +306,26 @@ export default function CrankDetailScreen() {
   const currentTierLine = !currentMark && !noR && !clipped && currentNote
     ? `${currentNote} - all three currents above.` : null;
   const refusalText = refusal ? measurementRefusalHint(refusal).replace(/ Shown so you can see the measurement.*$/, '') : null;
+  // E34: the R = dV / dI line as the arithmetic of the R shown, and the current already flowing before the starter
+  // where the board's r_int carries it (crankShown.crankFormula).
+  const formula = crankFormula(event);
+  const loadedText = rShown != null ? loadedStartText(event) : null;
+  const restText = restUncertain ? restUncertainText(event) : null;
+  // ⚠️ "THE HEALTH FIGURE LEAVES THIS START OUT" ONLY WHEN IT DOES (E34). The provisional figure shown while there
+  // is no band reads soft refusals (a re-crank's 'rest-uncertain', 'below-soc-gate'); the sentence says so when this
+  // start is one it read. On a merged vehicle an earlier board's starts are pooled under fleetHealth.pooledSeq.
+  const prov = summary && displaySoh(summary.soh) == null ? summary.sohProvisional ?? null : null;
+  const boardIdx = earlier ? (summary?.earlierBoards ?? []).filter((b) => b.deviceId !== summary?.device?.device_id).findIndex((b) => b.deviceId === deviceId) : -1;
+  const healthUse = healthUseText(refusal, boardIdx >= 0 ? pooledSeq(event.seq, boardIdx) : event.seq, prov?.seqs);
+  // Why R25 and the CCA are not given, when R is shown but they are not.
+  const derivedWhy = rExcluded.length ? 'not from a start whose resistance is excluded'
+    : rCurrentExcluded ? 'not from a start whose current is not a measurement'
+    : marksFailed ? 'not while this start\'s data-quality marks are unread'
+    : clipped ? 'not from a start whose current was clipped'
+    : tempShown == null ? 'not without a temperature'
+      : refusal === undefined ? '…' : 'not from a start the health figure refuses';
+  // Why R25 alone is not given: R's own reasons above when R is not shown, else the temperature's (118-1).
+  const r25Why = rShown ? r25Temp.why ?? derivedWhy : derivedWhy;
   const chartW = width - space.lg * 4;
 
   return (
@@ -475,13 +512,26 @@ export default function CrankDetailScreen() {
             <View style={{ backgroundColor: t.surfaceAlt, borderRadius: 10, padding: space.md, marginVertical: space.md }}>
               <Text style={[T.mono, { color: t.text, textAlign: 'center' }]}>
                 R = ΔV / ΔI = {(event.vRest - event.vMin).toFixed(3)} V ÷{' '}
-                {currentMark ? '—' : `${Math.abs(event.iAtVmin ?? event.iPeak).toFixed(0)} A`} ={' '}
+                {currentMark ? '—' : `${(formula?.dI ?? Math.abs(event.iAtVmin ?? event.iPeak)).toFixed(0)} A`} ={' '}
                 <Text style={{ fontWeight: '700' }}>
                   {rShown ? `${(rShown * 1000).toFixed(2)} ± ${(rShown * 1000 * CRANK_R_UNCERTAINTY).toFixed(2)} mΩ` : '—'}
                 </Text>
               </Text>
             </View>
           )}
+          {/* E34: a loaded start - ΔI is the change from the current already flowing (the board's r_int). */}
+          {loadedText && formula?.fromPreload && formula.preloadA != null && !currentMark && !noR ? (
+            <Caption style={{ marginBottom: space.sm }}>
+              {`${loadedText} ΔI = ${formula.atDipA.toFixed(1)} A at the dip − ${formula.preloadA.toFixed(1)} A already flowing = ${formula.dI.toFixed(1)} A.`}
+            </Caption>
+          ) : null}
+          {/* E34: any other start whose board r_int carries the pre-crank current (firmware 0.31 and later): the pre-load,
+              and what taking ΔI from it gives - the board's own figure - beside the one resistance the app uses. */}
+          {rShown && !loaded && formula?.preloadA != null && formula.boardROhm != null && !currentMark && !noR ? (
+            <Caption style={{ marginBottom: space.sm }}>
+              {`About ${formula.preloadA.toFixed(1)} A was already flowing before the starter engaged. This R takes ΔI as the current at the dip, as every start's does; taken from the ${formula.preloadA.toFixed(1)} A instead, ΔI is ${(formula.atDipA - formula.preloadA).toFixed(0)} A and ${formula.dV.toFixed(3)} V ÷ ${(formula.atDipA - formula.preloadA).toFixed(0)} A = ${(formula.boardROhm * 1000).toFixed(2)} mΩ, the monitor's own figure.`}
+            </Caption>
+          ) : null}
           {rExclusionText && !noR ? (
             <Caption style={{ marginBottom: space.sm, color: t.watch }}>{rExclusionText}</Caption>
           ) : null}
@@ -514,26 +564,31 @@ export default function CrankDetailScreen() {
             <Caption style={{ marginTop: space.sm, color: t.watch }}>
               No resistance is shown for this start.{' '}
               {restUncertain
-                ? 'The voltage it would be measured against was not a rest — the battery was still recovering, or the car was drawing current when the starter engaged.'
+                ? (restText
+                  ? `The board flagged its rest as uncertain. ${restText}`
+                  : 'The voltage it would be measured against was not a rest — the battery was still recovering, or the car was drawing current when the starter engaged.')
                 : 'The engine never caught, so this was not a normal start.'}{' '}
-              The health estimate already leaves this crank out.
+              {healthUse}
             </Caption>
           ) : null}
 
           {r && sound ? (
             <>
               <Divider />
+              {/* E34: R normalised to 25 °C on the CDR curve, wherever R is shown and the temperature is a measurement
+                  (118-1: by the verdicts this screen prints, crankShown.r25Temperature). */}
+              <KeyValue
+                k="Resistance at 25 °C"
+                v={r25Shown != null
+                  ? `${(r25Shown * 1000).toFixed(2)} mΩ (CDR temperature curve${r25Temp.tempC != null && r25Temp.tempC < CDR_CHECKED_MIN_C ? ', not checked against data below 21 °C' : ''})`
+                  : r25Why}
+              />
               <KeyValue
                 k="Implied cranking ability"
                 v={ccaShown != null
                   ? `${Math.floor(ccaShown.lo / 5) * 5}–${Math.ceil(ccaShown.hi / 5) * 5} CCA (≈ ${Math.round(ccaShown.point / 5) * 5} CCA at the ${CCA_DERATE} rule-of-thumb derate) - ${tierWord(ccaShown.tier)}${ccaShown.coldCapped ? ', as below 21 °C the cold curve was never checked against data' : ', as R is'}`
                   : ccaRange != null ? 'not while the resistance\'s own range is withheld'
-                  : rExcluded.length ? 'not from a start whose resistance is excluded'
-                  : rCurrentExcluded ? 'not from a start whose current is not a measurement'
-                  : marksFailed ? 'not while this start\'s data-quality marks are unread'
-                  : clipped ? 'not from a start whose current was clipped'
-                  : tempShown == null ? 'not without a temperature'
-                    : refusal === undefined ? '…' : 'not from a start the health figure refuses'}
+                  : derivedWhy}
               />
               {event.tempFrozen ? (
                 <KeyValue k="Board temperature" v="stuck - the monitor's sensor read one value for hours, so no correction" />
@@ -565,7 +620,7 @@ export default function CrankDetailScreen() {
           ) : null}
           {refusalText && !notAStart(event) && (sound || partial) ? (
             <Caption style={{ marginTop: space.sm, color: t.watch }}>
-              {`Not a health measurement: ${refusalText} The health figure leaves this start out.`}
+              {`Not a health measurement: ${refusalText} ${healthUse}`}
             </Caption>
           ) : null}
         </Card>
@@ -577,7 +632,13 @@ export default function CrankDetailScreen() {
           <Card>
             <Heading>Caveats on this reading</Heading>
             <View style={{ marginTop: space.sm, gap: space.sm }}>
-              {restUncertain && !partial ? <Caption>• The battery had not been at rest long before this start, so the rest voltage — and therefore the resistance — is softer than usual.</Caption> : null}
+              {restUncertain && !partial ? (
+                <Caption>
+                  {loaded
+                    ? '• A load was already drawing current when the starter engaged, so the rest voltage was read under load. The resistance takes the change in current from that load, and the charge the health gate needs comes only from a rested reading before the start, never from this voltage.'
+                    : '• The battery had not been at rest long before this start, so the rest voltage — and therefore the resistance — is softer than usual.'}
+                </Caption>
+              ) : null}
               {noStart && !notAStart(event) ? <Caption>• The starter turned but the engine did not catch, so this crank ran much longer than a normal start.</Caption> : null}
               {clipped ? <Caption>• Peak current exceeded the recording range and was clipped, so the true peak was higher and the resistance worked out from it would be an overestimate - so none is shown.</Caption> : null}
             </View>

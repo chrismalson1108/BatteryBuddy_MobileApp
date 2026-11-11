@@ -137,7 +137,7 @@ import {
 } from '../src/domain/restReadings';
 import { frozenRunAround, type TempRow } from '../src/domain/frozenTemp';
 import { APP_R_SEGMENT } from '../src/domain/firmwareTimeline';
-import { crankSegmentKey, provisionalSoh, type GradedCrank } from '../src/domain/sohEstimation';
+import { crankSegmentKey, loadedStart, provisionalSoh, withStartGaps, type GradedCrank } from '../src/domain/sohEstimation';
 import { eolMethods } from '../src/domain/methodsSoh';
 import { wearCard } from '../src/domain/vehicleView';
 import type { WearTrend } from '../src/domain/wearTrend';
@@ -524,6 +524,32 @@ const HOLD_OPEN_VECTORS: Record<string, [AlertKind, AlertContext]> = {
   'temperature-still-hot': ['temperature_extreme', ctx({ telemetry: telem({ tempC: 50 }) })],
 };
 
+/**
+ * E34 real records (crank_events, bb-read 2026-11-11), for the loaded-start probes below: 1c8f5733ce4a "Silverback
+ * Corolla" #1 and #2 (firmware 0.46.0, flags 0x444e, 18.0 A and 10.6 A already flowing by the board's own r_int),
+ * and 441d644f733a #2 (6 s after #1, firmware 0.23) and #94 (108 s after #93, 11.2 A flowing, firmware 0.31+).
+ */
+const COROLLA_1: CrankEvent = {
+  seq: 1, uptimeMs: 1587377, epochS: 1794359037, vRest: 12.228548, vMin: 9.331, iPeak: -777, durationMs: 1862,
+  rInt: 0.003834, ccaEst: 1311, tempC: 34.25, sampleCount: 7270, flags: 0x444e, bucketMs: 0.512, prePoints: 488,
+  vMax: 12.339989, iMax: 30.428843, iAtVmin: -773.799988, tVminMs: -6, tIpeakMs: -7, tRecoverMs: 1363, tCatchMs: 1363,
+};
+const COROLLA_2: CrankEvent = {
+  seq: 2, uptimeMs: 3528794, epochS: 1794360978, vRest: 12.529508, vMin: 9.426, iPeak: -813, durationMs: 1579,
+  rInt: 0.003879, ccaEst: 1373, tempC: 44.31, sampleCount: 6162, flags: 0x444e, bucketMs: 0.256, prePoints: 976,
+  vMax: 12.538, iMax: 20.097544, iAtVmin: -810.700012, tVminMs: -5, tIpeakMs: -5, tRecoverMs: 996, tCatchMs: 1015,
+};
+const L733A_2_REC: CrankEvent = {
+  seq: 2, uptimeMs: 518270, epochS: 1790642557, vRest: 12.533703, vMin: 8.361, iPeak: -855.599976, durationMs: 1313,
+  rInt: 0.004877, ccaEst: 1093, tempC: 46.69, sampleCount: 5121, flags: 14, bucketMs: 0.256, prePoints: 976,
+  vMax: 12.433973, iMax: 12.236883, iAtVmin: -855.599976, tVminMs: -3, tIpeakMs: -3, tRecoverMs: 727, tCatchMs: 1006,
+};
+const L733A_94_REC: CrankEvent = {
+  seq: 94, uptimeMs: 164550698, epochS: 1792456754, vRest: 12.432396, vMin: 8.21, iPeak: -828.900024, durationMs: 1074,
+  rInt: 0.005164, ccaEst: 1013, tempC: 19.63, sampleCount: 4189, flags: 78, bucketMs: 0.256, prePoints: 976,
+  vMax: 13.080411, iMax: 53.778797, iAtVmin: -828.900024, tVminMs: -6, tIpeakMs: -6, tRecoverMs: 570, tCatchMs: 642,
+};
+
 /** One crank per measurementRefusal reason, each refused by exactly that gate today. */
 const REFUSAL_PROBES: Record<string, [CrankEvent, unknown]> = {
   'chemistry-unknown': [crank({}), 9],
@@ -545,7 +571,56 @@ const REFUSAL_PROBES: Record<string, [CrankEvent, unknown]> = {
   // Appended (partly recorded, 2026-11-10): capture rev 4 and LOST_LOG2 class 13 - the stamp on 1c8f5733cfae #13
   // (flags 0xd44e) - on an otherwise admitted crank, without that record's REST_UNCERTAIN.
   'partly-recorded': [crank({ flags: CFlag.TEMP_VALID | CFlag.SAMPLES_LOST | 0x0400 | 0xd000 }), Chemistry.Flooded],
+  // Appended (E34, 2026-11-11): 1c8f5733ce4a #2's real record - a loaded start (10.6 A already flowing, 1941 s after
+  // #1, 59 min of uptime) - with no rested anchor: its own loaded v_rest never gives the charge.
+  'loaded-no-anchor': [{ ...COROLLA_2, prevStartGapS: 1941 } as CrankEvent, Chemistry.AGM],
 };
+
+/**
+ * E34 (OPEN_WORK E34, Chris 2026-11-11): what a LOADED start is, pinned on the rule (sohEstimation.loadedStart). Two
+ * real records admitted - 1c8f5733ce4a #1 (no earlier start on record) and #2 (1941 s after #1) - and every variant
+ * the rule must refuse: a re-crank (120 s, and 733a's real #2 6 s after #1 and #94 108 s after #93 with 11 A
+ * flowing), a boot (120 s of uptime), an unknown uptime or gap, a pre-load of 5 A or a charging one, no r_int, and a
+ * loaded start that is also partly recorded, a no-start, clipped or pre-sign-fix. Listed ids are NOT loaded starts.
+ */
+const LOADED_VECTORS: Record<string, CrankEvent & { prevStartGapS?: number | null }> = (() => {
+  const c2 = { ...COROLLA_2, prevStartGapS: 1941 as number | null };
+  const rWith = (pre: number) => (COROLLA_2.vRest - COROLLA_2.vMin) / (pre - COROLLA_2.iAtVmin!);
+  return {
+    'corolla-1': { ...COROLLA_1, prevStartGapS: null },
+    'corolla-2': c2,
+    'recrank-120s': { ...c2, prevStartGapS: 120 },
+    '733a-2-recrank-6s': { ...L733A_2_REC, prevStartGapS: 6 },
+    '733a-94-loaded-recrank-108s': { ...L733A_94_REC, prevStartGapS: 108 },
+    'boot-120s': { ...c2, uptimeMs: 120_000 },
+    'uptime-unknown': { ...c2, uptimeMs: 0 },
+    'gap-unknown': { ...c2, prevStartGapS: undefined },
+    'preload-5a': { ...c2, rInt: rWith(-5) },
+    'preload-charging-10a': { ...c2, rInt: rWith(10) },
+    'no-r-int': { ...c2, rInt: null },
+    'partly-recorded': { ...c2, flags: (COROLLA_2.flags & 0x0fff) | 0xd000 },
+    'no-start': { ...c2, flags: COROLLA_2.flags | CFlag.NO_START },
+    'clipped': { ...c2, flags: COROLLA_2.flags | CFlag.CURRENT_CLIPPED },
+    'pre-sign-fix': { ...c2, flags: COROLLA_2.flags | CFlag.PRE_SIGN_FIX },
+  };
+})();
+
+/**
+ * E34: a loaded start's charge comes only from a rested anchor, never from its own loaded v_rest. Each must be
+ * REFUSED by the health gate: no anchor ('loaded-no-anchor'), an anchor whose temperature is not a measurement, and
+ * a low anchor under a high own v_rest (the same start unflagged is admitted on max(own, anchor)).
+ */
+const LOADED_GATE_VECTORS: Record<string, { c: CrankEvent & { prevStartGapS?: number | null }; anchor: RestedAnchor | null }> = (() => {
+  const c2 = { ...COROLLA_2, prevStartGapS: 1941 as number | null };
+  const at = (volts: number, extra: Partial<RestedAnchor> = {}): RestedAnchor =>
+    ({ epochS: COROLLA_2.epochS! - 3 * 3600, volts, tempC: 25, restedS: 8 * 3600, ...extra });
+  const highOwn = { ...c2, vRest: 12.95, rInt: (12.95 - COROLLA_2.vMin) / 800 };
+  return {
+    'loaded-no-anchor': { c: c2, anchor: null },
+    'loaded-anchor-temp-invalid': { c: c2, anchor: at(12.95, { tempValid: false }) },
+    'loaded-low-anchor-high-own-v-rest': { c: highOwn, anchor: at(12.2) },
+  };
+})();
 
 /**
  * Gate INPUTS (C22): cranks the SoC gate refuses on their own v_rest, each
@@ -657,15 +732,33 @@ interface Vectors {
   r3logs: Record<string, LogTuple[]>;
   /** The raw log within FROZEN_LOOK_S of 733a #79-95, for the live frozen-temperature detector. */
   frozenlogs: Record<string, LogTuple[]>;
+  /** E34: each crank's capture uptime_ms (crank_events), per device and seq - kept apart so no crank input changes. */
+  uptimes: Record<string, Record<string, number>>;
 }
 const VEC = VEC_JSON as unknown as Vectors;
 for (const [dev, rows] of Object.entries(VEC.r3logs)) {
   mockLogs[dev] = rows.map(([epoch_s, volts, amps, temp_c]) => ({ epoch_s, volts, amps, temp_c }));
 }
 
-const vecCrank = (v: VecCrank): CrankEvent => crank({
-  seq: v.seq, epochS: v.epochS, vRest: v.vRest, vMin: v.vMin, iPeak: v.iPeak, iAtVmin: v.iAtVmin,
-  rInt: measuredRInt(v.rInt), tempC: v.tempC, flags: v.flags, ...(v.tempFrozen ? { tempFrozen: true } : {}),
+/**
+ * E34 (OPEN_WORK E34, Chris 2026-11-11): every vector carries what decides a LOADED start, as the app attaches it -
+ * its own capture uptime (VEC.uptimes, real) and the gap to the board's previous crank among every crank of that
+ * board in the vectors (withStartGaps, as markCrankContext does with deviceCranks). Before E34 these were absent
+ * (uptimeMs 1, no gap), which is the strict side; with them, a REST_UNCERTAIN record is a loaded start or not
+ * exactly as on the phone, so the verdicts below see the loosening.
+ */
+const VEC_GAPS = new Map<string, number | null | undefined>();
+for (const dev of new Set(VEC.cranks.map((v) => v.device))) {
+  const mine = VEC.cranks.filter((v) => v.device === dev);
+  for (const g of withStartGaps(mine, mine)) VEC_GAPS.set(g.id, g.prevStartGapS);
+}
+const vecCrank = (v: VecCrank): GradedCrank => ({
+  ...crank({
+    seq: v.seq, epochS: v.epochS, vRest: v.vRest, vMin: v.vMin, iPeak: v.iPeak, iAtVmin: v.iAtVmin,
+    rInt: measuredRInt(v.rInt), tempC: v.tempC, flags: v.flags, ...(v.tempFrozen ? { tempFrozen: true } : {}),
+    uptimeMs: VEC.uptimes[v.device]?.[String(v.seq)] ?? 0,
+  }),
+  prevStartGapS: VEC_GAPS.get(v.id),
 });
 
 /**
@@ -991,6 +1084,8 @@ function inputsDigest(): string[] {
   for (const [dev, a] of Object.entries(VEC.anchors)) out.push(`anchors:${dev}:${digest(a)}`);
   for (const [dev, l] of Object.entries(VEC.r3logs)) out.push(`r3log:${dev}:${digest(l)}`);
   for (const [dev, l] of Object.entries(VEC.frozenlogs)) out.push(`frozenlog:${dev}:${digest(l)}`);
+  // E34: appended (a tightening) - the uptimes kept apart from the crank inputs.
+  for (const [dev, u] of Object.entries(VEC.uptimes)) out.push(`uptimes:${dev}:${digest(u)}`);
   // The shared fixtures' data, not their _note prose.
   const ema = EMA_RESTS as unknown as { rests: { endsCrankSeq: number }[] };
   ema.rests.forEach((r, i) => out.push(`ocvEmaRests_733a:${i}/${r.endsCrankSeq}:${digest(r)}`));
@@ -1119,6 +1214,9 @@ function probeInputsDigest(): string[] {
   for (const [id, v] of Object.entries(QUALIFIED_NEVER_RAISE_VECTORS)) out.push(`qNeverRaise:${id}:${digest(v)}`);
   for (const [id, v] of Object.entries(QUALIFIED_HOLD_OPEN_VECTORS)) out.push(`qHoldOpen:${id}:${digest(v)}`);
   for (const [id, v] of Object.entries(CEILING_INPUT_VECTORS)) out.push(`ceilingInput:${id}:${digest(v)}`);
+  // E34 (appended, a tightening): the loaded-start vectors and the loaded-start SOC-gate vectors.
+  for (const [id, c] of Object.entries(LOADED_VECTORS)) out.push(`loaded:${id}:${digest(c)}`);
+  for (const [id, g] of Object.entries(LOADED_GATE_VECTORS)) out.push(`loadedGate:${id}:${digest(g)}`);
   return out.sort();
 }
 
@@ -1178,6 +1276,12 @@ const PROBES: Record<string, () => unknown> = {
     .map(([id, [c, chem]]) => ({ id, accepted: measurementRefusal(c, chem) == null }))),
   'soh.gateInputVectors': () => refusedIds(Object.entries(GATE_INPUT_VECTORS)
     .map(([id, g]) => ({ id, accepted: gateWithRows(g) == null }))),
+  // E34: listed ids are NOT loaded starts; losing one admits a REST_UNCERTAIN start the rule refuses.
+  'soh.loadedStartVerdicts': () => refusedIds(Object.entries(LOADED_VECTORS).map(([id, c]) => ({ id, accepted: loadedStart(c) }))),
+  // E34: listed ids are refused by the health gate; losing one grades a loaded start on its own loaded v_rest.
+  'soh.loadedSocGateVectors': () => refusedIds(Object.entries(LOADED_GATE_VECTORS).map(([id, g]) => ({
+    id, accepted: measurementRefusal(g.c, Chemistry.AGM, g.anchor ? restedAnchorBefore([g.anchor], g.c.epochS) : null) == null,
+  }))),
   'verdict.cranks.healthGate': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: crankGate(v) == null }))),
   'verdict.cranks.measurementGrade': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: crankGrade(v) }))),
   'verdict.cranks.healthUsable': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: sohUsable(v) }))),

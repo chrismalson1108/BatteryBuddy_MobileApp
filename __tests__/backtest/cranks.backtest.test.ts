@@ -51,6 +51,14 @@ const admitted = vs.filter((v) => !v.refusal);
  */
 const B33 = headlineEntries() != null;
 /**
+ * E34 (OPEN_WORK E34, Chris 2026-11-11: loaded starts) on this checkout? A REST_UNCERTAIN start whose only flaw is a
+ * steady load before the starter is no longer refused 'rest-uncertain', and its app R is the board's own r_int (dI
+ * from the pre-load). On this fixture #76 (5.1 A already flowing, 6066 s after #75) and #93 (10.6 A, 3445 s after
+ * #92) are loaded starts: #76 has no rested anchor within 12 h ('loaded-no-anchor'), #93 is refused for its frozen
+ * temperature first, so the admitted set is unchanged. In baseline mode the pre-E34 pins below hold.
+ */
+const E34 = exported<unknown>('src/domain/estimation', 'loadedStart') !== undefined;
+/**
  * ⚠️ THE BATCH-2 ADMITTED SET (68), on which the plan's and B2.2's figures below were computed. B3.3's gate
  * refuses one more, #71: its pre-crank log anchor (12.454 V at 22.1 °C, 7.0 h into its rest) less
  * settlingBoundV(7.0 h) = 124 mV is 61 % (SOH-5). B2.2's descriptive pins keep this set, so they still describe
@@ -77,14 +85,18 @@ describe('admission gate tally (today\'s measurementRefusal, R3 anchors as fleet
       note: B33 ? 'B3.3: admitted 67 (#71 refused by SOH-5), dq-temperature 18 (#4, #79-95), rest-uncertain 9, below the SoC gate 1 (#71).'
         : 'Plan B2.2 tally: admitted 68, temp-frozen 11, rest-uncertain 9, no-start 6, below the SoC gate 1.',
     });
-    expect(refusedFor(vs, 'rest-uncertain')).toEqual([2, 6, 16, 39, 41, 43, 52, 67, 76]);
+    // E34: #76 is a loaded start, refused for want of a rested anchor rather than for its rest.
+    expect(refusedFor(vs, 'rest-uncertain')).toEqual(E34 ? [2, 6, 16, 39, 41, 43, 52, 67] : [2, 6, 16, 39, 41, 43, 52, 67, 76]);
+    if (E34) expect(refusedFor(vs, 'loaded-no-anchor')).toEqual([76]);
     if (!B33) {
       expect(assertMetric(m)).toBe(68);
       expect(t).toEqual({ admitted: 68, 'temp-frozen': 11, 'rest-uncertain': 9, 'no-start': 6, 'below-soc-gate': 1 });
       return;
     }
     expect(assertMetric(m)).toBe(67);
-    expect(t).toEqual({ admitted: 67, 'dq-temperature': 18, 'rest-uncertain': 9, 'below-soc-gate': 1 });
+    expect(t).toEqual(E34
+      ? { admitted: 67, 'dq-temperature': 18, 'rest-uncertain': 8, 'below-soc-gate': 1, 'loaded-no-anchor': 1 }
+      : { admitted: 67, 'dq-temperature': 18, 'rest-uncertain': 9, 'below-soc-gate': 1 });
     expect(refusedFor(vs, 'below-soc-gate')).toEqual([71]);
     expect(refusedFor(vs, 'dq-temperature')).toEqual([4, ...GROUND_TEST_SEQS, ...FROZEN_SEQS]);
     // TEM-1 equivalence: the cranks refused through a TEMP_FROZEN annotation are exactly the ones the fixture's
@@ -442,7 +454,11 @@ describe('board r_int / app R - 1, by firmware era', () => {
     });
     expect([pre.length, +median(pre)!.toFixed(3)]).toEqual([13, 0.001]);
     expect([mid.length, +median(mid)!.toFixed(3)]).toEqual([47, 0.002]);
-    expect([late.length, +assertMetric(m).toFixed(3), +Math.min(...late).toFixed(3), +Math.max(...late).toFixed(3)]).toEqual([29, 0.195, 0.123, 1.375]);
+    // E34: the plan's figures are the pre-E34 definition (dV / |i_at_vmin| for every start). #76 and #93 are now loaded
+    // starts, whose app R IS the board's r_int, so their ratio is 0 by definition (was +0.636 % and +1.27 %): the
+    // median moves 0.195 -> 0.181 % and the least 0.123 -> 0. The plan's figures hold in baseline mode.
+    expect([late.length, +assertMetric(m).toFixed(3), +Math.min(...late).toFixed(3), +Math.max(...late).toFixed(3)])
+      .toEqual(E34 ? [29, 0.181, 0, 1.375] : [29, 0.195, 0.123, 1.375]);
   });
 
   it('compliant, per capture revision: rev 3 (0.31+) median 0.199 %, 0.123-0.636 %, n = 18', () => {
@@ -454,7 +470,8 @@ describe('board r_int / app R - 1, by firmware era', () => {
       [1, 12, 0.001, -0.007, 0.010], // 12, not 13: #4 (INTERLEAVED window, plan 4.2) is not scorable
       [null, 5, 0.005, -0.006, 0.009],
       [2, 42, 0.001, -0.008, 0.009],
-      [3, 18, 0.199, 0.123, 0.636],
+      // E34: #76 (the +0.636 %) is a loaded start, its app R the board's r_int (ratio 0 by definition).
+      E34 ? [3, 18, 0.187, 0, 0.59] : [3, 18, 0.199, 0.123, 0.636],
     ]);
     // The 1.375 % in the plan's range is #94, a REST_UNCERTAIN crank inside the ground-test window, where the
     // pre-crank current the board subtracts was read on the moved ground.
@@ -495,7 +512,9 @@ describe('soaked starts, the capture-era step and the clip headroom', () => {
     // With the frozen-window restarts in (ctx groundTest/rail only removed) and with every crank that has an R:
     const loose1 = soakVsWarm(vs.filter((v) => v.r != null && !v.crank.ctx.groundTest && !v.crank.ctx.railFault));
     const loose2 = soakVsWarm(vs.filter((v) => v.r != null));
-    expect([+loose1.pct.toFixed(2), +loose2.pct.toFixed(2)]).toEqual([4.72, 4.86]);
+    // E34: loose2 takes every crank with an R, #76 and #93 among them, whose R now takes dI from the load already
+    // flowing (+0.6 % and +1.3 %): 4.86 -> 4.82. The compliant figure above is unchanged.
+    expect([+loose1.pct.toFixed(2), +loose2.pct.toFixed(2)]).toEqual(E34 ? [4.72, 4.82] : [4.72, 4.86]);
     // Per segment (C17): A has one soaked start, so only B says anything.
     const b = soakVsWarm(scTimed.filter((v) => appSegment(v.rev) === 'B'));
     expect([b.soaked, b.warm, +b.pct.toFixed(2)]).toEqual([15, 21, 4.50]);

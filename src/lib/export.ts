@@ -9,7 +9,7 @@ import * as Sharing from 'expo-sharing';
 
 import * as DB from '../db';
 import { ALL_CRANKS_SINCE, boardSeqOf, crankFileStem, crankRef, isRekeyed } from '../domain/crankKey';
-import { markFrozenTemps } from './tempHealth';
+import { markFrozenTemps, markStartGaps } from './tempHealth';
 import type { CrankEvent, WaveformPoint } from '../device/contract';
 import { internalResistance, notAStart, partlyRecorded } from '../domain/estimation';
 import { buildExport, type ExportInput } from '../domain/exportBuilder';
@@ -149,8 +149,9 @@ export async function exportCsv(): Promise<string | null> {
     const listed = await DB.listCranks(device.device_id, CRANK_PAGE);
     // ⚠️ NOT CAUGHT, as in the archive: a file whose flags were silently left off would look clean.
     const anns = await DB.listAnnotations(device.device_id);
-    // A stuck temperature is not printed as a temperature here either (tempHealth.ts).
-    const cranks = await markFrozenTemps(device.device_id, listed);
+    // A stuck temperature is not printed as a temperature here either (tempHealth.ts). E34: with the gap to the board's
+    // previous crank, so a loaded start's R is the one the app shows (dI from the load already flowing).
+    const cranks = await markStartGaps(device.device_id, await markFrozenTemps(device.device_id, listed));
     if (cranks.length >= CRANK_PAGE) {
       lines.push(['note', esc(vname), esc(device.device_id), '',
                   `cranks truncated at ${CRANK_PAGE}`].join(','));

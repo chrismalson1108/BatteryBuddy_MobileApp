@@ -202,6 +202,37 @@ describe('B4.5 synthetic: every figure column carries its qualifier', () => {
   });
 });
 
+describe('E34: a loaded start in the archive\'s crank file (OPEN_WORK E34, Chris 2026-11-11)', () => {
+  // 1c8f5733ce4a #2's record (REST_UNCERTAIN, 10.6 A already flowing by the board's r_int), on this file's battery.
+  const loaded = (over: Partial<any> = {}) => crank({
+    seq: 2, uptimeMs: 3528794, vRest: 12.529508, vMin: 9.426, iPeak: -813, iAtVmin: -810.700012, rInt: 0.003879,
+    tempC: 44.31, flags: 0x444e, ...over,
+  });
+  const ocv = { dev1: [{ epoch_s: T0 + 100, volts: 12.70, temp_c: 25, soc: 0.9, rested_s: 43200 }] };
+  const file = (cs: any[]) => table(buildExport(sel(['cranks']), input({ cranks: { dev1: cs }, ocv })), 'cranks/car.csv');
+
+  it('with a rested reading 3 h before it: admitted, loaded_start 1, r_app_ohm the board\'s r_int (dI from the pre-load)', () => {
+    const t = file([loaded({ epochS: T0 + 3 * 3600 })]);
+    expect([t.col(0, 'refusal_reason'), t.col(0, 'gate_refusal'), t.col(0, 'loaded_start')]).toEqual(['', '', '1']);
+    expect(Number(t.col(0, 'r_app_ohm'))).toBeCloseTo(0.003879, 7);
+    expect(t.col(0, 'r_int_at25_cdr_ohm')).not.toBe('');
+  });
+
+  it('with no rested reading before it: refused "loaded-no-anchor", still a loaded start with its R', () => {
+    const t = file([loaded({ epochS: T0 - 3600 })]);
+    expect([t.col(0, 'refusal_reason'), t.col(0, 'loaded_start')]).toEqual(['loaded-no-anchor', '1']);
+    expect(Number(t.col(0, 'r_app_ohm'))).toBeCloseTo(0.003879, 7);
+    expect(t.col(0, 'r_int_at25_cdr_ohm')).toBe('');
+  });
+
+  it('30 s after the previous start: a re-crank, refused "rest-uncertain", not a loaded start, R dV / |i_at_vmin|', () => {
+    const t = file([crank({ seq: 1, epochS: T0 + 3 * 3600 - 30 }), loaded({ epochS: T0 + 3 * 3600 })]);
+    const row = t.all('seq').indexOf('2');
+    expect([t.col(row, 'refusal_reason'), t.col(row, 'loaded_start')]).toEqual(['rest-uncertain', '0']);
+    expect(Number(t.col(row, 'r_app_ohm'))).toBeCloseTo((12.529508 - 9.426) / 810.700012, 7);
+  });
+});
+
 describe('B4.5 synthetic: refused cranks export blank derived columns with the reason', () => {
   const derived = ['r_int_at25_arrhenius_ohm', 'r_int_at25_cdr_ohm', 'cca_from_r_arrhenius', 'cca_from_r_cdr'];
   const one = (c: any, over: Partial<ExportInput> = {}) => table(buildExport(sel(['cranks']), input({ cranks: { dev1: [c] }, ...over })), 'cranks/car.csv');

@@ -34,7 +34,7 @@ import {
 import { buildRests, preCrankRestReading } from '../../src/domain/restReadings';
 import { mean, median } from './metrics';
 import { BIT_KINDS, FAULT_PURPOSES, type DqPurpose } from './exclusions';
-import { crankTime, headlineEntries, restHoursOf, sliceRows, viewAnnotations } from './replay';
+import { crankTime, headlineEntries, restHoursOf, sliceRows, startGapsEntry, viewAnnotations } from './replay';
 import { harnessRows, storedOcvOf } from './rests';
 import { DQ_BITS, type Fixture, type FixtureCrank } from './types';
 
@@ -303,6 +303,8 @@ export function crankVerdicts(fx: Fixture, opts: { frozen?: 'fixture' | 'none' }
   const hours = he ? restHoursOf(rows) : [];
   const timeFaults = he ? he.timeFaultsOf(anns, fx.header.device) : [];
   const deviceCranks = cranks.map((c) => ({ seq: c.seq, epochS: crankTime(c) }));
+  // E34: the gap to the board's previous crank (markCrankContext's prevStartGapS), when this checkout has it.
+  const gaps = he ? startGapsEntry() : null;
   const asApp = (c: FixtureCrank): GradedCrank => {
     const { ctx: _ctx, row: _row, batteryId: _b, ...ev } = c;
     const base: GradedCrank = { ...ev, epochS: crankTime(c), ...(markFrozen && c.ctx.tempFrozen ? { tempFrozen: true } : {}) };
@@ -310,7 +312,8 @@ export function crankVerdicts(fx: Fixture, opts: { frozen?: 'fixture' | 'none' }
     const t = base.epochS!;
     const pt = he.preCrankTemp(rows, t);
     return {
-      ...base, dqKinds: he.dqKindsAt(anns, fx.header.device, t), captureRev: he.captureRevFor(base, timeline).rev,
+      ...(gaps ? gaps([base], deviceCranks)[0] : base),
+      dqKinds: he.dqKindsAt(anns, fx.header.device, t), captureRev: he.captureRevFor(base, timeline).rev,
       preTempMedianC: pt.medianC, preTempRows: pt.n,
       restClass: he.restedStart(base, rows, { cranks: deviceCranks, hours, timeFaults }),
     };
@@ -319,7 +322,9 @@ export function crankVerdicts(fx: Fixture, opts: { frozen?: 'fixture' | 'none' }
   for (const c of cranks) {
     const ev = asApp(c);
     const t = ev.epochS!;
-    if (measurementRefusal(ev, chem, anchorOf(stored, t))?.reason !== 'below-soc-gate') continue;
+    // E34: a loaded start with no anchor reads the rest it ended as well (crankAnchors.ts).
+    const why = measurementRefusal(ev, chem, anchorOf(stored, t))?.reason;
+    if (why !== 'below-soc-gate' && why !== 'loaded-no-anchor') continue;
     const r = preCrankRestReading(buildRests({ log: sliceRows(rows, t - 26 * 3600, t - 1), board: [], stored: [], reads: [] }), t);
     if (r) {
       logAnchors.push(he

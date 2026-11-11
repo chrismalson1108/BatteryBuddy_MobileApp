@@ -485,7 +485,36 @@ export const REFUSAL_SHORT: Readonly<Record<MeasurementRefusal['reason'], string
   'too-cold': 'too cold to grade',
   'temp-implausible': 'implausible temperature',
   'below-soc-gate': 'battery under 70 % charge',
+  'loaded-no-anchor': 'loaded start with no rested reading for its charge',
 };
+
+/**
+ * Why there is no health figure at all, in one short plain line under the health dial (PR #118 review, 118-2):
+ * "2 starts, neither graded yet: loaded start with no rested reading for its charge." Built from REFUSAL_SHORT, as
+ * staleHealthLine is ("mostly <reason>" when one reason is more than half of them).
+ *
+ * `refusals`: the gate's verdict on each start the health figure saw (its headline window, its anchors, its marks).
+ * Null - say nothing more than "no health figure yet" - unless EVERY one of them was refused and there are exactly
+ * `cranksSeen` of them (SohResult.cranksSeen): a screen that judged a different set of starts from the health figure's
+ * must not explain the figure with them.
+ *
+ * ⚠️ IT SAYS WHY, NEVER WHAT WILL HAPPEN NEXT. The Corolla's next rested reading (11-11 09:06, 12.552 V, 13.4 h, about
+ * 33 °C) converts to about 70.0-70.4 % on the AGM curve (the review's figure); sohSocGate gives 70.6 % for a start at
+ * 33 °C or cooler and 69.8 % / 69.1 % for one at 40 / 45 °C. That is the 70 % gate itself, so no line may promise that
+ * the next start will grade.
+ */
+export function noHealthFigureLine(refusals: readonly (MeasurementRefusal | null)[], cranksSeen: number): string | null {
+  const n = refusals.length;
+  if (!n || n !== cranksSeen || refusals.some((r) => r == null)) return null;
+  const counts = new Map<MeasurementRefusal['reason'], number>();
+  for (const r of refusals) counts.set(r!.reason, (counts.get(r!.reason) ?? 0) + 1);
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  const words = ranked.length === 1 ? REFUSAL_SHORT[ranked[0][0]]
+    : ranked[0][1] * 2 > n ? `mostly ${REFUSAL_SHORT[ranked[0][0]]}`
+      : `${ranked.slice(0, 2).map(([r]) => REFUSAL_SHORT[r]).join('; ')}${ranked.length > 2 ? '; and other reasons' : ''}`;
+  const graded = n === 1 ? 'not graded yet' : n === 2 ? 'neither graded yet' : 'none graded yet';
+  return `${n} start${n === 1 ? '' : 's'}, ${graded}: ${words}.`;
+}
 
 function dateText(epochS: number): string {
   return new Date(epochS * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' });
