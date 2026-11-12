@@ -102,6 +102,25 @@ export function wideFigureRange(g: Pick<GaugeView, 'tier' | 'value01' | 'range'>
   return g && g.tier === 'withheld' && g.value01 != null && g.range ? g.range : null;
 }
 
+/**
+ * The line under the State of charge figure on the closed view, ONE rule for My Vehicles and the vehicle gauge (E35:
+ * the two screens show the same thing):
+ *  - no number: "monitor moved" for a board that has moved on, else chargeEmptyHint;
+ *  - ⚠️ E40 (Chris, 2026-11-11: "It should always be showing the latest SOC"): a number past the Rough bar keeps its
+ *    range beside it (E12's rule, wideFigureRange), then its label, which carries its age ("estimate, reads high · 5h
+ *    after engine off", "last rest, 23 h ago · has been driven since");
+ *  - a rest: its age ("last rest, 21 h ago · has been driven since"), whatever its tier;
+ *  - anything else: nothing.
+ */
+export function chargeClosedHint(
+  cv: Pick<GaugeView, 'tier' | 'value01' | 'range'>, charge: Pick<QualifiedChargeFigure, 'kind' | 'label'>, movedBoard: boolean,
+): string | null {
+  if (cv.value01 == null) return movedBoard ? 'monitor moved' : chargeEmptyHint(charge.label);
+  const wide = wideFigureRange(cv);
+  if (wide) return charge.label ? `${wide} · ${charge.label}` : wide;
+  return charge.kind === 'last-rest' ? charge.label : null;
+}
+
 export interface GaugeView {
   /** The text in the gauge: displayText (approximate sign by tier), or '—' when withheld. */
   label: string;
@@ -141,9 +160,11 @@ export function topUnlocks(unlocks: readonly string[]): string[] {
  * The gauge view of any percentage Qualified (charge_pct or health_pct).
  *
  * E12 (Chris, 2026-11-04): a health_pct withheld only for a range wider than
- * the Rough bar still shows its number and band here, from `wideRangeFigure`
- * - qualify() sets that field for no other quantity, so charge_pct and every
- * other withheld reason are unaffected. The tier/tierWord stay 'withheld'.
+ * the Rough bar still shows its number and band here, from `wideRangeFigure`.
+ * E40 (2026-11-11): so does a charge_pct from chargeFigure's resting-voltage
+ * tiers, the only charge producers that ask qualify() for it. Every other
+ * figure and every other withheld reason is unaffected. The tier/tierWord stay
+ * 'withheld'.
  */
 export function gaugeView(q: Qualified | null | undefined): GaugeView {
   const wide = q ? wideRangeDisplay(q) : null;

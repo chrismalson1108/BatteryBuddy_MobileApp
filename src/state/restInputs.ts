@@ -123,16 +123,36 @@ export async function loadShownLastRest(deviceId: string, a: {
 }): Promise<ShownRest | null> {
   try {
     const untilS = a.untilS ?? null;
+    const validAt = a.validAt ?? tempVerdicts(deviceId);
     const ocvRows = await restOcvRows(deviceId, untilS);
-    const inp = await loadRestInputs(deviceId, { nowS: a.nowS, untilS, ocvRows, validAt: a.validAt });
+    const inp = await loadRestInputs(deviceId, { nowS: a.nowS, untilS, ocvRows, validAt });
     const rests = shownRests({
       log: inp.restRows, board: inp.boardRows, stored: ocvRows, reads: inp.readRows, tempInvalidAt: inp.invalidAt,
       chemistry: a.chemistry, cal: a.cal,
     });
-    return shownLastRest({
-      rests, stored: ocvRows, nowS: untilS ?? a.nowS, annotations: a.annotations, deviceId, log: inp.restRows, invalidAt: inp.invalidAt,
+    // E40: the older rest chargeFigure may quote (ShownRest.prior) is re-judged as the newest is - its temperature on
+    // the log a day either side (tempValidAt), which reaches a stored reading older than these rows. One the verdict
+    // refuses is passed over for the next older one; after PRIOR_REJUDGE_MAX refusals there is none (fail closed).
+    const refused = new Set<number>();
+    const invalidAt = (epochS: number, tempC: number | null) => refused.has(epochS) || inp.invalidAt(epochS, tempC);
+    const pick = () => shownLastRest({
+      rests, stored: ocvRows, nowS: untilS ?? a.nowS, annotations: a.annotations, deviceId, log: inp.restRows, invalidAt,
     });
+    let shown = pick();
+    while (shown?.prior) {
+      if (await validAt(shown.prior.epochS, shown.prior.tempC)) return shown;
+      refused.add(shown.prior.epochS);
+      if (refused.size >= PRIOR_REJUDGE_MAX) {
+        const { prior: _refused, ...newest } = shown;
+        return newest;
+      }
+      shown = pick();
+    }
+    return shown;
   } catch {
     return null;
   }
 }
+
+/** E40: how many older rests loadShownLastRest re-judges for a prior before it gives up (each is a log read). */
+export const PRIOR_REJUDGE_MAX = 3;

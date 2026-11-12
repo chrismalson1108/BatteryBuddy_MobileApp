@@ -24,7 +24,9 @@
 
 import { CHARGING_VOLTS, Chemistry } from '../device/contract';
 import { isChemistry } from './chemistry';
-import { chargeFigure, restedOcvForDisplay, type ChargeFigureArgs, type QualifiedChargeFigure, type SocState } from './socEstimation';
+import {
+  chargeFigure, MIN_REST_V, OCV_DISPLAY_MIN_RESTED_S, restedOcvForDisplay, type ChargeFigureArgs, type QualifiedChargeFigure, type SocState,
+} from './socEstimation';
 import { buildRests, latestSettledBest, type BoardOcv, type BoardRead, type Rest, type RestLogRow, type StoredOcv } from './restReadings';
 import { stopForReading, type BoardCountInput, type ChargeCal, type LiveEngineWatch } from './socCharge';
 import { restChargeExclusion, restsCalibratedPerRest } from './vehicleView';
@@ -46,7 +48,16 @@ export interface ShownRest {
   drivenSince?: boolean;
   /** Why a data-quality window excludes it (vehicleView.restChargeExclusion), or null. */
   excluded?: string | null;
+  /**
+   * E40 (Chris, 2026-11-11: "It should always be showing the latest SOC"): the newest OLDER rest that can give a
+   * figure - not excluded, at a measured temperature, at a resting voltage - for when this one gives no number.
+   * chargeFigure quotes it, with its own age, only then; the alert path never reads it. Absent or null: none.
+   */
+  prior?: PriorRest | null;
 }
+
+/** ShownRest.prior: a rest a figure may be quoted from, so never excluded and never with a prior of its own. */
+export type PriorRest = Omit<ShownRest, 'prior' | 'excluded'> & { excluded?: null };
 
 /**
  * The rests a screen quotes: every Best qualified for the battery's chemistry, the calibrated build taken for a rest
@@ -89,34 +100,83 @@ export function shownLastRest(a: {
 }): ShownRest | null {
   const drivenAfter = (atS: number) => a.log.some((r) => r.epoch_s > atS && Number.isFinite(r.volts) && r.volts >= CHARGING_VOLTS);
   const settled = latestSettledBest(a.rests);
+  let newest: ShownRest;
   if (settled) {
     const b = settled.best;
-    return {
+    newest = {
       epochS: b.atS, volts: b.volts, tempC: b.tempValid ? b.tempC : null, tempValid: b.tempValid,
       restedS: b.restedS ?? null, drivenSince: drivenAfter(b.atS),
       excluded: restChargeExclusion(a.annotations, a.deviceId, b.atS, b.restedS, b.quality?.clockS ?? b.parkedS ?? null),
     };
+  } else {
+    const r = restedOcvForDisplay(a.stored, a.nowS);
+    if (!r) return null;
+    const atS = a.nowS - r.ageS;
+    const restedS = a.stored.find((o) => o.epoch_s === atS)?.rested_s ?? null;
+    // Not judged is not valid (B1.6): a verdict that throws refuses the temperature.
+    let tempValid: boolean;
+    try { tempValid = !a.invalidAt(atS, r.tempC); } catch { tempValid = false; }
+    newest = {
+      epochS: atS, volts: r.volts, tempC: tempValid ? r.tempC : null, tempValid, restedS, drivenSince: drivenAfter(atS),
+      excluded: restChargeExclusion(a.annotations, a.deviceId, atS, restedS, null),
+    };
   }
-  const r = restedOcvForDisplay(a.stored, a.nowS);
-  if (!r) return null;
-  const atS = a.nowS - r.ageS;
-  const restedS = a.stored.find((o) => o.epoch_s === atS)?.rested_s ?? null;
-  // Not judged is not valid (B1.6): a verdict that throws refuses the temperature.
-  let tempValid: boolean;
-  try { tempValid = !a.invalidAt(atS, r.tempC); } catch { tempValid = false; }
-  return {
-    epochS: atS, volts: r.volts, tempC: tempValid ? r.tempC : null, tempValid, restedS, drivenSince: drivenAfter(atS),
-    excluded: restChargeExclusion(a.annotations, a.deviceId, atS, restedS, null),
+  // E40: the newest older rest that can give a figure, for chargeFigure to quote when this one gives no number. The
+  // summary keeps its pre-E40 shape when there is none.
+  let prior: PriorRest | null = null;
+  try { prior = priorRest(a, newest, settled?.rest ?? null, drivenAfter); } catch { prior = null; }
+  return prior ? { ...newest, prior } : newest;
+}
+
+/**
+ * E40: the newest rest OLDER than `newest` that can give a figure (ShownRest.prior), or null.
+ *  - First the settled rests after the newest one in `rests` (newest first; settled as latestSettledBest means it:
+ *    R2, never a rest still settling), each judged as the newest is: its data-quality exclusion
+ *    (restChargeExclusion), its temperature (Best.tempValid and `invalidAt`), a resting voltage (MIN_REST_V).
+ *  - Then the stored readings rested 65 minutes or more (restedOcvForDisplay's floor), only those older than every
+ *    rest in `rests` (the log's own rests already judged that span) and than `newest`, judged the same way.
+ * Only ever quoted with its own age (chargeFigure's last-rest label), and only when `newest` gives no number.
+ */
+function priorRest(
+  a: Parameters<typeof shownLastRest>[0], newest: ShownRest, newestRest: Rest | null, drivenAfter: (atS: number) => boolean,
+): PriorRest | null {
+  const tempOk = (atS: number, tempC: number | null) => {
+    if (tempC == null || !Number.isFinite(tempC)) return false;
+    try { return !a.invalidAt(atS, tempC); } catch { return false; }
   };
+  const restingVolts = (v: number) => Number.isFinite(v) && v >= MIN_REST_V;
+  if (newestRest) {
+    let past = false;
+    for (const r of a.rests) {
+      if (r === newestRest) { past = true; continue; }
+      const b = r.best;
+      if (!past || !b || b.kind === 'settling' || !(b.atS < newest.epochS)) continue;
+      if (!b.tempValid || !tempOk(b.atS, b.tempC) || !restingVolts(b.volts)) continue;
+      if (restChargeExclusion(a.annotations, a.deviceId, b.atS, b.restedS, b.quality?.clockS ?? b.parkedS ?? null)) continue;
+      return { epochS: b.atS, volts: b.volts, tempC: b.tempC, tempValid: true, restedS: b.restedS ?? null, drivenSince: drivenAfter(b.atS) };
+    }
+  }
+  const floorS = a.rests.reduce((m, r) => (Number.isFinite(r.startS) && r.startS < m ? r.startS : m), newest.epochS);
+  const stored = a.stored
+    .filter((o) => o.epoch_s < floorS && (o.rested_s ?? 0) >= OCV_DISPLAY_MIN_RESTED_S)
+    .sort((x, y) => y.epoch_s - x.epoch_s);
+  for (const o of stored) {
+    if (!tempOk(o.epoch_s, o.temp_c) || !restingVolts(o.volts)) continue;
+    if (restChargeExclusion(a.annotations, a.deviceId, o.epoch_s, o.rested_s, null)) continue;
+    return { epochS: o.epoch_s, volts: o.volts, tempC: o.temp_c, tempValid: true, restedS: o.rested_s ?? null, drivenSince: drivenAfter(o.epoch_s) };
+  }
+  return null;
 }
 
 /** chargeFigure's lastRest argument from a ShownRest, aged to `nowS`. A summary cached before E35 has no tempValid. */
 export function lastRestArg(r: ShownRest | null | undefined, nowS: number): ChargeFigureArgs['lastRest'] {
   if (!r) return null;
-  return {
-    volts: r.volts, tempC: r.tempValid === false ? null : r.tempC, tempValid: r.tempValid !== false && r.tempC != null,
-    ageS: nowS - r.epochS, restedS: r.restedS ?? null, drivenSince: r.drivenSince === true, excluded: r.excluded ?? null,
-  };
+  const arg = (x: ShownRest | PriorRest) => ({
+    volts: x.volts, tempC: x.tempValid === false ? null : x.tempC, tempValid: x.tempValid !== false && x.tempC != null,
+    ageS: nowS - x.epochS, restedS: x.restedS ?? null, drivenSince: x.drivenSince === true,
+  });
+  // E40: the older rest chargeFigure may quote when this one gives no number (never excluded: priorRest skips those).
+  return { ...arg(r), excluded: r.excluded ?? null, ...(r.prior ? { prior: arg(r.prior) } : {}) };
 }
 
 /**

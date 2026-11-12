@@ -22,6 +22,11 @@
  * and gained `tempValid: false` (its tempC was already null); the Falcon's moved from the stored 65-minute reading
  * (12.276 V, rested 3,900 s, temperature not measured) to the settled 09-28 rest the screen shows (12.151 V, rested
  * 54,031 s, 29.94 C), still excluded by the same window. Every other field of both summaries is byte-identical.
+ * Re-written again for OPEN_WORK.md E40 (Chris, 2026-11-11: "It should always be showing the latest SOC"): checked
+ * field by field against the previous file, the one change is 733a's `lastRest` gaining `prior` (cold and warm alike),
+ * the newest older rest the charge figure may quote while the newest is excluded: the board's 12-hour reading of
+ * 10-16 (1792100027, 12.551 V, 44.375 C, rested 43,200 s, driven since). The Falcon's summaries and every other field
+ * of 733a's are byte-identical.
  *
  * ⚠️ LABELS. These are IN-SAMPLE REGRESSION PINS: "the same inputs give the same outputs as before". They
  * say nothing about accuracy. The fixtures are loaded as test-utils/fixtureDb.ts approximates a phone's

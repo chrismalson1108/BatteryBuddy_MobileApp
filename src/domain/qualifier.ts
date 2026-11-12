@@ -92,6 +92,10 @@ export interface Qualified {
    * with no value, a withheld-ceiling cap, or a percentage out of range
    * genuinely has no number to carry here. `tier` stays `'withheld'`
    * regardless: this is a display-only escape hatch, not a looser tier.
+   *
+   * AND charge_pct, ONLY WHEN ITS PRODUCER ASKS (QualifyContext.showWide; OPEN_WORK E40, Chris 2026-11-11: "It
+   * should always be showing the latest SOC"): chargeFigure's two resting-voltage tiers (socCharge.ts voltsFigure).
+   * The same rule, the same reason only; the counts and every other charge_pct figure never carry it.
    */
   wideRangeFigure?: { value: number; lo: number; hi: number } | null;
 }
@@ -111,6 +115,13 @@ export interface QualifyContext {
   domain?: DomainContext;
   /** Display only: see Qualified.constituents (e.g. socFromVoltsBand's). */
   constituents?: readonly Term[];
+  /**
+   * charge_pct only, display only (OPEN_WORK E40 under E12's rule): a figure withheld because its range is wider
+   * than the Rough bar keeps that point and range on `wideRangeFigure`, as health_pct always does. The tier stays
+   * 'withheld' and `value` null, so nothing that gates on them (alerts, the fleet order, exports) changes. Only
+   * chargeFigure's resting-voltage tiers set it; ignored for every other quantity.
+   */
+  showWide?: boolean;
 }
 
 /* ------------------------------------------------------------------ *
@@ -276,8 +287,12 @@ export const TIER_TEXT: Readonly<Record<Tier, string>> = {
  * The tier sentence for a qualified figure. A health figure shown anyway
  * despite a withheld tier (`wideRangeFigure`, E12) says so instead of
  * "No number: ...", since a number is in fact on screen beside this sentence.
+ * A charge figure shown the same way (E40) keeps its reason and says the range is beside it.
  */
-export function tierText(q: Pick<Qualified, 'tier' | 'reason'> & { wideRangeFigure?: Qualified['wideRangeFigure'] }): string {
+export function tierText(q: Pick<Qualified, 'tier' | 'reason'> & { quantity?: Quantity; wideRangeFigure?: Qualified['wideRangeFigure'] }): string {
+  if (q.tier === 'withheld' && q.wideRangeFigure && q.quantity === 'charge_pct') {
+    return `Shown only with its range: ${q.reason || 'the range is wider than the Rough bar'}.`;
+  }
   if (q.tier === 'withheld' && q.wideRangeFigure) {
     return 'An estimate: what a new battery reads has not been measured. Treat it as Rough or worse.';
   }
@@ -431,8 +446,10 @@ export function qualify(
   } else {
     tier = barTier(quantity, value, Math.max(u.lo, u.hi), ctx);
     if (tier === 'withheld') {
-      // E12: health_pct keeps the number it already computed, for display only - no other quantity does.
-      return withheld('the range is wider than the Rough bar', quantity === 'health_pct' ? { value, lo, hi } : undefined);
+      // E12: health_pct keeps the number it already computed, for display only. E40: so does a charge_pct whose
+      // producer asks (chargeFigure's resting-voltage tiers). No other quantity does.
+      const keep = quantity === 'health_pct' || (quantity === 'charge_pct' && ctx?.showWide === true);
+      return withheld('the range is wider than the Rough bar', keep ? { value, lo, hi } : undefined);
     }
   }
   for (const c of cs) tier = lowerTier(tier, CAP_CEILING[c]);
@@ -585,11 +602,14 @@ export function displayRange(q: Qualified): string | null {
  * regardless of the figure's real, worse tier, which is display-only here -
  * the real tier stays 'withheld' on the Qualified itself). null when there is
  * nothing to show: every other quantity, and every other withheld reason.
+ * E40: a charge_pct that carries wideRangeFigure (only chargeFigure's resting-voltage tiers ask qualify() for it)
+ * is shown the same way, on charge's own grid.
  */
 export function wideRangeDisplay(q: Pick<Qualified, 'quantity' | 'tier' | 'wideRangeFigure'>): { text: string; range: string } | null {
-  if (q.quantity !== 'health_pct' || q.tier !== 'withheld' || !q.wideRangeFigure) return null;
+  if ((q.quantity !== 'health_pct' && q.quantity !== 'charge_pct') || q.tier !== 'withheld' || !q.wideRangeFigure) return null;
   const { value, lo, hi } = q.wideRangeFigure;
-  const rough = { quantity: 'health_pct' as const, tier: 'rough' as const, value, lo, hi };
+  if (![value, lo, hi].every(Number.isFinite)) return null;
+  const rough = { quantity: q.quantity, tier: 'rough' as const, value, lo, hi };
   const g = rangeGrid(rough);
   return {
     text: `≈${fmtNumber(rough, value)}`,
