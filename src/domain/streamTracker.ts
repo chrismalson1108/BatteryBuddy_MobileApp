@@ -276,9 +276,12 @@ export const ONE_STREAM_MAX_EDGE_SHARE = 1 / 3;
  */
 export const ALTERNATION_MIN_RUNS = 3;
 
-/** Rules 4 and 5's constants, as one value for the guard ratchet ('any-change': wider exempts more rows). */
+/**
+ * Rules 4, 5 and 6's constants, as one value for the guard ratchet ('any-change': wider exempts more rows; a higher
+ * ALTERNATION_MIN_RUNS exempts overlaps that alternate, a lower one turns rule 6 off).
+ */
 export const TRACKER_SAME_STREAM = Object.freeze({
-  SPIKE_PASS_SAME_STREAM_TEMP_C, SPIKE_PASS_SAME_STREAM_CADENCE_S, ONE_STREAM_MAX_EDGE_SHARE,
+  SPIKE_PASS_SAME_STREAM_TEMP_C, SPIKE_PASS_SAME_STREAM_CADENCE_S, ONE_STREAM_MAX_EDGE_SHARE, ALTERNATION_MIN_RUNS,
 });
 
 /**
