@@ -122,6 +122,47 @@ async function listSoc(name: string): Promise<ShownSoc> {
   return out;
 }
 
+/** The text under an instance, words spaced, whitespace collapsed. */
+function spaced(n: ReactTestInstance | string): string {
+  return (typeof n === 'string' ? n : n.children.map(spaced).join(' ')).replace(/\s+/g, ' ').trim();
+}
+
+/** Open a screen's Details (its DetailsToggle) and return what its State of charge part says. */
+async function openChargeDetails(tree: ReactTestRenderer, toggleId: string, detailsId: string): Promise<string> {
+  const toggle = tree.root.findAll((n) => n.props?.testID === toggleId && typeof n.props.onPress === 'function')[0];
+  await act(async () => { toggle.props.onPress(); });
+  await settle(5);
+  const details = tree.root.findAll((n) => n.props?.testID === detailsId)[0];
+  return spaced(details).split('State of health')[0].trim();
+}
+
+/** E40: the vehicle screen's charge Details, opened as a person opens them. */
+async function vehicleChargeDetails(vehicleId: string): Promise<string> {
+  require('expo-router').__params.current = { id: vehicleId };
+  const V = require('../src/app/vehicle/[id]').default;
+  const loaded = (r: ReactTestRenderer) => /Last start/.test(treeText(r.toJSON()))
+    && r.root.findAll((n) => n.props?.testID === 'vehicle-gauge-details-toggle').length > 0;
+  const tree = await mount(React.createElement(V), loaded);
+  const out = await openChargeDetails(tree, 'vehicle-gauge-details-toggle', 'vehicle-gauge-details');
+  await act(async () => { tree.unmount(); });
+  return out;
+}
+
+/** E40: My Vehicles' card Details for `name`, opened as a person opens them. */
+async function listChargeDetails(name: string): Promise<string> {
+  require('expo-router').__params.current = {};
+  const F = require('../src/app/(tabs)/index').default;
+  const tree = await mount(React.createElement(F), (r) => r.root.findAll((n) => n.props?.summary?.vehicle?.name === name).length > 0);
+  const card = tree.root.findAll((n) => n.props?.summary?.vehicle?.name === name && typeof n.type !== 'string')[0];
+  const toggle = card.findAll((n) => n.props?.testID === 'fleet-card-details-toggle' && typeof n.props.onPress === 'function')[0];
+  await act(async () => { toggle.props.onPress(); });
+  await settle(5);
+  const details = card.findAll((n) => n.props?.testID === 'fleet-card-details')[0];
+  const out = spaced(details).split('State of health')[0].trim();
+  await act(async () => { tree.unmount(); });
+  return out;
+}
+
 function loadScreens(h: StoreHarness) {
   void h;
   React = require('react');
@@ -201,12 +242,22 @@ describe('Luke v2.2 on its real rows, 2026-11-11 (in-sample regression pin)', ()
     loadScreens(h);
     const luke = () => h!.useApp.getState().fleet.find((f) => f.device?.device_id === DEV)!;
 
-    // 01:30Z: the phone pulls Luke's rows. The rest is under live INTERLEAVED rows: both screens withhold it.
+    // 01:30Z: the phone pulls Luke's rows. The rest is under live INTERLEAVED rows: both screens withhold ITS figure.
     await h.useApp.getState().pushToCloud();
     expect(luke().lastRest).toMatchObject({ epochS: REST_AT, drivenSince: true });
     expect(luke().lastRest!.excluded).toBe('inside a data-quality window that excludes resting voltage (interleaved log streams)');
+    // RE-PINNED (OPEN_WORK E40, Chris 2026-11-11: "It should always be showing the latest SOC"). Before E40 both screens
+    // read { text: '—', hint: 'withheld' } here. A newest rest with no number now gives way to the newest older rest that
+    // has one, with its own age: the board's 65-minute reading of 11-06 22:17:43Z (12.593 V), driven since. Its range is
+    // wider than the Rough bar, so it is shown with that range beside it (E12's rule), its tier still Withheld. The two
+    // screens still agree, which is what this test pins.
+    expect(luke().lastRest!.prior).toMatchObject({ epochS: 1794003463, restedS: 3900, drivenSince: true, tempValid: true });
+    const figA = require('../src/domain/shownCharge').shownChargeFigure(luke(), T0);
+    expect(figA).toMatchObject({ kind: 'none', pct: null, label: 'last rest, 4 days ago · has been driven since' });
+    expect(figA.q.tier).toBe('withheld');
+    expect(figA.newerRest).toBe('A newer rest, 7 h ago, gives no number: it is inside a data-quality window that excludes resting voltage (interleaved log streams).');
     const vehicleA = await vehicleSoc(luke().vehicle.id);
-    expect(vehicleA).toMatchObject({ text: '—', hint: 'withheld' });
+    expect(vehicleA).toMatchObject({ text: '90%', hint: '30–100% · last rest, 4 days ago · has been driven since' });
     expect(await listSoc('Luke v2.2')).toEqual(vehicleA);
 
     // 01:41Z the cloud retracts 17 rows; 15:00Z the phone syncs. Luke's phone has uploaded nothing since 01:05Z, so
@@ -235,6 +286,117 @@ describe('Luke v2.2 on its real rows, 2026-11-11 (in-sample regression pin)', ()
     expect(refreshedByPull).toBe(true);
     expect(restAfterPull).toMatchObject({ epochS: REST_AT, restedS: REST_RESTED_S, drivenSince: true, tempValid: true });
     expect(restAfterPull!.excluded ?? null).toBeNull();
+  });
+});
+
+/* ------------------------------------------------------------------ E40: the Corolla and Luke's newest rests, real rows */
+
+/**
+ * A cloud holding a board's real rows as they stood at T (fixtures from the read-only bb-read pull of 2026-11-11
+ * ~23:57Z): every row the board had stamped by T, and every annotation written by T. `unretract`: that one annotation as
+ * it stood before its retraction.
+ */
+function realCloudAt(fxName: string, T: number, unretract: string | null = null): { cloud: FakeSupabase; dev: string; fx: any } {
+  const fx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', fxName), 'utf8'));
+  const dev = fx.device.device_id as string;
+  const owner = 'owner-e40';
+  const cloud = new FakeSupabase({ userId: owner, clock: () => T * 1000, primaryKeys: { devices: 'device_id' } });
+  const own = (r: Record<string, any>) => ({ owner_id: owner, ...r });
+  cloud.seed('vehicles', [own({ ...fx.vehicle, deleted_at: null, archived_at: null, merged_into: null })]);
+  cloud.seed('batteries', [own(fx.battery)]);
+  cloud.seed('devices', [own(fx.device)]);
+  cloud.seed('samples', fx.samples.filter((x: number[]) => x[0] <= T)
+    .map(([epoch_s, volts, amps, temp_c, soc]: number[]) => own({ device_id: dev, epoch_s, volts, amps, temp_c, soc })));
+  cloud.seed('estimator_state', fx.estimator_state.filter((r: any) => r.read_at <= T).map(own));
+  cloud.seed('ocv_readings', fx.ocv_readings.filter((r: any) => r.epoch_s <= T).map(own));
+  cloud.seed('crank_events', fx.crank_events.filter((r: any) => r.epoch_s <= T).map(own));
+  cloud.seed('device_calibration', fx.device_calibration.filter((r: any) => r.calibrated_at <= T).map(own));
+  cloud.seed('data_annotations', fx.data_annotations.filter((a: any) => a.created_at <= T).map((a: any) => own(a.id === unretract
+    ? { ...a, retracted_at: null, updated_at: a.created_at, changed_at: new Date(a.created_at * 1000).toISOString() } : a)));
+  return { cloud, dev, fx };
+}
+
+describe('OPEN_WORK E40 on the real rows (in-sample regression pins)', () => {
+  let h: StoreHarness | null = null;
+  afterEach(async () => { await h?.dispose(); h = null; jest.restoreAllMocks(); });
+
+  /**
+   * Chris, 2026-11-11 17:47 CST (23:47Z), JS 76: "Why is it being withheld now? It should always be showing the latest
+   * SOC." The Silverback Corolla (board 1c8f5733ce4a) read "—", "withheld" on its gauge; Details "estimate, reads high ·
+   * 5h after engine off ... Estimated from 12.55 V while parked ... No number: the range is wider than the Rough bar".
+   * The car was driven at 18:58-19:02Z after a 17 h rest; the newest reading is 23:45:42Z, 12.550 V, 0 A, 35.81 C. 4.7 h
+   * after the stop the settling bound makes the range wider than the Rough bar: withheld under E12's charge rule, which
+   * E40 reverses. The number is shown with its range beside it; its tier stays Withheld, and Details says so.
+   */
+  test('the Silverback Corolla at 23:47Z: its parked reading past the Rough bar shows its number with its range, the same on both screens, Withheld in Details', async () => {
+    const T = 1794440820;   // 2026-11-11 23:47:00Z
+    jest.spyOn(Date, 'now').mockImplementation(() => T * 1000);
+    const { cloud, dev } = realCloudAt('fleetChargeCorolla_2026-11-11.json', T);
+    h = loadStore({ cloud, realSync: true, online: true });
+    loadScreens(h);
+    await h.useApp.getState().pushToCloud();
+    const f = h.useApp.getState().fleet.find((x) => x.device?.device_id === dev)!;
+    // The state Chris saw: the newest reading parked, 4.7 h after the engine stopped, and nothing in a data-quality window.
+    expect(f.lastSample).toMatchObject({ epoch_s: 1794440742, volts: 12.55, amps: 0 });
+    expect(f.chargeInputs?.stop?.stopS).toBe(1794423796);
+    const fig = require('../src/domain/shownCharge').shownChargeFigure(f, T);
+    expect(fig).toMatchObject({ kind: 'none', pct: null, label: 'estimate, reads high · 5h after engine off' });
+    expect(fig.q).toMatchObject({ quantity: 'charge_pct', tier: 'withheld', value: null, reason: 'the range is wider than the Rough bar' });
+
+    const vehicle = await vehicleSoc(f.vehicle.id);
+    const list = await listSoc('Silverback Corolla');
+    expect(h.useApp.getState().activeDeviceId).toBeNull();
+    expect(list).toEqual(vehicle);
+    // Before E40 both read { text: '—', hint: 'withheld' }.
+    expect(vehicle).toMatchObject({ text: '70%', hint: '35–85% · estimate, reads high · 5h after engine off' });
+    expect(vehicle.fraction).toBeCloseTo(0.7009, 3);
+    expect(fig.q.wideRangeFigure.value).toBeCloseTo(70.09, 1);
+    // E24: coloured by the printed number, as the health figure past the Rough bar is.
+    const { lightTheme, chargeColor } = require('../src/ui/theme');
+    expect(vehicle.color).toBe(chargeColor(lightTheme, 0.7));
+
+    // Details: the tier stays Withheld with its reason, on both screens; the vehicle screen keeps what would lift it.
+    const vd = await vehicleChargeDetails(f.vehicle.id);
+    expect(vd).toContain('Withheld');
+    expect(vd).toContain('Range 35–85%');
+    expect(vd).toContain('estimate, reads high · 5h after engine off');
+    expect(vd).toContain('Shown only with its range: the range is wider than the Rough bar.');
+    expect(vd).not.toContain('No number');
+    expect(vd).toMatch(/To improve: Wait until 12 h after the engine stopped\./);
+    const ld = await listChargeDetails('Silverback Corolla');
+    expect(ld).toContain('Withheld · the range is wider than the Rough bar');
+    expect(ld).toContain('estimate, reads high · 5h after engine off');
+  });
+
+  /**
+   * Luke v2.2 (board 1c8f5733cfae), the INTERLEAVED annotation written at 19:49Z by a phone on detectInterleave v3 over
+   * 11-11 17:51:50-17:52:27Z, at the start of the rest after the 17:48Z engine run, retracted at 23:48:53Z. Here it is
+   * live, as before the retraction, at 20:00Z (the car driving again since 19:45Z).
+   *
+   * ⚠️ DIAGNOSED FROM THESE ROWS: THE WINDOW NEVER EXCLUDED THE REST THE GAUGE QUOTES. That rest (17:50:07-19:45:38Z)
+   * ended after 1 h 55 min, under the 4 h a direct reading needs, and the board's 65-minute curve on it was turned down,
+   * so it never settled: chargeFigure's last-rest tier quotes the newest SETTLED rest (R2), the 14.1 h one read at
+   * 15:11:17Z, with or without the annotation. So this state reads the same before E40; it pins that both screens quote
+   * the older usable rest with its age while the window is live. The DQ-excluded newest rest E40 changes is pinned on
+   * the 11-10 INTERLEAVED rows (the E35 test above) and on synthetic rows below.
+   */
+  test('Luke v2.2 at 20:00Z with the 17:51Z INTERLEAVED window live: both screens quote the older usable rest with its age', async () => {
+    const T = 1794427200;   // 2026-11-11 20:00:00Z
+    const ANN = '1c8f5733cfae:INTERLEAVED:1794419510';
+    jest.spyOn(Date, 'now').mockImplementation(() => T * 1000);
+    const { cloud, dev } = realCloudAt('fleetChargeLukeDq_2026-11-11.json', T, ANN);
+    h = loadStore({ cloud, realSync: true, online: true });
+    loadScreens(h);
+    await h.useApp.getState().pushToCloud();
+    const live = (await h.DB.listAnnotations(dev)).find((a: any) => a.id === ANN);
+    expect(live).toMatchObject({ kind: 'INTERLEAVED', from_s: 1794419510, to_s: 1794419547, retracted_at: null });
+    const f = h.useApp.getState().fleet.find((x) => x.device?.device_id === dev)!;
+    expect(f.lastRest).toMatchObject({ epochS: 1794409877, restedS: 50742, drivenSince: true, tempValid: true });
+    expect(f.lastRest!.excluded ?? null).toBeNull();
+    const vehicle = await vehicleSoc(f.vehicle.id);
+    const list = await listSoc('Luke v2.2');
+    expect(vehicle).toMatchObject({ text: '95%', hint: 'last rest, 5 h ago · has been driven since' });
+    expect(list).toEqual(vehicle);
   });
 });
 
@@ -339,6 +501,53 @@ describe('My Vehicles and the vehicle screen show the same charge in every state
     expect([fig.kind, fig.pct]).toEqual(['none', null]);
     expect(vehicle).toMatchObject({ text: '—', fraction: null, hint: 'withheld' });
     expect(list).toEqual(vehicle);
+  });
+
+  test('E40: a parked reading 5 h after the stop, past the Rough bar: its number with its range beside it, Withheld in Details', async () => {
+    const { h: hh, vid } = await car('Wide car');
+    const stopS = NOW - 5 * H;
+    const rows: { epochS: number; volts: number; amps: number; tempC: number; soc: null }[] = [];
+    for (let s = stopS - 20 * 60; s < stopS; s += 10) rows.push({ epochS: s, volts: 14.05, amps: 12, tempC: tempAt(s) + 10, soc: null });
+    for (let s = stopS; s <= NOW - 60; s += s - stopS < 70 * 60 ? 10 : 60) {
+      rows.push({ epochS: s, volts: +(12.62 + 0.06 * Math.exp(-(s - stopS) / 1800)).toFixed(4), amps: -0.03, tempC: tempAt(s), soc: null });
+    }
+    await hh.DB.insertSamples(BOARD, rows as any);
+    const { fig, vehicle, list } = await both(hh, vid, 'Wide car');
+    // Before E40: { text: '—', hint: 'withheld' } on both.
+    expect([fig.kind, fig.pct, fig.q.tier, fig.q.reason]).toEqual(['none', null, 'withheld', 'the range is wider than the Rough bar']);
+    expect(fig.q.wideRangeFigure).toBeTruthy();
+    expect(vehicle.text).toMatch(/^\d+%$/);
+    expect(vehicle.hint).toMatch(/^\d+–\d+% · estimate, reads high · 5h after engine off$/);
+    expect(list).toEqual(vehicle);
+    expect(await vehicleChargeDetails(vid)).toContain('Shown only with its range: the range is wider than the Rough bar.');
+    expect(await listChargeDetails('Wide car')).toContain('Withheld · the range is wider than the Rough bar');
+  });
+
+  test('E40: the newest rest inside a ground test, an older rest usable: both screens show the older one with its age, and say why', async () => {
+    const { h: hh, vid } = await car('Older rest car');
+    // A 14 h rest 22-8 h ago, a drive, a 6 h rest 7-1 h ago, a drive; the log ends 40 min ago (no parked reading now).
+    await restThenDrive(hh, NOW - 22 * H, 14);
+    await restThenDrive(hh, NOW - 7 * H, 6);
+    const { expectedAnnotationId } = require('../src/domain/dataQuality');
+    const a = { device_id: BOARD, kind: 'GROUND_TEST', from_s: NOW - 7.5 * H, source: 'owner', detector: null };
+    await hh.DB.upsertAnnotation({
+      ...a, id: expectedAnnotationId(a), to_s: NOW - 50 * 60, detector_version: null, params: null, note: 'matrix E40',
+      retracted_at: null, created_at: NOW - 3600, updated_at: NOW - 3600,
+    } as any);
+    const { f, fig, vehicle, list } = await both(hh, vid, 'Older rest car');
+    expect(f.lastRest?.excluded).toMatch(/ground test/);
+    expect(f.lastRest?.prior).toMatchObject({ drivenSince: true, tempValid: true, restedS: 14 * H });
+    expect(NOW - f.lastRest!.prior!.epochS).toBe(8 * H);
+    // Before E40: { text: '—', hint: 'withheld' } on both (the newest rest's exclusion).
+    expect(fig.kind).toBe('last-rest');
+    expect(fig.q.tier).not.toBe('withheld');
+    expect(fig.newerRest).toBe('A newer rest, 60 min ago, gives no number: it is inside a data-quality window that excludes state of charge (ground test).');
+    expect(vehicle.text).toMatch(/^\d+%$/);
+    expect(vehicle.hint).toBe('last rest, 8 h ago · has been driven since');
+    expect(list).toEqual(vehicle);
+    // Details on both screens keep why the newer rest gives no number.
+    expect(await vehicleChargeDetails(vid)).toContain(fig.newerRest);
+    expect(await listChargeDetails('Older rest car')).toContain(fig.newerRest);
   });
 
   test('no battery: the board reads about 0 V', async () => {

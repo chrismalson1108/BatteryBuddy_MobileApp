@@ -322,10 +322,16 @@ describe('round 6: 733a\'s newest settled rest (inside GROUND_TEST, at the froze
     const text = await render(<V />);
     const GT = 'inside a data-quality window that excludes state of charge (ground test)';
     // IN-SAMPLE REGRESSION PIN on the 733a record (what is withheld and said, not accuracy evidence).
-    expect(text).toContain(`No number: the last rest is ${GT}, and the temperature was not measured`);
+    // RE-PINNED (OPEN_WORK E40, Chris 2026-11-11: "It should always be showing the latest SOC"). This rest still gives
+    // no number, for both causes, on the resting card and in the gauge's Details. Before E40 the gauge read '—' with
+    // "No number: the last rest is <GT>, and the temperature was not measured". Now it quotes the newest OLDER rest that
+    // has a figure - the board's 12-hour reading of 10-16 (12.551 V at a measured 44.4 °C), 4 weeks old - with its own
+    // age, and Details names both causes for the newer rest and keeps its sensor remedy.
+    expect(car.summary.lastRest.prior).toMatchObject({ epochS: 1792100027, restedS: 43200, tempValid: true });
+    expect(text).toContain(`A newer rest, 3 weeks ago, gives no number: it is ${GT}, and its temperature was not a measurement.`);
+    expect(text).toMatch(/State of charge\s+\d+%\s+last rest, 4 weeks ago · has been driven since/);
     expect(text).toContain(`withheld - ${GT}; the temperature was not measured either`);
     expect(text).toMatch(/To improve: [^]*Fix or replace the temperature sensor\./);
-    expect(text).not.toMatch(/State of charge\s+\d/);
     expect(text).not.toMatch(/Implies\s+\d/);
   });
 });

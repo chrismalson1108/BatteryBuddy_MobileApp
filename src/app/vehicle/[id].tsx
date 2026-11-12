@@ -50,7 +50,7 @@ import type { TripCal } from '../../domain/tripBands';
 import { findGroup } from '../../domain/batteryCatalog';
 import {
   headlineCcaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
-  chargeEmptyHint, movedBoardText, plainFigure, wideFigureRange, closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restVoltsCalibrated, rinJumpCard,
+  chargeClosedHint, movedBoardText, plainFigure, topUnlocks, wideFigureRange, closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restVoltsCalibrated, rinJumpCard,
   noHealthFigureLine, staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
 } from '../../domain/vehicleView';
@@ -741,10 +741,17 @@ export default function VehicleScreen() {
   const cgv = gaugeView(charge.q);
   // B5.4: "Fix or replace the temperature sensor" only when the sensor is the cause; a data-quality window (the
   // Falcon's interleaved streams) gets its own remedy (vehicleView.unlocksForTempCause).
-  const chargeUnlocks = unlocksForTempCause(cgv.unlocks, tempInvalidCause({
+  const chargeTempCause = tempInvalidCause({
     stuck: stuckByBoard || stuckByLog, annotations, deviceId, atS: chargeReading?.epochS ?? null,
-  }), CAP_TEXT['temperature-invalid'].remedy);
+  });
+  const chargeUnlocks = unlocksForTempCause(cgv.unlocks, chargeTempCause, CAP_TEXT['temperature-invalid'].remedy);
+  // E40: an older rest is on the dial because the newer one gives no number; what would give the newer one a number.
+  const newerRestUnlocks = unlocksForTempCause(topUnlocks(charge.newerRestUnlocks ?? []), chargeTempCause, CAP_TEXT['temperature-invalid'].remedy);
   const chargeDetailText = chargeDetail(charge, boardIn, nowS);
+  // E35/E40: the line under the number, as My Vehicles prints it (a figure past the Rough bar with its range beside it).
+  const chargeHint = chargeClosedHint(cgv, charge, !!movedBoard);
+  const chargeShown01 = shownFraction(plainFigure(cgv.label), cgv.value01);
+  const chargeWordsText = chargeWords(chargeShown01, !!wideFigureRange(cgv));
   // Why a shown charge figure has its tier (plan B4.1's q.reason, in Details since 2026-11-04), unless the detail says it.
   const chargeReason = tierReasonLine(cgv, [chargeDetailText, charge.label]);
   // B3.1 hand-off: the current rest's points judged by the same temperature verdict as the rests above,
@@ -1124,16 +1131,15 @@ export default function VehicleScreen() {
                 band={cgv.band ?? undefined}
                 showBandEdges={false}
                 // E24 (Chris, 2026-11-05): coloured by the number, a last rest too. Its age stays printed under it.
-                color={chargeColor(t, shownFraction(plainFigure(cgv.label), cgv.value01))}
+                color={chargeColor(t, chargeShown01)}
                 label={plainFigure(cgv.label)}
                 size={gaugeSize}
               />
-              {cgv.value01 == null ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{movedBoard ? 'monitor moved' : chargeEmptyHint(charge.label)}</Caption>
-                : charge.kind === 'last-rest' ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{charge.label}</Caption> : null}
+              {chargeHint ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{chargeHint}</Caption> : null}
               {/* Chris, 2026-11-05: one plain line a customer can read, on the same lines as the number's colour, under the
-                  existing pill and captions (which keep their place). */}
-              {chargeWords(shownFraction(plainFigure(cgv.label), cgv.value01)) ? (
-                <Caption testID="gauge-charge-words" style={{ textAlign: 'center', marginTop: space.xs, color: t.textDim }}>{chargeWords(shownFraction(plainFigure(cgv.label), cgv.value01))}</Caption>
+                  existing pill and captions (which keep their place). E40: "(wide range)" beside a figure past the Rough bar. */}
+              {chargeWordsText ? (
+                <Caption testID="gauge-charge-words" style={{ textAlign: 'center', marginTop: space.xs, color: t.textDim }}>{chargeWordsText}</Caption>
               ) : null}
             </View>
 
@@ -1186,6 +1192,11 @@ export default function VehicleScreen() {
                 {cgv.range ? <Caption style={{ marginTop: 2 }}>{`Range ${cgv.range}`}</Caption> : null}
                 <Caption style={{ marginTop: 2 }}>{movedBoard ? movedBoardText(movedBoard) : charge.label}</Caption>
                 {movedBoard ? null : <Caption style={{ marginTop: 2 }}>{chargeDetailText}</Caption>}
+                {/* E40: an older rest is on the dial because the newer one gives no number; why, as on My Vehicles. */}
+                {!movedBoard && charge.newerRest ? <Caption testID="gauge-charge-newer-rest" style={{ marginTop: 2 }}>{charge.newerRest}</Caption> : null}
+                {!movedBoard && charge.newerRest && newerRestUnlocks.length ? (
+                  <Caption style={{ marginTop: 2, color: t.accent }}>{`To improve: ${newerRestUnlocks.join(' ')}`}</Caption>
+                ) : null}
                 {movedBoard ? null : (
                 <Caption style={{ marginTop: 2, color: cgv.tier === 'withheld' ? t.watch : t.textFaint }}>
                   {cgv.tierSentence}

@@ -120,10 +120,18 @@ suite('replay temperature validity (B1.6 x B1.2)', () => {
       // 02:52Z +1,200 A rail rows and the GROUND_TEST annotation from 02:50Z (plan 4.2 'charge' purpose) are
       // refused, so the count is withheld as faulted until its next 12-hour re-anchor ("the faulted interval
       // is withheld 100 %"), and the voltage tier is refused at the closed gate: no number, saying why.
+      // RE-PINNED (OPEN_WORK E40, Chris 2026-11-11: "It should always be showing the latest SOC"). This asserted the D6
+      // label 'not computed (temperature not measured)'. The voltage tier is still refused at the closed gate and the
+      // count still withheld; but the last settled rest, read 4 h earlier at a measured temperature before the burst,
+      // has a number whose range is wider than the Rough bar, and E40 shows it with that range (E12's rule), its tier
+      // still Withheld and pct still null, so nothing reads it as a figure.
       const burst = hours.find((h) => h.t === 1792292400)!;
       expect(burst.figure.pct).toBeNull();
       expect(burst.figure.kind).toBe('none');
-      expect(burst.figure.label).toBe('not computed (temperature not measured)');
+      expect(burst.figure.label).toBe('last rest, 4 h ago · has been driven since');
+      expect(burst.figure.q!.tier).toBe('withheld');
+      expect(burst.figure.q!.reason).toBe('the range is wider than the Rough bar');
+      expect(burst.figure.q!.wideRangeFigure).toBeTruthy();
       if (mode === 'connected') {
         expect(burst.state!.count!.anchored).toBe(true);
         expect(burst.state!.count!.refusedS).toBeGreaterThan(0);
