@@ -78,6 +78,10 @@ export function chargeAlertInputs(s: ChargeSummaryInputs, nowS: number): { charg
       battery: s.battery,
       cal: ci?.cal ?? (s.deviceId ? { deviceId: s.deviceId } : null),
     });
+    // ⚠️ E40: THE ALERTS STAY ON TODAY'S RULES. A figure past the Rough bar now carries its number for the screens
+    // (q.wideRangeFigure, display only); its tier stays Withheld and its value null, so evaluateAlerts' shownCharge
+    // never reads it. The older rest the screens may quote when the newest gives no number (ShownRest.prior) is never
+    // passed in: lastRest above is built field by field, without it. Pinned in chargeAlwaysShown.test.ts.
     charge = f.q ?? null;
     // Keeps the alerts where D51 left them before the fleet summary's rest was widened. An alert speaks of the battery
     // NOW, and a rest the car has been driven since is not that. The summary's lastRest used to be built from a 26 h

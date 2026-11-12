@@ -48,7 +48,7 @@ import { LOG_GAP_S } from './restClock';
 import {
   CHARGE_NOT_CHARGING_BELOW_V, CHARGE_PARKED_MAX_A, CHARGE_VOLTAGE_MAX_AGE_S, MIN_REST_V, NO_BATTERY_BELOW_V,
   SEED_MIN_RESTED_S, capacityFor, chargeAgoText, tempUnavailableText,
-  type ChargeFigureArgs, type PhoneCount, type QualifiedChargeFigure, type SocState,
+  type ChargeFigureArgs, type ChargeRestArg, type PhoneCount, type QualifiedChargeFigure, type SocState,
 } from './socEstimation';
 
 /* ------------------------------------------------------------------ *
@@ -576,6 +576,8 @@ function hoursSinceStop(stopS: number | null | undefined, atS: number): number |
 /** A resting-voltage figure (voltage tier, last-rest tier) through the band catalogue. */
 function voltsFigure(a: {
   volts: number; tempC: number; h: number | null; chem: Chemistry; voltsCalibrated: boolean; extraCaps?: Cap[]; domain?: DomainContext;
+  /** E40: keep the number of a figure withheld for width alone (qualify's showWide); chargeFigure's tiers 3 and 4 only. */
+  showWide?: boolean;
 }): Qualified {
   const band = merge(
     voltsTerms({ voltsCalibrated: a.voltsCalibrated, volts: a.volts, isEma: false }),
@@ -583,8 +585,9 @@ function voltsFigure(a: {
   );
   const r = socFromVoltsBand(a.volts, band, a.chem, a.tempC);
   if (r.value == null) return withheldCharge('the temperature was not measured', r.caps);
+  const wide = a.showWide ? { showWide: true } : {};
   return qualify('charge_pct', r.value, r.terms, [...r.caps, ...(a.extraCaps ?? [])],
-    a.domain ? { domain: a.domain, constituents: r.constituents } : { constituents: r.constituents });
+    a.domain ? { domain: a.domain, constituents: r.constituents, ...wide } : { constituents: r.constituents, ...wide });
 }
 
 /**
@@ -700,58 +703,97 @@ export function chargeFigureImpl(a: ChargeFigureArgs): QualifiedChargeFigure {
         const h = hoursSinceStop(a.stopS, r.epochS);
         const q = voltsFigure({
           volts: r.volts, tempC: r.tempC as number, h: h ?? SETTLING_MIN_H, chem,
-          voltsCalibrated: voltsCalibratedAt(cal, r.epochS), domain: domainFor(a, chem, r.tempC),
+          voltsCalibrated: voltsCalibratedAt(cal, r.epochS), domain: domainFor(a, chem, r.tempC), showWide: true,
         });
         const when = h == null ? 'engine-off time unknown (taken as 65 min)' : `${h < 1 ? h.toFixed(1) : Math.round(h)}h after engine off`;
         const label = `estimate, reads high · ${when}${age >= 15 * 60 ? `, ${chargeAgoText(age)}` : ''}`;
         const detail = `Estimated from ${r.volts.toFixed(2)} V while parked. A resting voltage reads high for hours after a drive; the range includes that, and a measured value replaces it after a 12-hour rest.`;
         if (q.tier !== 'withheld' && q.value != null) return { pct: pctOf(q.value), kind: 'voltage', label, detail, q, ...extra() };
-        // No number: kind 'none' (a figure with pct null is always 'none'), with the voltage tier's label and why.
-        withheldVoltage = { pct: null, kind: 'none', label, detail: `${detail} Not shown: ${q.reason}.`, q, ...extra() };
+        // Withheld: kind 'none' and pct null (a withheld figure is always 'none' here), with the voltage tier's label
+        // and why. ⚠️ E40 (Chris, 2026-11-11: "Why is it being withheld now? It should always be showing the latest
+        // SOC"): one withheld for width alone keeps its number for display only (q.wideRangeFigure, E12's rule), and
+        // the screens show it with its range beside it; its tier stays Withheld, so no alert or order reads it.
+        // (Its tier sentence says "Shown only with its range: <reason>", so the detail does not say it twice.)
+        withheldVoltage = { pct: null, kind: 'none', label, detail: q.wideRangeFigure ? detail : `${detail} Not shown: ${q.reason}.`, q, ...extra() };
       }
     }
   }
 
   // 4. The last settled rest, as a single observation.
+  /** A rest's figure: shown (a tier), wide (withheld for width, its number kept for display), or why it has none. */
+  const restFigure = (x: ChargeRestArg, c: Chemistry): { shown?: QualifiedChargeFigure; wide?: QualifiedChargeFigure; tempRefused?: true; refused?: Qualified } => {
+    const p = socFromOcvChecked(x.volts, c, x.tempC, x.tempValid !== false);
+    if (p == null) return { tempRefused: true };
+    const h = finite(x.restedS) ? x.restedS / 3600 : null;
+    const q = voltsFigure({
+      volts: x.volts, tempC: x.tempC as number, h, chem: c, voltsCalibrated: voltsCalibratedAt(cal, a.nowS - x.ageS),
+      extraCaps: ['single-observation'], domain: domainFor(a, c, x.tempC), showWide: true,
+    });
+    const label = `last rest, ${chargeAgoText(Math.max(0, x.ageS))}${x.drivenSince ? ' · has been driven since' : ''}`;
+    const detail = 'The last time the battery was measured at rest. It has been used since, so treat it as a starting point.';
+    if (q.tier !== 'withheld' && q.value != null) return { shown: { pct: pctOf(q.value), kind: 'last-rest', label, detail, q, ...extra() } };
+    // E40: withheld for width alone - its number for display only (q.wideRangeFigure), with its age in the label. Kind
+    // 'none' and pct null as every withheld figure (the screens print the range and the label beside the number).
+    if (q.wideRangeFigure) return { wide: { pct: null, kind: 'none', label, detail, q, ...extra() } };
+    return { refused: q };
+  };
   const o = a.lastRest;
-  if (chem != null && o && o.excluded) {
-    restExcluded = o.excluded;
-  } else if (chem != null && o && finite(o.volts) && o.volts >= MIN_REST_V) {
-    const p = socFromOcvChecked(o.volts, chem, o.tempC, o.tempValid !== false);
-    if (p == null) {
-      tempRefused = true;
-    } else {
-      const h = finite(o.restedS) ? o.restedS / 3600 : null;
-      const q = voltsFigure({
-        volts: o.volts, tempC: o.tempC as number, h, chem, voltsCalibrated: voltsCalibratedAt(cal, a.nowS - o.ageS),
-        extraCaps: ['single-observation'], domain: domainFor(a, chem, o.tempC),
-      });
-      if (q.tier !== 'withheld' && q.value != null) {
-        return {
-          pct: pctOf(q.value), kind: 'last-rest',
-          label: `last rest, ${chargeAgoText(Math.max(0, o.ageS))}${o.drivenSince ? ' · has been driven since' : ''}`,
-          detail: 'The last time the battery was measured at rest. It has been used since, so treat it as a starting point.',
-          q, ...extra(),
-        };
-      }
+  // B5.5 (review round 6): an excluded rest skips the temperature check, so a rest that is ALSO at a temperature nobody
+  // measured (733a's ground-test rests, all at the frozen 19.6 °C) names both causes and keeps the D6 remedy: the
+  // window closes, the stuck sensor does not. Its qualifier, for the fallback below and for E40's Details line.
+  const excludedTempAlso = !!o && (o.tempValid === false || !finite(o.tempC));
+  const excludedQ = (why: string) => withheldCharge(`the last rest is ${why}${excludedTempAlso ? ', and the temperature was not measured' : ''}`,
+    excludedTempAlso ? ['fault-in-window', 'temperature-invalid'] : ['fault-in-window']);
+  let wideRest: QualifiedChargeFigure | null = null;
+  let widePrior: QualifiedChargeFigure | null = null;
+  if (chem != null && o) {
+    // E40: why the newest rest gives no number (its own refusal), when it gives none for a reason an older rest
+    // need not share: a data-quality window, a temperature nobody measured, or a qualifier that withholds it outright.
+    let noNumber: { why: string; q: Qualified } | null = null;
+    if (o.excluded) {
+      restExcluded = o.excluded;
+      noNumber = { why: `it is ${o.excluded}${excludedTempAlso ? ', and its temperature was not a measurement' : ''}`, q: excludedQ(o.excluded) };
+    } else if (finite(o.volts) && o.volts >= MIN_REST_V) {
+      const f = restFigure(o, chem);
+      if (f.shown) return f.shown;
+      if (f.tempRefused) {
+        tempRefused = true;
+        noNumber = { why: 'its temperature was not a measurement', q: withheldCharge('the temperature was not measured', ['temperature-invalid']) };
+      } else if (f.wide) wideRest = f.wide;
+      else if (f.refused) noNumber = { why: f.refused.reason || 'it is withheld', q: f.refused };
+    }
+    // ⚠️ E40: A NEWEST REST WITH NO NUMBER DOES NOT BLANK THE GAUGE WHEN AN OLDER ONE HAS ONE (Chris, 2026-11-11).
+    // On 11-11 at 01:30Z Luke v2.2's newest settled rest lay under INTERLEAVED rows (retracted later that night) and
+    // both screens read "—", with the board's 65-minute reading of 11-06 in hand; 733a's newest rest, in a ground
+    // test at a frozen temperature, read "—" beside its 10-16 12-hour reading. The older rest is quoted with its OWN
+    // age and tier, and Details says why the newer one gives none. Never for a newest rest below a resting voltage
+    // (MIN_REST_V: a load, or a flat battery an older figure would hide), never ahead of a count or a parked reading
+    // with a tier, and never on the alert path.
+    if (noNumber && o.prior && finite(o.prior.volts) && o.prior.volts >= MIN_REST_V) {
+      const p = restFigure(o.prior, chem);
+      const newer = { newerRest: `A newer rest, ${chargeAgoText(Math.max(0, o.ageS))}, gives no number: ${noNumber.why}.`, newerRestUnlocks: noNumber.q.unlocks };
+      if (p.shown) return { ...p.shown, ...newer };
+      if (p.wide) widePrior = { ...p.wide, ...newer };
     }
   }
 
+  // E40 (E12's rule): a figure past the Rough bar that HAS a number is shown, with its range beside it, before any
+  // figure that has none - the newest first: the parked reading, the last rest, then an older rest.
+  if (withheldVoltage?.q.wideRangeFigure) return withheldVoltage;
+  if (wideRest) return wideRest;
+  if (widePrior) return widePrior;
   if (withheldVoltage) return withheldVoltage;
   // The count's own refusal when there is one (its caps say temperature-invalid, and any fault): the D6 caption either way.
   if (tempRefused) return { pct: null, kind: 'none', label: D6_LABEL, detail: D6_DETAIL, q: withheldCount ?? withheldCharge('the temperature was not measured', ['temperature-invalid']), ...extra() };
   // B5.5 (NEW-1): the resting card's wording, never a number from the excluded rest.
   if (restExcluded && o) {
-    // B5.5 (review round 6): an excluded rest skips the temperature check above, so a rest that is ALSO at a
-    // temperature nobody measured (733a's ground-test rests, all at the frozen 19.6 °C) names both causes and
-    // keeps the D6 remedy: the window closes, the stuck sensor does not. Wording only; still withheld.
-    const tempAlsoInvalid = o.tempValid === false || !finite(o.tempC);
+    // B5.5 (review round 6): both causes when the excluded rest is also at a temperature nobody measured (excludedQ).
+    // Wording only; still withheld.
     return {
       pct: null, kind: 'none', label: `last rest withheld, ${chargeAgoText(Math.max(0, o.ageS))}`,
       // The window itself is named once, by the qualifier's reason (the gauge's "No number: ..." line).
       detail: 'The last time the battery was measured at rest, but a data-quality window excludes that reading, so no charge is computed from it.',
-      q: withheldCharge(`the last rest is ${restExcluded}${tempAlsoInvalid ? ', and the temperature was not measured' : ''}`,
-        tempAlsoInvalid ? ['fault-in-window', 'temperature-invalid'] : ['fault-in-window']), ...extra(),
+      q: excludedQ(restExcluded), ...extra(),
     };
   }
   if (withheldCount) {

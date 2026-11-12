@@ -11,7 +11,7 @@ import { Body, Button, Caption, Card, Chevron, DetailsToggle, Divider, EmptyStat
 import { chargeColor, healthColor, healthFigureColor, healthLabel, shownFraction, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
 import { MIN_CRANKS_FOR_A_BAND, displaySoh } from '../../domain/estimation';
 import { shownChargeFigure } from '../../domain/shownCharge';
-import { chargeEmptyHint, chargeLabelLine, headlineCcaRangeShort, gaugeView, movedBoardText, plainFigure, tierReasonLine, untieredProvisionalLine, wideFigureRange } from '../../domain/vehicleView';
+import { chargeClosedHint, chargeLabelLine, headlineCcaRangeShort, gaugeView, movedBoardText, plainFigure, tierReasonLine, untieredProvisionalLine, wideFigureRange } from '../../domain/vehicleView';
 import { ago, lastUpdatedAt, staleSyncShort } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
 import { Mark, Wordmark } from '../../ui/Wordmark';
@@ -206,9 +206,11 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
     : soh.cranksUsable === 0 ? `${soh.cranksSeen} start${soh.cranksSeen === 1 ? '' : 's'}, none usable yet`
       : `${soh.cranksUsable} of ${MIN_CRANKS_FOR_A_BAND} usable starts`;
   // ⚠️ A REST OF ANY AGE IS NOT A CURRENT CHARGE. With no count to read, chargeFigure quotes the last rest however old
-  // it is, driven since or not. It stays muted with its age beside it, whatever the number: a green 100 % beside
-  // "Updated just now" would read as the battery now.
-  const staleRest = charge.kind === 'last-rest';
+  // it is, driven since or not, with its age beside it, whatever the number: a 100 % beside "Updated just now" would
+  // read as the battery now. ⚠️ E40: a figure past the Rough bar keeps its range beside it (E12's rule). The vehicle
+  // gauge prints the same line (vehicleView.chargeClosedHint).
+  const chargeHint = chargeClosedHint(cv, charge, !!movedBoard);
+  const chargeWide = wideFigureRange(cv);
   // ⚠️ NO HEALTH RANGE ON SCREEN (Chris, 2026-11-05, OPEN_WORK E21): what a new battery reads is still being tested.
   const healthHint = prov ? 'provisional' : healthFraction == null ? (hq ? 'withheld' : noHealthWhy) : null;
 
@@ -241,7 +243,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
               title="State of charge" text={plainFigure(cv.label)} fraction={cv.value01}
               // E24 (Chris, 2026-11-05): coloured by the number, a last rest too; its age stays printed under it.
               color={chargeColor(t, shownFraction(plainFigure(cv.label), cv.value01))}
-              hint={movedBoard && cv.value01 == null ? 'monitor moved' : cv.value01 == null ? chargeEmptyHint(charge.label) : staleRest ? charge.label : null}
+              hint={chargeHint}
             />
             <FleetFigure
               title="State of health" text={healthText} fraction={healthFraction}
@@ -267,7 +269,8 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
               <Caption style={{ color: t.textDim, fontWeight: '700' }}>State of charge</Caption>
               {movedBoard ? <Caption>{movedBoardText(movedBoard)}</Caption> : (
               <>
-              {cv.range ? <Caption>{`${cv.range} · ${cv.tierWord}`}</Caption> : null}
+              {/* E40: a figure past the Rough bar has its range beside the number already; the Withheld line follows. */}
+              {cv.range && !chargeWide ? <Caption>{`${cv.range} · ${cv.tierWord}`}</Caption> : null}
               {/* B4.1 review round 3: a WITHHELD figure says so and why, as the Health block does - not only
                   chargeFigure's label (on the voltage path "estimate, reads high · ..." under a dash). Only
                   when there is a qualifier to withhold: "not measured" (no q) stays as its label says. */}
@@ -276,6 +279,8 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
               {chargeLabelLine(charge.label, cv, !!charge.q && cv.tier === 'withheld') ? <Caption>{charge.label}</Caption> : null}
               {/* B4.1 review: why a shown figure has its tier, as on the vehicle gauge. */}
               {chargeReason ? <Caption>{chargeReason}</Caption> : null}
+              {/* E40: an older rest is shown because the newer one gives no number; why, as on the vehicle gauge. */}
+              {charge.newerRest ? <Caption testID="fleet-card-newer-rest">{charge.newerRest}</Caption> : null}
               </>
               )}
 

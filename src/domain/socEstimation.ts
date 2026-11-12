@@ -833,10 +833,20 @@ export interface ChargeFigure {
   source?: 'board' | 'phone';
   /** Why the board's count was not shown, when the board reported one (B3.2: a capacity mismatch, a withheld band). */
   boardRefused?: string;
+  /**
+   * E40: when the figure is an older rest's because the newest rest gives no number, why it gives none ("A newer
+   * rest, 6 h ago, gives no number: ..."). Details prints it on both screens.
+   */
+  newerRest?: string;
+  /** E40: with newerRest, what would let that newer rest give a number (its own qualifier's unlocks). */
+  newerRestUnlocks?: string[];
 }
 
 /** chargeFigure's result: the figure and its qualifier (B3.2). q is withheld whenever pct is null. */
 export type QualifiedChargeFigure = ChargeFigure & { q: Qualified };
+
+/** A rested reading chargeFigure's last-rest tier can quote (ChargeFigureArgs.lastRest and its prior). */
+export interface ChargeRestArg { volts: number; tempC: number | null; ageS: number; tempValid?: boolean; restedS?: number | null; drivenSince?: boolean }
 
 /** What chargeFigure takes. Every B3.2 field is optional: a caller that predates it gets the conservative answer. */
 export interface ChargeFigureArgs {
@@ -854,8 +864,11 @@ export interface ChargeFigureArgs {
    * excluded (B5.5): why a data-quality window excludes this rest for 'ocv' or
    * 'charge' (vehicleView.restChargeExclusion), or null/absent. An excluded rest
    * gives no figure and never outranks the phone's count.
+   * prior (E40): the newest OLDER rest that can give a figure (shownCharge.ts ShownRest.prior), quoted with its own
+   * age only when this rest gives no number (excluded, its temperature not a measurement, or withheld outright).
+   * It never outranks a count or the voltage tier. The alert path never passes it (alertInputs.chargeAlertInputs).
    */
-  lastRest: { volts: number; tempC: number | null; ageS: number; tempValid?: boolean; restedS?: number | null; drivenSince?: boolean; excluded?: string | null } | null | undefined;
+  lastRest: (ChargeRestArg & { excluded?: string | null; prior?: ChargeRestArg | null }) | null | undefined;
   chemistry: unknown;
   nowS: number;
   /** The battery's ratings: the count's capacity (capacityFor) and the validated-box check. Absent: no rating. */
@@ -901,6 +914,9 @@ export function chargeAgoText(ageS: number): string {
  *   4. LAST REST - the newest settled reading, as a single observation.
  * Only (1) and (2) are counts; (3) and (4) are figures to SHOW and feed
  * nothing else - not the alerts, not the fleet order, not the integrator.
+ * E40: a (3) or (4) withheld for width alone keeps its number for display
+ * (q.wideRangeFigure, shown with its range beside it), and a newest rest with
+ * no number gives way to lastRest.prior, the newest older rest that has one.
  */
 export function chargeFigure(a: ChargeFigureArgs): QualifiedChargeFigure {
   return socCharge().chargeFigureImpl(a);

@@ -196,7 +196,12 @@ describe('vehicle/[id]', () => {
     expect(text).toContain('estimate, reads high');
     expect(text).toContain('engine-off time unknown');
     expect(text).toContain('Estimated from 12.61 V while parked');
-    expect(text).toContain('Not shown: the range is wider than the Rough bar');
+    // RE-PINNED (OPEN_WORK E40, Chris 2026-11-11: "It should always be showing the latest SOC"). This asserted "Not
+    // shown: the range is wider than the Rough bar": the percentage withheld, '—' on the dial. E40 applies E12's rule
+    // to charge: a figure withheld for width alone shows its number with its range beside it, its tier still Withheld
+    // and the same reason stated. A withheld figure with NO number is still '—' (the B4.1 test below).
+    expect(text).toContain('Shown only with its range: the range is wider than the Rough bar');
+    expect(text.replace(/\s+/g, ' ')).toMatch(/State of charge \d+% \d+–\d+% · estimate, reads high · engine-off time unknown \(taken as 65 min\)/);
   });
 
   it('B3.2 review: the methods panel\'s phone row is the SOC-7 count, never the legacy fields (alerts only, D51)', async () => {
@@ -921,7 +926,7 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).not.toContain('at the current temperature (');
   });
 
-  it('charge: withheld is "—" with the reason and what would unlock it', async () => {
+  it('charge: withheld for width alone shows its number with its range (E40), Withheld, the reason and what would unlock it', async () => {
     fixtureStore.setState({
       liveSoc: { ...(fixtureStore.getState().liveSoc as object), anchored: false, soc: 0.5 } as any,
       telemetry: { ...(fixtureStore.getState().telemetry as object), volts: 12.61, amps: -0.097 } as any,
@@ -929,10 +934,33 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     setParams({ id: FIX.vehicleId });
     const Vs = V();
     const flat = flatOf((await render(<Vs />)).text);
-    expect(flat).toMatch(/State of charge — /);
+    // RE-PINNED (OPEN_WORK E40). This was 'charge: withheld is "—" ...' and asserted "State of charge — " and "No
+    // number: the range is wider than the Rough bar.": the unknown-stop voltage figure (a 313 mV settling bound) is
+    // withheld for width alone. E40 shows that number with its range beside it (E12's rule); the tier, the reason and
+    // "To improve" stay. The '—' with "No number:" is pinned on a figure that has no number, in the next test.
+    expect(flat).toMatch(/State of charge \d+% \d+–\d+% · estimate, reads high/);
     expect(flat).toContain('Withheld');
-    expect(flat).toContain('No number: the range is wider than the Rough bar.');
+    expect(flat).toContain('Shown only with its range: the range is wider than the Rough bar.');
+    expect(flat).not.toContain('No number: the range is wider than the Rough bar.');
     expect(flat).toMatch(/To improve: \S/);
+  });
+
+  it('charge: withheld with NO number is "—" with the reason and what would unlock it (unchanged by E40)', async () => {
+    // The same parked reading, but the fleet's live gate says the temperature is not a measurement (B1.6): no
+    // conversion at all, so there is no number to show and the dial keeps its dash.
+    fixtureStore.setState({
+      liveSoc: { ...(fixtureStore.getState().liveSoc as object), anchored: false, soc: 0.5 } as any,
+      telemetry: { ...(fixtureStore.getState().telemetry as object), volts: 12.61, amps: -0.097 } as any,
+    });
+    withSummary({ tempValid: false });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const flat = flatOf((await render(<Vs />)).text);
+    expect(flat).toMatch(/State of charge — withheld/);
+    expect(flat).toContain('Withheld');
+    expect(flat).toContain('No number: the temperature was not measured.');
+    expect(flat).toMatch(/To improve: \S/);
+    expect(flat).not.toMatch(/State of charge \d/);
   });
 
   it('charge: a figure shows its band, range and tier (a parked reading 14 h after the stop)', async () => {
@@ -1177,6 +1205,26 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     const m = home.match(/State of charge Withheld · ([^·]+?) (estimate, reads high|State of health)/);
     expect(m).not.toBeNull();
     expect(m![1].length).toBeGreaterThan(5);
+    // RE-PINNED (OPEN_WORK E40). This asserted no number on the card (not /State of charge \d/). The figure is
+    // withheld for width alone, so E40 shows its number with its range under it; Details still says Withheld and why
+    // (above). A card with no number to show is pinned in the next test.
+    expect(home).toMatch(/State of charge \d+% \d+–\d+% · estimate, reads high · engine-off time unknown \(taken as 65 min\)/);
+  });
+
+  it('E40: a withheld charge figure with NO number keeps "—" on the fleet card, saying "Withheld" and why', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const base = (fixtureStore.getState().fleet as VehicleSummary[])[0];
+    // The same parked reading at a temperature that is not a measurement (B1.6): nothing to convert, no number.
+    withSummary({
+      tempValid: false,
+      socState: { ...base.socState!, anchored: false, soc: 0.5 },
+      lastSample: { epoch_s: nowS - 300, volts: 12.61, amps: -0.097, temp_c: 21, soc: null },
+      chargeInputs: { stop: null, board: null, cal: null } as any,
+    });
+    const Fs = F();
+    const home = flatOf((await render(<Fs />)).text);
+    expect(home).toMatch(/State of charge — withheld/);
+    expect(home).toContain('State of charge Withheld · the temperature was not measured');
     expect(home).not.toMatch(/State of charge \d/);
   });
 });

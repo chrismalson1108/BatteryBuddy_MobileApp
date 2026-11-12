@@ -46,8 +46,11 @@ export const INTERLEAVE_CLUSTER_GAP_S = 900;
  * hand, not by this code: nothing in the app retracts a row because a detector stopped finding it.
  * 3 (2026-11-10, E31): an overlap whose rows together are one firmware sequence with edge rows - a parked load
  * flapping at the classifier's threshold, its edge rows restarting the cadence - is one stream (rule 5).
+ * 4 (2026-11-11, E40): an overlap whose two streams do not alternate inside it - all of one stream's rows, then
+ * all of the other's, the temperature continuous where they meet - is one stream after a gap (rule 6). A row an
+ * earlier version wrote from such a handover is retracted in the cloud by hand, as for 2.
  */
-export const DETECT_INTERLEAVE_VERSION = 3;
+export const DETECT_INTERLEAVE_VERSION = 4;
 /** Annotation kinds under which a row's temperature is not a continuity cue (garbage or stuck). */
 export const TRACKER_TEMP_BLANK_KINDS: readonly DqKind[] = Object.freeze(['TEMP_FROZEN', 'TEMP_STUCK_REPORTED', 'BOOT_BURST'] as DqKind[]);
 
