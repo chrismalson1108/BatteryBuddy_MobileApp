@@ -41,6 +41,11 @@
  *   5. (detectInterleave v3 - NOT in the dataset's tracker) an overlap whose
  *      rows together are one firmware sequence with edge rows is not two
  *      streams: nothing in it is dropped. See "SAME-STREAM STEPS" below.
+ *   6. (detectInterleave v4 - NOT in the dataset's tracker) an overlap whose two
+ *      streams do not alternate inside it - all of one stream's rows, then all
+ *      of the other's - with a measured temperature continuous where they
+ *      meet, is one stream after a gap: nothing in it is dropped. See "A
+ *      HANDOVER" below.
  *
  * ⚠️ THE PLAN TEXT SAYS 1 °C AND 20 mV; THE DATASET'S TRACKER USES 1.5 °C AND
  * 30 mV. The acceptance is the dataset's drop set (227 rows on 733a, 2,062 on
@@ -128,6 +133,64 @@
  * __tests__/interleaveSameStream.test.ts, 'rule 5: which leg rejects a real
  * second stream'.)
  *
+ * ⚠️ A HANDOVER IS NOT A SECOND STREAM (rule 6; OPEN_WORK.md E40). Step 1 lets a
+ * row join a stream one PARKED cadence (60 s +/- 3 s) after that stream's last
+ * row, whatever was logged in between, and tests the 30 mV voltage step only
+ * between quiet rows (|I| under REST.currentThresholdA, 0.5 A). At the start of
+ * Luke's rest after an engine run (1c8f5733cfae, 2026-11-11, 10 s cadence), one
+ * stream with two irregular gaps became two crossing streams:
+ *   - 17:51:05Z is 15 s after 17:50:50 (|15 - 10| > 3): a new stream B, which
+ *     takes 17:51:15 and 17:51:25;
+ *   - 17:51:50 is 25 s after B's last row (off both cadences) but exactly 60 s
+ *     after 17:50:50, A's last; at -0.6 A neither row is quiet, so the 143 mV
+ *     between them is not tested: it joins A, which takes 17:52:00-17:52:27;
+ *   - 17:52:28 is 1 s after A's last row but 63 s after B's: it joins B, which
+ *     runs on at 10 s.
+ * Step 2 read A and B as an overlap over 17:51:05-17:52:27 (B 3 rows, A 5) and
+ * dropped A's 5 rows; rule 5 did not apply (the 25 s gap is off the cadence and
+ * the voltage settles 101 mV across it). A phone running v3 wrote it
+ * (1c8f5733cfae:INTERLEAVED:1794419510, retracted by hand) and the rest's
+ * charge was withheld.
+ * Inside that overlap the two streams never alternate: B's 3 rows, then A's 5.
+ * Each reaches across the other's rows by one parked-cadence link, not by
+ * writing among them. A real second stream is a second clock writing over time
+ * already logged, so where both are alive their rows ALTERNATE: in turn, 1-9 s
+ * between consecutive rows (733a 09-29 01:04, 7402 09-26 00:33:58, cfae 11-05
+ * 21:58, ce6a 10-29 18:49), or a sparse stream's rows each with the other's on
+ * both sides (733a 10-01 01:57:23).
+ * Rule 6: inside [lo, hi] the tracked rows - every stream's, as rule 5 reads
+ * them - form fewer than ALTERNATION_MIN_RUNS (3) runs of one stream in time
+ * order, and at the junction both temperatures are measurements within
+ * SPIKE_PASS_SAME_STREAM_TEMP_C. Every stream's rows, not the pair's alone:
+ * inside a real interleave the tracker can leave two FRAGMENTS of streams whose
+ * own rows fall in two blocks while a third stream's rows alternate with them
+ * in the same span (a synthetic twin 4 s behind one stream across a gap does
+ * this; interleaveHandover.test.ts). Read pair by pair, that would exempt rows
+ * of a real second stream; read as the whole span, the third stream's rows
+ * make it alternate. The voltage is not tested across the junction: a battery
+ * relaxing after a drive moves 100 mV in half a minute (101 mV in 25 s here),
+ * and two streams of one battery at rest read the same current, so current
+ * does not tell them apart.
+ * WHAT A HANDOVER NEEDS, and so what rule 6 can accept. Each stream has at
+ * least TRACKER_MIN_OVERLAP_ROWS (3) rows in the overlap, no other stream has
+ * one, and one stream's rows there all come first. Those 3 rows span two links
+ * of 7 s or more, so the other stream's link across them is longer than a 10 s
+ * cadence (+/- 3 s) can be: a parked-cadence link, 57-63 s. The same holds the
+ * other way. Two real streams would show this only if each fell silent for a
+ * parked cadence while the other wrote 3 rows or more, in turn, within 0.13 C
+ * where they meet.
+ * What the production history shows (every device, to 2026-11-11, v3 against v4
+ * over each whole history and over every truncated view a phone judges): rule 6
+ * exempts exactly one overlap, the one above, and nothing else on any board
+ * changes. Of the 96 overlaps v3 decides, every other one has 3 runs or more.
+ * The one with 3 alternates row by row (cfae 11-09 16:29:51-16:30:03, rows 2 s
+ * apart at 15.6 / 16.5 C, E31's 'unclear' window) and stays decided; the next
+ * have 5 (733a 10-22 01:13:59) and 6 (733a 10-01, 7402 09-26 00:33:58).
+ * RESIDUAL RISK. A real second stream whose rows in the overlap fall in two runs
+ * - each silent for 57-63 s while the other writes 3 rows or more, continuous in
+ * temperature at the junction - is read as one stream and nothing in it is
+ * dropped. None has been seen. (Tests: __tests__/interleaveHandover.test.ts.)
+ *
  * ⚠️ NO DECISION ON FEWER THAN 20 ROWS (plan B4.6 refusals). Fewer than
  * TRACKER_MIN_ROWS rows in the input: nothing is judged. An overlap whose two
  * streams hold fewer than TRACKER_MIN_ROWS rows between them: the tracker does
@@ -201,6 +264,17 @@ export const SPIKE_PASS_SAME_STREAM_CADENCE_S = 1;
  * it. The real overlaps above 1/3 (0.34-0.49) all fail on temperature, voltage or a null temperature too (header).
  */
 export const ONE_STREAM_MAX_EDGE_SHARE = 1 / 3;
+
+/**
+ * Rule 6: the fewest runs of one stream, the tracked rows inside an overlap taken in time order, that show streams
+ * ALTERNATE there - one stream's row, then another's, then the first's again (a row of one stream between two rows of
+ * another). Fewer is a handover: all of one stream's rows, then all of the other's. 3 is the definition of
+ * alternation, not a fitted number. The production history (every device, to 2026-11-11) has 96 overlaps v3 decides:
+ * one with 2 runs (cfae 11-11 17:51:05-17:52:27, the handover rule 6 exists for), one with 3 (cfae 11-09 16:29:53,
+ * E31's 'unclear' window, whose first rows alternate 2 s apart at 15.6 / 16.5 C), then 5 (733a 10-22 01:13:59) and 6
+ * (733a 10-01 01:57:23, 7402 09-26 00:33:58). Raising it to 4 would accept cfae 11-09.
+ */
+export const ALTERNATION_MIN_RUNS = 3;
 
 /** Rules 4 and 5's constants, as one value for the guard ratchet ('any-change': wider exempts more rows). */
 export const TRACKER_SAME_STREAM = Object.freeze({
@@ -310,6 +384,31 @@ export function oneStreamOverlap(rows: readonly TrackRow[], lo: number, hi: numb
 }
 
 /**
+ * Rule 6 of the header: is the overlap [lo, hi] a HANDOVER - one stream after a gap - rather than two streams? Inside
+ * [lo, hi] the tracked rows - every stream's, as rule 5 reads them; `streamOf` is trackStreams' - form fewer than
+ * ALTERNATION_MIN_RUNS runs of one stream in time order (nothing alternates: the stream whose rows come first has none
+ * after the other's begin, and no third stream has a row there), and at every junction between runs both rows'
+ * temperatures are measurements within SPIKE_PASS_SAME_STREAM_TEMP_C of each other. `rows` ascending by epoch_s.
+ * Exported for the tests; step 2 is its only caller.
+ */
+export function handoverOverlap(rows: readonly TrackRow[], streamOf: readonly number[], lo: number, hi: number): boolean {
+  let runs = 0;
+  let prev = -1;
+  for (let i = 0; i < rows.length; i++) {
+    if (streamOf[i] < 0 || rows[i].epoch_s < lo || rows[i].epoch_s > hi) continue;
+    if (prev >= 0 && streamOf[i] === streamOf[prev]) { prev = i; continue; }
+    if (prev >= 0) {
+      const tp = tempOf(rows[prev]);
+      const tn = tempOf(rows[i]);
+      if (tp == null || tn == null || Math.abs(tn - tp) > SPIKE_PASS_SAME_STREAM_TEMP_C) return false;
+    }
+    runs++;
+    prev = i;
+  }
+  return runs >= 2 && runs < ALTERNATION_MIN_RUNS;
+}
+
+/**
  * Assign every plausible row (volts >= MIN_PLAUSIBLE_VOLTS) to a stream, step 1
  * of the header. `rows` must be ascending by epoch_s (ties keep input order).
  */
@@ -379,6 +478,8 @@ export function trackInterleave(rows: readonly TrackRow[]): TrackResult {
       if (na < TRACKER_MIN_OVERLAP_ROWS || nb < TRACKER_MIN_OVERLAP_ROWS) continue;
       // Rule 5: one stream that edge rows split in two is not an overlap.
       if (oneStreamOverlap(rows, lo, hi)) continue;
+      // Rule 6: two streams that do not alternate inside the overlap are one stream after a gap.
+      if (handoverOverlap(rows, streamOf, lo, hi)) continue;
       const n = A.s.length + B.s.length;
       let keep: number | null;
       let drop: number | null;
