@@ -72,7 +72,7 @@ describe('rule 4: sameStreamStep (synthetic rows, the rule as written)', () => {
   test('the constants: two sensor LSBs, one second', () => {
     expect(SPIKE_PASS_SAME_STREAM_TEMP_C).toBe(0.13);
     expect(SPIKE_PASS_SAME_STREAM_CADENCE_S).toBe(1);
-    expect(DETECT_INTERLEAVE_VERSION).toBe(3);
+    expect(DETECT_INTERLEAVE_VERSION).toBe(4);   // 4: rule 6, a handover (interleaveHandover.test.ts)
     expect(ONE_STREAM_MAX_EDGE_SHARE).toBeCloseTo(1 / 3, 12);
   });
 
