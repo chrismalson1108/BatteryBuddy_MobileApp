@@ -32,7 +32,7 @@ Nothing alternates: stream "A" has no row after "B" begins. Rule 5 rejects it on
 **Retracted** 2026-11-11 23:48Z via execute_sql, with Chris's approval: one row, guarded to exactly 1.
 
 **To build:**
-1. The detector must not call a handover interleaving. A gap, with a settled step across it and no alternation, is one stream. Re-run v3 against the production corpus so real second streams (which alternate) are still caught.
+1. BUILT, draft PR #123 (detectInterleave v4, rule 6 `handoverOverlap`). The tracker bridged each candidate stream over the other's rows with one 60 s parked-cadence link, so two crossing streams formed. An overlap with fewer than 3 runs (counting every stream's rows) and a junction within 0.13 °C is one stream. On every board's full history only this window changes; the second pass finds 0 other live rows. The detector must not call a handover interleaving. A gap, with a settled step across it and no alternation, is one stream. Re-run v3 against the production corpus so real second streams (which alternate) are still caught.
 2. Chris's screenshot (17:47 CST) was the Silverback Corolla, for a different reason. Its newest rest was 5 h after the 12:58 drive: 12.55 V, "estimate, reads high", and "No number: the range is wider than the Rough bar". The settled 17 h overnight rest (70 %) is no longer offered.
    - When the newest figure fails the Rough bar but has a number, show it WITH its range beside it. This is E12's rule for health (`wideFigureRange`), now applied to charge, with the tier and reason kept in Details.
    - When the newest rest has no number at all (a DQ exclusion, as on Luke's), show the newest rest that has one, with its age ("last rest, 23 h ago · has been driven since").
