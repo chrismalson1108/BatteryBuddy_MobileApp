@@ -19,7 +19,7 @@ section Z for the current state.
 
 ---
 
-## E40. Asked for by Chris, 2026-11-11 (evening): "Why is it being withheld now? It should always be showing the latest SOC". IN PROGRESS
+## E40. Asked for by Chris, 2026-11-11 (evening): "Why is it being withheld now? It should always be showing the latest SOC". SHIPPED in JS build 77 (release PR #125, published 2026-11-12 01:51Z; PRs #123 detector v4, #124 charge always shown)
 
 **Cause.** At 19:49Z, just after JS 76 went out, a phone running detectInterleave v3 wrote `1c8f5733cfae:INTERLEAVED:1794419510` (11-11 11:51:50-11:52:27 CST, `overlap: 5`) at the start of Luke's rest after an 11:48 engine run. The log shows ONE stream:
 - a 25 s gap (11:51:25 → 11:51:50) where the cadence is 10 s;
