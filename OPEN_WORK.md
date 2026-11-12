@@ -19,7 +19,34 @@ section Z for the current state.
 
 ---
 
-## E38. Found 2026-11-11 (added to Chris's list): a phone that never connected to a board shows it as never zeroed. BUILT, draft PR #119 (`domain/zeroState.ts`: synced snapshots decide; the local flag only when there are none)
+## E40. Asked for by Chris, 2026-11-11 (evening): "Why is it being withheld now? It should always be showing the latest SOC". IN PROGRESS
+
+**Cause.** At 19:49Z, just after JS 76 went out, a phone running detectInterleave v3 wrote `1c8f5733cfae:INTERLEAVED:1794419510` (11-11 11:51:50-11:52:27 CST, `overlap: 5`) at the start of Luke's rest after an 11:48 engine run. The log shows ONE stream:
+- a 25 s gap (11:51:25 → 11:51:50) where the cadence is 10 s;
+- across it, the voltage settling 101 mV (12.792 → 12.691 V), as a battery does after a drive;
+- temperature 45.25 → 45.19 °C and current −0.6 A unchanged on both sides;
+- then the normal cadence with edge rows (7 s, 1 s).
+
+Nothing alternates: stream "A" has no row after "B" begins. Rule 5 rejects it on the 25 s gap and the 101 mV step. The flag withheld the rest's charge on both screens, which now agree (E35).
+
+**Retracted** 2026-11-11 23:48Z via execute_sql, with Chris's approval: one row, guarded to exactly 1.
+
+**To build:**
+1. BUILT, draft PR #123 (detectInterleave v4, rule 6 `handoverOverlap`). The tracker bridged each candidate stream over the other's rows with one 60 s parked-cadence link, so two crossing streams formed. An overlap with fewer than 3 runs (counting every stream's rows) and a junction within 0.13 °C is one stream. On every board's full history only this window changes; the second pass finds 0 other live rows. The detector must not call a handover interleaving. A gap, with a settled step across it and no alternation, is one stream. Re-run v3 against the production corpus so real second streams (which alternate) are still caught.
+2. Chris's screenshot (17:47 CST) was the Silverback Corolla, for a different reason. Its newest rest was 5 h after the 12:58 drive: 12.55 V, "estimate, reads high", and "No number: the range is wider than the Rough bar". The settled 17 h overnight rest (70 %) is no longer offered.
+   - When the newest figure fails the Rough bar but has a number, show it WITH its range beside it. This is E12's rule for health (`wideFigureRange`), now applied to charge, with the tier and reason kept in Details.
+   - When the newest rest has no number at all (a DQ exclusion, as on Luke's), show the newest rest that has one, with its age ("last rest, 23 h ago · has been driven since").
+   - Both screens, through `shownCharge`.
+
+## E39. Follow-ups found in the JS 76 checks, 2026-11-11. NOT BUILT
+
+- **Forced-zero wording on older drives.** Luke's drives between 11-06 and 11-08 12:58 read "This monitor's current channel has never been zeroed", although the board had a real zero on 11-05 at 14:00 and forced zeros at 15:37 and 16:15 the same day. `calForWindow` gives the forced wording only to the newest unbroken forced run at the same temperature. The band is already the widest, so only the sentence is wrong.
+- **Trips tab and merged boards.** The Trips tab does not list the earlier 733a board's 10-28 and 10-29 drives on the merged Luke v2.2. This predates JS 76.
+- **CI.** On 2026-11-11 the GitHub `test` job hit `timeout-minutes: 35` with 217 of 262 suites done. Every suite ran 1.5-1.8x slower than main's last run, unrelated suites included, which points to a slow runner. The re-run was then refused: "recent account payments have failed or your spending limit needs to be increased". JS 76 was published without that check, on Chris's explicit word, after the full local gate (262 suites, 5,166 tests) and bb-ota's own jest on a fresh tree.
+  - **Needs Chris:** fix GitHub billing.
+  - **Then:** raise the timeout, or split the slow backtest suites.
+
+## E38. Found 2026-11-11 (added to Chris's list): a phone that never connected to a board shows it as never zeroed. SHIPPED in JS build 76 (release PR #120, published 2026-11-11 19:47Z via PR #119; synced snapshots decide, a forced zero is not trusted)
 
 **What happens.** The Corolla's 11-10 19:36 drive reads differently depending on the phone:
 - on Chris's phone (connected to 1c8f5733ce4a): "Zeroed at 27 °C … 405 mA", "+0.10 Ah ± 0.07", "Battery gained charge";
@@ -29,7 +56,7 @@ section Z for the current state.
 
 **Affected.** A second phone, a reinstall, or a phone that has not connected since the zero. `earlierBoardHistory.ts` already prefers the snapshots; other consumers need checking.
 
-## E37. Asked for by Chris, 2026-11-11: redesign the Drive screen like the others. BUILT per Chris's 2026-11-11 direction (below), draft PR #116 at 8615a36: summary (when, car, distance, duration, starts, one battery pill), the map, then DETAILS with every row closed. No average speed: the phone route often starts minutes into a drive (19 of 34 real drives), so it would understate speed
+## E37. Asked for by Chris, 2026-11-11: redesign the Drive screen like the others. SHIPPED in JS build 76 (release PR #120, published 2026-11-11 19:47Z via PR #116: summary (when, car, distance, duration, starts, one battery pill), the map, then DETAILS with every row closed. No average speed: the phone route often starts minutes into a drive (19 of 34 real drives), so it would understate speed
 
 "When you're done with all that, you're supposed to update this trip screen, you know, like we have been with the rest of the stuff. The map should, you know, be just as detailed as it was, you know, before, but improve this screen."
 
@@ -42,7 +69,7 @@ The map keeps every recorded fix and its colours. `routeRuns` draws every consec
 
 Chris, 2026-11-11, on the first build of #116: "Do just a clean summary up top, the map, and then below that you could have, you know, the grimy information. Like you could do miles traveled, time, etc. for the summary, but then put all that like unnecessary information that's not pleasing to the consumer down below everything, and, you know, either hidden or whatever you think is best ... We should be following good UI, UX laws." Sentences like "The net is within its band (± 0.14 Ah) of zero, so this drive cannot say…" do not belong in the summary.
 
-## E36. Asked for by Chris, 2026-11-11: the Trips tab labels yesterday's drives "Today". BUILT, draft PR #115 (not merged, not published)
+## E36. Asked for by Chris, 2026-11-11: the Trips tab labels yesterday's drives "Today". SHIPPED in JS build 76 (release PR #120, published 2026-11-11 19:47Z via PR #115)
 
 At 09:04 CST on 11-11 (JS build 75), every drive from 11-10 read "Today 7:36 PM", "Today 7:04 PM", and so on down the list. Two JS 75 changes are suspects:
 - PR #111 rebuilds a drive card only when its own data changes;
@@ -50,7 +77,7 @@ At 09:04 CST on 11-11 (JS build 75), every drive from 11-10 read "Today 7:36 PM"
 
 Either can keep a "Today" worked out yesterday after midnight passes, or after the app resumes on a new day. Day-relative labels must follow the clock, not the data.
 
-## E35. Asked for by Chris, 2026-11-11: My Vehicles must always show state of charge, with its age. BUILT, draft PR #117 (not merged, not published)
+## E35. Asked for by Chris, 2026-11-11: My Vehicles must always show state of charge, with its age. SHIPPED in JS build 76 (release PR #120, published 2026-11-11 19:47Z via PR #117)
 
 "Why is it showing the state of charge on Luke's detailed vehicle screen, but not on the main vehicle screen? It should always show the state of charge, even if it's quite a bit ago. It should then just say, you know, maybe 5 days ago, 20 hours ago, etc."
 
@@ -62,7 +89,7 @@ At 09:00 on 11-11, Luke v2.2's card on My Vehicles showed "—" and "no reading 
 
 **Fix:** one loader (`state/restInputs.ts`) and one figure function (`domain/shownCharge.ts`) for both screens. Annotation, temperature-reference, calibration and detector pulls now refresh the fleet. Ages read "N min ago", "21 h ago", "5 days ago", then weeks.
 
-## E34. Asked by Chris, 2026-11-11: why the normalized internal resistance is not shown for the Silverback Corolla's starts. APPROVED by Chris 2026-11-11 ("go ahead and make the fix"), BUILT, draft PR #118; publish only with the batch, on his word
+## E34. Asked by Chris, 2026-11-11: why the normalized internal resistance is not shown for the Silverback Corolla's starts. APPROVED by Chris 2026-11-11 ("go ahead and make the fix"), SHIPPED in JS build 76 (release PR #120, published 2026-11-11 19:47Z via PR #118)
 
 Board 1c8f5733ce4a, 2021 Corolla, firmware 0.46.0, zeroed 11-10 at 27 C. Both starts carry REST_UNCERTAIN because the earliest quarter of the pre-window carried load:
 - #1: 18.8 A; r_int 3.83 mOhm at 34 C;
