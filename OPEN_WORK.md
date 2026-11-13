@@ -19,7 +19,27 @@ section Z for the current state.
 
 ---
 
-## E40. Asked for by Chris, 2026-11-11 (evening): "Why is it being withheld now? It should always be showing the latest SOC". IN PROGRESS
+## E41. Asked for by Chris, 2026-11-12: location and Bluetooth must be grantable without waiting for a drive or a connection. BUILT, draft PR #128 (not merged, not published)
+
+"It should just always ask for, you should just always be able to like open settings and enable like location services ... it says trip routes location off on this new device, but when I click open settings, the location services just isn't there, so it can't log trips."
+
+**Cause.** iOS lists a permission under Settings › BatteryBuddy only after the app has asked for it once.
+- **Location:** the app asks only when a drive has begun with a monitor connected (`tripTracker.ts ensurePermission`, deliberately "NOT AT LAUNCH").
+- **Bluetooth:** asked only when the BleManager is first created (`bleTransport.ts`).
+
+So on a fresh phone the Drive screen says "Location is off for BatteryBuddy", and its Open settings button leads to a page with no Location row.
+
+Chris, same day: "I want to be able to just go into settings and then enable everything that the mobile app could use to be using it at its fullest potential."
+
+**Built (PR #128):**
+- A Permissions card at the top of the Settings tab: Bluetooth, Location, Notifications, Camera.
+- Each row shows its status and has one button: ask if not asked yet, open iOS Settings after a refusal.
+- "Turn on everything" walks every unasked prompt in order and opens Settings once for anything refused.
+- An "Only in iOS Settings" note covers Background App Refresh (unreadable without a native module) and Precise Location.
+- The Drive screen's Route row asks first instead of opening an empty Settings page.
+- With a monitor in the fleet, the app asks once per install at start or resume. JS only, fingerprint unchanged.
+
+## E40. Asked for by Chris, 2026-11-11 (evening): "Why is it being withheld now? It should always be showing the latest SOC". SHIPPED in JS build 77 (release PR #125, published 2026-11-12 01:51Z; PRs #123 detector v4, #124 charge always shown)
 
 **Cause.** At 19:49Z, just after JS 76 went out, a phone running detectInterleave v3 wrote `1c8f5733cfae:INTERLEAVED:1794419510` (11-11 11:51:50-11:52:27 CST, `overlap: 5`) at the start of Luke's rest after an 11:48 engine run. The log shows ONE stream:
 - a 25 s gap (11:51:25 → 11:51:50) where the cadence is 10 s;
