@@ -19,7 +19,7 @@ section Z for the current state.
 
 ---
 
-## E41. Asked for by Chris, 2026-11-12: location and Bluetooth must be grantable without waiting for a drive or a connection. BUILT, draft PR #128 (not merged, not published)
+## E41. Asked for by Chris, 2026-11-12: location and Bluetooth must be grantable without waiting for a drive or a connection. SHIPPED in JS build 78 (PR #128, published 2026-11-12 02:41Z). Bluetooth not checked on a real iPhone yet
 
 "It should just always ask for, you should just always be able to like open settings and enable like location services ... it says trip routes location off on this new device, but when I click open settings, the location services just isn't there, so it can't log trips."
 
