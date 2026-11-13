@@ -23,10 +23,9 @@ import { crankTempText } from '../../domain/history';
 import type { DqAnnotation } from '../../domain/dataQuality';
 import type { OffsetCal } from '../../domain/bands';
 import { tripStory, END_FIX_AFTER_S, PARKED_MAX_AGE_S, type TripStory } from '../../domain/tripStory';
-import { routePermission, type RoutePermission } from '../../lib/locationPermission';
+import { enablePermission, readPermission, type Access } from '../../lib/permissions';
 import { ALTERNATOR_LOW_NOT_CHARGING_A, tripAlternatorLow, tripAlternatorWatchV } from '../../domain/alerts';
-import { Linking } from 'react-native';
-import { useLocalDay } from '../../lib/clock';
+import { useLocalDay, useOnResume } from '../../lib/clock';
 import { Body, Caption, Card, Divider, Heading, KeyValue, MoreText, Pill, Row, Screen, SectionHeader, SectionRow, Stat, Title } from '../../ui/components';
 import { driveExcludedText, driveNetColor, driveNetVerdict, driveSummaryWords } from '../../ui/driveVerdict';
 import { space, useTheme } from '../../ui/theme';
@@ -46,6 +45,50 @@ import { partlyRecorded, PARTLY_RECORDED_TEXT } from '../../domain/sohEstimation
 /** Wall-clock time of day, in the phone's own zone. */
 const clockLabel = (epochS: number) =>
   new Date(epochS * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+
+/**
+ * What the Route row says about the phone's location setting, and what a tap on it does (E41: enablePermission - the
+ * prompt when iOS has not asked, Settings when it has and the answer was no, "Always" after "While Using"). null when
+ * the setting lets a whole drive record, or before it has been read.
+ */
+export function routeLocationWords(perm: Access | null): { summary: string; caption: string; a11y: string } | null {
+  switch (perm) {
+    case null:
+    case 'always':
+    case 'granted':
+      return null;
+    case 'while-using':
+      return {
+        summary: 'Location is set to "While Using"',
+        caption: 'Location is set to "While Using", so the route stops whenever the phone is locked. Allow "Always" for BatteryBuddy to record whole drives - tap here.',
+        a11y: 'Allow location Always',
+      };
+    case 'undetermined':
+      return {
+        summary: 'Location not allowed yet',
+        caption: 'BatteryBuddy has not asked for location on this phone yet, so no route can be recorded. Tap here to allow it.',
+        a11y: 'Allow location for trip routes',
+      };
+    case 'unavailable':
+      return {
+        summary: 'Location Services is off',
+        caption: 'Location Services is off for the whole phone, so no route can be recorded. Turn it on in Settings › Privacy & Security › Location Services - tap here.',
+        a11y: 'Open Settings to turn on Location Services',
+      };
+    case 'unknown':
+      return {
+        summary: 'Location setting not read',
+        caption: 'The phone did not say whether BatteryBuddy may use location, so a route may not be recorded. Check it in Settings - tap here.',
+        a11y: 'Open Settings to check location',
+      };
+    default:
+      return {
+        summary: 'Location is off for BatteryBuddy',
+        caption: 'Location is off for BatteryBuddy, so no route can be recorded. Allow it in Settings - tap here.',
+        a11y: 'Open Settings to allow location',
+      };
+  }
+}
 
 /**
  * The route's length as the map's caption has always given it (miles from a mile up, else feet), as a figure and its
@@ -278,7 +321,9 @@ export default function TripScreen() {
   const [view, setView] = useState<DriveView | null>(null);
   // Each start's temperature words (crankTempText), keyed device:seq; absent until the marks are read - '—'.
   const [crankTemps, setCrankTemps] = useState<Map<string, string>>(new Map());
-  const [perm, setPerm] = useState<RoutePermission | null>(null);
+  const [perm, setPerm] = useState<Access | null>(null);
+  // E41: back from iOS Settings (or a prompt), the Route row says the setting as it is now.
+  useOnResume(useCallback(() => { readPermission('location').then(setPerm).catch(() => {}); }, []));
   // E37: every drop-down starts closed, as on the car screen (E13) and the Trips tab (E30). A closed section renders
   // nothing under its row, so the trace and the start rows are not built until someone asks for them. The open set
   // is this screen's own state, so a reload (DriveView) keeps what the reader opened.
@@ -381,7 +426,7 @@ export default function TripScreen() {
       // The caption's temperature: the drive's newest logged one that is a measurement (else unknown: the wider band).
       const lastValid = [...inTrip].reverse().find((p) => board.tempValidAt(p.epoch_s, p.temp_c));
       next.tempNow = lastValid?.temp_c ?? null;
-      routePermission().then(setPerm).catch(() => setPerm(null));
+      readPermission('location').then(setPerm).catch(() => setPerm(null));
 
       // ⚠️ LOOK PAST THE END OF THE DRIVE, because the end of the drive is the
       // thing in doubt. A trip is derived from the log, so when the link drops
@@ -422,7 +467,7 @@ export default function TripScreen() {
           && (await driveInputsKey(last.deviceId, last.windows)) === last.key) {
         // Nothing it read has changed. The location permission is the phone's setting, not stored data: it is
         // asked again, as every refresh did before.
-        routePermission().then(setPerm).catch(() => setPerm(null));
+        readPermission('location').then(setPerm).catch(() => setPerm(null));
         return;
       }
       lastLoad.current = null;   // a load that throws keeps nothing: the next republish loads again
@@ -435,6 +480,7 @@ export default function TripScreen() {
   // largest drive's route is 14,403 fixes. The pins keep their identity between loads, so the map is not redrawn.
   const startPins = useMemo(() => pinsOf(view?.story ?? null), [view]);
   const metres = useMemo(() => routeDistanceM(view?.route ?? []), [view]);
+  const locWords = routeLocationWords(perm);
 
   // Until a load of THIS drive has finished there is nothing it can say - not that the drive is missing, not a
   // section without the data it reads (DriveView). A reload keeps the last view, so this shows on the first only.
@@ -684,22 +730,20 @@ export default function TripScreen() {
          * The map's caption in full and the location setting, under the map's own row. Closed, the row still says a
          * setting that cuts the route short, in its colour: the map above is missing what it did not record. */}
         <SectionRow testID="trip-route-toggle" title="Route"
-          summary={perm === 'while-using' ? 'Location is set to "While Using"'
-            : perm === 'off' ? 'Location is off for BatteryBuddy'
+          summary={locWords ? locWords.summary
             : route.length >= 2 ? `${route.length} location fixes` : 'No route recorded'}
-          summaryColor={perm && perm !== 'always' ? t.watch : undefined}
+          summaryColor={locWords ? t.watch : undefined}
           open={isOpen('route')} onToggle={() => toggleSection('route')} />
         {isOpen('route') ? (
         <View testID="trip-route" style={inset}>
         <Card>
-          {perm && perm !== 'always' ? (
-            <Pressable onPress={() => { void Linking.openSettings(); }} accessibilityRole="button"
-              accessibilityLabel="Open Settings to allow location Always" style={{ marginBottom: space.sm }}>
-              <Caption style={{ color: t.watch }}>
-                {perm === 'while-using'
-                  ? 'Location is set to "While Using", so the route stops whenever the phone is locked. Allow "Always" for BatteryBuddy in Settings to record whole drives - tap here.'
-                  : 'Location is off for BatteryBuddy, so no route can be recorded. Allow it in Settings - tap here.'}
-              </Caption>
+          {/* ⚠️ E41: THROUGH enablePermission, NOT Linking.openSettings. On a phone that had never been asked, Settings
+              had no Location row for BatteryBuddy, so this tap opened a page with nothing on it to switch on. A setting
+              iOS has not asked about gets the system prompt; a refused one gets Settings, where the row now is. */}
+          {locWords ? (
+            <Pressable testID="trip-route-location" onPress={() => { void enablePermission('location').then(setPerm).catch(() => {}); }}
+              accessibilityRole="button" accessibilityLabel={locWords.a11y} style={{ marginBottom: space.sm }}>
+              <Caption style={{ color: t.watch }}>{locWords.caption}</Caption>
             </Pressable>
           ) : null}
           <Caption>

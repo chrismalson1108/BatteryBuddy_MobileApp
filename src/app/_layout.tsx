@@ -7,6 +7,7 @@ import { ActivityIndicator, Pressable, Text, useColorScheme, View } from 'react-
 import type { ErrorBoundaryProps } from 'expo-router';
 import { useApp } from '../state/store';
 import { forgetRoutes } from '../lib/tripTracker';
+import { useAskOnceThereIsAReason } from '../lib/useAskOnceThereIsAReason';
 import { installCrashCapture } from '../lib/crashCapture';
 import { logError } from '../lib/eventLog';
 import { isCloudConfigured, supabase } from '../lib/supabase';
@@ -97,6 +98,10 @@ export default function RootLayout() {
     });
     return () => { alive = false; clearTimeout(watchdog); sub.subscription.unsubscribe(); };
   }, []);
+
+  // E41: Bluetooth and location are asked for once there is a vehicle with a monitor - not on a brand-new install,
+  // and not behind the login screen.
+  useAskOnceThereIsAReason(authed === true);
 
   if (authed === null) {
     return (

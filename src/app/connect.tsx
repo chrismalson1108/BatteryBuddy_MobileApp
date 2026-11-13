@@ -12,6 +12,7 @@ import { isDeviceId, shouldRetireReplaced } from '../domain/transport';
 import { wifiSetupOffer } from '../domain/wifiUplink';
 import { dismissWifiPrompt, rememberBoardWifi } from '../state/boardWifi';
 import { rememberBenchBoard } from '../state/devMode';
+import { enablePermission } from '../lib/permissions';
 import type { WifiLink } from '../device/contract';
 import { Body, Button, Caption, Card, Divider, Heading, Row, Screen, SectionHeader, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
@@ -231,6 +232,12 @@ export default function ConnectScreen() {
               {scanError}. Check that Bluetooth is on and that BatteryBuddy has Bluetooth permission in Settings,
               then tap Scan again.
             </Caption>
+            {/* E41: the refusal (bleTransport's 'Bluetooth permission denied') gets a way to Settings, through
+                enablePermission like every other permission control. */}
+            {scanError === 'Bluetooth permission denied' ? (
+              <Button label="Open Settings" variant="secondary" style={{ marginTop: space.md }}
+                onPress={() => { void enablePermission('bluetooth').catch(() => {}); }} />
+            ) : null}
           </Card>
         ) : null}
 
