@@ -30,6 +30,7 @@ import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as DB from '../db';
+import { askLocation } from './permissions';
 import {
   HARD_CAP_MS, onEngineOff, onEngineRunning, onFix, onLinkLost, onLinkUp, onTick,
   startEngineSession, startProbationSession, type Action, type FixIn, type RouteSession, type Spot,
@@ -449,38 +450,35 @@ TaskManager.defineTask(GEOFENCE_TASK, async ({ data, error }: any) => {
 
 /* ---- the API the rest of the app uses ----------------------------------- */
 
-export { routePermission, type RoutePermission } from './locationPermission';
+export { routePermission, type RoutePermission } from './permissions';
 
 /** Lets the store try the board when a drive starts from the geofence. */
 export function setReconnectHook(fn: (() => void) | null): void { reconnectHook = fn; }
 
 /**
- * Ask once, and only when a drive has actually begun.
+ * Ask once per process, when a drive has actually begun.
  *
  * ⚠️ NOT AT LAUNCH. A permission prompt on first open, before the app has
  * shown what it does, is the one most people deny — and a denial is sticky.
+ * E41: the app now also asks once there is a reason - a vehicle with a monitor
+ * (lib/permissions askOnceThereIsAReason) - and every "allow" control asks
+ * through lib/permissions; this stays as the fallback for a drive that begins
+ * with location still undecided. The When-In-Use-then-Always logic itself is
+ * lib/permissions askLocation, shared with those.
  */
-async function ensurePermission(): Promise<{ foreground: boolean; background: boolean }> {
-  const fg = await Location.getForegroundPermissionsAsync();
-  let granted = fg.status === 'granted';
-  // ⚠️ THIS USED TO `return true` HERE, AND THAT IS WHY NOBODY WAS EVER ASKED
-  // FOR "ALWAYS": once "When in Use" was granted the background request was
-  // never reached again.
-  if (!granted) {
-    if (!fg.canAskAgain || askedThisSession) return { foreground: false, background: false };
-    askedThisSession = true;
-    const { status } = await Location.requestForegroundPermissionsAsync();
-    granted = status === 'granted';
-    if (!granted) return { foreground: false, background: false };
-  }
-  let background = (await Location.getBackgroundPermissionsAsync()).status === 'granted';
-  if (!background && !askedBackgroundThisSession) {
-    askedBackgroundThisSession = true;
-    try {
-      background = (await Location.requestBackgroundPermissionsAsync()).status === 'granted';
-    } catch { /* an older build without the entitlement just stays foreground */ }
-  }
-  return { foreground: true, background };
+function ensurePermission(): Promise<{ foreground: boolean; background: boolean }> {
+  return askLocation({
+    mayAskForeground: () => {
+      if (askedThisSession) return false;
+      askedThisSession = true;
+      return true;
+    },
+    mayAskBackground: () => {
+      if (askedBackgroundThisSession) return false;
+      askedBackgroundThisSession = true;
+      return true;
+    },
+  });
 }
 
 /** Are we recording right now? Synchronous: the telemetry handler asks every frame. */

@@ -193,6 +193,25 @@ it('no "Always": the drive records in the foreground only and no geofence is eve
   }
 });
 
+it('E41: the in-drive request is still the fallback - When In Use asked once per process, through the shared askLocation', async () => {
+  (Location.getForegroundPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'undetermined', canAskAgain: true });
+  (Location.requestForegroundPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'denied' });
+  try {
+    await startTracking('d');
+    expect(Location.requestForegroundPermissionsAsync).toHaveBeenCalledTimes(1);
+    // Refused: nothing records, in the background or the foreground.
+    expect(startBg).not.toHaveBeenCalled();
+    expect(Location.watchPositionAsync).not.toHaveBeenCalled();
+    expect(tracking()).toBe(false);
+    // The engine signal arrives twice a second: the prompt is not shown again in this process.
+    await startTracking('d');
+    expect(Location.requestForegroundPermissionsAsync).toHaveBeenCalledTimes(1);
+  } finally {
+    (Location.getForegroundPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'granted', canAskAgain: true });
+    (Location.requestForegroundPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'granted' });
+  }
+});
+
 it('another board\'s signals never touch this board\'s drive', async () => {
   await ENTER('park:L');
   await EXIT('park:L');

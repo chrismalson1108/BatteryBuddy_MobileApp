@@ -37,8 +37,8 @@ export function msUntilLocalMidnight(nowMs: number = Date.now()): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime() - nowMs;
 }
 
-/** Calls `cb` each time the app returns to the foreground. */
-function useOnResume(cb: () => void): void {
+/** Calls `cb` each time the app returns to the foreground (pass a stable callback). */
+export function useOnResume(cb: () => void): void {
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => { if (state === 'active') cb(); });
     return () => sub.remove();

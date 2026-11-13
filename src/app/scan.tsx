@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { View, Text, StyleSheet, Pressable } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeType } from 'expo-camera';
 import { useRouter } from 'expo-router';
@@ -6,6 +6,8 @@ import * as Haptics from 'expo-haptics';
 
 import { interpretBarcode, type BarcodeReading } from '../domain/batteryCatalog';
 import { deliverScan } from '../lib/scanBus';
+import { enablePermission } from '../lib/permissions';
+import { useOnResume } from '../lib/clock';
 import { Body, Button, Caption, Card, Heading, Screen, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 
@@ -15,7 +17,9 @@ const BARCODE_TYPES: BarcodeType[] = ['qr', 'code128', 'code39', 'code93', 'ean1
 export default function ScanScreen() {
   const t = useTheme();
   const router = useRouter();
-  const [permission, requestPermission] = useCameraPermissions();
+  const [permission, , getPermission] = useCameraPermissions();
+  // Back from iOS Settings with the camera switched on, the scanner opens without a second tap.
+  useOnResume(useCallback(() => { void getPermission(); }, [getPermission]));
   const [reading, setReading] = useState<BarcodeReading | null>(null);
   const locked = useRef(false);
 
@@ -33,7 +37,10 @@ export default function ScanScreen() {
             a retail product code it is sent to a public product database to look the battery's specifications up.
             No photo leaves the phone.
           </Body>
-          <Button label="Allow camera" onPress={() => void requestPermission()} />
+          {/* ⚠️ E41: THROUGH enablePermission. After a refusal iOS never shows the camera prompt again, so a button
+              that only requested it did nothing at all; it now opens Settings, where the Camera row is. */}
+          <Button label={permission.canAskAgain ? 'Allow camera' : 'Open Settings to allow the camera'}
+            onPress={() => { void enablePermission('camera').then(() => getPermission()).catch(() => {}); }} />
           <Button label="Enter details by hand instead" variant="ghost" onPress={() => router.back()} />
         </View>
       </Screen>

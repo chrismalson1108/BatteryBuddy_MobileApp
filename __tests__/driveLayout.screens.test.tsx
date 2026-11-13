@@ -48,13 +48,20 @@ jest.mock('expo-router', () => {
 });
 jest.mock('expo-device', () => ({ isDevice: false }));
 jest.mock('react-native-ble-plx', () => ({ BleManager: jest.fn() }));
-// The phone's location setting, per test (lib/locationPermission routePermission): Always unless a test says otherwise.
+// The phone's location setting, per test (lib/permissions readLocation): Always unless a test says otherwise. E41: the
+// requests are recorded, and a When-In-Use request on a phone never asked shows the prompt and grants.
 jest.mock('expo-location', () => {
   const perm = { fg: 'granted', bg: 'granted' };
   return {
     __perm: perm,
-    getForegroundPermissionsAsync: async () => ({ status: perm.fg }),
+    getForegroundPermissionsAsync: async () => ({ status: perm.fg, canAskAgain: perm.fg !== 'denied' }),
     getBackgroundPermissionsAsync: async () => ({ status: perm.bg }),
+    requestForegroundPermissionsAsync: jest.fn(async () => {
+      if (perm.fg === 'undetermined') perm.fg = 'granted';
+      return { status: perm.fg };
+    }),
+    requestBackgroundPermissionsAsync: jest.fn(async () => ({ status: perm.bg })),
+    hasServicesEnabledAsync: async () => true,
   };
 });
 // The map as host elements whose props a test can read; MapView counts its renders.
@@ -303,7 +310,51 @@ describe('E37: the drive screen, collapsed', () => {
     expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location is set to "While Using"', color: lightTheme.watch });
     expect(flat(r)).not.toContain('so the route stops whenever the phone is locked');
     await open(r, 'trip-route-toggle');
-    expect(flat(r)).toContain('Location is set to "While Using", so the route stops whenever the phone is locked. Allow "Always" for BatteryBuddy in Settings to record whole drives - tap here.');
+    expect(flat(r)).toContain('Location is set to "While Using", so the route stops whenever the phone is locked. Allow "Always" for BatteryBuddy to record whole drives - tap here.');
+  });
+
+  /** The Route row's location control: the button in the opened Route section. */
+  const routeControl = (r: ReactTestRenderer) => r.root.findAll((n) => n.props?.testID === 'trip-route' && (n.type as unknown) === 'View')[0]
+    .findAll((n) => n.props?.accessibilityRole === 'button' && typeof n.props?.onPress === 'function')[0];
+
+  it('E41: location never asked - the Route row\'s control shows the system prompt, not a Settings page with no Location row', async () => {
+    // THE BUG (Chris, 2026-11-12): this tap went straight to Linking.openSettings, and on a phone iOS had never asked
+    // about location, Settings › BatteryBuddy had no Location row to switch on.
+    const Location = require('expo-location');
+    const { Linking } = require('react-native');
+    Object.assign(Location.__perm, { fg: 'undetermined', bg: 'undetermined' });
+    Location.requestForegroundPermissionsAsync.mockClear();
+    Linking.openSettings.mockClear();
+    const r = await mount(tGained);
+    await open(r, 'trip-route-toggle');
+    await act(async () => { routeControl(r).props.onPress(); });
+    await settle();
+    expect(Location.requestForegroundPermissionsAsync).toHaveBeenCalledTimes(1);
+    expect(Linking.openSettings).not.toHaveBeenCalled();
+  });
+
+  it('E41: location never asked - the Route row says so, and offers to allow it, rather than calling it off', async () => {
+    Object.assign(require('expo-location').__perm, { fg: 'undetermined', bg: 'undetermined' });
+    const r = await mount(tGained);
+    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location not allowed yet', color: lightTheme.watch });
+    await open(r, 'trip-route-toggle');
+    expect(flat(r)).toContain('BatteryBuddy has not asked for location on this phone yet, so no route can be recorded. Tap here to allow it.');
+  });
+
+  it('E41: location refused - the control opens Settings (where the row now is), and asks nothing', async () => {
+    const Location = require('expo-location');
+    const { Linking } = require('react-native');
+    Object.assign(Location.__perm, { fg: 'denied', bg: 'denied' });
+    Location.requestForegroundPermissionsAsync.mockClear();
+    Linking.openSettings.mockClear();
+    const r = await mount(tGained);
+    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location is off for BatteryBuddy', color: lightTheme.watch });
+    await open(r, 'trip-route-toggle');
+    expect(flat(r)).toContain('Location is off for BatteryBuddy, so no route can be recorded. Allow it in Settings - tap here.');
+    await act(async () => { routeControl(r).props.onPress(); });
+    await settle();
+    expect(Linking.openSettings).toHaveBeenCalledTimes(1);
+    expect(Location.requestForegroundPermissionsAsync).not.toHaveBeenCalled();
   });
 
   it('a closed row still says the bad news: a partly recorded start, in the pill\'s colour', async () => {

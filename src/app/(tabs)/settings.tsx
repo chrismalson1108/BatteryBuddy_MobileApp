@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ScrollView, View, Text, Alert, Linking, Pressable } from 'react-native';
+import { ScrollView, View, Text, Alert, Pressable } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useRouter } from '../../ui/nav';
 import Constants from 'expo-constants';
@@ -20,7 +20,7 @@ import { accountState, type AccountState } from '../../lib/account';
 import type { SyncResult } from '../../lib/sync';
 import { loadTimeline, seenMs } from '../../lib/problemsData';
 import { countNew } from '../../domain/problems';
-import { routePermission, type RoutePermission } from '../../lib/locationPermission';
+import { PermissionsCard } from '../../ui/PermissionsCard';
 
 /** "1 crank trace", "2 crank traces"; null for zero. */
 function count(n: number, one: string, many = `${one}s`): string | null {
@@ -100,13 +100,6 @@ export default function SettingsScreen() {
       .catch(() => setProblems(null));
   }, []));
 
-  // Trip routes: whether location lets them record with the phone locked
-  // (build 46). Re-read on focus - the user comes back here from iOS Settings.
-  const [routes, setRoutes] = useState<RoutePermission | null>(null);
-  useFocusEffect(useCallback(() => {
-    void routePermission().then(setRoutes).catch(() => setRoutes(null));
-  }, []));
-
   const doExport = async () => {
     setBusy(true);
     try {
@@ -126,6 +119,11 @@ export default function SettingsScreen() {
   return (
     <Screen>
       <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}>
+        {/* E41 (Chris, 2026-11-12): first, so everything the app can use is one screen from turned on. It replaces the
+            Trip routes card, whose location row and "Open Settings" are now its Location row. */}
+        <SectionHeader title="Permissions" />
+        <PermissionsCard />
+
         <SectionHeader title="Data" />
         <Card>
           <View style={{ gap: space.sm }}>
@@ -307,23 +305,6 @@ export default function SettingsScreen() {
             </Card>
           </>
         ) : null}
-
-        {/* Trip routes come from the phone's GPS; the board records everything
-            else. With "While Using" the route stops whenever the phone locks. */}
-        <SectionHeader title="Trip routes" />
-        <Card>
-          <KeyValue k="Location" v={routes === 'always' ? 'Always' : routes === 'while-using' ? 'While Using' : routes === 'off' ? 'Off' : '—'}
-            color={routes === 'always' ? t.good : routes ? t.watch : undefined} />
-          <Caption style={{ marginTop: space.sm }}>
-            {routes === 'always'
-              ? 'Routes record with the phone in a pocket, even when the app was not open at the start of the drive.'
-              : 'Drives are always recorded by the monitor. The route on the map needs location set to "Always" - with "While Using" it stops whenever the phone is locked.'}
-          </Caption>
-          {routes && routes !== 'always' ? (
-            <Button label="Open Settings" variant="secondary" style={{ marginTop: space.md }}
-              onPress={() => { void Linking.openSettings(); }} />
-          ) : null}
-        </Card>
 
         {/* At the bottom, by request: where to look when something went wrong. */}
         <SectionHeader title="Problems & events" />
