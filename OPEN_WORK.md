@@ -19,6 +19,16 @@ section Z for the current state.
 
 ---
 
+## E41. Asked for by Chris, 2026-11-12: location and Bluetooth must be grantable without waiting for a drive or a connection. IN PROGRESS
+
+"It should just always ask for, you should just always be able to like open settings and enable like location services ... it says trip routes location off on this new device, but when I click open settings, the location services just isn't there, so it can't log trips."
+
+**Cause.** iOS lists a permission under Settings › BatteryBuddy only after the app has asked for it once.
+- **Location:** the app asks only when a drive has begun with a monitor connected (`tripTracker.ts ensurePermission`, deliberately "NOT AT LAUNCH").
+- **Bluetooth:** asked only when the BleManager is first created (`bleTransport.ts`).
+
+So on a fresh phone the Drive screen says "Location is off for BatteryBuddy", and its Open settings button leads to a page with no Location row.
+
 ## E40. Asked for by Chris, 2026-11-11 (evening): "Why is it being withheld now? It should always be showing the latest SOC". SHIPPED in JS build 77 (release PR #125, published 2026-11-12 01:51Z; PRs #123 detector v4, #124 charge always shown)
 
 **Cause.** At 19:49Z, just after JS 76 went out, a phone running detectInterleave v3 wrote `1c8f5733cfae:INTERLEAVED:1794419510` (11-11 11:51:50-11:52:27 CST, `overlap: 5`) at the start of Luke's rest after an 11:48 engine run. The log shows ONE stream:
