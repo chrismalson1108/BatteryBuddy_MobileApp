@@ -341,10 +341,7 @@ async function reconcileNow(): Promise<void> {
   if (!ios()) return;
   if (h.state().fleetLoaded && !paused) await retarget(h);
   // Signed out - checked after the read, so a sign-out landing while it ran wins too: nothing waits, nothing scans.
-  if (paused) {
-    if (watchUsed) { const w = watch(); w?.setStanding([]); w?.setDiscovery(null); }
-    return;
-  }
+  if (paused) { quiesce(); return; }
   // BLE is loaded only once there is something to wait for; after that it is told when there is not.
   const w = targets.length || watchUsed || uncovered(h).length ? watch() : null;
   if (!w) return;
@@ -645,16 +642,28 @@ export async function forgetLinkTarget(): Promise<void> {
   userSession = null;
   released.clear();
   foregroundHoldOn = false;
-  // Before anything awaits: an attempt waiting on a request gives up, and no request stays open.
-  const w = ios() ? watch() : null;
-  w?.yieldWaits('Signed out');
-  w?.setStanding([]);
-  w?.setDiscovery(null);
+  // Before anything awaits: an attempt waiting on a request gives up, no request stays open, no offer is kept.
+  quiesce();
   await saveStored();
 }
 
 /** Signed out: nothing connects by itself (autoConnectNearby asks). */
 export function signedOutPause(): boolean { return paused; }
+
+/**
+ * Signed out: no request, no scan, no attempt waiting - and every link the OS
+ * offers is let go, now and as it is offered (the handler is registered for
+ * that), so nothing stays linked behind the login screen.
+ */
+function quiesce(): void {
+  const w = ios() ? watch() : null;
+  if (!w) return;
+  w.onLinkReady(onOsLink);
+  w.yieldWaits('Signed out');
+  w.setStanding([]);
+  w.setDiscovery(null);
+  for (const id of w.offeredIds()) releaseOffered(id);
+}
 
 /** Someone signed in (the root layout's auth listener): the account's cars are waited for again. */
 export function resumeLinkTargets(): void {

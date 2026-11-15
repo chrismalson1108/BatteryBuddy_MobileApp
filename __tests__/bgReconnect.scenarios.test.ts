@@ -1143,6 +1143,35 @@ describe('(p) re-review T1: nothing stays linked behind the login screen', () =>
     await advance(15_000, 500);
     expect(transportOf(h)).toBeNull();
     expect(board.connected).toBeNull();
+    // Not even briefly: the waiting attempt gave up and its request was closed at once (T1e).
+    expect(ios.counters.linkUps.get(PID) ?? 0).toBe(0);
+  });
+
+  it('an attempt already past its checks when sign-out begins: its link is disconnected the moment it installs (T1d)', async () => {
+    h = loadStore({ ble: ios, realTripTracker: loc });          // no fleet read: a timed request, not a standing one
+    await seedFleet(h);
+    const pA = h.useApp.getState().connectTo({ id: PID, deviceId: CAR, name: 'Corolla', rssi: null, kind: 'ble' }, VEH, { origin: 'auto' });
+    pA.catch(() => {});
+    await advance(1_000);
+    expect(h.useApp.getState().connection.phase).toBe('connecting');
+    await require('../src/state/linkKeeper').forgetLinkTarget();
+    board.setInRange(true);                     // its connect completes after the pause
+    await advance(3_000);
+    expect(transportOf(h)).toBeNull();
+    expect(board.connected).toBeNull();
+  });
+
+  it('a link offered while signed out is let go, not just left unadopted (T1b)', async () => {
+    const carB = ios.addBoard({ peripheralId: PID_B, deviceId: CAR_B, inRange: true });
+    h = loadStore({ ble: ios, realTripTracker: loc });
+    await seedFleet(h); await seedB(h);
+    await require('../src/state/linkKeeper').forgetLinkTarget();
+    require('../src/device/bleTransport').bleManager();
+    const { BleManager } = require('react-native-ble-plx');
+    await new BleManager().connectToDevice(PID_B);            // a link the OS holds (restored with the app)
+    require('../src/device/bleWatch').noteRestored({ connectedPeripherals: [{ id: PID_B }] });
+    await advance(2_000);
+    expect(carB.connected).toBeNull();
   });
 
   it('an automatic connect that installs after the keeper was paused is disconnected at once', async () => {
@@ -1233,6 +1262,17 @@ describe('(q) re-review T2: a deliberate Disconnect sticks - and what ends it', 
     h = loadStore({ ble: ios, realTripTracker: loc, storage, appState: 'background' });
     await advance(5_000);
     expect(transportOf(h)?.id).toBe(PID);        // past 12 h: waited for, and reached
+  });
+
+  it('ended after 12 h within the same process too - here when the app is next opened (T2d)', async () => {
+    await linkedThenDisconnected();
+    setAppState('background');
+    await advance(5_000);
+    jest.setSystemTime(Date.now() + 13 * 3600_000);
+    board.setInRange(true);
+    setAppState('active');                      // opened 13 h later: the release has run out
+    await advance(5_000);
+    expect(transportOf(h!)?.id).toBe(PID);
   });
 
   it('on screen, a Disconnect never jumps to another car; in the background the OTHER cars are waited for, the one let go is not', async () => {
