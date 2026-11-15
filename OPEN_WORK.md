@@ -19,7 +19,7 @@ section Z for the current state.
 
 ---
 
-## E43. Asked for by Chris, 2026-11-15: the app reconnects to the monitor by itself in the background, so trips record properly. BUILT, draft PR #134 (JS only, fingerprint unchanged; in ship-gate review)
+## E43. Asked for by Chris, 2026-11-15: the app reconnects to the monitor by itself in the background, so trips record properly. SHIPPED in JS build 80 (PR #134 at 6c76ded, published 2026-11-15 22:56Z) after three ship-gate review rounds. Not yet run on a real iPhone
 
 "Can we have the mobile app automatically reconnect to the monitor by itself in the background? We can do new builds ... do whatever you need to so that these trips are properly recorded and things are working in the background as needed. I trust your judgment."
 
