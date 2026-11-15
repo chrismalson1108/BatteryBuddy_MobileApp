@@ -19,7 +19,40 @@ section Z for the current state.
 
 ---
 
-## E41. Asked for by Chris, 2026-11-12: location and Bluetooth must be grantable without waiting for a drive or a connection. BUILT, draft PR #128 (not merged, not published)
+## E43. Asked for by Chris, 2026-11-15: the app reconnects to the monitor by itself in the background, so trips record properly. IN PROGRESS
+
+"Can we have the mobile app automatically reconnect to the monitor by itself in the background? We can do new builds ... do whatever you need to so that these trips are properly recorded and things are working in the background as needed. I trust your judgment."
+
+**Approved:** new native (TestFlight) builds if needed.
+
+**Plan:**
+1. **App (E42's re-arm, PR #131, is the base).**
+   - CoreBluetooth state restoration: `BleManager` with `restoreStateIdentifier` / `restoreStateFunction`, so iOS relaunches the app for its board.
+   - A pending connect with no timeout to each known board while the app is not connected.
+   - The transport adopts a link the OS completed or restored, instead of dropping it. Reconcile this with the 2026-10-29 ghost-link fix.
+   - The engine signal in the background starts GPS.
+   - Bound the phone's battery cost while connected and parked in the background.
+2. **Firmware, later and only if needed.** The board accepts one central (`Ble.cpp` re-advertises only on disconnect). Two phones near one car compete. Multi-central belongs with the NimBLE migration (0.47; about 100 KB more RAM than Bluedroid), not a Bluedroid patch at 16 KB free heap.
+
+## E42. Asked for by Chris, 2026-11-15: the Silverback Corolla's drives record no GPS although its phone has every permission on. IN PROGRESS
+
+**Data (bb-read, 1c8f5733ce4a):**
+- Drives #1-#5 (11-10 19:03 to 11-12 10:45) have 52-309 fixes each. The phone connected at the starts of #1-#3; #4 and #5 had none.
+- Drives #6-#14 (11-12 11:49 to 11-14 20:55) have 0 fixes. No link events and no app connect attempts fall inside any of them. Every `connect.failed` ("Operation timed out") is at another time, when the app was opened.
+- Luke's 1c8f5733cfae, for comparison: the phone connects 73-264 s into a drive (`up+73s` … `up+112s`), with 86-425 fixes in the first 30 min.
+
+**Cause:**
+- The tracker starts on the board's engine signal (needs a BLE connection) or on leaving the armed parked-spot geofence (`tripTracker.ts armGeofences`, needs Always).
+- The geofence moves only when a recorded session ends with an armable park (`rememberParked`).
+- After one untracked drive, the armed spot is stale, so no later departure is an Exit. Nothing wakes the app, so there is no connection, no engine signal and no route, whatever the permissions say.
+- **Second factor:** the board accepts ONE central. `Ble.cpp` re-advertises only in `onDisconnect`. Two phones (peripheral ids D00E2B34… and 6D73F774…) connect to this board. One stayed connected 11-15 01:54-08:57 CST. At 11:49 one connected while the other timed out.
+
+**To build:**
+1. Re-arm (move) the car's geofence to the phone's position whenever this phone connects to the board with the engine off. A BLE link means the phone is within metres of the car.
+2. Log tracker lifecycle events to `app_events` (drive started by geofence or engine, geofence armed or moved, permission state), rate-limited, so the next failure is diagnosable.
+3. Investigate a JS-only background reconnect: a pending CoreBluetooth connect to the known peripheral.
+
+## E41. Asked for by Chris, 2026-11-12: location and Bluetooth must be grantable without waiting for a drive or a connection. SHIPPED in JS build 78 (PR #128, published 2026-11-12 02:41Z). Bluetooth not checked on a real iPhone yet
 
 "It should just always ask for, you should just always be able to like open settings and enable like location services ... it says trip routes location off on this new device, but when I click open settings, the location services just isn't there, so it can't log trips."
 
