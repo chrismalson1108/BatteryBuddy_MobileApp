@@ -2661,7 +2661,12 @@ export async function locationsForSync(deviceId: string, sinceEpoch = 0): Promis
 
 /* ----------------------------- app events ------------------------------ */
 
-export type AppEventCategory = 'board' | 'connection' | 'sync' | 'cloud' | 'firmware' | 'app';
+/**
+ * 'trip' (E42): the route recorder's own lifecycle - a drive's route started (engine signal or geofence), ended
+ * (with its fix count), the parked-spot geofence armed or moved, a start refused for permission. Free text in
+ * public.app_events (no CHECK), so no migration.
+ */
+export type AppEventCategory = 'board' | 'connection' | 'sync' | 'cloud' | 'firmware' | 'app' | 'trip';
 export type AppEventSeverity = 'error' | 'warning' | 'info';
 
 export interface AppEventRow {

@@ -43,6 +43,10 @@ jest.mock('expo-location', () => ({
 }));
 
 jest.mock('../src/db', () => ({ recordLocation: jest.fn(async () => {}) }));
+// E42: the tracker now writes its lifecycle to app_events; this file's database
+// mock has no app_events, so the log is a stub here (tripRearmFromLink.test.ts
+// checks what is written).
+jest.mock('../src/lib/eventLog', () => ({ logEvent: jest.fn(), logError: jest.fn() }));
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';

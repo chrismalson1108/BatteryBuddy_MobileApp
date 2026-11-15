@@ -46,7 +46,7 @@ import { countSeedExclusion } from '../domain/vehicleView';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
 import { NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, type ParkRowCache } from '../domain/alertInputs';
-import { endDrive, forgetDevice, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
+import { endDrive, forgetDevice, noteParkedLink, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
 import { lastResetSummary } from '../domain/crashReport';
@@ -2342,11 +2342,22 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     // Build 46: engine OFF ends the drive through endDrive(), which also notes
     // where the car was left - the next drive's start, and its geofence
     // (src/lib/tripTracker.ts). stopTracking() is for a deliberate disconnect.
+    //
+    // ⚠️ AND A PARKED LINK MOVES THE CAR'S GEOFENCE (E42). The geofence that
+    // starts a route with the app closed only moved when a RECORDED drive
+    // ended, so one drive this phone missed left it guarding a spot the car
+    // had gone from, and every later departure went unseen (the Silverback
+    // Corolla, drives #6-#14). This link puts the phone within metres of the
+    // board, and AT_REST is the board saying the car is parked - not key-on,
+    // never cranking - so the tracker takes a fix and arms the geofence there.
+    // It rate-limits itself; this only says "linked and parked, now".
     const followTheEngine = () => {
       if (t.flags & TFlag.ENGINE_RUNNING) {
         startTracking(info.deviceId).catch(() => { /* the tracker reports its own failures */ });
       } else if (tracking()) {
         endDrive(info.deviceId).catch(() => { /* the tracker reports its own failures */ });
+      } else if ((t.flags & TFlag.AT_REST) && !(t.flags & TFlag.CRANK_IN_PROGRESS)) {
+        noteParkedLink(info.deviceId).catch(() => { /* the tracker reports its own failures */ });
       }
     };
 
