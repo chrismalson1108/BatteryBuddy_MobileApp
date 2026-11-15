@@ -328,8 +328,15 @@ describe('round 6: 733a\'s newest settled rest (inside GROUND_TEST, at the froze
     // has a figure - the board's 12-hour reading of 10-16 (12.551 V at a measured 44.4 °C), 4 weeks old - with its own
     // age, and Details names both causes for the newer rest and keeps its sensor remedy.
     expect(car.summary.lastRest.prior).toMatchObject({ epochS: 1792100027, restedS: 43200, tempValid: true });
-    expect(text).toContain(`A newer rest, 3 weeks ago, gives no number: it is ${GT}, and its temperature was not a measurement.`);
-    expect(text).toMatch(/State of charge\s+\d+%\s+last rest, 4 weeks ago · has been driven since/);
+    // ⚠️ THE AGES FOLLOW THE CLOCK, NOT THE DAY THIS WAS WRITTEN. The fixture's rests are fixed (10-16, 10-20) and the
+    // screen ages them against the real now, so a pinned "3 weeks ago" broke when 10-20 turned four weeks old
+    // (2026-11-15). Each age is worked out the way the screen words it (chargeAgoText), from the same records, so the
+    // sentence is still pinned word for word.
+    const { chargeAgoText } = require('../src/domain/socEstimation');
+    const newerAgo = chargeAgoText(NOW - car.summary.lastRest.epochS);
+    const priorAgo = chargeAgoText(NOW - car.summary.lastRest.prior.epochS);
+    expect(text).toContain(`A newer rest, ${newerAgo}, gives no number: it is ${GT}, and its temperature was not a measurement.`);
+    expect(text).toMatch(new RegExp(`State of charge\\s+\\d+%\\s+last rest, ${priorAgo} · has been driven since`));
     expect(text).toContain(`withheld - ${GT}; the temperature was not measured either`);
     expect(text).toMatch(/To improve: [^]*Fix or replace the temperature sensor\./);
     expect(text).not.toMatch(/Implies\s+\d/);
