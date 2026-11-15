@@ -46,6 +46,8 @@
  *   (p)  re-review T1: nothing stays linked behind the login screen after sign-out.
  *   (q)  re-review T2: a deliberate Disconnect sticks, and what ends it.
  *   (r)  re-review T3: a link that completes just after a relaunch is adopted.
+ *   (s)  final review: never the one to ask for Bluetooth - signed out, or on
+ *        a fresh install, no BleManager is created and no scan runs.
  * (f), Live Diagnostics and Developer Mode on the linked board, is rendered in
  * bgReconnect.screens.test.tsx.
  *
@@ -647,6 +649,7 @@ describe('(k) a household car this phone has never connected to', () => {
     h = loadStore({ ble: ios, realTripTracker: loc });
     await h.DB.createVehicle({ id: VEH, name: 'Silverback Corolla' });
     await h.DB.upsertDevice({ device_id: CAR, vehicle_id: VEH, firmware: '0.46.0', hardware: 'V2', transport: 'ble', last_seen_at: 1_000 });
+    require('../src/device/bleTransport').bleManager();   // Bluetooth asked (E41: a vehicle with a monitor)
     await h.useApp.getState().init();
     await advance(2_000);
     expect(ios.scanning).toBe(true);
@@ -661,6 +664,7 @@ describe('(k) a household car this phone has never connected to', () => {
     h = loadStore({ ble: ios, realTripTracker: loc });
     await h.DB.createVehicle({ id: VEH, name: 'Silverback Corolla' });
     await h.DB.upsertDevice({ device_id: CAR, vehicle_id: VEH, firmware: '0.46.0', hardware: 'V2', transport: 'ble', last_seen_at: 1_000 });
+    require('../src/device/bleTransport').bleManager();   // Bluetooth asked (E41: a vehicle with a monitor)
     await h.useApp.getState().init();
     await advance(2_000);
     expect(ios.scanning).toBe(true);                           // in the foreground only (see linkKeeper)
@@ -679,6 +683,7 @@ describe('(k) a household car this phone has never connected to', () => {
     h = loadStore({ ble: ios, realTripTracker: loc });
     await h.DB.createVehicle({ id: VEH, name: 'Silverback Corolla' });
     await h.DB.upsertDevice({ device_id: CAR, vehicle_id: VEH, firmware: '0.46.0', hardware: 'V2', transport: 'ble', last_seen_at: 1_000 });
+    require('../src/device/bleTransport').bleManager();   // Bluetooth asked (E41: a vehicle with a monitor)
     await h.useApp.getState().init();
     await advance(5_000);
     expect(ios.counters.nativeConnects.get(impostor.peripheralId)).toBe(1);
@@ -1165,8 +1170,8 @@ describe('(p) re-review T1: nothing stays linked behind the login screen', () =>
     const carB = ios.addBoard({ peripheralId: PID_B, deviceId: CAR_B, inRange: true });
     h = loadStore({ ble: ios, realTripTracker: loc });
     await seedFleet(h); await seedB(h);
+    require('../src/device/bleTransport').bleManager();   // this phone has used Bluetooth before signing out
     await require('../src/state/linkKeeper').forgetLinkTarget();
-    require('../src/device/bleTransport').bleManager();
     const { BleManager } = require('react-native-ble-plx');
     await new BleManager().connectToDevice(PID_B);            // a link the OS holds (restored with the app)
     require('../src/device/bleWatch').noteRestored({ connectedPeripherals: [{ id: PID_B }] });
@@ -1385,6 +1390,63 @@ describe('the cap, the saved rest, and the scan (re-review mutants)', () => {
     h = loadStore({ ble: ios, realTripTracker: loc, storage, appState: 'background' });
     await advance(3_000);
     expect(ios.cbScanning).toBe(false);
+  });
+});
+
+describe('(s) final review: never the one to ask for Bluetooth (E41)', () => {
+  /*
+   * Creating the shared BleManager is what asks iOS for Bluetooth (bleTransport.ts), and E41 asks only once
+   * there is a vehicle with a monitor - never on a brand-new install, never behind the login screen. f42b343's
+   * sign-out quiesce created it (setDiscovery(null) then a stray-scan stop) and could raise iOS's "turn on
+   * Bluetooth" alert too.
+   */
+  it('a launch signed out (the keeper paused) with no vehicle: no manager, no scan', async () => {
+    h = loadStore({ ble: ios, realTripTracker: loc, storage: { 'ble.standing': JSON.stringify({ targets: [], paused: true }) } });
+    await advance(3_000);
+    expect(ios.proc).toBeNull();
+    expect(ios.cbScanning).toBe(false);
+  });
+
+  it('a brand-new install, nothing stored, no vehicle: no manager, no scan', async () => {
+    h = loadStore({ ble: ios, realTripTracker: loc });
+    await h.useApp.getState().init();
+    await advance(3_000);
+    expect(ios.proc).toBeNull();
+    expect(ios.cbScanning).toBe(false);
+  });
+
+  it('sign-out by a user who never had a monitor: no manager, no scan', async () => {
+    h = loadStore({ ble: ios, realTripTracker: loc });
+    await advance(1_000);
+    expect(ios.proc).toBeNull();
+    await require('../src/state/linkKeeper').forgetLinkTarget();
+    await advance(2_000);
+    expect(ios.proc).toBeNull();
+    expect(ios.cbScanning).toBe(false);
+  });
+
+  it('a household car from the cloud that this phone never connected to: no manager until Bluetooth is asked', async () => {
+    h = loadStore({ ble: ios, realTripTracker: loc });
+    await h.DB.createVehicle({ id: VEH, name: 'Silverback Corolla' });
+    await h.DB.upsertDevice({ device_id: CAR, vehicle_id: VEH, firmware: '0.46.0', hardware: 'V2', transport: 'ble', last_seen_at: 1_000 });
+    await h.useApp.getState().init();
+    await advance(3_000);
+    expect(ios.proc).toBeNull();                 // the discovery scan waits for E41's ask
+  });
+
+  it('once a manager exists, behaviour is as before: a preserved scan is stopped, and sign-out closes the requests', async () => {
+    ios.cbScanning = true;                       // a scan iOS preserved from the last process
+    h = loadStore({ ble: ios, realTripTracker: loc, storage: { 'trip.parked': parkedAt(HOME) } });
+    await seedFleet(h);
+    await h.useApp.getState().init();
+    await advance(13_000);
+    expect(ios.proc).not.toBeNull();             // a car of this phone's: its standing request made the manager
+    expect(ios.cbScanning).toBe(false);          // ...and with a manager, the preserved scan is stopped
+    expect(ios.pending.has(PID)).toBe(true);
+    await signOut(h);
+    await advance(2_000);
+    expect(ios.pending.has(PID)).toBe(false);
+    expect(ios.scanning).toBe(false);
   });
 });
 

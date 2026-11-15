@@ -120,11 +120,28 @@ export const TIMED_OUT = 'Operation timed out';
 
 export function standingSupported(): boolean { return Platform.OS === 'ios'; }
 
-/** bleTransport owns the shared manager; it hands it over here (lazily: asking must not create one needlessly). */
-export function setManagerSource(fn: (() => WatchManager | null) | null): void { source = fn; }
+let existingSource: (() => WatchManager | null) | null = null;
+
+/**
+ * bleTransport owns the shared manager; it hands over a getter that creates
+ * it and one that does not. ⚠️ CREATING IT IS WHAT ASKS iOS FOR BLUETOOTH
+ * (bleTransport.ts, E41): a brand-new install, or an app signed out behind the
+ * login screen, must never be the one to do it. Only a standing request - for
+ * a board this phone has connected to, so Bluetooth was already allowed - may
+ * create it; stopping things (a scan, a request) uses the other getter.
+ */
+export function setManagerSource(fn: (() => WatchManager | null) | null, existing?: (() => WatchManager | null) | null): void {
+  source = fn;
+  existingSource = existing ?? null;
+}
 
 function manager(): WatchManager | null {
   try { return source?.() ?? null; } catch { return null; }
+}
+
+/** The shared manager only if it already exists: never creates one (see setManagerSource). */
+function existingManager(): WatchManager | null {
+  try { return existingSource?.() ?? null; } catch { return null; }
 }
 
 /** The options the shared BleManager is created with: restoration on iOS, nothing on Android (unchanged). */
@@ -531,7 +548,9 @@ let strayScanStopped = false;
 export function setDiscovery(fn: Found | null): void {
   if (!standingSupported()) return;
   discoveryFn = fn;
-  const m = manager();
+  // Never the one to create the manager: no manager, no scan of this process to start or stop. (One created
+  // later - E41's ask, a standing request - gets the next call.)
+  const m = existingManager();
   if (!m || typeof m.startDeviceScan !== 'function') return;
   if (!fn) {
     if (discoveryActive && !foreignScan) { try { m.stopDeviceScan?.(); } catch { /* gone */ } strayScanStopped = true; }

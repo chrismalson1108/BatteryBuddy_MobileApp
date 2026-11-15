@@ -75,7 +75,7 @@ export function bleManager(): BleManager {
   if (!sharedManager) sharedManager = new BleManager(watch.managerOptions());
   return sharedManager;
 }
-watch.setManagerSource(() => bleManager());
+watch.setManagerSource(() => bleManager(), () => sharedManager);
 /**
  * The shared manager if this process has already made it, else null - WITHOUT making one. Creating it is what asks iOS
  * for Bluetooth, so a screen that only wants to SHOW the setting reads this (lib/permissions.ts, E41).

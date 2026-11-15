@@ -656,6 +656,9 @@ export function signedOutPause(): boolean { return paused; }
  * that), so nothing stays linked behind the login screen.
  */
 function quiesce(): void {
+  // ⚠️ NOT THE ONE TO ASK FOR BLUETOOTH (E41: never on a brand-new install, never behind the login screen). With
+  // no manager in this process and none of BLE used, there is no request, scan, attempt or offer to stop.
+  if (!watchUsed && !managerExists()) return;
   const w = ios() ? watch() : null;
   if (!w) return;
   w.onLinkReady(onOsLink);
@@ -663,6 +666,14 @@ function quiesce(): void {
   w.setStanding([]);
   w.setDiscovery(null);
   for (const id of w.offeredIds()) releaseOffered(id);
+}
+
+/** Does the shared BleManager exist in this process (without creating it)? */
+function managerExists(): boolean {
+  try {
+    const t = require('../device/bleTransport') as { bleManagerIfCreated?: () => unknown };
+    return typeof t.bleManagerIfCreated === 'function' && t.bleManagerIfCreated() != null;
+  } catch { return false; }
 }
 
 /** Someone signed in (the root layout's auth listener): the account's cars are waited for again. */

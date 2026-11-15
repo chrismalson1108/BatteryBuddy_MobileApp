@@ -35,7 +35,7 @@ beforeEach(() => {
   watch = require('../src/device/bleWatch');
   const { BleManager } = ios.module();
   mgr = new BleManager(watch.managerOptions());
-  watch.setManagerSource(() => mgr);
+  watch.setManagerSource(() => mgr, () => mgr);
 });
 
 afterEach(() => {
@@ -384,6 +384,18 @@ describe('the fake, against the adapter', () => {
     ios.state = 'PoweredOff';
     await expect(mgr.connectToDevice(PID)).rejects.toThrow(/PoweredOff/);
     expect((ios.proc as any).known.has(PID)).toBe(true);
+  });
+});
+
+describe('never the one to create the manager (E41: no Bluetooth prompt on a fresh install or behind the login screen)', () => {
+  it('with no manager in this process, discovery neither starts nor stops anything - and creates none', async () => {
+    const create = jest.fn(() => mgr);
+    watch.setManagerSource(create, () => null);
+    watch.setDiscovery(() => {});
+    watch.setDiscovery(null);
+    await settle();
+    expect(create).not.toHaveBeenCalled();
+    expect(ios.scanning).toBe(false);
   });
 });
 

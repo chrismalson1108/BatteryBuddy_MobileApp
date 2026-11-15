@@ -101,6 +101,16 @@ it('after a Disconnect, in the background: another board connects by itself; the
   } finally { RN.AppState.currentState = 'active'; }
 });
 
+it('Retry after a Disconnect ends the hold and the release: the automatic attempts may connect again (Y6)', async () => {
+  h.fakes.queueTransport(new FakeTransport({ id: 'X' }));
+  await h.useApp.getState().connectTo(d('X'), null);
+  await h.useApp.getState().disconnectByUser();
+  await h.useApp.getState().retryNow();
+  h.fakes.queueTransport(new FakeTransport({ id: 'X' }));
+  await h.useApp.getState().connectTo(d('X'), null, { origin: 'auto' });
+  expect(h.useApp.getState().transport?.id).toBe('X');
+});
+
 it('signed out: "Signed out" - nothing connects by itself behind the login screen', async () => {
   await require('../src/state/linkKeeper').forgetLinkTarget();
   await expect(h.useApp.getState().connectTo(d('Y'), null, { origin: 'auto' })).rejects.toThrow('Signed out');
