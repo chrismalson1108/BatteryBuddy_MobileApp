@@ -19,7 +19,7 @@ section Z for the current state.
 
 ---
 
-## E43. Asked for by Chris, 2026-11-15: the app reconnects to the monitor by itself in the background, so trips record properly. IN PROGRESS
+## E43. Asked for by Chris, 2026-11-15: the app reconnects to the monitor by itself in the background, so trips record properly. BUILT, draft PR #134 (JS only, fingerprint unchanged; in ship-gate review)
 
 "Can we have the mobile app automatically reconnect to the monitor by itself in the background? We can do new builds ... do whatever you need to so that these trips are properly recorded and things are working in the background as needed. I trust your judgment."
 
@@ -33,6 +33,28 @@ section Z for the current state.
    - The engine signal in the background starts GPS.
    - Bound the phone's battery cost while connected and parked in the background.
 2. **Firmware, later and only if needed.** The board accepts one central (`Ble.cpp` re-advertises only on disconnect). Two phones near one car compete. Multi-central belongs with the NimBLE migration (0.47; about 100 KB more RAM than Bluedroid), not a Bluedroid patch at 16 KB free heap.
+
+Chris, same day: "there's also the live diagnostics connection on the vehicle screen. And then there's also the developer mode ... before I would have to stop the connection with the vehicles to do the live diagnostics ... make sure that our BLE is working to the best of its ability, so that we could always be logging these drives, live diagnostics, developer mode, etc., all fluently." On main, both screens already use the store's one shared transport. The added rules:
+- one connection manager;
+- the same board means no reconnect;
+- the user's explicit choice of another board wins, and the background pending connect yields and is re-armed afterwards;
+- a recording GPS drive keeps going;
+- the battery bound applies only in the background;
+- every connect is serialized, with precedence user > active drive > background.
+
+Chris also said to publish E43 when it is finished, without asking again.
+
+Chris, same day, on households: "It doesn't matter who takes the phone out with that vehicle". Every phone signed in to one account keeps a standing request to every active car's board (cap 8). Whichever phone ends up in a car records it.
+
+**The PR #134 design:**
+- State restoration under restore id `batterybuddy.central`.
+- One native connect per peripheral: every connect path joins it, because a second ble-plx connect to the same id disposes both.
+- An offered or restored link is adopted only once it proves live, with a frame inside 5 s; a stale one is released as the ghost-link fix does.
+- Background bound: a parked link with no route is released after 10 min, hard cap 15 min. It stays down until that car's geofence or the app is opened, so 0 wake-ups an hour after that.
+- A discovery scan matches `BBUD-XXXX` to the one car without an id, and refuses an impostor.
+- Android is unchanged apart from the pure-JS store rules.
+
+**Different accounts are not covered:** there is no sharing UI, and samples and location_points are owner-write only.
 
 ## E42. Asked for by Chris, 2026-11-15: the Silverback Corolla's drives record no GPS although its phone has every permission on. IN PROGRESS
 
