@@ -59,14 +59,23 @@ import {
 import { sendFirmware, type OtaLink, type SendOptions } from '../domain/otaTransfer';
 import { BulkAssembler, BulkRefusedError } from './bulkAssembler';
 import { ConsoleAssembler, type ConsoleReplyFlags } from './consoleOut';
+import * as watch from './bleWatch';
 
 /** One BleManager for the whole app — constructing more than one is a common
- *  cause of phantom "device not found" errors. */
+ *  cause of phantom "device not found" errors.
+ *
+ * ⚠️ E43: CREATED WITH A RESTORE IDENTIFIER (iOS). CoreBluetooth then keeps the
+ * app's connection requests and links when the system terminates the app, and
+ * relaunches it in the background when one completes; restoreStateFunction
+ * hands the peripherals to bleWatch, which offers them to the store. The
+ * identifier is a runtime option of ble-plx's createClient - no native change.
+ * Android ignores it (and gets no options at all, as before). */
 let sharedManager: BleManager | null = null;
 export function bleManager(): BleManager {
-  if (!sharedManager) sharedManager = new BleManager();
+  if (!sharedManager) sharedManager = new BleManager(watch.managerOptions());
   return sharedManager;
 }
+watch.setManagerSource(() => bleManager());
 /**
  * The shared manager if this process has already made it, else null - WITHOUT making one. Creating it is what asks iOS
  * for Bluetooth, so a screen that only wants to SHOW the setting reads this (lib/permissions.ts, E41).
@@ -262,6 +271,30 @@ class SupersededError extends Error {
   constructor() { super('superseded by a newer connect'); }
 }
 
+/** The connect step's own budget (it was `{timeout: 12_000}` on connectToDevice). */
+const CONNECT_MS = 12_000;
+
+/**
+ * How long an ADOPTED link has to deliver its first reading (E43).
+ *
+ * ⚠️ "THE OS SAYS CONNECTED" IS NOT "THE BOARD IS TALKING". The ghost-link fix
+ * (2026-10-29) exists because CoreBluetooth can hold a link the board has
+ * already lost - a board mid-reset (the ~13 s resets) keeps looking connected
+ * until the supervision timeout. A link this app is handed rather than opens -
+ * a standing request iOS completed, a peripheral iOS restored at relaunch - is
+ * adopted only once services are discovered, the telemetry notify is
+ * subscribed AND a frame decodes. The board notifies at 2 Hz, so 5 s is ten
+ * frames. A link that fails this is released exactly as the ghost-link fix
+ * releases one, and the attempt connects afresh.
+ */
+export const ADOPT_PROOF_MS = 5_000;
+class StaleLinkError extends Error {
+  constructor(why: string) { super(`an existing connection to this board gave no readings (${why})`); }
+}
+
+/** Where a live link came from: this attempt's own connect, or one the OS already held (E43). */
+export type LinkOrigin = 'fresh' | watch.LinkOffer;
+
 export class BleTransport implements Transport {
   readonly kind = 'ble' as const;
   readonly id: string;
@@ -306,6 +339,13 @@ export class BleTransport implements Transport {
   private hasRawState: boolean | null = null;
   /** Does this board publish WIFI (a wifi16 build)? Cached per connection; null = not asked yet. */
   private hasWifi: boolean | null = null;
+  /** Where the live link came from (E43); 'fresh' until an adoption succeeds. */
+  linkOrigin: LinkOrigin = 'fresh';
+  /** Telemetry frames decoded on this connection - the adoption proof reads it. */
+  private framesThisLink = 0;
+  private onFrameForProof: (() => void) | null = null;
+  /** Set while an adopted link is on trial: a drop then fails the trial quietly instead of reporting a disconnect. */
+  private onDropDuringProof: (() => void) | null = null;
 
   constructor(peripheralId: string) {
     this.id = peripheralId;
@@ -322,8 +362,14 @@ export class BleTransport implements Transport {
     // the total, not by any one step.
     const gen = ++attemptSeq;
     latestAttempt.set(this.id, gen);
+    // E43: through watch.release, which leaves a standing request open (it has no link behind it to tear down).
     return withTimeout(this.connectInner(gen), T.overall, 'connect',
-      () => { if (latestAttempt.get(this.id) !== gen) return; try { bleManager().cancelDeviceConnection(this.id); } catch { /* gone */ } });
+      () => { if (latestAttempt.get(this.id) !== gen) return; this.releaseQuietly(); });
+  }
+
+  /** watch.release, fire and forget: an onExpire cannot await. */
+  private releaseQuietly(): void {
+    try { watch.release(bleManager(), this.id).catch(() => { /* gone */ }); } catch { /* manager gone */ }
   }
 
   private async connectInner(gen: number): Promise<void> {
@@ -332,56 +378,32 @@ export class BleTransport implements Transport {
     const stillLive = () => { if (!live()) throw new SupersededError(); };
     try {
       this.emitter.set({ phase: 'connecting' });
+      this.linkOrigin = 'fresh';
       await waitForPoweredOn(mgr);
+      // E43: a link the OS already holds FOR this app - a standing request it
+      // completed, a peripheral it restored - is taken over if it proves live.
+      if (await this.adopt(mgr, gen)) {
+        stillLive();
+        this.emitter.set({ phase: 'ready' });
+        return;
+      }
+      stillLive();
       // ⚠️ A LINK THE OS STILL HOLDS IS RELEASED FIRST (Chris, 2026-10-29: "tap
       // connect repeatedly before it holds"). A previous attempt that timed out,
       // or one whose cancel had not landed yet, can leave CoreBluetooth
       // connected to this peripheral with no transport owning it; the next
       // connectToDevice then fails or races that ghost, and only the attempt
-      // AFTER the failure's own cancel holds.
+      // AFTER the failure's own cancel holds. (E43: an OFFERED link took the
+      // branch above and, if it failed its proof, was released the same way.)
       await releaseStaleLink(mgr, this.id);
       stillLive();
-      let dev = await mgr.connectToDevice(this.id, { timeout: 12_000 });
+      // E43: joins a request already in flight for this peripheral - the
+      // standing one, or a timed one an earlier attempt gave up on - rather
+      // than issuing a second, which the adapter would cancel along with the
+      // first (bleWatch.ts). A standing request outlives this attempt's 12 s.
+      const dev = await watch.connect(mgr, this.id, CONNECT_MS);
       stillLive();
-
-      this.emitter.set({ phase: 'discovering' });
-      // The telemetry frame is 28 bytes, which does not fit the 23-byte default
-      // MTU. iOS negotiates on its own; Android must be asked explicitly.
-      if (Platform.OS === 'android') {
-        try {
-          dev = await withTimeout(dev.requestMTU(PREFERRED_MTU), T.mtu, 'requestMTU');
-        } catch { /* falls back to negotiated - a slow or refused MTU is survivable */ }
-      }
-      dev = await withTimeout(
-        dev.discoverAllServicesAndCharacteristics(), T.discover, 'service discovery',
-        () => { if (!live()) return; try { bleManager().cancelDeviceConnection(this.id); } catch { /* gone */ } });
-      stillLive();
-      this.device = dev;
-
-      this.hasRawState = null;
-      // A reflash between connections can add or remove the WIFI
-      // characteristic (the wifi16 build goes on over USB), so it is asked again.
-      this.hasWifi = null;
-      this.disconnectSub = dev.onDisconnected((err) => {
-        this.teardownSubscriptions();
-        // The message is a breadcrumb for link_events and for a human reading
-        // it later; nothing branches on it. The stack's errorCode travels
-        // beside it as `code` so the recorded reason says WHICH failure the
-        // radio reported rather than a paraphrase (appA:APP-02 item 5).
-        this.emitter.set(
-          err
-            ? {
-                phase: 'error',
-                message: `ble-error ${err.errorCode}${err.reason ? ' ' + err.reason : ''}: ${err.message}`,
-                recoverable: true,
-                code: err.errorCode,
-              }
-            : { phase: 'disconnected' }
-        );
-      });
-
-      await this.startTelemetry();
-      await this.startConsoleOut();
+      await this.openLink(dev, live, stillLive);
       stillLive();
       this.emitter.set({ phase: 'ready' });
     } catch (e: any) {
@@ -398,16 +420,154 @@ export class BleTransport implements Transport {
       // It returns a promise that REJECTS when connectToDevice itself failed
       // (nothing to cancel); that is the expected case, not a fault.
       // Awaited (bounded), so a retry tapped the moment the error shows starts
-      // on a released link instead of racing this cancel.
-      await settleWithin(() => mgr.cancelDeviceConnection(this.id), CANCEL_SETTLE_MS);
+      // on a released link instead of racing this cancel. E43: watch.release
+      // leaves a standing request open - there is no link behind it.
+      await settleWithin(() => watch.release(mgr, this.id), CANCEL_SETTLE_MS);
       this.emitter.set({ phase: 'error', message: e?.message ?? String(e), recoverable: true });
       throw e;
     }
   }
 
+  /**
+   * Discovery, the disconnect listener, telemetry and the console - the part
+   * of a connect that is the same whether this attempt opened the link or
+   * adopted one.
+   */
+  private async openLink(dev0: Device, live: () => boolean, stillLive: () => void): Promise<void> {
+    let dev = dev0;
+    this.emitter.set({ phase: 'discovering' });
+    // The telemetry frame is 28 bytes, which does not fit the 23-byte default
+    // MTU. iOS negotiates on its own; Android must be asked explicitly.
+    if (Platform.OS === 'android') {
+      try {
+        dev = await withTimeout(dev.requestMTU(PREFERRED_MTU), T.mtu, 'requestMTU');
+      } catch { /* falls back to negotiated - a slow or refused MTU is survivable */ }
+    }
+    dev = await withTimeout(
+      dev.discoverAllServicesAndCharacteristics(), T.discover, 'service discovery',
+      () => { if (!live()) return; this.releaseQuietly(); });
+    stillLive();
+    this.device = dev;
+
+    this.hasRawState = null;
+    // A reflash between connections can add or remove the WIFI
+    // characteristic (the wifi16 build goes on over USB), so it is asked again.
+    this.hasWifi = null;
+    this.framesThisLink = 0;
+    this.disconnectSub = dev.onDisconnected((err) => {
+      this.teardownSubscriptions();
+      // An adopted link on trial that drops is a stale link, not a disconnect to report: adopt() falls back to a
+      // fresh connect, and a 'disconnected' here would fail the whole attempt in the store (droppedEarly).
+      if (this.onDropDuringProof) { this.onDropDuringProof(); return; }
+      // The message is a breadcrumb for link_events and for a human reading
+      // it later; nothing branches on it. The stack's errorCode travels
+      // beside it as `code` so the recorded reason says WHICH failure the
+      // radio reported rather than a paraphrase (appA:APP-02 item 5).
+      this.emitter.set(
+        err
+          ? {
+              phase: 'error',
+              message: `ble-error ${err.errorCode}${err.reason ? ' ' + err.reason : ''}: ${err.message}`,
+              recoverable: true,
+              code: err.errorCode,
+            }
+          : { phase: 'disconnected' }
+      );
+    });
+
+    await this.startTelemetry();
+    await this.startConsoleOut();
+  }
+
+  /**
+   * Take over a link the OS already holds for this app (E43), or say there is
+   * none to take. True only when the link is proven live; a stale one is
+   * released - bounded, and confirmed gone - before returning false, so the
+   * fresh connect that follows never races it.
+   */
+  private async adopt(mgr: BleManager, gen: number): Promise<boolean> {
+    const live = () => latestAttempt.get(this.id) === gen;
+    const stillLive = () => { if (!live()) throw new SupersededError(); };
+    const origin = watch.offerFor(this.id);
+    if (!origin) return false;
+    if (!(await osHoldsLink(mgr, this.id))) {
+      // Offered, but gone by now (it dropped, or it was only ever a pending connect): not a link to adopt.
+      watch.takeOffer(this.id);
+      return false;
+    }
+    stillLive();
+    watch.takeOffer(this.id);
+    let dev: Device | undefined;
+    try { dev = (await mgr.devices([this.id]))[0]; } catch { dev = undefined; }
+    stillLive();
+    // ⚠️ THE WHOLE TRIAL, NOT ONLY ITS LAST STEP, TREATS A DROP AS "STALE".
+    // A dead board's link usually dies during discovery (the supervision
+    // timeout, or discovery's own deadline cancelling it); reported as a
+    // disconnect, it would fail this whole attempt in the store
+    // (droppedEarly) instead of falling back to a fresh connect.
+    let over = false;
+    let failTrial!: (e: Error) => void;
+    const dropped = new Promise<never>((_, reject) => { failTrial = reject; });
+    dropped.catch(() => { /* raced below */ });
+    this.onDropDuringProof = () => failTrial(new StaleLinkError('it dropped'));
+    const trialLive = () => { stillLive(); if (over) throw new StaleLinkError('the trial ended'); };
+    try {
+      if (!dev) throw new StaleLinkError('the OS did not return the peripheral');
+      const d = dev;
+      await Promise.race([
+        (async () => {
+          await this.openLink(d, () => live() && !over, trialLive);
+          trialLive();
+          await this.proveLive(ADOPT_PROOF_MS);
+        })(),
+        dropped,
+      ]);
+      stillLive();
+      this.linkOrigin = origin;
+      return true;
+    } catch (e) {
+      over = true;
+      if (e instanceof SupersededError || !live()) throw e;
+      // Released exactly as releaseStaleLink and the failure path release a link: listeners off, a bounded cancel,
+      // and a link that has not gone by then is not connected over.
+      this.onDropDuringProof = null;
+      this.onFrameForProof = null;
+      this.teardownSubscriptions();
+      this.device = null;
+      await settleWithin(() => mgr.cancelDeviceConnection(this.id), CANCEL_SETTLE_MS);
+      try {
+        problemLog().logEvent({ category: 'trip', severity: 'warning', code: 'trip.link_stale',
+          message: 'A connection the phone already held to the monitor gave no readings, so the app reconnected afresh',
+          detail: `origin=${origin} ${e instanceof Error ? e.message : String(e)}`, windowMs: 6 * 3600_000 });
+      } catch { /* nowhere to write it */ }
+      if (await osHoldsLink(mgr, this.id)) {
+        throw new Error('The previous Bluetooth connection to this board is still closing - try again in a moment');
+      }
+      this.emitter.set({ phase: 'connecting' });
+      return false;
+    } finally {
+      over = true;
+      this.onDropDuringProof = null;
+      this.onFrameForProof = null;
+    }
+  }
+
+  /** Resolve on this link's first decoded telemetry frame; reject after `ms`. */
+  private proveLive(ms: number): Promise<void> {
+    if (this.framesThisLink > 0) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.onFrameForProof = null;
+        reject(new StaleLinkError(`no reading within ${ms / 1000} s`));
+      }, ms);
+      this.onFrameForProof = () => { clearTimeout(timer); this.onFrameForProof = null; resolve(); };
+    });
+  }
+
   async disconnect(): Promise<void> {
     this.teardownSubscriptions();
-    try { await this.device?.cancelConnection(); } catch { /* already gone */ }
+    // E43: watch.release, so the link goes and a standing request (which has no link) does not.
+    try { if (this.device) await watch.release(bleManager(), this.id); } catch { /* already gone */ }
     this.device = null;
     this.emitter.set({ phase: 'disconnected' });
   }
@@ -445,6 +605,9 @@ export class BleTransport implements Transport {
             code: 'telemetry.decode_failed', message: 'A live reading from the board could not be decoded' });
           return;
         }
+        // A decoded frame is the proof an adopted link is live (E43).
+        this.framesThisLink++;
+        this.onFrameForProof?.();
         // ⚠️ A LISTENER THAT THROWS IS AN APP BUG, NOT A BAD FRAME, and the old
         // single try swallowed both as the same thing. Each listener is
         // isolated so one broken screen cannot stop the others updating.
@@ -865,6 +1028,8 @@ export class BleScanner implements Scanner {
 
     this.scanning = true;
     const seen = new Set<string>();
+    // E43: this replaces the background discovery scan (one scan per manager); it resumes when this one stops.
+    watch.noteForeignScan(true);
     mgr.startDeviceScan([GATT.SERVICE], { allowDuplicates: false }, (error, device) => {
       if (error || !device || !this.scanning) return;
       if (seen.has(device.id)) return;
@@ -886,5 +1051,6 @@ export class BleScanner implements Scanner {
   stop() {
     this.scanning = false;
     try { bleManager().stopDeviceScan(); } catch { /* manager may be destroyed */ }
+    watch.noteForeignScan(false);
   }
 }
