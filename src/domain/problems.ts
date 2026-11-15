@@ -223,6 +223,7 @@ export const CATEGORY_LABELS: Readonly<Record<ProblemCategory, string>> = {
   cloud: 'Cloud',
   firmware: 'Firmware',
   app: 'App',
+  trip: 'Trips',
 };
 
 export type LinkRowWithDevice = LinkEventRow & { device_id: string };

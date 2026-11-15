@@ -20,6 +20,9 @@
  *   - losing the board mid-drive no longer ends the route after a flat 45
  *     minutes: it ends when the car has stopped (5 minutes without driving
  *     speed), with a 3 h backstop. Losing it while NOT driving ends it at once.
+ *   - E42: a live link to a PARKED board moves that car's geofence to where
+ *     the phone is (noteParkedLink), so one unrecorded drive no longer strands
+ *     it; and the tracker writes its own lifecycle to app_events ('trip').
  *
  * ⚠️ AND IT STOPS. A location watcher left running is the single most effective
  * way to flatten a phone battery, and a battery monitor that does it would be
@@ -30,9 +33,9 @@ import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as DB from '../db';
-import { askLocation } from './permissions';
+import { askLocation, readLocation } from './permissions';
 import {
-  HARD_CAP_MS, onEngineOff, onEngineRunning, onFix, onLinkLost, onLinkUp, onTick,
+  DRIVING_MPS, HARD_CAP_MS, STATIONARY_STOP_MS, metres, onEngineOff, onEngineRunning, onFix, onLinkLost, onLinkUp, onTick,
   startEngineSession, startProbationSession, type Action, type FixIn, type RouteSession, type Spot,
 } from '../domain/routeSession';
 
@@ -210,6 +213,94 @@ async function report(code: string, e: unknown): Promise<void> {
   } catch { /* nowhere left to report it */ }
 }
 
+/* ---- the tracker's own diary (E42) --------------------------------------- *
+ * ⚠️ "THIS PHONE RECORDED NO ROUTES" COULD ONLY BE REASONED ABOUT, NEVER READ.
+ * The Silverback Corolla's drives #6-#14 had no fix, and the only way to say
+ * why was to notice what was ABSENT from link_events and app_events: the
+ * tracker logged its failures and nothing else. It now says when a route
+ * started and why (engine signal or geofence), when it ended and with how many
+ * fixes, where the trip-start geofence was armed or moved and why (a recorded
+ * drive's park, or a live link), and the permission state when a start or a
+ * geofence was refused. Category 'trip', a handful of rows per drive; the
+ * eventLog limiter (per code and board) and the windows below keep it there.
+ */
+/** A refused start, or a geofence that could not be set, at most this often per board. */
+const DIARY_REFUSED_WINDOW_MS = 6 * 3600_000;
+/** A geofence move skipped for a poor or missing fix, at most this often per board. */
+const DIARY_SKIP_WINDOW_MS = 6 * 3600_000;
+
+function note(code: string, message: string, deviceId: string,
+  opts: { detail?: string; windowMs?: number; severity?: 'info' | 'warning' } = {}): void {
+  try {
+    // Lazily, as report(): eventLog imports the database.
+    const { logEvent } = require('./eventLog') as typeof import('./eventLog');
+    logEvent({ category: 'trip', severity: opts.severity ?? 'info', code, message, deviceId,
+      detail: opts.detail ?? null, windowMs: opts.windowMs });
+  } catch { /* nowhere left to write it */ }
+}
+
+/** "location=always", "location=while-using precise=off", ... as lib/permissions reads it. */
+async function permissionDetail(): Promise<string> {
+  try {
+    const { access, precise } = await readLocation();
+    return `location=${access}${precise === false ? ' precise=off' : ''}`;
+  } catch { return 'location=unreadable'; }
+}
+
+/**
+ * A start refused. ⚠️ startTracking runs on every engine frame (2 Hz), so the
+ * permission read behind the detail is gated here as well as the row being
+ * rate-limited in eventLog: a refused drive must not cost two native calls a
+ * frame for its whole length.
+ */
+const lastRefusedNoteMs = new Map<string, number>();
+function noteRefused(deviceId: string, message: string, extra?: string): void {
+  const now = Date.now();
+  if (now - (lastRefusedNoteMs.get(deviceId) ?? -Infinity) < DIARY_REFUSED_WINDOW_MS) return;
+  lastRefusedNoteMs.set(deviceId, now);
+  void permissionDetail().then((perm) => note('trip.start_refused', message, deviceId, {
+    severity: 'warning', windowMs: DIARY_REFUSED_WINDOW_MS, detail: extra ? `${perm} ${extra}` : perm,
+  }));
+}
+
+function noteEnded(s: RouteSession, why: string, stop?: Extract<Action, { kind: 'stop' }>): void {
+  const n = s.recordedFixes ?? 0;
+  const minutes = Math.max(0, Math.round((Date.now() - s.startedAtMs) / 60_000));
+  note('trip.ended', `Route recording ended (${why}): ${n} fix${n === 1 ? '' : 'es'} recorded`, s.deviceId, {
+    detail: [
+      `started_by=${s.fromGeofence ? 'geofence' : 'engine'}`, `confirmed=${s.confirmed}`, `minutes=${minutes}`,
+      `driven_while_linked=${s.drivenWhileLinked}`,
+      ...(stop ? [`parked=${stop.park ? 'yes' : 'no'}`, `geofence_moves=${stop.park && stop.arm ? 'yes' : 'no'}`] : []),
+    ].join(' '),
+  });
+}
+
+/** Which of onTick's three ends this was - a label for the diary only; onTick decides. */
+function tickWhy(s: RouteSession, nowMs: number): string {
+  if (!s.confirmed) return 'probation lapsed: never reached driving speed';
+  const quietFor = nowMs - (s.lastDriveAtMs ?? s.linkLostAtMs ?? s.startedAtMs);
+  return quietFor >= STATIONARY_STOP_MS ? 'the car stopped' : 'the 3 h backstop without the board';
+}
+
+function distanceLabel(m: number): string {
+  return m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`;
+}
+
+type ParkedSpot = Spot & { armed: boolean };
+
+function noteArmed(deviceId: string, source: 'link' | 'park', prev: ParkedSpot | undefined, spot: Spot,
+  accuracyM: number | null): void {
+  const moved = prev?.armed ? metres(prev, spot) : null;
+  const where = source === 'link' ? 'where this phone is connected to the parked car' : 'where a recorded drive ended';
+  const message = moved == null ? `Trip-start geofence armed ${where}`
+    : moved <= REARM_MOVE_M ? `Trip-start geofence re-armed in place, ${where}`
+    : `Trip-start geofence moved ${distanceLabel(moved)} to ${where}`;
+  note('trip.geofence_armed', message, deviceId, {
+    detail: [`source=${source}`, `moved_m=${moved == null ? 'none' : Math.round(moved)}`,
+      ...(accuracyM != null ? [`accuracy_m=${Math.round(accuracyM)}`] : [])].join(' '),
+  });
+}
+
 /* ---- carrying out the decisions ----------------------------------------- */
 
 async function record(deviceId: string, fixes: FixIn[]): Promise<void> {
@@ -228,17 +319,32 @@ async function record(deviceId: string, fixes: FixIn[]): Promise<void> {
   }
 }
 
-async function apply(deviceId: string, actions: Action[]): Promise<void> {
+/** The session a stop action ends, and why - for its diary line. */
+interface Ending { s: RouteSession; why: string }
+
+/** Carry the actions out. Returns how many fixes were written to the route. */
+async function apply(deviceId: string, actions: Action[], ending?: Ending): Promise<number> {
+  let written = 0;
   for (const a of actions) {
-    if (a.kind === 'record') await record(deviceId, a.fixes);
-    else {
+    if (a.kind === 'record') {
+      await record(deviceId, a.fixes);
+      written += a.fixes.length;
+    } else {
       await stopUpdates();
+      if (ending) noteEnded(ending.s, ending.why, a);
       if (a.park) await rememberParked(deviceId, a.park, a.arm);
     }
   }
+  return written;
+}
+
+/** The session with `n` more fixes counted against it (diary bookkeeping only). */
+function withWritten(s: RouteSession, n: number): RouteSession {
+  return n ? { ...s, recordedFixes: (s.recordedFixes ?? 0) + n } : s;
 }
 
 async function rememberParked(deviceId: string, spot: Spot, arm: boolean): Promise<void> {
+  let prev: ParkedSpot | undefined;
   try {
     // The parked spot is also a fix: where the drive ended and the battery rests.
     await record(deviceId, [{ epochS: spot.epochS, lat: spot.lat, lng: spot.lng, speedMps: 0, accuracyM: null, altitudeM: null }]);
@@ -247,14 +353,19 @@ async function rememberParked(deviceId: string, spot: Spot, arm: boolean): Promi
     // not heard on used to overwrite the car's armed spot with armed: false,
     // switching off the next drive's start (build 46 review).
     if (!arm) return;
-    const raw = await AsyncStorage.getItem(PARKED_KEY);
-    const parked: Record<string, Spot & { armed: boolean }> = raw ? JSON.parse(raw) : {};
+    const parked = await parkedSpots();
+    prev = parked[deviceId];
     parked[deviceId] = { ...spot, armed: true };
     await AsyncStorage.setItem(PARKED_KEY, JSON.stringify(parked));
     // A new spot: whether the phone is inside it is for the OS to determine.
     await AsyncStorage.removeItem(stateKey(deviceId));
   } catch (e) { void report('trip.park_failed', e); return; }
-  await armGeofences();
+  if (await armGeofences()) noteArmed(deviceId, 'park', prev, spot, null);
+}
+
+async function parkedSpots(): Promise<Record<string, ParkedSpot>> {
+  const raw = await AsyncStorage.getItem(PARKED_KEY);
+  return raw ? JSON.parse(raw) : {};
 }
 
 /**
@@ -263,11 +374,10 @@ async function rememberParked(deviceId: string, spot: Spot, arm: boolean): Promi
  * leaves no stale region behind. Needs "Always"; without it this does nothing
  * and the trip page says why routes are partial.
  */
-export async function armGeofences(): Promise<void> {
+export async function armGeofences(): Promise<boolean> {
   try {
-    if ((await Location.getBackgroundPermissionsAsync()).status !== 'granted') return;
-    const raw = await AsyncStorage.getItem(PARKED_KEY);
-    const parked: Record<string, Spot & { armed: boolean }> = raw ? JSON.parse(raw) : {};
+    if ((await Location.getBackgroundPermissionsAsync()).status !== 'granted') return false;
+    const parked = await parkedSpots();
     const regions = Object.entries(parked)
       .filter(([, p]) => p.armed)
       .sort(([, a], [, b]) => b.epochS - a.epochS)
@@ -279,9 +389,182 @@ export async function armGeofences(): Promise<void> {
         // becomes a genuine Exit (see GEOFENCE_STATE_KEY).
         notifyOnEnter: true, notifyOnExit: true,
       }));
-    if (regions.length) await Location.startGeofencingAsync(GEOFENCE_TASK, regions);
-    else if (await Location.hasStartedGeofencingAsync(GEOFENCE_TASK)) await Location.stopGeofencingAsync(GEOFENCE_TASK);
-  } catch (e) { void report('trip.geofence_failed', e); }
+    if (regions.length) {
+      await Location.startGeofencingAsync(GEOFENCE_TASK, regions);
+      return true;
+    }
+    if (await Location.hasStartedGeofencingAsync(GEOFENCE_TASK)) await Location.stopGeofencingAsync(GEOFENCE_TASK);
+    return false;
+  } catch (e) { void report('trip.geofence_failed', e); return false; }
+}
+
+/* ---- the parked spot, from a live link to the parked car (E42) ----------- *
+ * ⚠️ THE GEOFENCE ONLY EVER MOVED AT THE END OF A RECORDED DRIVE, SO ONE
+ * UNRECORDED DRIVE STRANDED IT. The Silverback Corolla (1c8f5733ce4a), 11-12 to
+ * 11-14: drives #6-#14 had no fix, no link event and no connect attempt - the
+ * app never ran during any of them. The armed spot was where an earlier drive
+ * had ended; the car was parked somewhere else from then on, so no departure
+ * was an Exit from the armed region, nothing woke the app, and there was no
+ * link, no engine signal and no route, whatever the permissions said.
+ *
+ * A live BLE link says the phone is within metres of the board, and the
+ * board's AT_REST flag says the car is parked. When both hold, a fresh fix is
+ * that car's parked spot as surely as the end of a recorded drive - more
+ * surely, since the board identity is certain - so the geofence moves there
+ * and the phone is recorded as inside it: the next Exit is a departure.
+ *
+ * Bounded, because the store calls this on every parked telemetry frame (2 Hz):
+ *   - only with "Always" (a geofence without it is never delivered);
+ *   - only a fresh fix within REARM_MAX_ACCURACY_M, not moving at driving speed;
+ *   - one attempt per car per REARM_EVERY_MS, at most REARM_TRIES_PER_LINK per
+ *     connection, and none once it has succeeded until the link comes up again
+ *     or the engine runs (the car can only move with the engine on, and while
+ *     linked this phone would see it);
+ *   - never while a session is recording.
+ *
+ * ⚠️ ONLY A BOARD THIS PHONE HAS SEEN DRIVE. A car whose parked spot has never
+ * been armed here (rememberParked, after a drive the board was heard on) is not
+ * armed from a link: a bench board on a desk would otherwise get a geofence,
+ * and every departure from the desk would start a probation session for it -
+ * which, confirmed by speed in the real car, takes the first minutes of the
+ * real car's route until its own board is heard.
+ */
+
+/** A fix less certain than this is not a parked spot. Inside the 150 m radius with room to spare. */
+export const REARM_MAX_ACCURACY_M = 50;
+/** iOS may answer with a cached fix: one older than this is not "where the phone is now". */
+export const REARM_MAX_AGE_MS = 2 * 60_000;
+/** At most one attempt (one fix) per car per this long, across connections - a reset storm reconnects every ~15 s. */
+export const REARM_EVERY_MS = 10 * 60_000;
+/** Attempts that did not arm (a poor fix indoors) per connection, before giving up until the next one. */
+export const REARM_TRIES_PER_LINK = 3;
+/** Already armed within this of the fix, with the phone known inside: nothing to move. */
+export const REARM_MOVE_M = 50;
+/** A one-shot fix that has not come in this long has failed. */
+const REARM_FIX_TIMEOUT_MS = 30_000;
+/** An Exit this soon after a link armed the region is iOS restating it (see GEOFENCE_TASK). */
+export const REARM_RESTATE_MS = 60_000;
+
+export type RearmOutcome =
+  | 'armed'          // armed or moved to the phone's position, phone recorded inside
+  | 'in-place'       // already armed here with the phone known inside
+  | 'busy'           // a session is recording, or an attempt is already running
+  | 'rate-limited'   // within REARM_EVERY_MS of the last attempt, or done for this connection
+  | 'never-driven'   // no armed spot for this board on this phone (a bench board)
+  | 'no-always'      // location is not "Always": a geofence would never be delivered
+  | 'no-fix'         // no position in time
+  | 'poor-fix'       // less accurate than REARM_MAX_ACCURACY_M, or not fresh
+  | 'moving'         // the fix is at driving speed: not parked, whatever the flag says
+  | 'failed';        // storage or the OS refused
+
+interface RearmState { lastAttemptMs: number; tries: number; doneForLink: boolean; inFlight: boolean }
+const rearm = new Map<string, RearmState>();
+/** When a link last armed each car's region: the GEOFENCE_TASK's restatement guard. */
+const linkArmedAt = new Map<string, number>();
+
+function rearmState(deviceId: string): RearmState {
+  let r = rearm.get(deviceId);
+  if (!r) { r = { lastAttemptMs: -Infinity, tries: 0, doneForLink: false, inFlight: false }; rearm.set(deviceId, r); }
+  return r;
+}
+
+/** A new connection, or the engine running: the next parked link may look again (REARM_EVERY_MS still applies). */
+function rearmLinkReset(deviceId: string): void {
+  const r = rearm.get(deviceId);
+  if (r) { r.tries = 0; r.doneForLink = false; }
+}
+
+function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what}: nothing within ${ms / 1000} s`)), ms); }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+}
+
+/**
+ * This phone has a live link to `deviceId` and the board says the car is
+ * parked. Called by the store's telemetry handler on every such frame; cheap
+ * and synchronous until an attempt is actually due. Never throws.
+ */
+export function noteParkedLink(deviceId: string): Promise<RearmOutcome> {
+  if (tracking()) return Promise.resolve('busy');
+  const r = rearmState(deviceId);
+  if (r.inFlight) return Promise.resolve('busy');
+  const now = Date.now();
+  if (r.doneForLink || now - r.lastAttemptMs < REARM_EVERY_MS) return Promise.resolve('rate-limited');
+  r.lastAttemptMs = now;
+  r.inFlight = true;
+  return rearmFromLink(deviceId)
+    .catch((e): RearmOutcome => { void report('trip.rearm_failed', e); return 'failed'; })
+    .then((out) => {
+      if (out !== 'busy') r.tries += 1;
+      if (out === 'armed' || out === 'in-place' || out === 'never-driven' || r.tries >= REARM_TRIES_PER_LINK) {
+        r.doneForLink = true;
+      }
+      return out;
+    })
+    .finally(() => { r.inFlight = false; });
+}
+
+async function rearmFromLink(deviceId: string): Promise<RearmOutcome> {
+  if (!(await parkedSpots())[deviceId]?.armed) return 'never-driven';
+  if ((await Location.getBackgroundPermissionsAsync()).status !== 'granted') {
+    note('trip.geofence_refused',
+      'The trip-start geofence cannot follow the car: location is not "Always" for BatteryBuddy, so a drive begun with the app closed records no route',
+      deviceId, { detail: await permissionDetail(), windowMs: DIARY_REFUSED_WINDOW_MS });
+    return 'no-always';
+  }
+  let loc: Location.LocationObject;
+  try {
+    // ⚠️ A FRESH FIX, NOT THE LAST KNOWN ONE. The last known position may be
+    // from before the walk to the car; the link proves where the phone is NOW.
+    loc = await within(Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }), REARM_FIX_TIMEOUT_MS, 'position');
+  } catch (e) {
+    note('trip.geofence_skipped', 'The trip-start geofence was not moved: the phone could not get a position', deviceId,
+      { detail: e instanceof Error ? e.message : String(e), windowMs: DIARY_SKIP_WINDOW_MS });
+    return 'no-fix';
+  }
+  const acc = loc?.coords?.accuracy;
+  const ageMs = Date.now() - (loc?.timestamp ?? 0);
+  if (acc == null || !Number.isFinite(acc) || acc > REARM_MAX_ACCURACY_M || ageMs > REARM_MAX_AGE_MS) {
+    note('trip.geofence_skipped', 'The trip-start geofence was not moved: the position was too uncertain to be the parked spot',
+      deviceId, {
+        detail: `accuracy_m=${acc == null ? 'none' : Math.round(acc)} age_s=${Math.round(ageMs / 1000)} limit_m=${REARM_MAX_ACCURACY_M} ${await permissionDetail()}`,
+        windowMs: DIARY_SKIP_WINDOW_MS,
+      });
+    return 'poor-fix';
+  }
+  // ⚠️ THE FLAG IS THE BOARD'S CLASSIFICATION; THE FIX IS A SECOND OPINION. A
+  // 0.22-0.27 board calls anything at or under 13.2 V "at rest", which a
+  // running car with a weak alternator can be. Moving at driving speed is not
+  // a parked spot, whatever the flag says.
+  if (loc.coords.speed != null && loc.coords.speed >= DRIVING_MPS) return 'moving';
+  const spot: Spot = { epochS: Math.floor(loc.timestamp / 1000), lat: loc.coords.latitude, lng: loc.coords.longitude };
+  return serial(async (): Promise<RearmOutcome> => {
+    // The fix took seconds: a drive may have begun meanwhile, and its own end parks.
+    if (await load()) return 'busy';
+    const parked = await parkedSpots();
+    const prev = parked[deviceId];
+    if (!prev?.armed) return 'never-driven';
+    const inside = (await AsyncStorage.getItem(stateKey(deviceId))) === 'inside';
+    const registered = await Location.hasStartedGeofencingAsync(GEOFENCE_TASK).catch(() => false);
+    if (metres(prev, spot) <= REARM_MOVE_M && inside && registered) return 'in-place';
+    parked[deviceId] = { ...spot, armed: true };
+    await AsyncStorage.setItem(PARKED_KEY, JSON.stringify(parked));
+    // ⚠️ INSIDE, FROM PROOF - WRITTEN BEFORE THE REGION IS REGISTERED. The link
+    // puts the phone at the car, so the next Exit is the car (or the phone)
+    // leaving: a departure. rememberParked leaves this to iOS's restatement
+    // instead, because a drive's end is only where the phone last was. Before
+    // registering, so the restatement that registering triggers lands after
+    // it; an "outside" restatement in the next REARM_RESTATE_MS is not taken
+    // as a departure (GEOFENCE_TASK).
+    await AsyncStorage.setItem(stateKey(deviceId), 'inside');
+    linkArmedAt.set(deviceId, Date.now());
+    if (!(await armGeofences())) return 'failed';
+    noteArmed(deviceId, 'link', prev, spot, acc);
+    return 'armed';
+  });
 }
 
 async function startUpdates(deviceId: string, background: boolean): Promise<boolean> {
@@ -356,6 +639,8 @@ function deliver(locations: any[]): Promise<void> {
       deadline = raw != null && Number.isFinite(Number(raw)) ? Number(raw) : null;
     } catch { /* unreadable storage: keep recording rather than guess */ }
     if (deadline != null && Date.now() >= deadline) {
+      const gone = await load().catch(() => null);
+      if (gone) noteEnded(gone, 'the 3 h backstop without the board');
       await stopUpdates();
       try { await Location.stopLocationUpdatesAsync(LOCATION_TASK); } catch { /* already stopped */ }
       await save(null);
@@ -383,8 +668,7 @@ function deliver(locations: any[]): Promise<void> {
         speedMps: loc.coords.speed ?? null, accuracyM: acc ?? null, altitudeM: loc.coords.altitude ?? null,
       };
       const r = onFix(s!, fix, Date.now());
-      s = r.s;
-      await apply(deviceId, r.actions);
+      s = withWritten(r.s, await apply(deviceId, r.actions));
     }
     await save(await tickSession(s!, Date.now()));
   });
@@ -394,12 +678,12 @@ function deliver(locations: any[]): Promise<void> {
 async function tickSession(s: RouteSession, nowMs: number): Promise<RouteSession | null> {
   if (s.linked && nowMs - lastEngineSignalMs > LINKED_SILENCE_MS) {
     const lost = onLinkLost(s, nowMs);
-    await apply(s.deviceId, lost.actions);
+    await apply(s.deviceId, lost.actions, { s, why: 'the board went silent while not driving' });
     if (!lost.s) return null;
     s = lost.s;
   }
   const t = onTick(s, nowMs);
-  await apply(s.deviceId, t.actions);
+  await apply(s.deviceId, t.actions, { s, why: tickWhy(s, nowMs) });
   return t.s;
 }
 
@@ -434,16 +718,37 @@ TaskManager.defineTask(GEOFENCE_TASK, async ({ data, error }: any) => {
     // Record where the phone now is, and whether this Exit is a departure.
     let departed = false;
     try {
-      departed = exit && (await AsyncStorage.getItem(stateKey(deviceId))) === 'inside';
+      // ⚠️ AN EXIT RIGHT AFTER A LINK ARMED THIS REGION IS iOS RESTATING IT, NOT
+      // THE CAR LEAVING. Registering restates every region (requestStateForRegion
+      // in EXGeofencingTaskConsumer.m); noteParkedLink has just written 'inside'
+      // from proof - a live link to the parked board - so an "outside" verdict
+      // seconds later is iOS's estimate disagreeing, and must not start a
+      // probation session. A real departure in that minute is covered by the
+      // link itself: the engine signal starts the route (E42).
+      const restated = exit && Date.now() - (linkArmedAt.get(deviceId) ?? -Infinity) < REARM_RESTATE_MS;
+      departed = exit && !restated && (await AsyncStorage.getItem(stateKey(deviceId))) === 'inside';
       await AsyncStorage.setItem(stateKey(deviceId), enter ? 'inside' : 'outside');
     } catch { /* unknown state: not a departure */ }
     if (!departed) return;
+    let started = false;
     await serial(async () => {
       if (await load()) return;                         // already recording
-      if ((await Location.getBackgroundPermissionsAsync()).status !== 'granted') return;
-      if (!(await startUpdates(deviceId, true)) || !backgrounded) { await stopUpdates(); return; }
+      if ((await Location.getBackgroundPermissionsAsync()).status !== 'granted') {
+        noteRefused(deviceId, 'The phone left the car\'s parked spot, but location is not "Always", so no route was started');
+        return;
+      }
+      if (!(await startUpdates(deviceId, true)) || !backgrounded) {
+        await stopUpdates();
+        noteRefused(deviceId, 'The phone left the car\'s parked spot, but background location could not be started');
+        return;
+      }
       await save(startProbationSession(deviceId, Date.now()));
+      started = true;
     });
+    if (started) {
+      note('trip.started_geofence', 'Route recording started on probation: the phone left the car\'s parked spot', deviceId,
+        { windowMs: 2 * 60_000 });
+    }
     try { reconnectHook?.(); } catch { /* the route is recording either way */ }
   } catch (e) { void report('trip.geofence_task_failed', e); }
 });
@@ -491,6 +796,8 @@ export function tracking(): boolean { return sub != null || backgrounded || !!ca
  */
 export function startTracking(deviceId: string): Promise<void> {
   lastEngineSignalMs = Date.now();
+  // The car may move on this engine run: its parked spot is worth checking again afterwards.
+  rearmLinkReset(deviceId);
   if (cached && cached.deviceId === deviceId && cached.confirmed && cached.linked) return Promise.resolve();
   return serial(async () => {
     let s = await load();
@@ -504,19 +811,26 @@ export function startTracking(deviceId: string): Promise<void> {
       if (!(await updatesRunning())) {
         const perm = await ensurePermission();
         if (!perm.foreground || !(await startUpdates(deviceId, perm.background))) {
+          noteRefused(deviceId, 'The engine is running but the route could not be resumed: location was refused',
+            `fixes_so_far=${s.recordedFixes ?? 0}`);
           await save(null);
           return;
         }
       }
       const r = onEngineRunning(s, Date.now());
-      await apply(deviceId, r.actions);
-      await save(r.s);
+      await save(withWritten(r.s, await apply(deviceId, r.actions)));
       await AsyncStorage.removeItem(LINK_LOST_DEADLINE_KEY).catch(() => {});
       return;
     }
-    if (s) { await stopUpdates(); await save(null); s = null; }   // a different car
+    if (s) {                                                       // a different car
+      noteEnded(s, 'another board\'s engine started');
+      await stopUpdates(); await save(null); s = null;
+    }
     const perm = await ensurePermission();
-    if (!perm.foreground) return;
+    if (!perm.foreground) {
+      noteRefused(deviceId, 'A drive began, but location is not allowed for BatteryBuddy, so no route is being recorded');
+      return;
+    }
     if (!perm.background) {
       try {
         const { logEvent } = require('./eventLog') as typeof import('./eventLog');
@@ -525,11 +839,18 @@ export function startTracking(deviceId: string): Promise<void> {
           windowMs: 24 * 3600_000 });
       } catch { /* the drive records what it can either way */ }
     }
-    if (!(await startUpdates(deviceId, perm.background))) return;
+    if (!(await startUpdates(deviceId, perm.background))) {
+      noteRefused(deviceId, 'A drive began, but location updates could not be started, so no route is being recorded');
+      return;
+    }
     // A drive is starting, so the engine signal is arriving: any deadline left
     // by an earlier session would end this drive.
     await AsyncStorage.removeItem(LINK_LOST_DEADLINE_KEY).catch(() => {});
     await save(startEngineSession(deviceId, Date.now()));
+    note('trip.started_engine', perm.background
+      ? 'Route recording started: the board says the engine is running'
+      : 'Route recording started in the foreground only: the board says the engine is running, location is "While Using"',
+    deviceId, { detail: `location=${perm.background ? 'always' : 'while-using'}`, windowMs: 2 * 60_000 });
   });
 }
 
@@ -549,7 +870,7 @@ export function endDrive(deviceId?: string): Promise<void> {
     const s = await load();
     if (!s || otherBoard(s, deviceId)) return;
     const r = onEngineOff(s);
-    await apply(s.deviceId, r.actions);
+    await apply(s.deviceId, r.actions, { s, why: 'the board said the engine stopped' });
     await save(null);
   });
 }
@@ -566,7 +887,7 @@ export function noteLinkLost(deviceId?: string): void {
     const s = await load();
     if (!s || otherBoard(s, deviceId)) return;
     const r = onLinkLost(s, Date.now());
-    await apply(s.deviceId, r.actions);
+    await apply(s.deviceId, r.actions, { s, why: 'the board was lost while not driving' });
     await save(r.s);
     if (r.s) {
       if (!(await AsyncStorage.getItem(LINK_LOST_DEADLINE_KEY).catch(() => null))) {
@@ -578,6 +899,8 @@ export function noteLinkLost(deviceId?: string): void {
 
 /** The monitor is back, so its engine signal governs again. */
 export function noteLinkUp(deviceId?: string): void {
+  // A new connection: the parked spot is worth one more look (noteParkedLink).
+  if (deviceId) rearmLinkReset(deviceId);
   void serial(async () => {
     const s = await load();
     if (!s || otherBoard(s, deviceId)) return;
@@ -593,6 +916,8 @@ export function noteLinkUp(deviceId?: string): void {
 export function stopTracking(): Promise<void> {
   return serial(async () => {
     clearTick();
+    const s = await load().catch(() => null);
+    if (s) noteEnded(s, 'stopped by the app: a deliberate disconnect, an archived car or sign-out');
     await stopUpdates();
     await save(null);
     try { await AsyncStorage.removeItem(LINK_LOST_DEADLINE_KEY); } catch { /* gone */ }
@@ -606,6 +931,8 @@ export function stopTracking(): Promise<void> {
  */
 export async function forgetRoutes(): Promise<void> {
   await stopTracking();
+  rearm.clear();
+  linkArmedAt.clear();
   try {
     const keys = (await AsyncStorage.getAllKeys()).filter((k) => k.startsWith(GEOFENCE_STATE_PREFIX));
     await AsyncStorage.multiRemove([PARKED_KEY, ...keys]);
@@ -622,8 +949,13 @@ export async function forgetRoutes(): Promise<void> {
 export async function forgetDevice(deviceId: string): Promise<void> {
   await serial(async () => {
     const s = await load();
-    if (s && s.deviceId === deviceId) { await stopUpdates(); await save(null); }
+    if (s && s.deviceId === deviceId) {
+      noteEnded(s, 'the car was archived');
+      await stopUpdates(); await save(null);
+    }
   });
+  rearm.delete(deviceId);
+  linkArmedAt.delete(deviceId);
   try {
     const raw = await AsyncStorage.getItem(PARKED_KEY);
     const parked: Record<string, unknown> = raw ? JSON.parse(raw) : {};
@@ -640,6 +972,9 @@ export function _resetTripTrackerForTests(): void {
   clearTick();
   sub = null;
   backgrounded = false;
+  rearm.clear();
+  linkArmedAt.clear();
+  lastRefusedNoteMs.clear();
 }
 
 // A relaunched process with a stored session needs its timer back.

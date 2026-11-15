@@ -25,7 +25,7 @@ import { logError } from '../lib/eventLog';
 import { Body, Button, Caption, Card, EmptyState, Screen } from '../ui/components';
 import { radius, space, type as T, useTheme, type Theme } from '../ui/theme';
 
-const FILTERS: (ProblemCategory | 'all')[] = ['all', 'board', 'connection', 'sync', 'cloud', 'firmware', 'app'];
+const FILTERS: (ProblemCategory | 'all')[] = ['all', 'board', 'connection', 'sync', 'cloud', 'firmware', 'trip', 'app'];
 
 function fmtTime(ms: number): string {
   return new Date(ms).toLocaleString(undefined, {
@@ -117,7 +117,7 @@ export default function ProblemsScreen() {
     <View>
       <Body dim>
         The last {TIMELINE_DAYS} days of board restarts, connection drops, failed downloads and uploads, firmware
-        updates and app errors. Tap an entry for the detail.
+        updates, trip route recording and app errors. Tap an entry for the detail.
       </Body>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, marginVertical: space.md }}>
         {FILTERS.map((f) => {

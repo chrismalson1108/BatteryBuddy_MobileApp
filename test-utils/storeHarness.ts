@@ -8,7 +8,10 @@
  *   ../src/lib/sync         -> syncToCloud is a jest.fn; isTransportFailure is
  *                              the real one from src/domain/transport
  *                              (or the real sync.ts with `realSync: true`)
- *   ../src/lib/tripTracker  -> jest.fn stubs (expo-location has no node build)
+ *   ../src/lib/tripTracker  -> jest.fn stubs (expo-location has no node build),
+ *                              or the REAL tracker with `realTripTracker`
+ *                              (test-utils/fakeLocation for expo-location and
+ *                              expo-task-manager, AsyncStorage's jest mock)
  *   expo-network            -> offline unless `online: true`
  *   ../src/device/bleTransport -> BleTransport constructs the next queued
  *                              FakeTransport, or a fresh default one
@@ -42,6 +45,7 @@
 import { isTransportFailure } from '../src/domain/transport';
 import { FakeTransport } from './fakeTransport';
 import { FakeSupabase, supabaseModule } from './fakeSupabase';
+import type { FakeLocation } from './fakeLocation';
 
 export interface StoreHarnessOptions {
   /** A FakeSupabase to serve supabase(); default null = cloud not configured. */
@@ -50,6 +54,13 @@ export interface StoreHarnessOptions {
   realSync?: boolean;
   /** expo-network's isInternetReachable. Default false, so pushToCloud is a no-op. */
   online?: boolean;
+  /**
+   * Run the REAL src/lib/tripTracker against this fake iOS location stack
+   * instead of the jest.fn stubs, so a store-level test sees what the phone
+   * would: telemetry -> tracker -> geofence -> the next departure (E42). The
+   * real module is `fakes.realTripTracker`, its storage `fakes.asyncStorage`.
+   */
+  realTripTracker?: FakeLocation;
 }
 
 export interface StoreFakes {
@@ -61,10 +72,16 @@ export interface StoreFakes {
   BleTransport: jest.Mock;
   /** src/lib/sync's syncToCloud (a jest.fn unless realSync). */
   syncToCloud: jest.Mock;
+  /** The real tracker module when `realTripTracker` was given, else null. */
+  realTripTracker: typeof import('../src/lib/tripTracker') | null;
+  /** AsyncStorage's jest mock as the real tracker sees it (`realTripTracker` only), else null. */
+  asyncStorage: { getItem(k: string): Promise<string | null>; setItem(k: string, v: string): Promise<void> } | null;
   tripTracker: {
     startTracking: jest.Mock; stopTracking: jest.Mock; tracking: jest.Mock;
     noteLinkLost: jest.Mock; noteLinkUp: jest.Mock;
     endDrive: jest.Mock; setReconnectHook: jest.Mock; forgetDevice: jest.Mock;
+    /** E42: a live link to a parked board (AT_REST) - the tracker may move that car's geofence. */
+    noteParkedLink: jest.Mock;
   };
   network: { getNetworkStateAsync: jest.Mock; online: boolean };
   /** The FakeSupabase behind supabase(), or null. */
@@ -91,6 +108,9 @@ const NOT_CONFIGURED = {
   pulled: { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0 },
   skipped: 'Cloud sync is not configured',
 };
+
+/** Did the last loadStore() register the realTripTracker location mocks? See loadStore. */
+let harnessMockedLocation = false;
 
 export function loadStore(opts: StoreHarnessOptions = {}): StoreHarness {
   jest.resetModules();
@@ -135,8 +155,29 @@ export function loadStore(opts: StoreHarnessOptions = {}): StoreHarness {
     endDrive: jest.fn(async () => {}),
     setReconnectHook: jest.fn(),
     forgetDevice: jest.fn(async () => {}),
+    noteParkedLink: jest.fn(async () => 'rate-limited'),
   };
-  jest.doMock('../src/lib/tripTracker', () => tripTracker);
+  // ⚠️ A doMock OUTLIVES jest.resetModules(): it is the module REGISTRY that
+  // resets, not the mock registry. So each mode undoes what the other mode
+  // registered on an earlier loadStore() in the same file - and only that: a
+  // test file's own hoisted jest.mock('expo-location') is left alone.
+  if (opts.realTripTracker) {
+    const fake = opts.realTripTracker;
+    jest.dontMock('../src/lib/tripTracker');
+    jest.doMock('expo-location', () => fake.location);
+    jest.doMock('expo-task-manager', () => fake.taskManager);
+    jest.doMock('@react-native-async-storage/async-storage',
+      () => require('@react-native-async-storage/async-storage/jest/async-storage-mock'));
+    harnessMockedLocation = true;
+  } else {
+    if (harnessMockedLocation) {
+      jest.dontMock('expo-location');
+      jest.dontMock('expo-task-manager');
+      jest.dontMock('@react-native-async-storage/async-storage');
+      harnessMockedLocation = false;
+    }
+    jest.doMock('../src/lib/tripTracker', () => tripTracker);
+  }
 
   const network: StoreFakes['network'] = {
     online: !!opts.online,
@@ -162,12 +203,20 @@ export function loadStore(opts: StoreHarnessOptions = {}): StoreHarness {
   const store = require('../src/state/store') as typeof import('../src/state/store');
   const DB = require('../src/db') as typeof import('../src/db');
   const sqlite = require('expo-sqlite');
+  const realTripTracker = opts.realTripTracker
+    ? require('../src/lib/tripTracker') as typeof import('../src/lib/tripTracker')
+    : null;
+  const asyncStorage = opts.realTripTracker
+    ? (require('@react-native-async-storage/async-storage') as any).default ?? require('@react-native-async-storage/async-storage')
+    : null;
 
   const fakes: StoreFakes = {
     transports,
     queueTransport(t) { queued.push(t); return t; },
     BleTransport,
     syncToCloud,
+    realTripTracker,
+    asyncStorage,
     tripTracker,
     network,
     cloud,
