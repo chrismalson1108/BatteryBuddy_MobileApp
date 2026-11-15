@@ -7,6 +7,7 @@ import { ActivityIndicator, Pressable, Text, useColorScheme, View } from 'react-
 import type { ErrorBoundaryProps } from 'expo-router';
 import { useApp } from '../state/store';
 import { forgetRoutes } from '../lib/tripTracker';
+import { forgetLinkTarget, resumeLinkTargets } from '../state/linkKeeper';
 import { useAskOnceThereIsAReason } from '../lib/useAskOnceThereIsAReason';
 import { installCrashCapture } from '../lib/crashCapture';
 import { logError } from '../lib/eventLog';
@@ -92,8 +93,12 @@ export default function RootLayout() {
         // ...and forget the parked-spot geofences: this account's cars must not
         // keep relaunching the app to record drives for whoever signs in next.
         void useApp.getState().disconnectByUser().catch(() => {})
-          .then(() => forgetRoutes()).catch(() => {});
+          .then(() => forgetRoutes()).catch(() => {})
+          // E43: and the car the phone waited for in the background.
+          .then(() => forgetLinkTarget()).catch(() => {});
       }
+      // E43: signed in (again): the account's cars are waited for in the background again.
+      if (session) resumeLinkTargets();
       setAuthed(!!session);
     });
     return () => { alive = false; clearTimeout(watchdog); sub.subscription.unsubscribe(); };

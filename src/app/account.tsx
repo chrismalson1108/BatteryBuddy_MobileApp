@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { useApp } from '../state/store';
 import { forgetRoutes } from '../lib/tripTracker';
+import { forgetLinkTarget } from '../state/linkKeeper';
 import {
   accountState, startLink, confirmLink, startSignIn, confirmSignIn,
   signOut, signOutIsDestructive, refreshAndCheckLink,
@@ -228,6 +229,8 @@ export default function AccountScreen() {
     // they kept relaunching the app to record drives after sign-out, for
     // whoever signs in next (build 46 review).
     try { await forgetRoutes(); } catch { /* sign out regardless */ }
+    // E43: and the car this phone reconnected to in the background - not for whoever signs in next.
+    try { await forgetLinkTarget(); } catch { /* sign out regardless */ }
     await signOut();
   };
 

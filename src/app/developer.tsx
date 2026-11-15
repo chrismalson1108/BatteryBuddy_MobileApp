@@ -22,6 +22,8 @@ import {
 import { Body, Button, Caption, Card, Heading, Row, Screen, SectionHeader } from '../ui/components';
 import { RecoverStarts } from '../ui/RecoverStarts';
 import { radius, space, type as T, useTheme } from '../ui/theme';
+import { DriveElsewhereNote } from '../ui/DriveElsewhereNote';
+import { endUserSession } from '../state/linkKeeper';
 
 /**
  * ⚠️ DEVELOPER MODE - BENCH ONLY. The serial console over BLE on ONE screen:
@@ -86,6 +88,9 @@ export default function DeveloperScreen() {
 
   // Console replies into the transcript while this screen is up; released on unmount or a new transport.
   useEffect(() => (transport ? attachConsole(transport) : undefined), [transport]);
+  // E43: leaving Developer Mode ends the user's choice of board; a bench board (not one of the account's cars) is
+  // let go so the app goes back to waiting for the cars. The board the screen opened with, if it is a car, stays.
+  useEffect(() => () => { endUserSession({ leavingDeveloper: true }); }, []);
 
   const [cfg, setCfg] = useState<DeviceConfig | null>(null);
   const [firmware, setFirmware] = useState<string | null>(null);
@@ -409,6 +414,7 @@ export default function DeveloperScreen() {
                   Could not connect: {linkError ?? (connection.phase === 'error' ? connection.message : '')}
                 </Caption>
               ) : null}
+              <DriveElsewhereNote />
               {oldFirmware ? (
                 <Caption style={{ color: t.bad }}>
                   This firmware does not handle calibration over BLE; it will ignore these commands (only Zero works).

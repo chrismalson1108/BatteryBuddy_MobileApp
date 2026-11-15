@@ -46,7 +46,9 @@ import { countSeedExclusion } from '../domain/vehicleView';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
 import { NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, type ParkRowCache } from '../domain/alertInputs';
-import { endDrive, forgetDevice, noteParkedLink, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
+import { armedParkedEpochs, endDrive, forgetDevice, noteParkedLink, sessionDeviceId, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
+import * as keeper from './linkKeeper';
+import { APP_RESTED_PARKED, APP_YIELDED } from '../domain/problems';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
 import { lastResetSummary } from '../domain/crashReport';
@@ -186,7 +188,14 @@ interface AppState {
 
   init(): Promise<void>;
   refreshFleet(): Promise<void>;
-  connectTo(d: DiscoveredDevice, vehicleId: string | null): Promise<void>;
+  /**
+   * Connect to a board. `origin` says who asked (E43): 'user' - a screen, the
+   * default - starts a user session that wins over everything automatic;
+   * 'drive' and 'auto' are the app's own (a route recording, a reconnect).
+   * `expect`: the device id the caller believes this peripheral is; any other
+   * board is refused before anything is written.
+   */
+  connectTo(d: DiscoveredDevice, vehicleId: string | null, opts?: { origin?: keeper.ConnectOrigin; expect?: string }): Promise<void>;
   /** Reconnect to an already-paired monitor if one is in range. */
   autoConnectNearby(): Promise<void>;
 
@@ -751,10 +760,8 @@ export const useApp = create<AppState>((set, get) => ({
       phase = 'load';
       if (!listenersRegistered) {
         listenersRegistered = true;
-        // A drive started at the parked spot's geofence (app possibly closed):
-        // try to reach the board, which is in the car if this is a drive, so
-        // its engine signal confirms the route (src/lib/tripTracker.ts).
-        setReconnectHook(() => { void get().reconnectIfIdle(); });
+        // (The geofence's reconnect hook is set at module load now - E43: a
+        // background launch may never mount a view, so never run init().)
         // ⚠️ THE MIRROR HAS TO CATCH UP WITHOUT THE MONITOR PRESENT. Until now the
         // only things that triggered a cloud push were a device sync and a timer
         // that runs while BLE is connected - so a crank recorded in an underground
@@ -763,6 +770,8 @@ export const useApp = create<AppState>((set, get) => ({
         // Foreground and network-recovery are the two moments that actually
         // correlate with having service.
         RNAppState.addEventListener('change', (st) => {
+          // E43: the link keeper follows the app's state (the foreground clears a parked car's rest).
+          keeper.onAppState(st);
           if (st === 'active') {
             void get().pushToCloud();
             // ⚠️ FOREGROUND IS THE RIGHT MOMENT AND THE ONLY FREE ONE. Opening the
@@ -907,6 +916,9 @@ export const useApp = create<AppState>((set, get) => ({
       }
       await get().refreshFleet();
       set({ ready: true });
+      // E43: a process iOS started in the background and the user has now opened never saw an 'active' change:
+      // the keeper hears it here (a parked car's rest ends when the user is at the app).
+      if (RNAppState.currentState === 'active') keeper.onAppState('active');
       // ⚠️ A COLD LAUNCH NEVER FIRES AppState 'active', so the foreground handler
       // above does not cover the most common case of all: opening the app while
       // standing next to the car. Deliberately after ready, so the fleet renders
@@ -956,7 +968,7 @@ export const useApp = create<AppState>((set, get) => ({
   refreshFleet() {
     const start = (): Promise<void> => {
       const p = refreshFleetOnce()
-        .then(() => { noteFleetRefreshed(); })
+        .then(() => { noteFleetRefreshed(); keeper.reconcile(); })
         .finally(() => { if (refreshRunning === p) refreshRunning = null; });
       refreshRunning = p;
       return p;
@@ -1009,10 +1021,22 @@ export const useApp = create<AppState>((set, get) => ({
       vehicleDeleted: f.vehicle.deleted_at != null,
     })));
     const byId = new Map(st.fleet.map((f) => [f.device?.device_id ?? '', f.device]));
+    // E43: a link the OS already holds for this phone, then the standing request's board, go first - each is the
+    // board most likely to be right here, and a miss on any other costs a 12 s timeout before them.
+    const preferred = keeper.preferredPeripherals();
+    const rank = (pid: string | null) => { const i = pid ? preferred.indexOf(pid) : -1; return i < 0 ? preferred.length : i; };
+    // While the user's choice is in force, only that board is ever reconnected automatically (E43).
+    const only = keeper.userSessionPeripheral();
     const candidates = ordered
       .map((c) => byId.get(c.deviceId))
-      .filter((d): d is DB.DeviceRow => !!d);
+      .filter((d): d is DB.DeviceRow => !!d)
+      .filter((d) => only == null || d.peripheral_id === only)
+      .map((d, i) => ({ d, i }))
+      .sort((a, b) => rank(a.d.peripheral_id) - rank(b.d.peripheral_id) || a.i - b.i)
+      .map(({ d }) => d);
     if (!candidates.length) return;
+    // A route recording outranks the app's other automatic connects.
+    const origin: keeper.ConnectOrigin = tracking() ? 'drive' : 'auto';
 
     for (const d of candidates) {
       try {
@@ -1025,6 +1049,7 @@ export const useApp = create<AppState>((set, get) => ({
             kind: 'ble',
           } as DiscoveredDevice,
           d.vehicle_id ?? null,
+          { origin },
         );
         // ⚠️ STOP AT THE FIRST SUCCESS. A fleet of several monitors would
         // otherwise be walked end to end on every foreground, and each failed
@@ -1052,6 +1077,7 @@ export const useApp = create<AppState>((set, get) => ({
     set({ userDisconnected: true });
     cancelReconnect();
     set({ reconnecting: false, nextRetryAt: null, reconnectAttempts: 0 });
+    keeper.endUserSession();
     // A deliberate disconnect ends the route too (it no longer lives in disconnect()).
     await stopTracking().catch(() => {});
     await get().disconnect();
@@ -1076,7 +1102,7 @@ export const useApp = create<AppState>((set, get) => ({
     scheduleReconnect(true);
   },
 
-  async connectTo(d, vehicleId) {
+  async connectTo(d, vehicleId, opts) {
     // ⚠️ CLAIM THE FLAG SYNCHRONOUSLY, BEFORE THE CHAIN YIELDS. The guard in
     // autoConnectNearby read `transport || phase === 'connecting'`, and both
     // are false for the whole of the previous attempt's `await disconnect()`
@@ -1087,11 +1113,40 @@ export const useApp = create<AppState>((set, get) => ({
     // microtask between one attempt's finally and the next one's start cannot
     // read as "idle" either. `.catch` before `.then`: a rejected attempt must
     // never block the chain behind it.
+    //
+    // ⚠️ E43: ONE QUEUE, WITH PRECEDENCE: user > a route recording > the app
+    // on its own. Every path - a screen, autoConnectNearby (launch, foreground,
+    // the reconnect loop, the geofence hook), a standing request that completed,
+    // the discovery scan - comes through here. A user's connect starts a user
+    // session (linkKeeper): attempts merely waiting on a standing request give
+    // way at once, and an automatic attempt whose turn comes stands aside if a
+    // higher-precedence one is queued behind it, if the user chose another
+    // board, or if a link is already live - nothing automatic ever replaces a
+    // live link or the user's choice.
+    const origin = opts?.origin ?? 'user';
+    const st0 = get();
+    // ⚠️ THE SAME BOARD, ALREADY LIVE: NO RECONNECT. Opening Live Diagnostics
+    // or Developer Mode, or tapping the board that is connected, used to run a
+    // full connect - whose first step disconnects the very link it wanted.
+    if (st0.transport && st0.transport.id === d.id && st0.connection.phase === 'ready' && connectsPending === 0) {
+      if (origin === 'user') keeper.beginUserSession(d.id);
+      return Promise.resolve();
+    }
+    if (origin === 'user') keeper.beginUserSession(d.id);
+    const ticket = { rank: keeper.ORIGIN_RANK[origin] };
+    waitingConnects.add(ticket);
     connectsPending++;
     const run = connectChain
       .catch(() => {})
-      .then(() => connectInner(d, vehicleId))
-      .finally(() => { connectsPending--; });
+      .then(() => {
+        waitingConnects.delete(ticket);
+        if (origin !== 'user') {
+          const why = standAside(d.id, ticket.rank);
+          if (why) throw new Error(why);
+        }
+        return connectInner(d, vehicleId, opts?.expect);
+      })
+      .finally(() => { waitingConnects.delete(ticket); connectsPending--; keeper.reconcile(); });
     connectChain = run;
     return run;
   },
@@ -1110,7 +1165,7 @@ export const useApp = create<AppState>((set, get) => ({
     void periodic;
     autoSyncInFlight = true;
     try {
-      const r = await get().sync();
+      const r = await get().sync().finally(() => { keeper.onSyncSettled(transport); });
       // A pass that could not fetch a trace is not a clean pass: sync() has
       // written why, and clearing it here would hide the miss again.
       if (r.waveformsMissed === 0) set({ autoSyncError: null });
@@ -1224,6 +1279,8 @@ export const useApp = create<AppState>((set, get) => ({
     if (activeDeviceId && liveSoc) await persistSocState(activeDeviceId, liveSoc);
     await transport?.disconnect();
     set({ transport: null, telemetry: null, connection: { phase: 'disconnected' }, activeDeviceId: null, activeVehicleId: null });
+    // E43: no live link - the standing connection request goes up again (unless the user let go, or the car rests).
+    keeper.onDisconnected();
   },
 
   async sync() {
@@ -1920,9 +1977,23 @@ export const useApp = create<AppState>((set, get) => ({
  * reconnectIfIdle consult. */
 let connectChain: Promise<void> = Promise.resolve();
 let connectsPending = 0;
+/** Attempts queued and not yet started, by precedence (E43). */
+const waitingConnects = new Set<{ rank: number }>();
+
+/**
+ * Why an AUTOMATIC attempt should not run now that its turn has come, or null.
+ * Never over the user's choice of another board, never over a live link, never
+ * ahead of a higher-precedence attempt queued behind it.
+ */
+function standAside(peripheralId: string, rank: number): string | null {
+  if (keeper.userSessionBlocks(peripheralId)) return 'The connection the user chose is in use';
+  if (useApp.getState().transport) return 'Already connected to a monitor';
+  for (const w of waitingConnects) if (w.rank > rank) return 'A connection with higher priority is waiting';
+  return null;
+}
 
 /** One connection attempt. Only ever entered through connectTo's chain. */
-async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Promise<void> {
+async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expect?: string): Promise<void> {
   const set = useApp.setState;
   const get = useApp.getState;
   cancelReconnect();
@@ -2002,6 +2073,9 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     releaseDroppedTransport();
     noteLinkLost(activeDeviceId ?? undefined);
     scheduleReconnect();
+    // E43: and the standing request goes back up, which - unlike the backoff timer - survives the app being
+    // suspended: iOS completes it when the board is back in range.
+    keeper.onLinkDropped(activeDeviceId ?? null);
   });
   armed = true;
   connUnsub = myUnsub;
@@ -2025,6 +2099,11 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
 
     info = await transport.readInfo();
     dropCheck();
+    // E43: a board found by the discovery scan is taken for the one its advertised name matched - refused, before
+    // anything is written, if it is any other (a name collision, a stranger's board).
+    if (expect && info.deviceId !== expect) {
+      throw new Error(`This monitor (${info.deviceId}) is not the one it was taken for (${expect})`);
+    }
     // Every problem logged from here on carries this board and its firmware.
     setEventContext({ deviceId: info.deviceId, firmware: info.firmware });
     await DB.upsertDevice({
@@ -2205,6 +2284,8 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       activeVehicleId: vehicleId,
       liveSoc: seeded ?? initialSocState(),
     });
+    // E43: a live link - the standing request is closed, the diary notes a background or restored link.
+    keeper.onLinkInstalled(transport, info.deviceId);
   } catch (e: any) {
     myUnsub();
     if (connUnsub === myUnsub) connUnsub = null;
@@ -2351,14 +2432,32 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     // board, and AT_REST is the board saying the car is parked - not key-on,
     // never cranking - so the tracker takes a fix and arms the geofence there.
     // It rate-limits itself; this only says "linked and parked, now".
+    //
+    // ⚠️ E43: THE SAME IN THE BACKGROUND. A link iOS completed with the app
+    // suspended delivers these frames too, so the engine signal starts GPS
+    // (background updates, with "Always") exactly as it does on screen. And
+    // every frame is the keeper's clock for letting a parked link go.
+    //
+    // ⚠️ E43: A BOARD THAT IS NOT ONE OF THE CARS NEVER TOUCHES ANOTHER CAR'S
+    // DRIVE. A user session on a bench board while a car's route records (the
+    // user's choice wins the link; the drive keeps its GPS): a bench supply at
+    // 14 V reads as "engine running", and startTracking would end the car's
+    // route as "another board's engine started".
     const followTheEngine = () => {
+      const rec = typeof sessionDeviceId === 'function' ? sessionDeviceId() : null;
+      const benchOverDrive = rec != null && rec !== info.deviceId && !keeper.isVehicleBoard(transport.id);
       if (t.flags & TFlag.ENGINE_RUNNING) {
-        startTracking(info.deviceId).catch(() => { /* the tracker reports its own failures */ });
+        if (!benchOverDrive) startTracking(info.deviceId).catch(() => { /* the tracker reports its own failures */ });
       } else if (tracking()) {
         endDrive(info.deviceId).catch(() => { /* the tracker reports its own failures */ });
       } else if ((t.flags & TFlag.AT_REST) && !(t.flags & TFlag.CRANK_IN_PROGRESS)) {
-        noteParkedLink(info.deviceId).catch(() => { /* the tracker reports its own failures */ });
+        // E43: every car this phone links to gets its geofence moved (E42), not only the ones it has driven.
+        const car = keeper.isVehicleBoard(transport.id) && (t.crankCount > 0 || lastKnownCrankCount > 0);
+        Promise.resolve(car ? noteParkedLink(info.deviceId, { car }) : noteParkedLink(info.deviceId))
+          .then((out) => { if (out) keeper.onGeofenceOutcome(info.deviceId, out); })
+          .catch(() => { /* the tracker reports its own failures */ });
       }
+      keeper.onFrame(info.deviceId, t.flags);
     };
 
     // No reading, no step. Feeding 0 V into the OCV correction would drag
@@ -2892,3 +2991,75 @@ async function alertQualifiedInputs(
   }
   return { inputs: out, holdOpen };
 }
+
+/* ---- E43: the background link, wired at module load -------------------- *
+ * ⚠️ NOT IN init(). init() runs from the root layout's effect, and a launch
+ * iOS makes in the background - a geofence crossing, a location delivery, a
+ * Bluetooth event - may mount no view at all ("no views are mounted",
+ * expo-task-manager), so init() and everything it registers may never run in
+ * the very process that needs them. This module is loaded with the tracker
+ * (which defines the tasks those launches run), so what is wired here is there.
+ *
+ *   - the geofence's reconnect hook (it was set in init(): a geofence launch
+ *     with no view had no hook, and so tried nothing);
+ *   - the link keeper: the standing connection request to the car this phone
+ *     drives, taken from storage when no fleet has been read, and the parked
+ *     rest (src/state/linkKeeper.ts). */
+setReconnectHook((deviceId?: string) => {
+  keeper.wake(deviceId);
+  void useApp.getState().reconnectIfIdle();
+});
+
+keeper.installLinkKeeper({
+  state() {
+    const st = useApp.getState();
+    return {
+      transport: st.transport,
+      activeDeviceId: st.activeDeviceId,
+      userDisconnected: st.userDisconnected,
+      connectionPhase: st.connection.phase,
+      fleetLoaded: st.ready || st.fleet.length > 0,
+    };
+  },
+  candidates() {
+    return useApp.getState().fleet
+      .filter((f) => !!f.device)
+      .map((f) => ({
+        deviceId: f.device!.device_id,
+        peripheralId: f.device!.peripheral_id ?? null,
+        vehicleId: f.vehicle.id,
+        name: f.vehicle.name ?? f.device!.label ?? null,
+        transport: f.device!.transport ?? null,
+        retiredAt: f.device!.replaced_at ?? null,
+        vehicleDeleted: f.vehicle.deleted_at != null,
+        lastSeenAtS: f.device!.last_seen_at ?? null,
+      }));
+  },
+  connectsPending: () => connectsPending,
+  connect: (d, vehicleId, opts) => useApp.getState().connectTo(d, vehicleId, opts),
+  async release(deviceId, kind, detail) {
+    // ⚠️ A 'down' ROW, WITH ITS OWN REASON. A link this app let go is still a
+    // span nobody watched, and the trip page's gap reading (pairLinkGaps)
+    // must see it; Problems & events files it with the routine drops
+    // (problems.ts routineDrops), because it is not a fault.
+    if (deviceId) {
+      void DB.recordLinkEvent(deviceId, 'down', kind === 'parked' ? APP_RESTED_PARKED : APP_YIELDED)
+        .catch(() => { /* a breadcrumb */ });
+    }
+    logEvent(kind === 'parked'
+      ? { category: 'trip', severity: 'info', code: 'trip.link_rested', deviceId,
+          message: 'Disconnected from the parked car to save the phone\'s battery; the app reconnects when the phone leaves the parked spot or the app is opened',
+          detail, windowMs: 2 * 60_000 }
+      : { category: 'trip', severity: 'info', code: 'trip.link_yielded', deviceId,
+          message: 'Disconnected from a board that is not one of the cars, to wait for the cars again',
+          detail, windowMs: 2 * 60_000 });
+    await useApp.getState().disconnect();
+  },
+  tracking: () => { try { return tracking(); } catch { return false; } },
+  sessionDeviceId: () => (typeof sessionDeviceId === 'function' ? sessionDeviceId() : null),
+  armedParkedEpochs: () => (typeof armedParkedEpochs === 'function' ? armedParkedEpochs() : Promise.resolve({})),
+  note(code, message, deviceId, opts) {
+    logEvent({ category: 'trip', severity: 'info', code, message, deviceId, detail: opts?.detail ?? null, windowMs: opts?.windowMs });
+  },
+});
+
