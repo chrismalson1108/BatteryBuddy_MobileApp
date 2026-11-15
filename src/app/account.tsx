@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { useApp } from '../state/store';
 import { forgetRoutes } from '../lib/tripTracker';
+import { forgetLinkTarget } from '../state/linkKeeper';
 import {
   accountState, startLink, confirmLink, startSignIn, confirmSignIn,
   signOut, signOutIsDestructive, refreshAndCheckLink,
@@ -223,6 +224,9 @@ export default function AccountScreen() {
    * not leave the user unable to sign out, so it is swallowed here.
    */
   const teardownThenSignOut = async () => {
+    // E43 (review T1): the background link is paused FIRST - the cars this phone waits for are this account's,
+    // and a request completing between the disconnect and the pause stayed linked behind the login screen.
+    try { await forgetLinkTarget(); } catch { /* sign out regardless */ }
     try { await useApp.getState().disconnectByUser(); } catch { /* sign out regardless */ }
     // The parked-spot geofences belong to this account's cars: without this
     // they kept relaunching the app to record drives after sign-out, for

@@ -69,13 +69,25 @@ export interface ProblemEntry {
  */
 export function isRoutineAttempt(code: string, message: string): boolean {
   if (code !== 'connect.failed') return false;
-  return /operation timed out|unknown state|powered ?off|bluetooth is turned off|unauthori[sz]ed|resetting|not found|could not find/i.test(message);
+  // E43: 'gave way' - an automatic attempt that stood aside for the user's connect or a board in range.
+  return /operation timed out|unknown state|powered ?off|bluetooth is turned off|unauthori[sz]ed|resetting|not found|could not find|gave way/i.test(message);
 }
 
 export const BOOT_SAME_S = 10;
 
 /** The 'down' reason store.ts writes when the stack dropped the link and named no error. */
 export const PLAIN_LINK_LOST = 'link lost; BLE stack gave no error';
+/**
+ * The 'down' reason store.ts writes when the APP let a parked link go (E43, the
+ * battery bound: parked, app in the background). Not a fault, so always routine.
+ */
+export const APP_RESTED_PARKED = 'released by the app: the car is parked and the app is in the background (battery)';
+/**
+ * The 'down' reason when the app let go of a board that is not one of the
+ * account's cars (a bench board) once the user was done with it, to wait for
+ * the cars again (E43). Not a fault either, so always routine.
+ */
+export const APP_YIELDED = 'released by the app: the user was done with this board, so the app waits for the cars again';
 /** A sync or firmware app_event this close to a drop says the drop interrupted it. */
 export const DROP_NEAR_TRANSFER_S = 60;
 /** A drop this soon after the board booted is part of a reset, not a walk-away. */
@@ -115,7 +127,10 @@ export function isDropTail(e: AppEventRow, hiddenDowns: readonly LinkRowWithDevi
  * lose connection... so that we're actually seeing real problems". The rows
  * are still recorded, uploaded and shared when shown; only the page hides them.
  *
- * A 'down' is routine only when ALL of these hold; when unsure, it is shown:
+ * E43: a 'down' whose reason is APP_RESTED_PARKED or APP_YIELDED is always
+ * routine - the app let the link go on purpose, which is not a fault.
+ *
+ * Any other 'down' is routine only when ALL of these hold; when unsure, it is shown:
  *  1. Its reason is exactly PLAIN_LINK_LOST. Any stack error text, or NULL
  *     (nobody said), is shown.
  *  2. No sync or firmware app_event for that board (or for no board) lies
@@ -197,6 +212,8 @@ export function routineDrops(
           && lastResetFromColumns(r) == null) out.add(r);
         continue;
       }
+      // E43: a link the app let go on purpose is routine whatever the board was doing.
+      if (r.reason === APP_RESTED_PARKED || r.reason === APP_YIELDED) { out.add(r); continue; }
       if (r.reason !== PLAIN_LINK_LOST) continue;                       // 1
       if (unchecked(r)) continue;                                       // 2, cannot check
       if (transfers.some((t) => (t.dev == null || t.dev === dev)

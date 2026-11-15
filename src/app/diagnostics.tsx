@@ -35,6 +35,7 @@ import { configZeroed, configZeroForced, phoneCountQualified, withheldCharge } f
 import { isChemistry } from '../domain/chemistry';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
+import { DriveElsewhereNote } from '../ui/DriveElsewhereNote';
 
 const OCV_METHOD_LABEL: Record<number, string> = {
   [OcvMethod.None]: 'not rested long enough',
@@ -494,6 +495,8 @@ export default function DiagnosticsScreen() {
   return (
     <Screen>
       <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}>
+        {/* E43: on another board while a car's route records - say why that car's numbers are not here. */}
+        <DriveElsewhereNote />
 
         {/* ---------------- raw live values ---------------- */}
         <Card>

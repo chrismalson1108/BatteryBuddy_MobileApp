@@ -136,7 +136,7 @@ let backgrounded = false;
 let askedThisSession = false;
 let askedBackgroundThisSession = false;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
-let reconnectHook: (() => void) | null = null;
+let reconnectHook: ((deviceId?: string) => void) | null = null;
 
 /**
  * Session reads and writes, strictly in call order. Telemetry, link changes,
@@ -422,12 +422,15 @@ export async function armGeofences(): Promise<boolean> {
  *     linked this phone would see it);
  *   - never while a session is recording.
  *
- * ⚠️ ONLY A BOARD THIS PHONE HAS SEEN DRIVE. A car whose parked spot has never
- * been armed here (rememberParked, after a drive the board was heard on) is not
- * armed from a link: a bench board on a desk would otherwise get a geofence,
- * and every departure from the desk would start a probation session for it -
- * which, confirmed by speed in the real car, takes the first minutes of the
- * real car's route until its own board is heard.
+ * ⚠️ ONLY A BOARD KNOWN TO BE IN A CAR. A bench board on a desk must never get
+ * a geofence: every departure from the desk would start a probation session
+ * for it - which, confirmed by speed in the real car, takes the first minutes
+ * of the real car's route until its own board is heard. E42 required this
+ * phone to have armed the car after a drive. E43 (Chris: "it doesn't matter
+ * who takes the phone out with that vehicle") also accepts the store's word
+ * (`car`): an active vehicle's board that has recorded an engine start - so a
+ * household phone that links to a car it has never driven arms that car too,
+ * and every car this phone links to gets its own geofence.
  */
 
 /** A fix less certain than this is not a parked spot. Inside the 150 m radius with room to spare. */
@@ -487,7 +490,7 @@ function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
  * parked. Called by the store's telemetry handler on every such frame; cheap
  * and synchronous until an attempt is actually due. Never throws.
  */
-export function noteParkedLink(deviceId: string): Promise<RearmOutcome> {
+export function noteParkedLink(deviceId: string, opts: { car?: boolean } = {}): Promise<RearmOutcome> {
   if (tracking()) return Promise.resolve('busy');
   const r = rearmState(deviceId);
   if (r.inFlight) return Promise.resolve('busy');
@@ -495,7 +498,7 @@ export function noteParkedLink(deviceId: string): Promise<RearmOutcome> {
   if (r.doneForLink || now - r.lastAttemptMs < REARM_EVERY_MS) return Promise.resolve('rate-limited');
   r.lastAttemptMs = now;
   r.inFlight = true;
-  return rearmFromLink(deviceId)
+  return rearmFromLink(deviceId, opts.car === true)
     .catch((e): RearmOutcome => { void report('trip.rearm_failed', e); return 'failed'; })
     .then((out) => {
       if (out !== 'busy') r.tries += 1;
@@ -507,8 +510,8 @@ export function noteParkedLink(deviceId: string): Promise<RearmOutcome> {
     .finally(() => { r.inFlight = false; });
 }
 
-async function rearmFromLink(deviceId: string): Promise<RearmOutcome> {
-  if (!(await parkedSpots())[deviceId]?.armed) return 'never-driven';
+async function rearmFromLink(deviceId: string, car: boolean): Promise<RearmOutcome> {
+  if (!car && !(await parkedSpots())[deviceId]?.armed) return 'never-driven';
   if ((await Location.getBackgroundPermissionsAsync()).status !== 'granted') {
     note('trip.geofence_refused',
       'The trip-start geofence cannot follow the car: location is not "Always" for BatteryBuddy, so a drive begun with the app closed records no route',
@@ -546,10 +549,10 @@ async function rearmFromLink(deviceId: string): Promise<RearmOutcome> {
     if (await load()) return 'busy';
     const parked = await parkedSpots();
     const prev = parked[deviceId];
-    if (!prev?.armed) return 'never-driven';
+    if (!prev?.armed && !car) return 'never-driven';
     const inside = (await AsyncStorage.getItem(stateKey(deviceId))) === 'inside';
     const registered = await Location.hasStartedGeofencingAsync(GEOFENCE_TASK).catch(() => false);
-    if (metres(prev, spot) <= REARM_MOVE_M && inside && registered) return 'in-place';
+    if (prev?.armed && metres(prev, spot) <= REARM_MOVE_M && inside && registered) return 'in-place';
     parked[deviceId] = { ...spot, armed: true };
     await AsyncStorage.setItem(PARKED_KEY, JSON.stringify(parked));
     // ⚠️ INSIDE, FROM PROOF - WRITTEN BEFORE THE REGION IS REGISTERED. The link
@@ -749,7 +752,8 @@ TaskManager.defineTask(GEOFENCE_TASK, async ({ data, error }: any) => {
       note('trip.started_geofence', 'Route recording started on probation: the phone left the car\'s parked spot', deviceId,
         { windowMs: 2 * 60_000 });
     }
-    try { reconnectHook?.(); } catch { /* the route is recording either way */ }
+    // E43: the car's board is named, so the store can point its standing connection request at THIS car.
+    try { reconnectHook?.(deviceId); } catch { /* the route is recording either way */ }
   } catch (e) { void report('trip.geofence_task_failed', e); }
 });
 
@@ -757,8 +761,30 @@ TaskManager.defineTask(GEOFENCE_TASK, async ({ data, error }: any) => {
 
 export { routePermission, type RoutePermission } from './permissions';
 
-/** Lets the store try the board when a drive starts from the geofence. */
-export function setReconnectHook(fn: (() => void) | null): void { reconnectHook = fn; }
+/**
+ * Lets the store try the board when the phone crosses a car's geofence (a
+ * departure, or a walk back to it), with that car's board id (E43).
+ */
+export function setReconnectHook(fn: ((deviceId?: string) => void) | null): void { reconnectHook = fn; }
+
+/**
+ * Each car whose parked spot this phone has ARMED (a drive it recorded, or a
+ * parked link - E42), with when: epoch seconds by board id. E43's standing
+ * connection request goes to the newest - "the car this phone drives". Never
+ * throws; unreadable storage reads as none.
+ */
+export async function armedParkedEpochs(): Promise<Record<string, number>> {
+  try {
+    const out: Record<string, number> = {};
+    for (const [deviceId, p] of Object.entries(await parkedSpots())) {
+      if (p?.armed && typeof p.epochS === 'number') out[deviceId] = p.epochS;
+    }
+    return out;
+  } catch { return {}; }
+}
+
+/** The board of the route being recorded, if this process knows of one. Synchronous, like tracking(). */
+export function sessionDeviceId(): string | null { return cached?.deviceId ?? null; }
 
 /**
  * Ask once per process, when a drive has actually begun.
