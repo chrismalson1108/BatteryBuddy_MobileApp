@@ -19,6 +19,21 @@ section Z for the current state.
 
 ---
 
+## E43. Asked for by Chris, 2026-11-15: the app reconnects to the monitor by itself in the background, so trips record properly. IN PROGRESS
+
+"Can we have the mobile app automatically reconnect to the monitor by itself in the background? We can do new builds ... do whatever you need to so that these trips are properly recorded and things are working in the background as needed. I trust your judgment."
+
+**Approved:** new native (TestFlight) builds if needed.
+
+**Plan:**
+1. **App (E42's re-arm, PR #131, is the base).**
+   - CoreBluetooth state restoration: `BleManager` with `restoreStateIdentifier` / `restoreStateFunction`, so iOS relaunches the app for its board.
+   - A pending connect with no timeout to each known board while the app is not connected.
+   - The transport adopts a link the OS completed or restored, instead of dropping it. Reconcile this with the 2026-10-29 ghost-link fix.
+   - The engine signal in the background starts GPS.
+   - Bound the phone's battery cost while connected and parked in the background.
+2. **Firmware, later and only if needed.** The board accepts one central (`Ble.cpp` re-advertises only on disconnect). Two phones near one car compete. Multi-central belongs with the NimBLE migration (0.47; about 100 KB more RAM than Bluedroid), not a Bluedroid patch at 16 KB free heap.
+
 ## E42. Asked for by Chris, 2026-11-15: the Silverback Corolla's drives record no GPS although its phone has every permission on. IN PROGRESS
 
 **Data (bb-read, 1c8f5733ce4a):**
