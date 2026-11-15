@@ -89,13 +89,12 @@ export default function RootLayout() {
     // such as a refresh token the server rejected. Only SIGNED_OUT - an
     // offline refresh failure does not emit it, and must not disconnect.
     const { data: sub } = sb.auth.onAuthStateChange((event, session) => {
+      // E43 (review T1): the background link is paused FIRST, so no other car's request can complete in the gap
+      // and stay linked behind the login screen; then the disconnect; then forget the parked-spot geofences: this
+      // account's cars must not keep relaunching the app to record drives for whoever signs in next.
       if (event === 'SIGNED_OUT') {
-        // ...and forget the parked-spot geofences: this account's cars must not
-        // keep relaunching the app to record drives for whoever signs in next.
-        void useApp.getState().disconnectByUser().catch(() => {})
-          .then(() => forgetRoutes()).catch(() => {})
-          // E43: and the car the phone waited for in the background.
-          .then(() => forgetLinkTarget()).catch(() => {});
+        void forgetLinkTarget().catch(() => {}).then(() => useApp.getState().disconnectByUser())
+          .catch(() => {}).then(() => forgetRoutes()).catch(() => {});
       }
       // E43: signed in (again): the account's cars are waited for in the background again.
       if (session) resumeLinkTargets();

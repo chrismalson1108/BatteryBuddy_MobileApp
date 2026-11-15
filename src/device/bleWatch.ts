@@ -302,12 +302,19 @@ export async function connect(m: WatchManager, id: string, boundMs: number): Pro
   // natively behind bleWatch's back looks exactly like a car out of range. So
   // the user's connect replaces whatever the adapter holds for the peripheral
   // and issues a fresh request.
-  if (reissue.delete(id)) {
+  const userAsked = reissue.delete(id);
+  if (userAsked) {
     const old = natives.get(id);
     if (old?.standing || restoredIds.has(id)) {
       if (old) { old.closed = true; natives.delete(id); }
       await flush(m, id);
     }
+  }
+  // An automatic attempt does not start a 12 s wait on a board that is not here while the OS already holds an
+  // offered link to another one: that board is here, and the store's next attempt adopts it. (yieldWaits covers
+  // an attempt already waiting; this covers one that reaches its wait a moment after the offer.)
+  if (!userAsked && natives.get(id)?.standing && [...offers.keys()].some((o) => o !== id)) {
+    throw new Error('Gave way to a monitor that came in range');
   }
   let n = natives.get(id);
   if (!n && isWanted(id)) {
@@ -353,9 +360,20 @@ export async function release(m: WatchManager, id: string): Promise<void> {
 function flush(m: WatchManager, id: string): Promise<void> {
   const prev = flushing.get(id);
   if (prev) return prev;
+  let linked = false;
   const p = m.connectToDevice(id, { timeout: 1 })
-    .then(() => undefined, () => undefined)
-    .finally(() => { flushing.delete(id); restoredIds.delete(id); });
+    .then(() => { linked = true; }, () => undefined)
+    .finally(() => {
+      flushing.delete(id);
+      restoredIds.delete(id);
+      // ⚠️ THE 1 ms WINDOW (review T3). With no previous request to dispose,
+      // a board right there can complete the replacement before it times
+      // out: a link nobody asked for. Wanted, it is offered; not wanted, it is
+      // let go (a connected link: the plain cancel is the right one now).
+      if (!linked) return;
+      if (isWanted(id)) { if (!offers.has(id) && !natives.has(id)) offer(id, 'watch'); }
+      else m.cancelDeviceConnection(id).catch(() => { /* gone */ });
+    });
   flushing.set(id, p);
   return p;
 }
@@ -432,7 +450,18 @@ function arm(id: string): void {
     try {
       const st = await m.state();
       if (st !== 'PoweredOn') { armWhenPoweredOn(m); return; }
-      if (await held(m, id)) return;
+      if (await held(m, id)) {
+        // ⚠️ HELD BY THE OS AND OWNED BY NOBODY: OFFER IT (review T3). A
+        // restored request that completes between noteRestored (which offers
+        // only what is connected at that moment) and here would otherwise sit
+        // connected with no transport - holding the board's only central slot
+        // and recording nothing. An attempt using the link owns a native
+        // request or an offer, and a replacement in flight owns it too.
+        if (isWanted(id) && !offers.has(id) && !natives.has(id) && !flushing.has(id)) {
+          offer(id, restoredIds.has(id) ? 'restored' : 'watch');
+        }
+        return;
+      }
       if (!isWanted(id) || natives.has(id) || offers.has(id) || flushing.has(id)) return;
       issue(m, id, true);
     } catch { /* the manager refused outright; the next setStanding tries again */ } finally {
@@ -488,6 +517,15 @@ type Found = (d: { id: string; name: string | null }) => void;
 let discoveryFn: Found | null = null;
 let discoveryActive = false;
 let foreignScan = false;
+/**
+ * A scan iOS preserved from an earlier process has been stopped in this one.
+ * ⚠️ stopDeviceScan() ALONE CANNOT DO IT: the adapter's stopDeviceScan only
+ * disposes THIS process's scan subscription (BleModule.swift: scanDisposable),
+ * and only that disposal calls centralManager.stopScan() (RxBluetoothKit
+ * scanForPeripherals, when PoweredOn). A preserved scan has no subscription
+ * here. So it is stopped the one way the adapter offers: start a scan, stop it.
+ */
+let strayScanStopped = false;
 
 /** Keep the discovery scan running with this handler, or stop it (null). iOS only. */
 export function setDiscovery(fn: Found | null): void {
@@ -496,11 +534,13 @@ export function setDiscovery(fn: Found | null): void {
   const m = manager();
   if (!m || typeof m.startDeviceScan !== 'function') return;
   if (!fn) {
-    if (discoveryActive && !foreignScan) { try { m.stopDeviceScan?.(); } catch { /* gone */ } }
+    if (discoveryActive && !foreignScan) { try { m.stopDeviceScan?.(); } catch { /* gone */ } strayScanStopped = true; }
     discoveryActive = false;
+    if (!strayScanStopped && !foreignScan) stopStrayScan(m);
     return;
   }
   if (discoveryActive || foreignScan) return;
+  strayScanStopped = true;          // a scan of ours replaces whatever iOS preserved, and stopping ours stops it
   try {
     m.startDeviceScan([GATT.SERVICE], { allowDuplicates: false }, (err, d) => {
       if (err || !d?.id || !discoveryFn) return;
@@ -508,6 +548,18 @@ export function setDiscovery(fn: Found | null): void {
     });
     discoveryActive = true;
   } catch { discoveryActive = false; }
+}
+
+/** Once per process, with the radio on and nobody scanning: stop a scan iOS may have preserved (see strayScanStopped). */
+function stopStrayScan(m: WatchManager): void {
+  void m.state().then((st) => {
+    if (st !== 'PoweredOn' || strayScanStopped || discoveryActive || foreignScan || discoveryFn) return;
+    strayScanStopped = true;
+    try {
+      m.startDeviceScan?.([GATT.SERVICE], { allowDuplicates: false }, () => { /* nothing is wanted from it */ });
+      m.stopDeviceScan?.();
+    } catch { /* the manager refused: nothing was scanning */ }
+  }).catch(() => { /* no state: the next call tries again */ });
 }
 
 /** A screen's scan started (it replaced the discovery scan) or stopped (stopDeviceScan stopped both). */
@@ -538,4 +590,5 @@ export function _resetBleWatchForTests(): void {
   discoveryFn = null;
   discoveryActive = false;
   foreignScan = false;
+  strayScanStopped = false;
 }

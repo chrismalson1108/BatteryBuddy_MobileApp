@@ -224,13 +224,14 @@ export default function AccountScreen() {
    * not leave the user unable to sign out, so it is swallowed here.
    */
   const teardownThenSignOut = async () => {
+    // E43 (review T1): the background link is paused FIRST - the cars this phone waits for are this account's,
+    // and a request completing between the disconnect and the pause stayed linked behind the login screen.
+    try { await forgetLinkTarget(); } catch { /* sign out regardless */ }
     try { await useApp.getState().disconnectByUser(); } catch { /* sign out regardless */ }
     // The parked-spot geofences belong to this account's cars: without this
     // they kept relaunching the app to record drives after sign-out, for
     // whoever signs in next (build 46 review).
     try { await forgetRoutes(); } catch { /* sign out regardless */ }
-    // E43: and the car this phone reconnected to in the background - not for whoever signs in next.
-    try { await forgetLinkTarget(); } catch { /* sign out regardless */ }
     await signOut();
   };
 

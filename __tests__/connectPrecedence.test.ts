@@ -4,10 +4,12 @@
  * Each of standAside's guards is pinned ALONE here, with its exact reason - an
  * automatic attempt whose turn has come must not run:
  *
- *   1. to the board the user just disconnected from (while the app is in front);
- *   2. over the user's choice of another board;
- *   3. over a live link;
- *   4. ahead of a higher-precedence attempt queued behind it.
+ *   1. while signed out;
+ *   2. to a board the user disconnected from - and to ANY board while the app
+ *      stays in front after a Disconnect;
+ *   3. over the user's choice of another board;
+ *   4. over a live link;
+ *   5. ahead of a higher-precedence attempt queued behind it.
  *
  * And the board already linked is not reconnected at all.
  */
@@ -72,15 +74,37 @@ it('an automatic attempt that never started stands aside for a higher one queued
   expect(h.fakes.BleTransport.mock.calls.map((c) => c[0])).toEqual(['Z']);
 });
 
-it('the board the user just disconnected from: "The user disconnected from this board" - and another board is not blocked', async () => {
+it('after a Disconnect, in the foreground: "The user disconnected from this board", and nothing else connects by itself either', async () => {
   h.fakes.queueTransport(new FakeTransport({ id: 'X' }));
   await h.useApp.getState().connectTo(d('X'), null);
   await h.useApp.getState().disconnectByUser();
   await expect(h.useApp.getState().connectTo(d('X'), null, { origin: 'auto' }))
     .rejects.toThrow('The user disconnected from this board');
-  h.fakes.queueTransport(new FakeTransport({ id: 'Y' }));
-  await h.useApp.getState().connectTo(d('Y'), null, { origin: 'auto' });
-  expect(h.useApp.getState().transport?.id).toBe('Y');
+  await expect(h.useApp.getState().connectTo(d('Y'), null, { origin: 'auto' }))
+    .rejects.toThrow('The user disconnected: nothing connects by itself while the app is open');
+  expect(h.fakes.BleTransport).toHaveBeenCalledTimes(1);
+});
+
+it('after a Disconnect, in the background: another board connects by itself; the one let go still does not', async () => {
+  h.fakes.queueTransport(new FakeTransport({ id: 'X' }));
+  await h.useApp.getState().connectTo(d('X'), null);
+  await h.useApp.getState().disconnectByUser();
+  const RN = require('react-native');
+  RN.AppState.currentState = 'background';
+  try {
+    require('../src/state/linkKeeper').onAppState('background');
+    await expect(h.useApp.getState().connectTo(d('X'), null, { origin: 'auto' }))
+      .rejects.toThrow('The user disconnected from this board');
+    h.fakes.queueTransport(new FakeTransport({ id: 'Y' }));
+    await h.useApp.getState().connectTo(d('Y'), null, { origin: 'auto' });
+    expect(h.useApp.getState().transport?.id).toBe('Y');
+  } finally { RN.AppState.currentState = 'active'; }
+});
+
+it('signed out: "Signed out" - nothing connects by itself behind the login screen', async () => {
+  await require('../src/state/linkKeeper').forgetLinkTarget();
+  await expect(h.useApp.getState().connectTo(d('Y'), null, { origin: 'auto' })).rejects.toThrow('Signed out');
+  expect(h.fakes.BleTransport).not.toHaveBeenCalled();
 });
 
 it('the board already linked is not reconnected: no new transport, the same one stays', async () => {

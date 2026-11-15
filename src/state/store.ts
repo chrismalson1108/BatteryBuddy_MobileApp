@@ -1007,8 +1007,9 @@ export const useApp = create<AppState>((set, get) => ({
     // the previous attempt's teardown and 'ready' before set({ transport }),
     // and both windows let a second automatic attempt in (W1-062).
     if (st.transport || st.connection.phase === 'connecting' || connectsPending > 0) return;
-    // E43: signed out - the last account's boards are not connected to by themselves (sign-out paused the keeper).
-    if (keeper.signedOutPause()) return;
+    // E43: signed out - the last account's boards are not connected to by themselves (sign-out paused the keeper);
+    // and after a Disconnect, nothing connects by itself while the app stays in front.
+    if (keeper.signedOutPause() || keeper.foregroundHold()) return;
     // ⚠️ NOT THE FLEET'S ORDER. See connectOrder: the fleet is vehicles by
     // created_at ascending, so the oldest car's board goes first - and a board
     // that is not there costs a ~12 s CoreBluetooth timeout before the next is
@@ -1033,6 +1034,7 @@ export const useApp = create<AppState>((set, get) => ({
       .map((c) => byId.get(c.deviceId))
       .filter((d): d is DB.DeviceRow => !!d)
       .filter((d) => only == null || d.peripheral_id === only)
+      .filter((d) => !d.peripheral_id || !keeper.isReleased(d.peripheral_id))
       .map((d, i) => ({ d, i }))
       .sort((a, b) => rank(a.d.peripheral_id) - rank(b.d.peripheral_id) || a.i - b.i)
       .map(({ d }) => d);
@@ -1077,11 +1079,13 @@ export const useApp = create<AppState>((set, get) => ({
     // races that callback and the app starts reconnecting to the board the
     // user just asked it to let go of.
     const letGo = get().transport?.id ?? null;
+    const letGoDevice = get().activeDeviceId;
     set({ userDisconnected: true });
     cancelReconnect();
     set({ reconnecting: false, nextRetryAt: null, reconnectAttempts: 0 });
-    // E43: the user's choice ends; THIS board is left alone while the app is in front, the cars are waited for.
-    keeper.onUserDisconnect(letGo);
+    // E43: the user's choice ends; THIS board is released (until they reconnect it, a departure with that car,
+    // or 12 h), and nothing connects by itself while the app stays in front.
+    keeper.onUserDisconnect(letGo, letGoDevice);
     // A deliberate disconnect ends the route too (it no longer lives in disconnect()) - the route of THAT board.
     // E43: letting go of a bench board while a car's drive records must not end the car's route.
     const rec = typeof sessionDeviceId === 'function' ? sessionDeviceId() : null;
@@ -1105,6 +1109,8 @@ export const useApp = create<AppState>((set, get) => ({
 
   async retryNow() {
     set({ userDisconnected: false, reconnectAttempts: 0 });
+    // The user asked for the automatic attempts again: a Disconnect's hold and releases end (E43).
+    keeper.endUserHold();
     scheduleReconnect(true);
   },
 
@@ -1988,13 +1994,18 @@ const waitingConnects = new Set<{ rank: number }>();
 
 /**
  * Why an AUTOMATIC attempt should not run now that its turn has come, or null.
- * Never to the board the user just disconnected from, never over the user's
- * choice of another board, never over a live link, never ahead of a
+ * Never while signed out, never to a board the user disconnected from, nothing
+ * at all while the app stays in front after a Disconnect, never over the
+ * user's choice of another board, never over a live link, never ahead of a
  * higher-precedence attempt queued behind it.
  */
 function standAside(peripheralId: string, rank: number): string | null {
-  // A deliberate disconnect: no automatic connect brings THAT board back while the app is in front.
-  if (useApp.getState().userDisconnected && keeper.userReleased() === peripheralId) return 'The user disconnected from this board';
+  // Signed out (review T1): nothing connects by itself behind the login screen.
+  if (keeper.signedOutPause()) return 'Signed out';
+  // A deliberate Disconnect sticks (review T2): never back to THAT board by itself, and nothing at all while the
+  // app stays in front - it must not jump to another car on screen.
+  if (keeper.isReleased(peripheralId)) return 'The user disconnected from this board';
+  if (keeper.foregroundHold()) return 'The user disconnected: nothing connects by itself while the app is open';
   if (keeper.userSessionBlocks(peripheralId)) return 'The connection the user chose is in use';
   if (useApp.getState().transport) return 'Already connected to a monitor';
   for (const w of waitingConnects) if (w.rank > rank) return 'A connection with higher priority is waiting';
@@ -3048,6 +3059,8 @@ keeper.installLinkKeeper({
   connectsPending: () => connectsPending,
   connect: (d, vehicleId, opts) => useApp.getState().connectTo(d, vehicleId, opts),
   async release(deviceId, kind, detail) {
+    // Signed out while an attempt ran: let it go, nothing to record about it.
+    if (kind === 'signedOut') { await useApp.getState().disconnect(); return; }
     // ⚠️ A 'down' ROW, WITH ITS OWN REASON. A link this app let go is still a
     // span nobody watched, and the trip page's gap reading (pairLinkGaps)
     // must see it; Problems & events files it with the routine drops

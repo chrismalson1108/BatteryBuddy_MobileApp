@@ -226,6 +226,14 @@ export class FakeIos {
   /** The app's scan (one per manager, as ble-plx): its listener, and what it has reported this session. */
   private scan: { cb: (e: unknown, d: unknown) => void; seen: Set<string> } | null = null;
   get scanning(): boolean { return this.scan != null; }
+  /**
+   * CoreBluetooth's own view: the central is scanning for this app. It outlives a
+   * terminated process with a restore identifier (iOS preserves the scan), and
+   * only a scan subscription's disposal stops it (centralManager.stopScan): the
+   * adapter's stopDeviceScan with no subscription of this process does nothing.
+   */
+  cbScanning = false;
+  private scanStartedHere = false;
   proc: Proc | null = null;
 
   addBoard(init: FakeBoardInit): FakeBoard {
@@ -306,6 +314,8 @@ export class FakeIos {
     const proc = this.proc;
     this.proc = null;
     this.scan = null;
+    this.scanStartedHere = false;
+    if (!this.restoreId || opts.forceQuit) this.cbScanning = false;   // preserved only with a restore identifier
     this.stateListeners.clear();
     if (proc) for (const r of proc.reqs.values()) if (r.timer) clearTimeout(r.timer);
     for (const b of this.boards.values()) b.stopTicking();
@@ -331,8 +341,9 @@ export class FakeIos {
     this.connectCalls.push([pid, opts?.timeout ?? null]);
     this.log.push(`connect ${pid}${opts?.timeout ? ` timeout=${opts.timeout}` : ''}`);
     if (this.state !== 'PoweredOn') {
-      // RxBluetoothKit refuses at once outside PoweredOn; the adapter's onError path runs.
-      this.onConnectError(proc, pid);
+      // RxBluetoothKit refuses at once outside PoweredOn - BEFORE the peripheral lookup, so the adapter's onError
+      // has no peripheral: it dispatches a disconnection event for the id and leaves connectedPeripherals alone.
+      this.fireDisconnect(proc, pid);
       return Promise.reject(Object.assign(new Error(`BluetoothLE is in ${this.state} state`), { errorCode: 102 }));
     }
     return new Promise((resolve, reject) => {
@@ -397,6 +408,10 @@ export class FakeIos {
   /** The adapter's connect onError: onPeripheralDisconnected - out of connectedPeripherals, a disconnection event. */
   private onConnectError(proc: Proc, pid: string): void {
     proc.known.delete(pid);
+    this.fireDisconnect(proc, pid);
+  }
+
+  private fireDisconnect(proc: Proc, pid: string): void {
     for (const l of [...(proc.disconnectListeners.get(pid) ?? [])]) {
       try { l(null, this.device(pid)); } catch { /* a listener's own failure */ }
     }
@@ -435,11 +450,19 @@ export class FakeIos {
 
   /** @internal */ startScan(cb: (e: unknown, d: unknown) => void): void {
     this.scan = { cb, seen: new Set() };
+    this.cbScanning = this.state === 'PoweredOn';
+    this.scanStartedHere = true;
     this.log.push('scan');
     for (const b of this.boards.values()) this.reportAdvert(b);
   }
 
-  /** @internal */ stopScan(): void { if (this.scan) this.log.push('scan stopped'); this.scan = null; }
+  /** @internal */ stopScan(): void {
+    if (this.scan) this.log.push('scan stopped');
+    this.scan = null;
+    // Only this process's own subscription's disposal reaches centralManager.stopScan.
+    if (this.scanStartedHere && this.state === 'PoweredOn') this.cbScanning = false;
+    this.scanStartedHere = false;
+  }
 
   /** @internal */ reportAdvert(b: FakeBoard): void {
     const sc = this.scan;

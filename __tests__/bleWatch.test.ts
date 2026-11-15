@@ -291,6 +291,114 @@ describe('restored peripherals are closed by replacement, never cancelled (revie
   });
 });
 
+describe('replacements in flight (X4, X4b, X5) and the 1 ms window (review T3)', () => {
+  /** A restored PENDING peripheral, as after a relaunch: the adapter lists it in connectedPeripherals. */
+  async function restoredPending() {
+    ios.pending.add(PID);
+    (ios.proc as any).known.add(PID);
+    watch.noteRestored({ connectedPeripherals: [{ id: PID } as any] });
+    await settle();
+  }
+
+  it('arm waits for a replacement in flight, then opens the request (X4)', async () => {
+    await restoredPending();
+    watch.setStanding([PID]);
+    await settle();
+    watch.setStanding([]);                       // closed by replacement: a 1 ms connect, in flight
+    watch.setStanding([PID]);                    // wanted again before it has finished
+    await settle();
+    expect(ios.connectCalls).toEqual([[PID, null], [PID, 1]]);   // nothing issued over the replacement
+    await jest.advanceTimersByTimeAsync(5);
+    await settle();
+    expect(ios.connectCalls).toEqual([[PID, null], [PID, 1], [PID, null]]);
+    expect(ios.pending.has(PID)).toBe(true);
+  });
+
+  it('arm re-checks after its awaits: a replacement that began meanwhile is not connected over (X4b)', async () => {
+    await restoredPending();
+    watch.setStanding([PID]);                    // arm: asking the radio...
+    watch.reissueNext(PID);
+    const p = watch.connect(mgr, PID, 12_000);   // ...while a user's connect replaces what the adapter holds
+    p.catch(() => {});
+    await jest.advanceTimersByTimeAsync(5);
+    await settle();
+    ios.boards.get(PID)!.setInRange(true);
+    await expect(p).resolves.toMatchObject({ id: PID });
+    expect(ios.connectCalls.filter(([, t]) => t === null)).toHaveLength(1);   // one standing request, after the replacement
+  });
+
+  it('connect() waits for a replacement in flight (X5)', async () => {
+    await restoredPending();
+    watch.setStanding([PID]);
+    await settle();
+    watch.setStanding([]);                       // a replacement in flight
+    const p = watch.connect(mgr, PID, 12_000);   // an attempt arrives during it
+    p.catch(() => {});
+    await jest.advanceTimersByTimeAsync(5);
+    await settle();
+    ios.boards.get(PID)!.setInRange(true);
+    await expect(p).resolves.toMatchObject({ id: PID });
+    expect(ios.connectCalls).toEqual([[PID, null], [PID, 1], [PID, 12_000]]);
+  });
+
+  it('a replacement that completes instead of timing out (no request to dispose, the board right there) is let go if not wanted (T3)', async () => {
+    await restoredPending();                     // restored pending: no JS request of this process
+    ios.boards.get(PID)!.inRange = true;         // the board is there; nothing has completed yet
+    await watch.release(mgr, PID);               // replaced: the 1 ms connect completes before its timeout
+    await jest.advanceTimersByTimeAsync(5);
+    await settle();
+    expect(ios.connectCalls).toEqual([[PID, 1]]);
+    expect(ios.counters.cancels.get(PID)).toBe(1);   // a link nobody asked for, let go
+    expect(ios.links.has(PID)).toBe(false);
+  });
+
+  it('...and offered if wanted - not left held with no owner (T3)', async () => {
+    await restoredPending();
+    ios.boards.get(PID)!.inRange = true;
+    const r = watch.release(mgr, PID);           // the replacement starts...
+    watch.setStanding([PID]);                    // ...as the car becomes wanted
+    await r;
+    await jest.advanceTimersByTimeAsync(5);
+    await settle();
+    expect(ios.links.has(PID)).toBe(true);
+    expect(watch.offerFor(PID)).toBe('watch');
+    expect(ios.counters.cancels.get(PID) ?? 0).toBe(0);
+  });
+
+  it('a link the OS holds with no owner is offered by arm, not ignored (T3)', async () => {
+    await restoredPending();                     // pending at restore: not offered
+    ios.boards.get(PID)!.setInRange(true);       // completes right after: held, owned by nobody
+    expect(ios.links.has(PID)).toBe(true);
+    expect(watch.offerFor(PID)).toBeNull();
+    watch.setStanding([PID]);
+    await settle();
+    expect(watch.offerFor(PID)).toBe('restored');
+    expect(ios.connectCalls).toEqual([]);        // offered, not connected over
+  });
+});
+
+describe('the fake, against the adapter', () => {
+  it('a connect refused outside PoweredOn errors before the lookup: connectedPeripherals is untouched', async () => {
+    ios.boards.get(PID)!.setInRange(true);
+    await mgr.connectToDevice(PID);
+    ios.state = 'PoweredOff';
+    await expect(mgr.connectToDevice(PID)).rejects.toThrow(/PoweredOff/);
+    expect((ios.proc as any).known.has(PID)).toBe(true);
+  });
+});
+
+describe('a scan iOS preserved from an earlier process', () => {
+  it('is stopped once in this process - by starting and stopping one, since stopDeviceScan alone cannot reach it', async () => {
+    ios.cbScanning = true;                       // preserved: this process never started it
+    mgr.stopDeviceScan();
+    expect(ios.cbScanning).toBe(true);           // the adapter's stopDeviceScan has no subscription to dispose
+    watch.setDiscovery(null);
+    await settle();
+    expect(ios.cbScanning).toBe(false);
+    expect(ios.scanning).toBe(false);
+  });
+});
+
 describe('attempts without a standing request', () => {
   it('a timed connect, as before E43', async () => {
     const p = watch.connect(mgr, OTHER, 12_000);
