@@ -19,7 +19,7 @@ section Z for the current state.
 
 ---
 
-## E43. Asked for by Chris, 2026-11-15: the app reconnects to the monitor by itself in the background, so trips record properly. IN PROGRESS
+## E43. Asked for by Chris, 2026-11-15: the app reconnects to the monitor by itself in the background, so trips record properly. BUILT, draft PR #134 (JS only, fingerprint unchanged; in ship-gate review)
 
 "Can we have the mobile app automatically reconnect to the monitor by itself in the background? We can do new builds ... do whatever you need to so that these trips are properly recorded and things are working in the background as needed. I trust your judgment."
 
@@ -43,6 +43,18 @@ Chris, same day: "there's also the live diagnostics connection on the vehicle sc
 - every connect is serialized, with precedence user > active drive > background.
 
 Chris also said to publish E43 when it is finished, without asking again.
+
+Chris, same day, on households: "It doesn't matter who takes the phone out with that vehicle". Every phone signed in to one account keeps a standing request to every active car's board (cap 8). Whichever phone ends up in a car records it.
+
+**The PR #134 design:**
+- State restoration under restore id `batterybuddy.central`.
+- One native connect per peripheral: every connect path joins it, because a second ble-plx connect to the same id disposes both.
+- An offered or restored link is adopted only once it proves live, with a frame inside 5 s; a stale one is released as the ghost-link fix does.
+- Background bound: a parked link with no route is released after 10 min, hard cap 15 min. It stays down until that car's geofence or the app is opened, so 0 wake-ups an hour after that.
+- A discovery scan matches `BBUD-XXXX` to the one car without an id, and refuses an impostor.
+- Android is unchanged apart from the pure-JS store rules.
+
+**Different accounts are not covered:** there is no sharing UI, and samples and location_points are owner-write only.
 
 ## E42. Asked for by Chris, 2026-11-15: the Silverback Corolla's drives record no GPS although its phone has every permission on. IN PROGRESS
 
