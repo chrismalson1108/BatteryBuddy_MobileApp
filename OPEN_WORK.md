@@ -34,6 +34,16 @@ section Z for the current state.
    - Bound the phone's battery cost while connected and parked in the background.
 2. **Firmware, later and only if needed.** The board accepts one central (`Ble.cpp` re-advertises only on disconnect). Two phones near one car compete. Multi-central belongs with the NimBLE migration (0.47; about 100 KB more RAM than Bluedroid), not a Bluedroid patch at 16 KB free heap.
 
+Chris, same day: "there's also the live diagnostics connection on the vehicle screen. And then there's also the developer mode ... before I would have to stop the connection with the vehicles to do the live diagnostics ... make sure that our BLE is working to the best of its ability, so that we could always be logging these drives, live diagnostics, developer mode, etc., all fluently." On main, both screens already use the store's one shared transport. The added rules:
+- one connection manager;
+- the same board means no reconnect;
+- the user's explicit choice of another board wins, and the background pending connect yields and is re-armed afterwards;
+- a recording GPS drive keeps going;
+- the battery bound applies only in the background;
+- every connect is serialized, with precedence user > active drive > background.
+
+Chris also said to publish E43 when it is finished, without asking again.
+
 ## E42. Asked for by Chris, 2026-11-15: the Silverback Corolla's drives record no GPS although its phone has every permission on. IN PROGRESS
 
 **Data (bb-read, 1c8f5733ce4a):**
