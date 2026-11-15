@@ -1007,6 +1007,8 @@ export const useApp = create<AppState>((set, get) => ({
     // the previous attempt's teardown and 'ready' before set({ transport }),
     // and both windows let a second automatic attempt in (W1-062).
     if (st.transport || st.connection.phase === 'connecting' || connectsPending > 0) return;
+    // E43: signed out - the last account's boards are not connected to by themselves (sign-out paused the keeper).
+    if (keeper.signedOutPause()) return;
     // ⚠️ NOT THE FLEET'S ORDER. See connectOrder: the fleet is vehicles by
     // created_at ascending, so the oldest car's board goes first - and a board
     // that is not there costs a ~12 s CoreBluetooth timeout before the next is
@@ -1074,12 +1076,16 @@ export const useApp = create<AppState>((set, get) => ({
     // to decide whether this was a fault worth retrying. Setting it afterwards
     // races that callback and the app starts reconnecting to the board the
     // user just asked it to let go of.
+    const letGo = get().transport?.id ?? null;
     set({ userDisconnected: true });
     cancelReconnect();
     set({ reconnecting: false, nextRetryAt: null, reconnectAttempts: 0 });
-    keeper.endUserSession();
-    // A deliberate disconnect ends the route too (it no longer lives in disconnect()).
-    await stopTracking().catch(() => {});
+    // E43: the user's choice ends; THIS board is left alone while the app is in front, the cars are waited for.
+    keeper.onUserDisconnect(letGo);
+    // A deliberate disconnect ends the route too (it no longer lives in disconnect()) - the route of THAT board.
+    // E43: letting go of a bench board while a car's drive records must not end the car's route.
+    const rec = typeof sessionDeviceId === 'function' ? sessionDeviceId() : null;
+    if (rec == null || rec === get().activeDeviceId) await stopTracking().catch(() => {});
     await get().disconnect();
   },
 
@@ -1982,10 +1988,13 @@ const waitingConnects = new Set<{ rank: number }>();
 
 /**
  * Why an AUTOMATIC attempt should not run now that its turn has come, or null.
- * Never over the user's choice of another board, never over a live link, never
- * ahead of a higher-precedence attempt queued behind it.
+ * Never to the board the user just disconnected from, never over the user's
+ * choice of another board, never over a live link, never ahead of a
+ * higher-precedence attempt queued behind it.
  */
 function standAside(peripheralId: string, rank: number): string | null {
+  // A deliberate disconnect: no automatic connect brings THAT board back while the app is in front.
+  if (useApp.getState().userDisconnected && keeper.userReleased() === peripheralId) return 'The user disconnected from this board';
   if (keeper.userSessionBlocks(peripheralId)) return 'The connection the user chose is in use';
   if (useApp.getState().transport) return 'Already connected to a monitor';
   for (const w of waitingConnects) if (w.rank > rank) return 'A connection with higher priority is waiting';
@@ -2102,7 +2111,8 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     // E43: a board found by the discovery scan is taken for the one its advertised name matched - refused, before
     // anything is written, if it is any other (a name collision, a stranger's board).
     if (expect && info.deviceId !== expect) {
-      throw new Error(`This monitor (${info.deviceId}) is not the one it was taken for (${expect})`);
+      // Not the board's id: it is someone else's, and this message goes to the synced event log.
+      throw new Error(`This monitor is not the one it was taken for (${expect})`);
     }
     // Every problem logged from here on carries this board and its firmware.
     setEventContext({ deviceId: info.deviceId, firmware: info.firmware });

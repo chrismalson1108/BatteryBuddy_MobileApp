@@ -75,9 +75,28 @@ interface Native {
   promise: Promise<Device>;
   joiners: number;
   issuedAtMs: number;
+  /** bleWatch closed it on purpose: its rejection is not a reason to re-open it. */
+  closed?: boolean;
 }
 
 const natives = new Map<string, Native>();
+/**
+ * Peripherals iOS restored at this launch. ⚠️ THE ADAPTER PUTS EVERY ONE IN
+ * connectedPeripherals, PENDING ONES INCLUDED (BleModule.swift:178-179), so a
+ * cancelDeviceConnection of one takes the CONNECTED branch (:466-482): it
+ * cancels natively and leaves the JS request undisposed in
+ * connectingPeripherals. The next connect for that peripheral issues its
+ * CoreBluetooth connect and then replaces - disposes - that orphan, whose
+ * disposal cancels the new request natively: bleWatch would believe a request
+ * open that iOS does not have, and the car would never be reached (ship-gate
+ * review R1). So a restored peripheral is never cancelled: it is closed by
+ * REPLACEMENT (flush), which disposes whatever the adapter holds for it.
+ */
+const restoredIds = new Set<string>();
+/** Replacements in flight: nothing is issued for that peripheral until one has finished. */
+const flushing = new Map<string, Promise<void>>();
+/** Peripherals whose next connect must re-issue the request rather than join it (a user's tap). */
+const reissue = new Set<string>();
 /** Links the OS holds that no transport opened: a completed standing request, or a restored peripheral. */
 const offers = new Map<string, { origin: LinkOffer; atMs: number; sub: Subscription | null }>();
 /** The peripherals the app wants a standing request to, in the store's order. */
@@ -124,7 +143,18 @@ export function noteRestored(state: BleRestoredState | null): void {
   if (!state) return;                      // a first launch: nothing was preserved
   for (const d of state.connectedPeripherals ?? []) {
     if (!d?.id) continue;
-    offer(d.id, 'restored');
+    restoredIds.add(d.id);
+  }
+  // ⚠️ ONLY THE ONES iOS SAYS ARE CONNECTED ARE OFFERED (review R2). The list
+  // holds pending requests too, in an order CoreBluetooth does not document;
+  // offering an absent car first sent the store into a 12 s wait on it while
+  // iOS's ~10 s background window ran out for the car that woke the app. A
+  // pending one is the standing request's to complete.
+  const m = manager();
+  for (const d of state.connectedPeripherals ?? []) {
+    if (!d?.id) continue;
+    const id = d.id;
+    void (m ? held(m, id) : Promise.resolve(false)).then((up) => { if (up) offer(id, 'restored'); });
   }
 }
 
@@ -163,8 +193,11 @@ function emit(id: string, origin: LinkOffer): void {
  * manager is created) are handed over now.
  */
 export function onLinkReady(fn: ((id: string, origin: LinkOffer) => void) | null): void {
+  // Drained once, for a NEW handler: the store calls this on every reconcile, and re-emitting every standing
+  // offer each time would hide which path is meant to deal with one (the install releases a second board's).
+  const fresh = fn !== readyListener;
   readyListener = fn;
-  if (fn) for (const [id, o] of offers) emit(id, o.origin);
+  if (fn && fresh) for (const [id, o] of offers) emit(id, o.origin);
 }
 
 /** The offer standing for this peripheral, if any. */
@@ -259,9 +292,23 @@ export function yieldWaits(reason = 'Gave way to a connection the user asked for
  * "Operation timed out" after `boundMs` when waiting on a standing request -
  * which stays open.
  */
-export function connect(m: WatchManager, id: string, boundMs: number): Promise<Device> {
+export async function connect(m: WatchManager, id: string, boundMs: number): Promise<Device> {
   // Android: exactly as before E43 - one timed connect per attempt (its adapter's replace semantics differ).
   if (!standingSupported()) return m.connectToDevice(id, { timeout: boundMs });
+  const f = flushing.get(id);
+  if (f) await f;
+  // ⚠️ A USER'S TAP NEVER JOINS A REQUEST bleWatch MERELY BELIEVES IS OPEN
+  // (review R1). Nothing can see a CoreBluetooth request from here; one killed
+  // natively behind bleWatch's back looks exactly like a car out of range. So
+  // the user's connect replaces whatever the adapter holds for the peripheral
+  // and issues a fresh request.
+  if (reissue.delete(id)) {
+    const old = natives.get(id);
+    if (old?.standing || restoredIds.has(id)) {
+      if (old) { old.closed = true; natives.delete(id); }
+      await flush(m, id);
+    }
+  }
   let n = natives.get(id);
   if (!n && isWanted(id)) {
     const t = rearmTimers.get(id);
@@ -285,15 +332,46 @@ async function held(m: WatchManager, id: string): Promise<boolean> {
 export async function release(m: WatchManager, id: string): Promise<void> {
   if (!standingSupported()) { await m.cancelDeviceConnection(id); return; }
   const n = natives.get(id);
-  if (n?.standing && isWanted(id) && !(await held(m, id))) return;
+  const up = await held(m, id);
+  if (n?.standing && isWanted(id) && !up) return;
   takeOffer(id);
+  // A restored peripheral with no link: replaced, never cancelled (the cancel would orphan its request).
+  if (!up && restoredIds.has(id)) { await flush(m, id); return; }
   await m.cancelDeviceConnection(id);
 }
 
+/**
+ * Close whatever the adapter holds for a peripheral that has no link, by
+ * REPLACEMENT: a connect with a 1 ms timeout. Its subscription replaces - and
+ * so disposes - the previous one, orphan included (DisposableMap.replace-
+ * Disposable), whose disposal cancels the CoreBluetooth request; it then times
+ * out at once, and its own error path (onPeripheralDisconnected) takes the
+ * peripheral out of connectedPeripherals and its disposal out of
+ * connectingPeripherals. Nothing is left: no request, no orphan, no restored
+ * entry. A peripheral that IS connected completes it at once, untouched.
+ */
+function flush(m: WatchManager, id: string): Promise<void> {
+  const prev = flushing.get(id);
+  if (prev) return prev;
+  const p = m.connectToDevice(id, { timeout: 1 })
+    .then(() => undefined, () => undefined)
+    .finally(() => { flushing.delete(id); restoredIds.delete(id); });
+  flushing.set(id, p);
+  return p;
+}
+
 function closeStanding(n: Native): void {
+  n.closed = true;
   if (natives.get(n.id) === n) natives.delete(n.id);
   const m = manager();
-  if (m) m.cancelDeviceConnection(n.id).catch(() => { /* nothing was pending */ });
+  if (!m) return;
+  if (restoredIds.has(n.id)) { void flush(m, n.id); return; }
+  m.cancelDeviceConnection(n.id).catch(() => { /* nothing was pending */ });
+}
+
+/** The user asked for this peripheral: its next connect re-issues the request instead of joining it. */
+export function reissueNext(id: string): void {
+  if (standingSupported()) reissue.add(id);
 }
 
 /**
@@ -323,10 +401,11 @@ const arming = new Set<string>();
  * Open the standing request for `id` if it should be open and is not.
  * Asynchronous: it asks the radio first.
  *
- * ⚠️ ONLY WITH THE RADIO ON. CoreBluetooth ignores a connect issued before
- * the central reports PoweredOn ("API MISUSE"), and a manager created by a
- * background relaunch starts in Unknown - a request issued then would wait for
- * ever on nothing. So it waits for PoweredOn.
+ * ⚠️ ONLY WITH THE RADIO ON. RxBluetoothKit refuses a connect outside
+ * PoweredOn at once (BluetoothError(state:) covers unknown, resetting, off,
+ * unauthorized), and a manager created by a background relaunch starts in
+ * Unknown - a request issued then is refused, not kept. So it waits for
+ * PoweredOn and issues then.
  *
  * ⚠️ AND NOT OVER A LINK THE OS ALREADY HOLDS. A connect for a connected
  * peripheral completes at once, and the result would be offered as if the
@@ -335,6 +414,8 @@ const arming = new Set<string>();
  */
 function arm(id: string): void {
   if (!isWanted(id) || arming.has(id)) return;
+  const f = flushing.get(id);
+  if (f) { f.then(() => armSoon(id)); return; }   // a replacement first; then the request
   if (natives.get(id)?.standing) return;               // already open
   if (offers.has(id)) return;                          // the OS holds a link for it, waiting to be adopted
   if ((fastFailures.get(id) ?? 0) >= FAST_FAIL_LIMIT) return;
@@ -352,7 +433,7 @@ function arm(id: string): void {
       const st = await m.state();
       if (st !== 'PoweredOn') { armWhenPoweredOn(m); return; }
       if (await held(m, id)) return;
-      if (!isWanted(id) || natives.has(id) || offers.has(id)) return;
+      if (!isWanted(id) || natives.has(id) || offers.has(id) || flushing.has(id)) return;
       issue(m, id, true);
     } catch { /* the manager refused outright; the next setStanding tries again */ } finally {
       arming.delete(id);
@@ -375,7 +456,7 @@ function armWhenPoweredOn(m: WatchManager): void {
 }
 
 function onStandingRejected(n: Native, e: unknown): void {
-  if (!isWanted(n.id)) return;
+  if (n.closed || !isWanted(n.id)) return;
   // A cancellation is somebody else's cancel landing on the request, not the adapter refusing it: straight back up.
   const cancelled = (e as { errorCode?: number } | null)?.errorCode === 2 || /cancel/i.test(String((e as Error)?.message ?? ''));
   const fails = !cancelled && Date.now() - n.issuedAtMs < FAST_FAIL_MS ? (fastFailures.get(n.id) ?? 0) + 1 : 0;
@@ -451,6 +532,9 @@ export function _resetBleWatchForTests(): void {
   poweredSub = null;
   arming.clear();
   waiters.clear();
+  restoredIds.clear();
+  flushing.clear();
+  reissue.clear();
   discoveryFn = null;
   discoveryActive = false;
   foreignScan = false;

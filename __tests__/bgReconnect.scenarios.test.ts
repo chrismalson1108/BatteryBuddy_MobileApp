@@ -38,6 +38,11 @@
  *        is linked, the others wait (suspended while linked, back up after).
  *   (k)  a household car this phone has never connected to: learned from its
  *        advertisement, and refused if it is not the board it was taken for.
+ *   (m)  review R1: a relaunch that restored PENDING requests leaves no orphaned
+ *        adapter request behind - the next request for that car still works.
+ *   (n)  review R2: the car that came in range is adopted inside iOS's ~10 s
+ *        background window whatever order iOS restores the peripherals in.
+ *   (o)  review R3: the 15 min cap holds through key-on blips.
  * (f), Live Diagnostics and Developer Mode on the linked board, is rendered in
  * bgReconnect.screens.test.tsx.
  *
@@ -120,7 +125,11 @@ afterEach(async () => {
 /** End this process as iOS does for memory (not a force-quit): its timers die with it. */
 function killProcess(): Record<string, string> {
   const storage = { ...(h!.fakes.asyncStorage!.__INTERNAL_MOCK_STORAGE__ ?? {}) };
+  // ⚠️ clearAllTimers also resets the fake clock to where useFakeTimers started it; the phone's clock does not
+  // go back when an app dies, so it is put back.
+  const now = Date.now();
   jest.clearAllTimers();
+  jest.setSystemTime(now);
   ios.terminate();
   h = null;
   return storage;
@@ -203,7 +212,9 @@ describe('(a) the app is not running when the driver reaches the car', () => {
     await seedFleet(h);
     await h.useApp.getState().init();
     await advance(13_000);
+    const now = Date.now();
     jest.clearAllTimers();
+    jest.setSystemTime(now);
     ios.terminate({ forceQuit: true });
     h = null;
     board.setInRange(true);
@@ -419,7 +430,7 @@ const CAR_B = '441d644f733a';
 const PID_B = 'B0B0B0B0-441D-444F-8733-00000000733A';
 
 describe('(g) Developer Mode on a bench board while the car\'s request is open', () => {
-  it('the request yields, a waiting automatic attempt gives way at once, nothing steals the link back, and leaving re-arms it', async () => {
+  it('the request yields, a waiting automatic attempt gives way at once, nothing steals the link back; leaving Developer Mode keeps the board; a disconnect re-arms the car', async () => {
     const bench = ios.addBoard({ peripheralId: BENCH, deviceId: 'a1b2c3d4be7c', inRange: true });
     bench.setFlags(TFlag.AT_REST);
     h = loadStore({ ble: ios, realTripTracker: loc, storage: { 'trip.parked': parkedAt(HOME) } });
@@ -447,13 +458,39 @@ describe('(g) Developer Mode on a bench board while the car\'s request is open',
     expect(transportOf(h)?.id).toBe(BENCH);
     expect(board.connected).toBeNull();
 
-    // Leaving Developer Mode: the bench board is let go, the car's request goes back up and completes.
-    const { endUserSession } = require('../src/state/linkKeeper');
-    endUserSession({ leavingDeveloper: true });
+    // Leaving Developer Mode does NOT let the bench board go: Live Diagnostics on it is one Back away.
+    const { setDeveloperOpen } = require('../src/state/linkKeeper');
+    setDeveloperOpen(true);
+    setDeveloperOpen(false);
+    await advance(10_000, 1_000);
+    expect(transportOf(h)?.id).toBe(BENCH);
+    // The user disconnects from it: that board is left alone, the car's request goes back up and completes.
+    await h.useApp.getState().disconnectByUser();
     await advance(3_000);
     expect(transportOf(h)?.id).toBe(PID);
     expect(transportOf(h)?.linkOrigin).toBe('watch');
     expect(bench.connected).toBeNull();
+    expect(ios.counters.nativeConnects.get(BENCH)).toBe(1);   // the bench board, let go, is not reconnected
+  });
+
+  it('with Developer Mode open the bench board is kept with the phone locked (a console capture); closed, it is let go a minute into the background', async () => {
+    const bench = ios.addBoard({ peripheralId: BENCH, deviceId: 'a1b2c3d4be7c', inRange: true });
+    bench.setFlags(TFlag.AT_REST);
+    h = loadStore({ ble: ios, realTripTracker: loc, storage: { 'trip.parked': parkedAt(HOME) } });
+    await seedFleet(h);
+    await h.useApp.getState().init();
+    await advance(2_000);
+    const { setDeveloperOpen } = require('../src/state/linkKeeper');
+    setDeveloperOpen(true);
+    await h.useApp.getState().connectTo({ id: BENCH, deviceId: 'BE7C', name: 'BBUD-BE7C', rssi: null, kind: 'ble' }, null);
+    await advance(1_000);
+    setAppState('background');
+    await advance(10 * 60_000, 5_000);
+    expect(transportOf(h)?.id).toBe(BENCH);
+    setDeveloperOpen(false);
+    await advance(5_000);
+    expect(bench.connected).toBeNull();
+    expect(ios.pending.has(PID)).toBe(true);
     expect(await tripCodes(h)).toContain('trip.link_yielded');
   });
 
@@ -476,7 +513,7 @@ describe('(g) Developer Mode on a bench board while the car\'s request is open',
 });
 
 describe('(h) a user session on another board during a recording drive', () => {
-  it('the route keeps recording on GPS while the bench board has the link, and the car\'s board is re-adopted after', async () => {
+  it('the route keeps recording on GPS while the bench board has the link; disconnecting the bench does not end it; the car\'s board is re-adopted', async () => {
     board.setInRange(true);
     const bench = ios.addBoard({ peripheralId: BENCH, deviceId: 'a1b2c3d4be7c', inRange: true });
     bench.setFlags(TFlag.ENGINE_RUNNING | TFlag.CHARGING);     // must not end the car's drive as "another board's engine"
@@ -504,14 +541,15 @@ describe('(h) a user session on another board during a recording drive', () => {
     await h.useApp.getState().connectTo({ id: BENCH, deviceId: 'BE7C', name: 'BBUD-BE7C', rssi: null, kind: 'ble' }, null);
     await advance(1_000);
     expect(transportOf(h)?.id).toBe(BENCH);
-    const { recordingElsewhere, endUserSession } = require('../src/state/linkKeeper');
+    const { recordingElsewhere } = require('../src/state/linkKeeper');
     expect(recordingElsewhere(h.useApp.getState().activeDeviceId)).toBe(CAR);   // the screens' one-line note
     await drive(4, 3);
     expect(tracker.tracking()).toBe(true);
     expect((await h.DB.listLocations(CAR, 0, Number.MAX_SAFE_INTEGER)).length).toBeGreaterThan(fixesBefore);
 
-    // Developer Mode closed: the bench board goes, the car's board is re-adopted, the drive is linked again.
-    endUserSession({ leavingDeveloper: true });
+    // Done with the bench board: the user disconnects it. The car's drive is NOT ended (it is not that board's),
+    // the car's request goes back up, and its board is re-adopted.
+    await h.useApp.getState().disconnectByUser();
     await advance(3_000);
     expect(transportOf(h)?.id).toBe(PID);
     await drive(7, 2);
@@ -592,6 +630,18 @@ describe('(j) several cars in the household', () => {
 });
 
 describe('(k) a household car this phone has never connected to', () => {
+  it('no discovery scan in the background: a preserved scan could relaunch the app for every advertising household board', async () => {
+    h = loadStore({ ble: ios, realTripTracker: loc });
+    await h.DB.createVehicle({ id: VEH, name: 'Silverback Corolla' });
+    await h.DB.upsertDevice({ device_id: CAR, vehicle_id: VEH, firmware: '0.46.0', hardware: 'V2', transport: 'ble', last_seen_at: 1_000 });
+    await h.useApp.getState().init();
+    await advance(2_000);
+    expect(ios.scanning).toBe(true);
+    setAppState('background');
+    await advance(2_000);
+    expect(ios.scanning).toBe(false);
+  });
+
   it('is learned from its advertisement (no CoreBluetooth id here yet), and a board that is not ours is never connected', async () => {
     // The device row came from the cloud: another household phone paired it, so there is no peripheral id here.
     const stranger = ios.addBoard({ peripheralId: 'DEAD0000-0000-4000-8000-00000000DEAD', deviceId: 'ffffffffdead', inRange: true });
@@ -599,9 +649,8 @@ describe('(k) a household car this phone has never connected to', () => {
     await h.DB.createVehicle({ id: VEH, name: 'Silverback Corolla' });
     await h.DB.upsertDevice({ device_id: CAR, vehicle_id: VEH, firmware: '0.46.0', hardware: 'V2', transport: 'ble', last_seen_at: 1_000 });
     await h.useApp.getState().init();
-    setAppState('background');
     await advance(2_000);
-    expect(ios.scanning).toBe(true);
+    expect(ios.scanning).toBe(true);                           // in the foreground only (see linkKeeper)
     expect(ios.counters.nativeConnects.get(stranger.peripheralId) ?? 0).toBe(0);
 
     board.setInRange(true);                                    // the car, advertising BBUD-CE4A
@@ -618,12 +667,16 @@ describe('(k) a household car this phone has never connected to', () => {
     await h.DB.createVehicle({ id: VEH, name: 'Silverback Corolla' });
     await h.DB.upsertDevice({ device_id: CAR, vehicle_id: VEH, firmware: '0.46.0', hardware: 'V2', transport: 'ble', last_seen_at: 1_000 });
     await h.useApp.getState().init();
-    setAppState('background');
     await advance(5_000);
     expect(ios.counters.nativeConnects.get(impostor.peripheralId)).toBe(1);
     expect(h.useApp.getState().transport).toBeNull();
     expect((await h.DB.listDevices()).map((d) => d.device_id)).toEqual([CAR]);
     expect((await h.DB.listDevices())[0].peripheral_id).toBeNull();
+    // The impostor's id is someone else's: it is written nowhere - not the (synced) event log, not the error shown.
+    const logged = (await h.DB.listAppEvents()).map((e) => `${e.message} ${e.detail ?? ''}`).join(' ');
+    expect(logged).not.toContain('9999999ace4a');
+    expect(h.useApp.getState().lastError ?? '').toMatch(/not the one it was taken for/);
+    expect(h.useApp.getState().lastError ?? '').not.toContain('9999999ace4a');
   });
 });
 
@@ -698,6 +751,340 @@ describe('the user\'s connect outranks the app\'s', () => {
       .rejects.toThrow(/user chose|already connected/i);
     expect(transportOf(h)?.id).toBe(BENCH);
     void bench;
+  });
+});
+
+/* ---- the ship-gate review's findings, kept as regressions ---------------- */
+
+async function seedB(hh: StoreHarness) {
+  await hh.DB.createVehicle({ id: 'veh-b', name: 'Lukesmobile' });
+  await hh.DB.upsertDevice({ device_id: CAR_B, vehicle_id: 'veh-b', firmware: '0.46.0', hardware: 'V2', transport: 'ble',
+    peripheral_id: PID_B, last_seen_at: 2_000 });
+}
+
+describe('(m) review R1: no orphaned adapter request after a relaunch that restored PENDING peripherals', () => {
+  /*
+   * MultiplatformBleAdapter puts every restored peripheral, pending included,
+   * in connectedPeripherals (BleModule.swift:178-179), so a cancel of one takes
+   * the CONNECTED branch (:466-482): native cancel, JS request NOT disposed. The
+   * next connect for it is cancelled natively when that orphan is replaced, and
+   * bleWatch believed it open while iOS had none: the car was never reached.
+   */
+  it('two cars, both requests restored pending; car B links and leaves; car A is still reached', async () => {
+    const carB = ios.addBoard({ peripheralId: PID_B, deviceId: CAR_B, inRange: false });
+    carB.setFlags(TFlag.AT_REST);
+    h = loadStore({ ble: ios, realTripTracker: loc });
+    await seedFleet(h); await seedB(h);
+    await h.useApp.getState().init();
+    await advance(13_000);
+    setAppState('background');
+    await advance(1_000);
+    expect(ios.pending.has(PID)).toBe(true);
+    expect(ios.pending.has(PID_B)).toBe(true);
+    const storage = killProcess();
+
+    // The user opens the app later, away from both cars: iOS restores both pending requests.
+    h = loadStore({ ble: ios, realTripTracker: loc, storage, appState: 'active' });
+    await seedFleet(h); await seedB(h);       // the phone's SQLite persists across processes; the harness's does not
+    await h.useApp.getState().init();
+    await advance(15_000);
+
+    carB.setInRange(true);
+    await advance(5_000);
+    expect(transportOf(h)?.id).toBe(PID_B);   // A's request was suspended while B is linked
+    carB.setInRange(false);                   // B leaves: every car is waited for again
+    await advance(30_000, 1_000);
+    expect(ios.pending.has(PID)).toBe(true);  // a request iOS really holds, not one bleWatch only believes in
+
+    board.setInRange(true);
+    await advance(5_000, 500);
+    expect(transportOf(h)?.id).toBe(PID);
+  });
+
+  it('one car and a bench board: after a restoring relaunch, a session on the bench board does not leave the car unreachable', async () => {
+    const bench = ios.addBoard({ peripheralId: BENCH, deviceId: 'a1b2c3d4be7c', inRange: true });
+    bench.setFlags(TFlag.AT_REST);
+    h = loadStore({ ble: ios, realTripTracker: loc, storage: { 'trip.parked': parkedAt(HOME) } });
+    await seedFleet(h);
+    await h.useApp.getState().init();
+    await advance(13_000);
+    setAppState('background');
+    await advance(1_000);
+    const storage = killProcess();
+
+    h = loadStore({ ble: ios, realTripTracker: loc, storage, appState: 'active' });
+    await seedFleet(h);
+    await h.useApp.getState().init();
+    await advance(15_000);
+    await h.useApp.getState().connectTo({ id: BENCH, deviceId: 'BE7C', name: 'BBUD-BE7C', rssi: null, kind: 'ble' }, null);
+    await advance(2_000);
+    expect(transportOf(h)?.id).toBe(BENCH);
+    await h.useApp.getState().disconnectByUser();       // done with the bench board: the car is waited for again
+    await advance(2_000);
+    expect(ios.pending.has(PID)).toBe(true);
+
+    board.setInRange(true);
+    await advance(5_000, 500);
+    expect(transportOf(h)?.id).toBe(PID);
+  });
+
+  it('a user\'s tap never joins a request bleWatch merely believes is open: it is re-issued', async () => {
+    h = loadStore({ ble: ios, realTripTracker: loc, storage: { 'trip.parked': parkedAt(HOME) } });
+    await seedFleet(h);
+    await h.useApp.getState().init();
+    await advance(13_000);
+    expect(ios.pending.has(PID)).toBe(true);
+    // Something outside bleWatch's knowledge kills the request natively (the orphan's shape): bleWatch still
+    // believes it open.
+    ios.pending.delete(PID);
+    board.setInRange(true);
+    await advance(2_000);
+    expect(transportOf(h)).toBeNull();
+    // The user taps Connect on the car: a fresh native request, which completes.
+    const tap = h.useApp.getState().connectTo({ id: PID, deviceId: CAR, name: 'Corolla', rssi: null, kind: 'ble' }, VEH);
+    tap.catch(() => {});
+    await advance(3_000);
+    expect(transportOf(h)?.id).toBe(PID);
+  });
+});
+
+describe('(n) review R2: the car that woke the app is adopted inside iOS\'s background window, whatever the restore order', () => {
+  it.each([['connected-first'], ['pending-first']] as const)('restored list %s', async (order) => {
+    ios.restoreOrder = order;
+    const carB = ios.addBoard({ peripheralId: PID_B, deviceId: CAR_B, inRange: false });
+    carB.setFlags(TFlag.AT_REST);
+    h = loadStore({ ble: ios, realTripTracker: loc, storage: { 'trip.parked': parkedAt(HOME) } });
+    await seedFleet(h); await seedB(h);
+    await h.useApp.getState().init();
+    await advance(13_000);
+    setAppState('background');
+    await advance(1_000);
+    const storage = killProcess();
+    board.setInRange(true);                   // car A comes in range: its preserved request completes
+    expect(ios.relaunchDue).toBe(true);
+    ios.relaunched();
+    h = loadStore({ ble: ios, realTripTracker: loc, storage, appState: 'background' });
+    let t = 0;
+    while (transportOf(h)?.id !== PID && t < 30_000) { await advance(500, 500); t += 500; }
+    expect(transportOf(h)?.id).toBe(PID);
+    expect(t).toBeLessThanOrEqual(5_000);     // iOS gives a woken app ~10 s
+    // Only the connected peripheral was offered; B's restored pending request is the standing request's job.
+    expect(ios.pending.has(PID_B)).toBe(false); // suspended while A is linked
+  });
+});
+
+describe('(o) review R3: the 15 min cap holds through key-on blips', () => {
+  it('a parked car whose flags leave AT_REST for a moment every 8 minutes (a module wake over 2 A) is still let go by the cap', async () => {
+    board.setInRange(true);
+    h = loadStore({ ble: ios, realTripTracker: loc, storage: { 'trip.parked': parkedAt(HOME) } });
+    await seedFleet(h);
+    await h.useApp.getState().init();
+    await advance(5_000);
+    expect(h.useApp.getState().connection.phase).toBe('ready');
+    setAppState('background');
+    let releasedAtMin: number | null = null;
+    for (let m = 0; m < 120; m += 8) {
+      await advance(8 * 60_000 - 1_000, 5_000);
+      if (board.connected == null && releasedAtMin == null) releasedAtMin = m + 8;
+      board.setFlags(0);                      // KeyOn: |I| >= 2 A or a 0.2 V dip (firmware CarState.h:209-210)
+      await advance(1_000, 500);
+      board.setFlags(TFlag.AT_REST);
+    }
+    expect(board.connected).toBeNull();
+    expect(releasedAtMin).not.toBeNull();
+    expect(releasedAtMin!).toBeLessThanOrEqual(16);
+  });
+
+  it('an engine run resets the cap clock: a drive is never cut', async () => {
+    board.setInRange(true);
+    h = loadStore({ ble: ios, realTripTracker: loc, storage: { 'trip.parked': parkedAt(HOME) } });
+    await seedFleet(h);
+    await h.useApp.getState().init();
+    await advance(5_000);
+    setAppState('background');
+    board.setFlags(TFlag.ENGINE_RUNNING | TFlag.CHARGING);
+    await advance(30 * 60_000, 5_000);       // half an hour idling in the driveway, app in the background
+    expect(board.connected).toBe('us');
+  });
+});
+
+describe('the battery bound\'s guards', () => {
+  it('three parked links inside half an hour: the third is let go at once, and the car rests (B10)', async () => {
+    board.setInRange(true);
+    h = loadStore({ ble: ios, realTripTracker: loc, storage: { 'trip.parked': parkedAt(HOME) } });
+    await seedFleet(h);
+    await h.useApp.getState().init();
+    await advance(5_000);
+    setAppState('background');
+    for (let i = 0; i < 2; i++) {
+      await advance(60_000, 2_000);               // a minute linked, parked
+      board.setInRange(false);                    // the edge of range
+      await advance(5_000);
+      board.setInRange(true);                     // back: the request completes again
+      await advance(3_000);
+    }
+    expect(board.connected).toBeNull();           // the third parked link was let go on its first frames
+    expect(ios.pending.has(PID)).toBe(false);     // and the car rests: no request until the phone moves
+    const rested = (await h.DB.listAppEvents()).find((e) => e.code === 'trip.link_rested');
+    expect(rested?.detail).toMatch(/kept reconnecting/);
+  });
+
+  it('the rest is saved: a relaunch beside the parked car does not reconnect and start the 10-15 minutes over', async () => {
+    board.setInRange(true);
+    h = loadStore({ ble: ios, realTripTracker: loc, storage: { 'trip.parked': parkedAt(HOME) } });
+    await seedFleet(h);
+    await h.useApp.getState().init();
+    await advance(5_000);
+    setAppState('background');
+    await advance(16 * 60_000, 5_000);
+    expect(board.connected).toBeNull();
+    const storage = killProcess();
+    const calls0 = ios.connectCalls.length;
+    // iOS relaunches the app in the background for something else (a location delivery for another car).
+    h = loadStore({ ble: ios, realTripTracker: loc, storage, appState: 'background' });
+    await advance(30_000, 2_000);
+    expect(ios.connectCalls.length).toBe(calls0);
+    expect(board.connected).toBeNull();
+  });
+
+  it('time away is not parked time: back after half an hour, the link is kept while its own dwell runs (B7)', async () => {
+    board.setInRange(true);
+    h = loadStore({ ble: ios, realTripTracker: loc, storage: { 'trip.parked': parkedAt(HOME) } });
+    await seedFleet(h);
+    await h.useApp.getState().init();
+    await advance(5_000);
+    setAppState('background');
+    await advance(2 * 60_000, 5_000);
+    board.setInRange(false);                      // the phone leaves for half an hour
+    await advance(30 * 60_000, 30_000);
+    board.setInRange(true);
+    await advance(60_000, 2_000);
+    expect(board.connected).toBe('us');
+  });
+});
+
+describe('the user\'s choice and other boards\' offered links', () => {
+  it('a user\'s connect to one car suspends the requests to the others (P10)', async () => {
+    const carB = ios.addBoard({ peripheralId: PID_B, deviceId: CAR_B, inRange: false });
+    void carB;
+    h = loadStore({ ble: ios, realTripTracker: loc });
+    await seedFleet(h); await seedB(h);
+    await h.useApp.getState().init();
+    await advance(13_000);
+    expect(ios.pending.has(PID_B)).toBe(true);
+    const tap = h.useApp.getState().connectTo({ id: PID, deviceId: CAR, name: 'Corolla', rssi: null, kind: 'ble' }, VEH);
+    tap.catch(() => {});
+    await advance(2_000);
+    expect(ios.pending.has(PID)).toBe(true);      // the user's board: its request is open
+    expect(ios.pending.has(PID_B)).toBe(false);   // the other car's is suspended while the user's choice holds
+  });
+
+  it('an offered link to another board while a link the app made itself is live is let go at once (P8)', async () => {
+    board.setInRange(true);
+    const carB = ios.addBoard({ peripheralId: PID_B, deviceId: CAR_B, inRange: true });
+    h = loadStore({ ble: ios, realTripTracker: loc, storage: { 'trip.parked': parkedAt(HOME) } });
+    await seedFleet(h); await seedB(h);
+    // An automatic link (no user session anywhere, so only the live-link guard can let B go).
+    await h.useApp.getState().connectTo({ id: PID, deviceId: CAR, name: 'Corolla', rssi: null, kind: 'ble' }, VEH, { origin: 'auto' });
+    await advance(1_000);
+    expect(transportOf(h)?.id).toBe(PID);
+    // Car B's link exists at the OS and is offered (a restoration, a race).
+    const { BleManager } = require('react-native-ble-plx');
+    await new BleManager().connectToDevice(PID_B);
+    require('../src/device/bleWatch').noteRestored({ connectedPeripherals: [{ id: PID_B }] });
+    await advance(2_000);
+    expect(transportOf(h)?.id).toBe(PID);
+    expect(carB.connected).toBeNull();          // released: it would hold B's only slot against its own driver's phone
+  });
+
+  it('two cars restored connected at once: the first is adopted, the second\'s link is let go (S2)', async () => {
+    const carB = ios.addBoard({ peripheralId: PID_B, deviceId: CAR_B, inRange: false });
+    carB.setFlags(TFlag.AT_REST);
+    h = loadStore({ ble: ios, realTripTracker: loc });
+    await seedFleet(h); await seedB(h);
+    await h.useApp.getState().init();
+    await advance(13_000);
+    setAppState('background');
+    await advance(1_000);
+    const storage = killProcess();
+    board.setInRange(true);
+    carB.setInRange(true);                       // both cars in the driveway: both preserved requests complete
+    ios.relaunched();
+    h = loadStore({ ble: ios, realTripTracker: loc, storage, appState: 'background' });
+    await advance(5_000);
+    const linked = transportOf(h)?.id;
+    expect([PID, PID_B]).toContain(linked);
+    const other = linked === PID ? carB : board;
+    expect(other.connected).toBeNull();
+  });
+});
+
+describe('a second board offered while a connect is in flight', () => {
+  it('is let go when the first board\'s link is installed - one link at a time', async () => {
+    const carB = ios.addBoard({ peripheralId: PID_B, deviceId: CAR_B, inRange: true });
+    h = loadStore({ ble: ios, realTripTracker: loc });
+    await seedFleet(h); await seedB(h);
+    // As at a relaunch: the shared manager exists (restoration fires as it is created) and B's link is held.
+    require('../src/device/bleTransport').bleManager();
+    const { BleManager } = require('react-native-ble-plx');
+    await new BleManager().connectToDevice(PID_B);
+    // A's connect is in flight (A not yet in range) when B is offered: B's handler only waits.
+    const pA = h.useApp.getState().connectTo({ id: PID, deviceId: CAR, name: 'Corolla', rssi: null, kind: 'ble' }, VEH, { origin: 'auto' });
+    pA.catch(() => {});
+    await advance(1_000);
+    require('../src/device/bleWatch').noteRestored({ connectedPeripherals: [{ id: PID_B }] });
+    await advance(1_000);
+    expect(require('../src/device/bleWatch').offeredIds()).toEqual([PID_B]);
+    board.setInRange(true);                        // A arrives: its link is installed
+    await advance(2_000);
+    expect(transportOf(h)?.id).toBe(PID);
+    expect(carB.connected).toBeNull();
+  });
+});
+
+describe('sign-out, with the fleet still on the phone', () => {
+  it('the next launch neither waits for the cars nor scans for them (S1)', async () => {
+    h = loadStore({ ble: ios, realTripTracker: loc, storage: { 'trip.parked': parkedAt(HOME) } });
+    await seedFleet(h);
+    await h.useApp.getState().init();
+    await advance(13_000);
+    await h.useApp.getState().disconnectByUser();
+    await require('../src/state/linkKeeper').forgetLinkTarget();
+    await advance(1_000);
+    const storage = killProcess();
+    const calls0 = ios.connectCalls.length;
+    h = loadStore({ ble: ios, realTripTracker: loc, storage });
+    await seedFleet(h);                            // the vehicles are still in the phone's database
+    await h.useApp.getState().init();             // a launch to the login screen still runs init
+    await advance(5_000);
+    expect(ios.connectCalls.length).toBe(calls0);
+    expect(ios.scanning).toBe(false);
+    // Signing in again resumes.
+    require('../src/state/linkKeeper').resumeLinkTargets();
+    await advance(2_000);
+    expect(ios.pending.has(PID)).toBe(true);
+  });
+});
+
+describe('Bluetooth off and on', () => {
+  it('the link drops, nothing is issued while off, and the car is reconnected when it comes back on', async () => {
+    board.setInRange(true);
+    h = loadStore({ ble: ios, realTripTracker: loc, storage: { 'trip.parked': parkedAt(HOME) } });
+    await seedFleet(h);
+    await h.useApp.getState().init();
+    await advance(3_000);
+    expect(h.useApp.getState().connection.phase).toBe('ready');
+    setAppState('background');
+    ios.setState('PoweredOff');
+    await advance(2_000);
+    expect(h.useApp.getState().transport).toBeNull();
+    const calls = ios.connectCalls.length;
+    await advance(5 * 60_000, 5_000);             // the reconnect loop runs; nothing reaches the radio
+    expect(ios.connectCalls.length).toBe(calls);
+    ios.setState('PoweredOn');
+    await advance(3_000);
+    expect(h.useApp.getState().connection.phase).toBe('ready');
+    expect(transportOf(h)?.id).toBe(PID);
   });
 });
 

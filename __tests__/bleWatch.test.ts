@@ -209,6 +209,88 @@ describe('the standing request', () => {
   });
 });
 
+describe('never a second native connect over an attempt\'s timed request (J8)', () => {
+  it('a timed request in flight: the standing request waits for it to end, then opens', async () => {
+    const p = watch.connect(mgr, PID, 12_000);   // not yet wanted: a timed request
+    p.catch(() => {});
+    await settle();
+    watch.setStanding([PID]);
+    await settle();
+    expect(ios.connectCalls).toEqual([[PID, 12_000]]);
+    await jest.advanceTimersByTimeAsync(12_000);
+    await settle();
+    expect(ios.connectCalls).toEqual([[PID, 12_000], [PID, null]]);
+    expect(ios.pending.has(PID)).toBe(true);
+  });
+});
+
+describe('restored peripherals are closed by replacement, never cancelled (review R1)', () => {
+  it('a restored PENDING peripheral\'s standing request, closed: a 1 ms replacement, no cancel - and the next request completes', async () => {
+    // As after a relaunch: iOS restored the pending request, the adapter lists it in connectedPeripherals.
+    ios.pending.add(PID);
+    (ios.proc as any).known.add(PID);
+    watch.noteRestored({ connectedPeripherals: [{ id: PID } as any] });
+    await settle();
+    expect(watch.offerFor(PID)).toBeNull();      // pending, not connected: not offered (review R2)
+    watch.setStanding([PID]);
+    await settle();
+    expect(ios.connectCalls).toEqual([[PID, null]]);
+    watch.setStanding([]);                        // suspended (another link went live)
+    await jest.advanceTimersByTimeAsync(5);
+    await settle();
+    expect(ios.counters.cancels.get(PID) ?? 0).toBe(0);
+    expect(ios.connectCalls).toEqual([[PID, null], [PID, 1]]);
+    expect(ios.pending.has(PID)).toBe(false);
+    expect((ios.proc as any).known.has(PID)).toBe(false);   // out of connectedPeripherals: no stale entry left
+    watch.setStanding([PID]);
+    await settle();
+    ios.boards.get(PID)!.setInRange(true);
+    await settle();
+    expect(watch.offerFor(PID)).toBe('watch');   // a live request, not a dead one
+  });
+
+  it('an attempt on a restored peripheral that gives up is released by replacement too: the standing request opens at once, not after the timed one\'s 12 s (N11)', async () => {
+    ios.pending.add(PID);
+    (ios.proc as any).known.add(PID);
+    watch.noteRestored({ connectedPeripherals: [{ id: PID } as any] });
+    await settle();
+    const p = watch.connect(mgr, PID, 12_000);      // not wanted yet: a timed request
+    p.catch(() => {});
+    await settle();
+    void watch.release(mgr, PID).catch(() => {});   // the attempt's failure path
+    await jest.advanceTimersByTimeAsync(5);
+    await settle();
+    watch.setStanding([PID]);
+    await jest.advanceTimersByTimeAsync(5);
+    await settle();
+    expect(ios.counters.cancels.get(PID) ?? 0).toBe(0);
+    expect(ios.connectCalls).toEqual([[PID, 12_000], [PID, 1], [PID, null]]);
+    expect(ios.pending.has(PID)).toBe(true);
+  });
+
+  it('a restored CONNECTED peripheral is offered', async () => {
+    ios.boards.get(PID)!.setInRange(true);
+    await mgr.connectToDevice(PID);
+    watch.noteRestored({ connectedPeripherals: [{ id: PID } as any] });
+    await settle();
+    expect(watch.offerFor(PID)).toBe('restored');
+  });
+
+  it('a user\'s connect replaces the request instead of joining it (it may be dead natively)', async () => {
+    watch.setStanding([PID]);
+    await settle();
+    ios.pending.delete(PID);                      // killed natively, behind bleWatch's back
+    watch.reissueNext(PID);
+    const p = watch.connect(mgr, PID, 12_000);
+    p.catch(() => {});
+    await jest.advanceTimersByTimeAsync(5);
+    await settle();
+    ios.boards.get(PID)!.setInRange(true);
+    await expect(p).resolves.toMatchObject({ id: PID });
+    expect(ios.connectCalls).toEqual([[PID, null], [PID, 1], [PID, null]]);
+  });
+});
+
 describe('attempts without a standing request', () => {
   it('a timed connect, as before E43', async () => {
     const p = watch.connect(mgr, OTHER, 12_000);
@@ -229,8 +311,11 @@ describe('attempts without a standing request', () => {
 });
 
 describe('restoration', () => {
-  it('peripherals iOS restored are offered - to a handler registered later, too', () => {
+  it('peripherals iOS restored CONNECTED are offered - to a handler registered later, too', async () => {
+    ios.boards.get(PID)!.setInRange(true);
+    await mgr.connectToDevice(PID);
     watch.noteRestored({ connectedPeripherals: [{ id: PID } as any] });
+    await settle();
     const ready: [string, string][] = [];
     watch.onLinkReady((id, origin) => ready.push([id, origin]));
     return settle().then(() => {

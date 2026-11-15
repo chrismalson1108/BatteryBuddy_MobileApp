@@ -146,6 +146,11 @@ export interface RestInput {
   background: boolean;
   /** How long the board has been parked continuously while the app was in the background. */
   parkedForMs: number;
+  /**
+   * How long this link has been up in the background since the last engine run
+   * or recorded route - whatever the flags did meanwhile (the cap's clock).
+   */
+  linkedForMs: number;
   /** A route is recording. */
   tracking: boolean;
   /** This connection's first sync has finished (or failed). */
@@ -155,13 +160,19 @@ export interface RestInput {
 }
 
 /**
- * Let the parked link go now? Only in the background, never while a route
- * records, and only after PARKED_REST_AFTER_MS parked with the connection's
- * work done - or PARKED_REST_CAP_MS regardless.
+ * Let the link go now? Only in the background, never while a route records;
+ * after PARKED_REST_AFTER_MS parked with the connection's work done - or after
+ * PARKED_REST_CAP_MS of background link with no engine run, regardless.
+ *
+ * ⚠️ THE CAP DOES NOT FAIL OPEN (ship-gate review R3). It was counted on the
+ * parked clock alone, which any non-parked frame resets - and key-on fires on
+ * 2 A or a 0.2 V dip (firmware CarState.h:209-210): a door opening every 8
+ * minutes held a link for two hours. Only an engine run or a recording route
+ * restarts the cap.
  */
 export function shouldRest(i: RestInput): boolean {
   if (!i.background || i.tracking) return false;
-  if (i.parkedForMs >= PARKED_REST_CAP_MS) return true;
+  if (Math.max(i.parkedForMs, i.linkedForMs) >= PARKED_REST_CAP_MS) return true;
   return i.parkedForMs >= PARKED_REST_AFTER_MS && i.syncSettled && i.geofenceSettled;
 }
 

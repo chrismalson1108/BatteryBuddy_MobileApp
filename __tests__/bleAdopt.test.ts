@@ -95,6 +95,68 @@ describe('adopting a link the OS completed', () => {
     expect(phases.slice(1)).not.toContain('error');
   });
 
+  it('a link that answers discovery but sends no frame (a mute board) fails the 5 s proof: released, then a fresh connect (A1, A2)', async () => {
+    await offeredLink();
+    board.mute = true;
+    const t = new T.BleTransport(PID);
+    const p = t.connect();
+    p.catch(() => {});
+    for (let i = 0; i < 8; i++) { await jest.advanceTimersByTimeAsync(500); await settle(4); }
+    expect(t.state.phase).not.toBe('ready');      // 4 s in: no frame, no adoption
+    for (let i = 0; i < 12; i++) { await jest.advanceTimersByTimeAsync(500); await settle(4); }
+    await p;
+    expect(t.state.phase).toBe('ready');
+    expect(t.linkOrigin).toBe('fresh');
+    expect(ios.log[0]).toBe(`cancel ${PID}`);
+    expect(ios.log.findIndex((l) => l.startsWith(`connect ${PID}`))).toBeGreaterThan(ios.log.indexOf(`unlinked ${PID}`));
+  });
+
+  it('a drop during the trial is not reported as a disconnect: the attempt connects afresh (A4)', async () => {
+    await offeredLink();
+    board.mute = true;
+    const t = new T.BleTransport(PID);
+    const phases: string[] = [];
+    t.onConnectionChange((s) => phases.push(s.phase));
+    const p = t.connect();
+    p.catch(() => {});
+    for (let i = 0; i < 2; i++) { await jest.advanceTimersByTimeAsync(500); await settle(4); }
+    ios.dropLink(PID);                            // the board resets mid-trial; it advertises again at once
+    board.mute = false;
+    for (let i = 0; i < 12; i++) { await jest.advanceTimersByTimeAsync(500); await settle(4); }
+    await p;
+    expect(t.state.phase).toBe('ready');
+    expect(phases.slice(1)).not.toContain('disconnected');
+    expect(phases.slice(1)).not.toContain('error');
+  });
+
+  it('an offer whose link is gone without an event is not adopted: no trial, no cancel, a fresh connect (A3)', async () => {
+    await offeredLink();
+    ios.dropLinkSilently(PID);                    // a restored link whose disconnection nobody monitors yet
+    board.setInRange(false);
+    board.setInRange(true);
+    const t = new T.BleTransport(PID);
+    await connectWithClock(t);
+    expect(t.state.phase).toBe('ready');
+    expect(t.linkOrigin).toBe('fresh');
+    expect(ios.log.filter((l) => l.startsWith('cancel'))).toEqual([]);
+  });
+
+  it('a stale link whose cancel never lands: the attempt fails "still closing", not connected over - and not cancelled a third time (A5)', async () => {
+    await offeredLink();
+    board.mute = true;
+    ios.cancelGate = new Promise<void>(() => { /* never lands */ });
+    const t = new T.BleTransport(PID);
+    const p = t.connect();
+    const settled = expect(p).rejects.toThrow(/still closing/);
+    // 5 s proof, the stale release's 2 s bound, the failure path's own 2 s bound, and a margin.
+    for (let i = 0; i < 24; i++) { await jest.advanceTimersByTimeAsync(500); await settle(4); }
+    await settled;
+    // The stale release, then the failure path's: two. Skipping the re-check would add releaseStaleLink's.
+    expect(ios.counters.cancels.get(PID)).toBe(2);
+    expect(ios.log.filter((l) => l.startsWith(`connect ${PID}`))).toEqual([]);
+    ios.cancelGate = null;
+  });
+
   it('an offer whose link has gone already is just not adopted: the attempt connects afresh', async () => {
     await offeredLink();
     ios.dropLink(PID);                          // out of range again before anyone adopted it

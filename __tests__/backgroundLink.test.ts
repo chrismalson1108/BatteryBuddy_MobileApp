@@ -68,7 +68,7 @@ describe('boardForAdvert: a household board learned from its advertised name', (
 });
 
 describe('the battery bound', () => {
-  const base = { background: true, parkedForMs: PARKED_REST_AFTER_MS, tracking: false, syncSettled: true, geofenceSettled: true };
+  const base = { background: true, parkedForMs: PARKED_REST_AFTER_MS, linkedForMs: 0, tracking: false, syncSettled: true, geofenceSettled: true };
   it('parked, in the background, work done, ten minutes: let go', () => {
     expect(PARKED_REST_AFTER_MS).toBe(10 * 60_000);
     expect(shouldRest(base)).toBe(true);
@@ -82,6 +82,11 @@ describe('the battery bound', () => {
     expect(shouldRest({ ...base, syncSettled: false })).toBe(false);
     expect(shouldRest({ ...base, geofenceSettled: false })).toBe(false);
     expect(shouldRest({ ...base, syncSettled: false, geofenceSettled: false, parkedForMs: PARKED_REST_CAP_MS })).toBe(true);
+  });
+  it('the cap runs on background link time since the last engine run, whatever the parked clock says (review R3)', () => {
+    expect(shouldRest({ ...base, parkedForMs: 0, syncSettled: false, linkedForMs: PARKED_REST_CAP_MS })).toBe(true);
+    expect(shouldRest({ ...base, parkedForMs: 0, linkedForMs: PARKED_REST_CAP_MS - 1 })).toBe(false);
+    expect(shouldRest({ ...base, background: false, linkedForMs: 10 * PARKED_REST_CAP_MS })).toBe(false);
   });
   it('a parked frame: at rest, engine not running, not cranking', () => {
     expect(parkedFrame(TFlag.AT_REST)).toBe(true);

@@ -28,22 +28,30 @@
  *           one transport and each board one central slot.
  *   USER    The user's explicit choice wins (Chris, 2026-11-15). A connect a
  *           screen asks for starts a user session: waiting background attempts
- *           give way at once, queued automatic ones stand aside, nothing
- *           automatic replaces the user's link, and the requests to the other
- *           boards are suspended. It ends when the user disconnects, leaves
- *           Developer Mode, or the app goes to the background; a board that is
- *           not one of the account's cars (a bench board) is then let go - at
- *           once on leaving Developer Mode, YIELD_AFTER_MS into the background
- *           - and the cars' requests go back up.
+ *           give way at once, the request to that board is re-issued (never
+ *           joined), queued automatic ones stand aside, nothing automatic
+ *           replaces the user's link, and the requests to the other boards are
+ *           suspended. It lasts while the app is in the foreground; it ends
+ *           when the user disconnects (that board alone is then left alone
+ *           until the app goes to the background, and the cars are waited for
+ *           again) or the app goes to the background. A board that is not one
+ *           of the account's cars (a bench board) stays linked through Live
+ *           Diagnostics and Developer Mode, and with the phone locked while
+ *           Developer Mode is open (a console capture); with Developer Mode not
+ *           open it is let go YIELD_AFTER_MS into the background, and the cars'
+ *           requests go back up.
  *   ADOPT   A link iOS completes or restores reaches the store as an offer; the
  *           transport proves it (a decoded frame) before using it.
  *   REST    The battery bound, only in the background: parked, no route
  *           recording - after PARKED_REST_AFTER_MS and the connection's sync and
- *           geofence attempt (or PARKED_REST_CAP_MS regardless) the link is let
- *           go and that car's request is NOT re-opened until something says the
- *           phone moved: a geofence crossing for it, the app opening, a new
- *           launch. The board re-advertises at once, so another phone can
- *           have it. In the foreground (Live Diagnostics) nothing is throttled.
+ *           geofence attempt the link is let go; and PARKED_REST_CAP_MS of
+ *           background link with no engine run and no route caps it whatever
+ *           the flags do (a door opening reads as key-on). That car's request
+ *           is NOT re-opened until something says the phone moved: a geofence
+ *           crossing for it, or the app opening; the rest is saved, so a
+ *           relaunch beside the parked car does not start over (REST_MAX_MS at
+ *           most). The board re-advertises at once, so another phone can have
+ *           it. In the foreground (Live Diagnostics) nothing is throttled.
  *
  * ⚠️ iOS ONLY. Android neither suspends the app the same way nor relaunches it
  * for Bluetooth; it keeps its behaviour from before E43 exactly.
@@ -52,9 +60,12 @@
 import { AppState as RNAppState, Platform } from 'react-native';
 import type { DiscoveredDevice, Transport } from '../device/transport';
 import {
-  YIELD_AFTER_MS, activeBoard, boardForAdvert, chooseWatchTargets, flapping, parkedFrame, shouldRest,
-  type WatchCandidate, type WatchTarget,
+  PARKED_REST_AFTER_MS, YIELD_AFTER_MS, activeBoard, boardForAdvert, chooseWatchTargets, flapping, parkedFrame,
+  shouldRest, type WatchCandidate, type WatchTarget,
 } from '../domain/backgroundLink';
+import { TFlag } from '../device/contract';
+
+const ENGINE_RUNNING = TFlag.ENGINE_RUNNING;
 
 type Watch = typeof import('../device/bleWatch');
 
@@ -98,6 +109,8 @@ export const STANDING_KEY = 'ble.standing';
 const PARKED_GAP_MS = 5_000;
 /** One discovery connect per peripheral this often, at most. */
 const DISCOVERY_RETRY_MS = 10 * 60_000;
+/** A saved rest lasts at most this long: a car is never ignored for good when no geofence ever fires (no "Always"). */
+const REST_MAX_MS = 24 * 3600_000;
 
 let host: KeeperHost | null = null;
 let installed = false;
@@ -112,10 +125,23 @@ let parked: { deviceId: string; accMs: number; lastFrameMs: number } | null = nu
 const linkUps = new Map<string, number[]>();
 let conn: {
   transport: Transport; deviceId: string; syncSettled: boolean; geofenceSettled: boolean;
-  geofence: string | null; countedLinkUp: boolean; backgroundSinceMs: number | null;
+  geofence: string | null; countedLinkUp: boolean;
+  /** When this link last went into the background (the bench yield's clock); null in the foreground. */
+  backgroundSinceMs: number | null;
+  /**
+   * The hard cap's clock: background time with no engine run and no route
+   * recording. ⚠️ NOT RESET BY A NON-PARKED FRAME (review R3): key-on fires on
+   * 2 A or a 0.2 V dip (firmware CarState.h:209-210), so a door opening every
+   * 8 minutes reset the parked clock for two hours.
+   */
+  capSinceMs: number | null;
 } | null = null;
-/** The user's explicit choice of board, while it lasts. */
+/** The user's explicit choice of board, while it lasts (the foreground). */
 let userSession: { peripheralId: string } | null = null;
+/** The board the user disconnected from: left alone until the app goes to the background. */
+let released: string | null = null;
+/** Developer Mode is on screen: its bench board is kept even with the phone locked (a console capture). */
+let developerOpen = false;
 let releasing = false;
 /** bleWatch has been used this process (so a target set going empty still closes its requests). */
 let watchUsed = false;
@@ -165,9 +191,15 @@ async function loadStored(): Promise<void> {
   if (!s) return;
   try {
     const raw = await s.getItem(STANDING_KEY);
-    const v = raw ? JSON.parse(raw) as { targets?: unknown; paused?: unknown } : null;
+    const v = raw ? JSON.parse(raw) as { targets?: unknown; paused?: unknown; rested?: unknown } : null;
     if (v && Array.isArray(v.targets)) targets = v.targets.filter(validTarget);
     paused = v?.paused === true;
+    const now = Date.now();
+    if (v?.rested && typeof v.rested === 'object') {
+      for (const [id, at] of Object.entries(v.rested as Record<string, unknown>)) {
+        if (typeof at === 'number' && now - at < REST_MAX_MS && now >= at) rested.set(id, at);
+      }
+    }
   } catch { /* unreadable: no targets until the fleet says */ }
 }
 
@@ -178,7 +210,7 @@ function validTarget(t: any): t is WatchTarget {
 async function saveStored(): Promise<void> {
   const s = storage();
   if (!s) return;
-  try { await s.setItem(STANDING_KEY, JSON.stringify({ targets, paused })); } catch { /* best effort */ }
+  try { await s.setItem(STANDING_KEY, JSON.stringify({ targets, paused, rested: Object.fromEntries(rested) })); } catch { /* best effort */ }
 }
 
 /**
@@ -187,18 +219,29 @@ async function saveStored(): Promise<void> {
  * and the parked clock starts over. Leaving it ends a user session.
  */
 export function onAppState(s: string): void {
-  if (s === 'active') { rested.clear(); parked = null; linkUps.clear(); }
-  if (s === 'background') { userSession = null; if (conn) conn.backgroundSinceMs = null; }
+  if (s === 'active') {
+    const had = rested.size > 0;
+    rested.clear(); parked = null; linkUps.clear();
+    if (had) void saveStored();
+  }
+  if (s === 'background') { userSession = null; released = null; if (conn) conn.backgroundSinceMs = null; }
   reconcile();
 }
+
+/** Developer Mode mounted or unmounted (developer.tsx). Leaving it does NOT let its board go (Chris: fluent moves). */
+export function setDeveloperOpen(open: boolean): void { developerOpen = open; }
 
 /* ---- the user's choice ---------------------------------------------------- */
 
 /** A screen asked for this board: the user's choice wins until it ends. */
 export function beginUserSession(peripheralId: string): void {
   userSession = { peripheralId };
-  // An automatic attempt waiting on a standing request would hold the queue for its 12 s: it gives way now.
-  watch()?.yieldWaits();
+  released = null;
+  const w = watch();
+  // An automatic attempt waiting on a standing request would hold the queue for its 12 s: it gives way now. And
+  // the user's own connect re-issues the request rather than joining one that may be dead natively.
+  w?.yieldWaits();
+  w?.reissueNext(peripheralId);
   reconcile();
 }
 
@@ -206,6 +249,9 @@ export function beginUserSession(peripheralId: string): void {
 export function userSessionBlocks(peripheralId: string): boolean {
   return userSession != null && userSession.peripheralId !== peripheralId;
 }
+
+/** The board the user disconnected from, while the app stays in front - no automatic connect to it. */
+export function userReleased(): string | null { return released; }
 
 /** The board the user chose, while the session lasts. */
 export function userSessionPeripheral(): string | null { return userSession?.peripheralId ?? null; }
@@ -217,20 +263,13 @@ export function isVehicleBoard(peripheralId: string): boolean {
 }
 
 /**
- * The user is done: they disconnected, or left Developer Mode. A board that is
- * not one of the account's cars is let go on leaving Developer Mode (there is
- * a car to go back to), and the cars' requests go back up.
+ * The user disconnected (disconnectByUser). Their choice of board ends; the
+ * board they let go of is left alone while the app stays in front, and every
+ * other car is waited for again (Chris, 2026-11-15: back to the car).
  */
-export function endUserSession(opts: { leavingDeveloper?: boolean } = {}): void {
-  const had = userSession;
+export function onUserDisconnect(peripheralId: string | null): void {
   userSession = null;
-  const h = host;
-  if (!h) return;
-  const st = h.state();
-  if (had && opts.leavingDeveloper && ios() && st.transport && !isVehicleBoard(st.transport.id) && targets.length) {
-    void releaseNow('yield', 'Developer Mode closed: back to waiting for the cars', st.activeDeviceId);
-    return;
-  }
+  released = peripheralId;
   reconcile();
 }
 
@@ -256,34 +295,41 @@ export async function settled(): Promise<void> {
 async function reconcileNow(): Promise<void> {
   const h = host!;
   if (!ios()) return;
+  if (h.state().fleetLoaded && !paused) await retarget(h);
+  // Signed out - checked after the read, so a sign-out landing while it ran wins too: nothing waits, nothing scans.
   if (paused) {
     if (watchUsed) { const w = watch(); w?.setStanding([]); w?.setDiscovery(null); }
     return;
   }
-  if (h.state().fleetLoaded) await retarget(h);
   // BLE is loaded only once there is something to wait for; after that it is told when there is not.
   const w = targets.length || watchUsed || uncovered(h).length ? watch() : null;
   if (!w) return;
   watchUsed = true;
   w.onLinkReady(onOsLink);
-  if (paused) return;
   const st = h.state();
   const idle = !st.transport && h.connectsPending() === 0 && st.connectionPhase !== 'connecting';
   // An offer left over from an attempt that ended without installing (or one made while another attempt ran).
-  if (idle && !st.userDisconnected) {
-    const first = w.offeredIds().find((id) => !userSessionBlocks(id));
+  if (idle) {
+    const first = w.offeredIds().find((id) => !userSessionBlocks(id) && id !== released);
     if (first) { onOsLink(first, w.offerFor(first) ?? 'watch'); return; }
   }
-  const suspended = st.userDisconnected || !!st.transport;
+  const suspended = !!st.transport;
   let want: string[] = [];
   if (!suspended) {
     // The user's choice: only its own board's request stays open (if it is a car); the others are suspended.
     want = userSession
       ? targets.filter((t) => t.peripheralId === userSession!.peripheralId).map((t) => t.peripheralId)
-      : targets.filter((t) => !rested.has(t.deviceId)).map((t) => t.peripheralId);
+      : targets.filter((t) => !rested.has(t.deviceId) && t.peripheralId !== released).map((t) => t.peripheralId);
   }
   w.setStanding(want);
-  const scan = !suspended && !userSession && uncovered(h).length > 0;
+  // ⚠️ DISCOVERY ONLY IN THE FOREGROUND. iOS preserves a scan across
+  // termination and relaunches the app for any advertisement of the service -
+  // and a scan cannot be told which boards to ignore (it filters by service
+  // only), so every household board parked beside the phone, the ones already
+  // covered by a standing request included, could relaunch it. A household car
+  // this phone has never connected to is therefore learned the first time the
+  // app is opened near it, not in the background.
+  const scan = !suspended && !userSession && !appInBackground() && uncovered(h).length > 0;
   w.setDiscovery(scan ? onDiscovered : null);
   if (want.length && appInBackground()) {
     h.note('trip.link_waiting',
@@ -294,7 +340,7 @@ async function reconcileNow(): Promise<void> {
 
 async function retarget(h: KeeperHost): Promise<void> {
   const epochs = await h.armedParkedEpochs().catch(() => ({} as Record<string, number>));
-  if (paused) return;                                  // signed out while this was reading
+  if (paused) return;                                  // signed out while this was reading: keep nothing
   const cands: WatchCandidate[] = h.candidates().map((c) => ({ ...c, parkedEpochS: epochs[c.deviceId] ?? null }));
   const next = chooseWatchTargets(cands, h.sessionDeviceId());
   const changed = JSON.stringify(next) !== JSON.stringify(targets);
@@ -342,7 +388,7 @@ function onOsLink(id: string, _origin: string): void {
     if (st.transport.id !== id) releaseOffered(id);       // one link at a time
     return;
   }
-  if (st.userDisconnected || userSessionBlocks(id)) { releaseOffered(id); return; }
+  if (released === id || userSessionBlocks(id)) { releaseOffered(id); return; }
   // An attempt is running: if it is for this board it joins or adopts; if not, the install releases this one, and
   // a failed attempt's reconcile picks the offer up again. One merely WAITING on another board's request (a car
   // that is not here) gives way now: this board is here.
@@ -369,14 +415,14 @@ function onDiscovered(d: { id: string; name: string | null }): void {
   const h = host;
   if (!h || !ios()) return;
   const st = h.state();
-  if (st.transport || st.userDisconnected || userSession || h.connectsPending() > 0) return;
+  if (st.transport || userSession || h.connectsPending() > 0 || appInBackground()) return;
   if (targets.some((t) => t.peripheralId === d.id)) return;           // its standing request will complete
   const now = Date.now();
   if (now - (discoveryTried.get(d.id) ?? -Infinity) < DISCOVERY_RETRY_MS) return;
   const cands = h.candidates().map((c) => ({ ...c, parkedEpochS: null }));
   const known = cands.find((c) => c.peripheralId === d.id && c.vehicleId != null && activeBoard(c));
   const b = known ?? boardForAdvert(d.name, cands.filter((c) => c.vehicleId != null));
-  if (!b || rested.has(b.deviceId)) return;
+  if (!b || rested.has(b.deviceId) || d.id === released) return;
   discoveryTried.set(d.id, now);
   h.connect({ id: d.id, deviceId: b.deviceId, name: d.name ?? b.name ?? 'BatteryBuddy', rssi: null, kind: 'ble' },
     b.vehicleId, { origin: autoOrigin(), expect: b.deviceId })
@@ -401,10 +447,11 @@ export function onLinkInstalled(transport: Transport, deviceId: string): void {
   if (!host) return;
   conn = {
     transport, deviceId, syncSettled: false, geofenceSettled: false, geofence: null, countedLinkUp: false,
-    backgroundSinceMs: null,
+    backgroundSinceMs: null, capSinceMs: null,
   };
   if (!ios()) return;
-  const w = watchUsed ? watch() : null;
+  // Whether or not this process has used bleWatch yet: an offer can exist from restoration alone.
+  const w = watch();
   // One link at a time: a second board's offered link (two cars in range) is let go.
   if (w) for (const id of w.offeredIds()) if (id !== transport.id) releaseOffered(id);
   const origin = (transport as { linkOrigin?: string }).linkOrigin ?? 'fresh';
@@ -445,30 +492,40 @@ export function onGeofenceOutcome(deviceId: string, outcome: string): void {
 export function onFrame(deviceId: string, flags: number, nowMs = Date.now()): void {
   if (!host || !ios() || !conn || conn.deviceId !== deviceId || releasing) return;
   const bg = appInBackground();
-  if (!bg) { conn.backgroundSinceMs = null; parked = null; return; }
+  if (!bg) { conn.backgroundSinceMs = null; conn.capSinceMs = null; parked = null; return; }
   if (conn.backgroundSinceMs == null) conn.backgroundSinceMs = nowMs;
-  // Not one of the account's cars (a bench board): the user is done with it once the app is in the background.
-  if (!userSession && targets.length && !isVehicleBoard(conn.transport.id)) {
-    if (nowMs - conn.backgroundSinceMs >= YIELD_AFTER_MS) {
+  // Not one of the account's cars (a bench board): kept while Developer Mode is open (a console capture with the
+  // phone locked); otherwise the user is done with it once the app has been in the background a minute.
+  if (!isVehicleBoard(conn.transport.id)) {
+    if (!developerOpen && !userSession && targets.length && nowMs - conn.backgroundSinceMs >= YIELD_AFTER_MS) {
       void releaseNow('yield', 'the app went to the background: back to waiting for the cars', deviceId);
     }
     return;
   }
-  if (!parkedFrame(flags)) { parked = null; return; }
-  if (!parked || parked.deviceId !== deviceId) parked = { deviceId, accMs: 0, lastFrameMs: nowMs };
-  parked.accMs += Math.min(PARKED_GAP_MS, Math.max(0, nowMs - parked.lastFrameMs));
-  parked.lastFrameMs = nowMs;
-  if (!conn.countedLinkUp) {
-    conn.countedLinkUp = true;
-    const ups = [...(linkUps.get(deviceId) ?? []).filter((t) => nowMs - t < 3600_000), nowMs];
-    linkUps.set(deviceId, ups);
-    if (flapping(ups, nowMs)) { void releaseNow('parked', 'it kept reconnecting while parked', deviceId); return; }
+  const tracking = host.tracking();
+  // The cap's clock runs from the last engine run or recorded route, never from a mere non-parked frame.
+  if ((flags & ENGINE_RUNNING) !== 0 || tracking || conn.capSinceMs == null) conn.capSinceMs = nowMs;
+  if (parkedFrame(flags)) {
+    if (!parked || parked.deviceId !== deviceId) parked = { deviceId, accMs: 0, lastFrameMs: nowMs };
+    parked.accMs += Math.min(PARKED_GAP_MS, Math.max(0, nowMs - parked.lastFrameMs));
+    parked.lastFrameMs = nowMs;
+    if (!conn.countedLinkUp) {
+      conn.countedLinkUp = true;
+      const ups = [...(linkUps.get(deviceId) ?? []).filter((t) => nowMs - t < 3600_000), nowMs];
+      linkUps.set(deviceId, ups);
+      if (flapping(ups, nowMs)) { void releaseNow('parked', 'it kept reconnecting while parked', deviceId); return; }
+    }
+  } else {
+    parked = null;
   }
   if (shouldRest({
-    background: true, parkedForMs: parked.accMs, tracking: host.tracking(),
+    background: true, parkedForMs: parked?.accMs ?? 0, linkedForMs: nowMs - conn.capSinceMs, tracking,
     syncSettled: conn.syncSettled, geofenceSettled: conn.geofenceSettled,
   })) {
-    void releaseNow('parked', `parked ${Math.round(parked.accMs / 60_000)} min`, deviceId);
+    const why = parked && parked.accMs >= PARKED_REST_AFTER_MS
+      ? `parked ${Math.round(parked.accMs / 60_000)} min`
+      : `${Math.round((nowMs - conn.capSinceMs) / 60_000)} min in the background with no engine run`;
+    void releaseNow('parked', why, deviceId);
   }
 }
 
@@ -476,7 +533,7 @@ async function releaseNow(kind: ReleaseKind, why: string, deviceId: string | nul
   if (!host || releasing) return;
   releasing = true;
   const c = conn;
-  if (kind === 'parked' && deviceId) rested.set(deviceId, Date.now());
+  if (kind === 'parked' && deviceId) { rested.set(deviceId, Date.now()); void saveStored(); }
   const detail = c && kind === 'parked'
     ? [why, `sync=${c.syncSettled ? 'done' : 'not finished'}`, `geofence=${c.geofence ?? 'no answer'}`].join(' ')
     : why;
@@ -508,8 +565,10 @@ export function onDisconnected(): void {
  * recording for a departure wants its board's engine signal.
  */
 export function wake(deviceId?: string): void {
+  const had = deviceId ? rested.has(deviceId) : rested.size > 0;
   if (deviceId) { rested.delete(deviceId); linkUps.delete(deviceId); } else { rested.clear(); linkUps.clear(); }
   parked = null;
+  if (had) void saveStored();
   reconcile();
 }
 
@@ -532,9 +591,13 @@ export async function forgetLinkTarget(): Promise<void> {
   parked = null;
   linkUps.clear();
   userSession = null;
+  released = null;
   await saveStored();
   if (watchUsed) { const w = watch(); w?.setStanding([]); w?.setDiscovery(null); }
 }
+
+/** Signed out: nothing connects by itself (autoConnectNearby asks). */
+export function signedOutPause(): boolean { return paused; }
 
 /** Someone signed in (the root layout's auth listener): the account's cars are waited for again. */
 export function resumeLinkTargets(): void {
@@ -546,7 +609,8 @@ export function resumeLinkTargets(): void {
 /** Tests only. */
 export function _resetLinkKeeperForTests(): void {
   host = null; installed = false; targets = []; paused = false; rested.clear(); parked = null; linkUps.clear();
-  conn = null; userSession = null; releasing = false; watchUsed = false; discoveryTried.clear();
+  conn = null; userSession = null; released = null; developerOpen = false; releasing = false; watchUsed = false;
+  discoveryTried.clear();
   reconcileRunning = null; reconcileAgain = false;
 }
 /** Tests only: what the keeper believes. */

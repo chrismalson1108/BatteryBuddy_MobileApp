@@ -22,10 +22,23 @@
  *     the old one is disposed - it rejects ("Operation was cancelled") and its
  *     disposal calls cancelPeripheralConnection on the shared CBPeripheral, so
  *     the NEW request never completes (until its timeout, if it has one).
- *   - cancelDeviceConnection: tears a known link down (a disconnection event
- *     with no error), else disposes the pending request (which rejects) and
- *     rejects itself ("cancelled"). `cancelGate` holds it to model a cancel
- *     that has not landed.
+ *   - connectToDevice is refused unless the radio is PoweredOn (RxBluetoothKit
+ *     BluetoothError(state:) covers unknown, resetting, off, unauthorized).
+ *     A request that times out or fails takes the adapter's onError path:
+ *     onPeripheralDisconnected drops it from connectedPeripherals ("known")
+ *     and fires a disconnection event with no error.
+ *   - cancelDeviceConnection on a peripheral in connectedPeripherals takes the
+ *     CONNECTED branch (BleModule.swift:466-482) - a restored PENDING
+ *     peripheral included (:178-179): it cancels natively, resolves only on
+ *     didDisconnect (never, for a pending one, unless
+ *     `didDisconnectOnPendingCancel`), and does NOT dispose the JS request,
+ *     which is left orphaned in connectingPeripherals - so the next connect
+ *     for that peripheral is cancelled when the orphan is replaced. Otherwise
+ *     it disposes the pending request (which rejects) and rejects itself
+ *     ("cancelled"). `cancelGate` holds it to model a cancel that has not
+ *     landed.
+ *   - setState: listeners hear every change; leaving PoweredOn rejects every
+ *     pending request and drops every link (didDisconnect with an error).
  *   - isDeviceConnected is true only for a link the adapter knows in THIS
  *     process (its connectedPeripherals): one it connected, or one restored.
  *   - restoration: a manager created with restoreStateIdentifier gets
@@ -36,7 +49,10 @@
  *     writes, an empty bulk transfer per request, and a TELEMETRY notify every
  *     500 ms while subscribed - removing the monitor writes the CCCD off and
  *     the notifies stop (arduino-esp32 BLECharacteristic::notify checks it).
- *     `dead` is a board iOS still thinks is connected that answers nothing.
+ *     `dead` is a board iOS still thinks is connected that answers nothing;
+ *     `mute` answers discovery and reads but sends no telemetry frame.
+ *   - restoration lists the peripherals in `restoreOrder` (CoreBluetooth's own
+ *     order is undocumented).
  */
 
 import { BulkFrameType, BulkOp, GATT, type DeviceInfo, type Telemetry } from '../src/device/contract';
@@ -96,6 +112,8 @@ export class FakeBoard {
   otherCentral = false;
   /** iOS still believes in the link, but the board answers nothing (a board mid-reset). */
   dead = false;
+  /** Answers discovery and reads, but never sends a telemetry frame. */
+  mute = false;
   /** Who is connected: this phone, another, or nobody (advertising). */
   connected: 'us' | 'other' | null = null;
   telemetrySubscribed = false;
@@ -139,7 +157,7 @@ export class FakeBoard {
   /** @internal */ startTicking(): void {
     if (this.tick || !this.telemetrySubscribed || this.connected !== 'us') return;
     this.tick = setInterval(() => {
-      if (this.connected !== 'us' || !this.telemetrySubscribed || this.dead) return;
+      if (this.connected !== 'us' || !this.telemetrySubscribed || this.dead || this.mute) return;
       this.ios.notify(this.peripheralId, GATT.TELEMETRY, b64(encodeTelemetry(this.telemetry())));
     }, TELEMETRY_MS);
     (this.tick as unknown as { unref?: () => void }).unref?.();
@@ -192,6 +210,11 @@ export class FakeIos {
   relaunchDue = false;
   state = 'PoweredOn';
   cancelGate: Promise<void> | null = null;
+  /** Does CoreBluetooth call didDisconnect when a PENDING connection is cancelled? Unknown; default no. */
+  didDisconnectOnPendingCancel = false;
+  /** The order restoreStateFunction lists the restored peripherals in. */
+  restoreOrder: 'connected-first' | 'pending-first' = 'connected-first';
+  private stateListeners = new Set<(s: string) => void>();
   counters: Counters = {
     nativeConnects: new Map(), cancels: new Map(), linkUps: new Map(),
     notifications: 0, notificationsInBackground: 0, backgroundWakes: 0, relaunches: 0,
@@ -233,8 +256,10 @@ export class FakeIos {
       private alive() { return ios.proc?.mgr === this; }
       async state() { return ios.state; }
       onStateChange(cb: (s: string) => void, emit = false) {
-        if (emit && this.alive()) cb(ios.state);
-        return { remove() {} };
+        if (!this.alive()) return { remove() {} };
+        ios.stateListeners.add(cb);
+        if (emit) cb(ios.state);
+        return { remove: () => { ios.stateListeners.delete(cb); } };
       }
       connectToDevice(id: string, opts?: { timeout?: number } | null) { return this.alive() ? ios.connect(id, opts ?? null) : never(); }
       cancelDeviceConnection(id: string) { return this.alive() ? ios.cancel(id) : never(); }
@@ -259,7 +284,9 @@ export class FakeIos {
     this.restoreId = id;
     const fn = opts?.restoreStateFunction;
     if (id && typeof fn === 'function') {
-      const restored = preserved ? [...new Set([...this.links, ...this.pending])] : null;
+      const restored = !preserved ? null : this.restoreOrder === 'connected-first'
+        ? [...new Set([...this.links, ...this.pending])]
+        : [...new Set([...this.pending, ...this.links])];
       // The native event arrives after createClient, never inside the constructor.
       Promise.resolve().then(() => {
         if (this.proc !== proc) return;
@@ -279,6 +306,7 @@ export class FakeIos {
     const proc = this.proc;
     this.proc = null;
     this.scan = null;
+    this.stateListeners.clear();
     if (proc) for (const r of proc.reqs.values()) if (r.timer) clearTimeout(r.timer);
     for (const b of this.boards.values()) b.stopTicking();
     if (this.restoreId && !opts.forceQuit) {
@@ -301,7 +329,12 @@ export class FakeIos {
     if (!proc) return new Promise(() => { /* a manager from a process iOS has ended: nothing answers */ });
     this.bump(this.counters.nativeConnects, pid);
     this.connectCalls.push([pid, opts?.timeout ?? null]);
-    this.log.push(`connect ${pid}${opts?.timeout ? ` timeout=${opts.timeout}` : ''}`); if (process.env.BLE_TRACE) console.log(new Error("connect").stack?.split("\n").slice(2,9).join("\n"));
+    this.log.push(`connect ${pid}${opts?.timeout ? ` timeout=${opts.timeout}` : ''}`);
+    if (this.state !== 'PoweredOn') {
+      // RxBluetoothKit refuses at once outside PoweredOn; the adapter's onError path runs.
+      this.onConnectError(proc, pid);
+      return Promise.reject(Object.assign(new Error(`BluetoothLE is in ${this.state} state`), { errorCode: 102 }));
+    }
     return new Promise((resolve, reject) => {
       const req: Req = { pid, resolve, reject, settled: false, timer: null };
       const settle = (fn: () => void) => { if (req.settled) return; req.settled = true; if (req.timer) clearTimeout(req.timer); fn(); };
@@ -326,9 +359,11 @@ export class FakeIos {
       }
       if (opts?.timeout) {
         req.timer = setTimeout(() => {
-          settle(() => reject(Object.assign(new Error('Operation timed out'), { errorCode: 3 })));
+          // onError (onPeripheralDisconnected), then the disposal cancels the CoreBluetooth request.
           if (proc.reqs.get(pid) === req) proc.reqs.delete(pid);
           if (!this.links.has(pid)) this.pending.delete(pid);
+          this.onConnectError(proc, pid);
+          settle(() => reject(Object.assign(new Error('Operation timed out'), { errorCode: 3 })));
         }, opts.timeout);
       }
       (req as any).settle = settle;
@@ -338,6 +373,7 @@ export class FakeIos {
 
   /** @internal */ tryComplete(pid: string): void {
     const b = this.boards.get(pid);
+    if (this.state !== 'PoweredOn') return;
     if (!b || !this.pending.has(pid) || !b.inRange || b.connected != null || b.otherCentral) return;
     this.pending.delete(pid);
     this.links.add(pid);
@@ -358,12 +394,28 @@ export class FakeIos {
     }
   }
 
+  /** The adapter's connect onError: onPeripheralDisconnected - out of connectedPeripherals, a disconnection event. */
+  private onConnectError(proc: Proc, pid: string): void {
+    proc.known.delete(pid);
+    for (const l of [...(proc.disconnectListeners.get(pid) ?? [])]) {
+      try { l(null, this.device(pid)); } catch { /* a listener's own failure */ }
+    }
+  }
+
   /** @internal */ cancel(pid: string): Promise<unknown> {
     const proc = this.proc;
     if (!proc) return Promise.reject(new Error('Operation was cancelled'));
     this.bump(this.counters.cancels, pid);
     this.log.push(`cancel ${pid}`);
     if (proc.known.has(pid)) {
+      // The CONNECTED branch: cancelPeripheralConnection, resolved on didDisconnect. The JS request (if any) is
+      // NOT disposed: it stays in connectingPeripherals, orphaned.
+      if (!this.links.has(pid)) {
+        this.pending.delete(pid);
+        if (!this.didDisconnectOnPendingCancel) return new Promise(() => { /* no didDisconnect for a pending one */ });
+        proc.known.delete(pid);
+        return Promise.resolve(this.device(pid));
+      }
       const land = () => {
         proc.known.delete(pid);
         if (this.links.has(pid)) this.unlink(pid, null);
@@ -397,6 +449,37 @@ export class FakeIos {
     sc.cb(null, { id: b.peripheralId, name: b.advertisedName, localName: b.advertisedName, serviceUUIDs: [GATT.SERVICE] });
   }
 
+  /**
+   * Bluetooth changes state (the user's switch, a reset). Listeners hear it;
+   * leaving PoweredOn rejects every pending request (RxBluetoothKit's ensure)
+   * and drops every link.
+   */
+  setState(s: string): void {
+    this.state = s;
+    this.log.push(`state ${s}`);
+    const proc = this.proc;
+    if (s !== 'PoweredOn') {
+      if (proc) {
+        for (const [pid, req] of [...proc.reqs]) {
+          if (req.settled) continue;
+          proc.reqs.delete(pid);
+          this.onConnectError(proc, pid);
+          (req as any).settle(() => req.reject(Object.assign(new Error('BluetoothLE is powered off'), { errorCode: 102 })));
+        }
+      }
+      this.pending.clear();
+      for (const pid of [...this.links]) { this.proc?.known.delete(pid); this.unlink(pid, { errorCode: 201, message: 'Bluetooth turned off' }); }
+    }
+    for (const l of [...this.stateListeners]) { try { l(s); } catch { /* a listener's own failure */ } }
+  }
+
+  /** The link is gone with no event reaching the app (a restored link whose disconnection nobody monitors yet). */
+  dropLinkSilently(pid: string): void {
+    this.links.delete(pid);
+    const b = this.boards.get(pid);
+    if (b) { if (b.connected === 'us') b.connected = null; b.telemetrySubscribed = false; b.stopTicking(); }
+  }
+
   /** The link drops on its own (out of range, a reset): a disconnection event with no error, as the adapter sends. */
   dropLink(pid: string): void {
     if (!this.links.has(pid)) return;
@@ -423,7 +506,7 @@ export class FakeIos {
       }
     }
     // The board re-advertises: another request (another phone's, in a real car) can have it.
-    if (b && b.inRange) { this.tryComplete(pid); if (b.advertising) this.reportAdvert(b); }
+    if (b && b.inRange && this.state === 'PoweredOn') { this.tryComplete(pid); if (b.advertising) this.reportAdvert(b); }
   }
 
   /** @internal */ listen(pid: string, cb: Listener) {
