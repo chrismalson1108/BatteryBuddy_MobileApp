@@ -19,6 +19,24 @@ section Z for the current state.
 
 ---
 
+## E44. Raised by Luke (via Chris), 2026-11-15: "the reported Rin does not seem to be normalized? Today is cold, and it reads a bit higher as expected but it should be adjusted to 25C? We can certainly change our gain factors with this though". ANSWERED; change PROPOSED
+
+**Display.** "Resistance" on the vehicle card and in lists is the MEASURED R at the board's temperature. R25 appears on the crank screen and is what health uses.
+
+**The correction itself over-corrects in the cold on this hardware.** CDR gains are 1.20 at 0 °C (−0.8 %/°C below 25 °C) and 0.95 at 60 °C. On Luke's 1c8f5733cfae (38 valid starts since 10-29, 8.1-50.9 °C), measured R moves −0.16 %/°C, and −0.07 %/°C on rested-8h+ starts only.
+- The 11-15 18:15 start reads 5.772 mΩ at 8.1 °C, which CDR normalises to 5.086 mΩ, below every warm start.
+- Mean R25 below 21 °C is 5.19 under CDR, against 5.45 at 21-35 °C. A single linear −0.17 %/°C about 25 °C gives 5.47 against 5.48.
+- **Scatter (CV) on cfae:** none 3.14 %, CDR 3.37 %, linear −0.17 %/°C 2.51 %.
+- **On 733a (75 starts, 21-67 °C, no cold data):** CDR 2.43 %, linear 2.48 %, equivalent.
+
+**Caveat.** The temperature is the board's, in the engine bay, not the battery's. Warm restarts read the board hotter than the battery, so rested starts are the clean evidence. Data below 8 °C: none.
+
+**Proposed (needs Chris/Luke):**
+- Replace the CDR four-point gains with a fitted linear coefficient in BOTH `sohReference.cdrTempFactor` and firmware `Estimate.h tempFactor`, which are pinned equal.
+- Backtest the change, and refit as winter data arrives.
+- Keep the Rough cap and wide band outside the checked range, now about 8-67 °C.
+- Show R25 as the headline resistance, with measured R and temperature beneath.
+
 ## E43. Asked for by Chris, 2026-11-15: the app reconnects to the monitor by itself in the background, so trips record properly. SHIPPED in JS build 80 (PR #134 at 6c76ded, published 2026-11-15 22:56Z) after three ship-gate review rounds. Not yet run on a real iPhone
 
 "Can we have the mobile app automatically reconnect to the monitor by itself in the background? We can do new builds ... do whatever you need to so that these trips are properly recorded and things are working in the background as needed. I trust your judgment."
