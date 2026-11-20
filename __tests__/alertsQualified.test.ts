@@ -728,11 +728,11 @@ describe('TEM-6(4), SOH-13 and D19 wording', () => {
   test('temperature_extreme: the board\'s own temperature; engine bay only on a car; trip 55, clear 48 unchanged', () => {
     const a = one(ctx({ vehicleName: 'Falcon', telemetry: telem({ tempC: 58.7 }), onCar: true }), 'temperature_extreme')!;
     expect([a.severity, a.title, a.body]).toEqual(['warn', 'Falcon: monitor board running hot',
-      'The monitor\'s board reads 59 °C. This is the board\'s own temperature - it runs several degrees warmer than the air around it - not the battery\'s. In an engine bay, heat soak after a drive is normal. Sustained heat shortens battery life.']);
+      'The monitor\'s board reads 59 °C. This is the board\'s own temperature - it can run several degrees warmer than the air around it - not the battery\'s. In an engine bay, heat soak after a drive is normal. Sustained heat shortens battery life.']);
     for (const onCar of [false, null, undefined]) {
       const b = one(ctx({ vehicleName: 'Bat test', telemetry: telem({ tempC: 58.7 }), onCar }), 'temperature_extreme')!;
       expect([b.severity, b.title, b.body]).toEqual(['warn', 'Bat test: monitor board running hot',
-        'The monitor\'s board reads 59 °C. This is the board\'s own temperature - it runs several degrees warmer than the air around it - not the battery\'s. Sustained heat shortens a battery\'s life.']);
+        'The monitor\'s board reads 59 °C. This is the board\'s own temperature - it can run several degrees warmer than the air around it - not the battery\'s. Sustained heat shortens a battery\'s life.']);
       expect(b.body).not.toMatch(/engine bay|air temperature/i);
     }
     expect(kinds(ctx({ telemetry: telem({ tempC: 55 }) }))).not.toContain('temperature_extreme');

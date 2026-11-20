@@ -19,7 +19,7 @@ import { exclusionIndex, type DqAnnotation } from '../../domain/dataQuality';
 import { isWeakCrank } from '../../domain/crankQuality';
 import { chargeFigure, displaySoh, headlineWindow, internalResistance, notAStart, partlyRecorded, PARTLY_RECORDED_TEXT, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
 import { ALTERNATOR_OK, isChemistry, ocvSlopeHint } from '../../domain/chemistry';
-import { alternatorLowFloorV } from '../../domain/alerts';
+import { AGM_ADVISORY, alternatorLowFloorV } from '../../domain/alerts';
 import { parkedDraw, type ParkedDraw, type ParkTempRow } from '../../domain/parasitic';
 import { currentOffsetBandA, type OffsetCal } from '../../domain/bands';
 import { lastReportedRestart } from '../../domain/lastRestart';
@@ -1320,7 +1320,7 @@ export default function VehicleScreen() {
           </Card>
         ) : null}
         {isLive && telemetry ? (
-          <LiveCard telemetry={telemetry} zeroed={device?.zeroed} cal={offsetCal} tempC={liveTempC} ratedAh={battery?.rated_ah ?? null} />
+          <LiveCard telemetry={telemetry} zeroed={device?.zeroed} cal={offsetCal} tempC={liveTempC} ratedAh={battery?.rated_ah ?? null} chemistry={chemOk ? chem : null} />
         ) : null}
         {/* A board commissioned before it got the wifi16 firmware: offer setup once, dismissibly
             (domain/wifiUplink.showWifiPromptCard). Never for a 4 MB board, never once configured. */}
@@ -2323,12 +2323,14 @@ function ViaWifiCard({ view, refreshError, cal, tempStuck }: {
  * band and the alternator floor then take their unknown-temperature forms,
  * never a stuck sensor's value.
  */
-function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh }: {
+function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh, chemistry }: {
   telemetry: NonNullable<ReturnType<typeof useApp.getState>['telemetry']>;
   zeroed: number | null | undefined;
   cal: OffsetCal;
   tempC: number | null;
   ratedAh: number | null;
+  /** E45: the battery's chemistry; an AGM gets a note that the healthy band shown is not an AGM's charging target. */
+  chemistry?: Chemistry | null;
 }) {
   const t = useTheme();
   const running = (telemetry.flags & TFlag.ENGINE_RUNNING) !== 0;
@@ -2382,6 +2384,12 @@ function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh }: {
       {altBad ? (
         <Caption style={{ marginTop: space.sm, color: t.watch }}>
           Charging voltage is outside the healthy {lowFloor.toFixed(2)}–{ALTERNATOR_OK.max} V band.
+        </Caption>
+      ) : null}
+      {/* E45: the band above is any alternator's; an AGM is charged higher (the AGM advisory's AGM_ADVISORY.chargeV). */}
+      {running && charging && chemistry === Chemistry.AGM && volts != null && volts < AGM_ADVISORY.chargeV ? (
+        <Caption style={{ marginTop: space.sm }}>
+          {`An AGM battery is normally charged at ${AGM_ADVISORY.chargeV.toFixed(1)} V or more when the monitor is ${AGM_ADVISORY.coolMaxC} °C or cooler; ${volts.toFixed(2)} V keeps it running but may not bring it to full.`}
         </Caption>
       ) : null}
       {caveat ? <Caption style={{ marginTop: space.sm }}>{caveat}</Caption> : null}

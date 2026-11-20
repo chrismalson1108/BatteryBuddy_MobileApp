@@ -321,7 +321,7 @@ describe('charge, crank, parked-draw and sensor alerts on the real fixtures (in-
   test('temperature_extreme: the same open times, with the board-temperature wording', () => {
     const t = AFTER[F733].telemetry;
     expect(t.episodes.temperature_extreme).toBe(53);
-    expect(t.bodies.temperature_extreme).toMatch(/^The monitor's board reads \d+ °C\. This is the board's own temperature - it runs several degrees warmer than the air around it - not the battery's\. Sustained heat shortens a battery's life\.$/);
+    expect(t.bodies.temperature_extreme).toMatch(/^The monitor's board reads \d+ °C\. This is the board's own temperature - it can run several degrees warmer than the air around it - not the battery's\. Sustained heat shortens a battery's life\.$/);
   });
 
   test('temp_sensor_fault: raised every hour while 733a\'s TEMP_FROZEN annotation is open (the fixture\'s, from 2026-10-18 11:12:37Z), never before', () => {

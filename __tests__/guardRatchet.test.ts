@@ -460,6 +460,9 @@ const BOUNDARY_BASES: Record<string, unknown> = {
   cdrBandSteps: CDR_BAND_STEPS,
 };
 
+/** E45: three 12 h rests over eight days, all under 80 % (the AGM advisory's synthetic evidence). */
+const AGM_RESTS = [{ atS: NOW - 8 * 86400, pct: 64 }, { atS: NOW - 4 * 86400, pct: 70 }, { atS: NOW - 86400, pct: 77 }];
+
 /**
  * Alert contexts on which today's rules RAISE. D51: alerts never get rarer,
  * so each must keep raising its kind at no lower severity.
@@ -481,7 +484,9 @@ const RAISE_VECTORS: Record<string, AlertContext> = {
   // OPEN_WORK E45: sustained 360 s (was 120 s): alternator_fault now waits SUSTAIN_ALTERNATOR_FAULT_S (300 s), past a
   // key-on engine stop and the firmware's 120 s engine hold (the Camry's false critical, 2026-11-09). The 120 s
   // context is kept as a SILENCE below ('alternator-fault-key-on-stop').
-  'alternator-fault': ctx({ telemetry: telem({ volts: 12.5, amps: -10, flags: TFlag.ENGINE_RUNNING }), firstSeen: { alternator_fault: NOW - 360 } }),
+  // ... and with the car seen MOVING during the window (review R-A4 S3): only then is it critical. The same context
+  // without motion is 'alternator-fault-no-motion' below, a WARN.
+  'alternator-fault': ctx({ telemetry: telem({ volts: 12.5, amps: -10, flags: TFlag.ENGINE_RUNNING }), firstSeen: { alternator_fault: NOW - 360 }, movingDuringFault: true }),
   'sensor-fault': ctx({ telemetry: telem({ amps: 5 }) }),
   'temperature-extreme': ctx({ telemetry: telem({ tempC: 60 }) }),
   'battery-age': ctx({ installedAt: NOW - 6 * 365.25 * 86400 }),
@@ -490,11 +495,14 @@ const RAISE_VECTORS: Record<string, AlertContext> = {
   'rin-jump': ctx({ rinJump: true }),
   // OPEN_WORK E45 (appended, a tightening): the AGM charging advisory (info), on the Corolla's shape - every 12 h rest
   // under 80 % on the AGM table, every charging hour's top under 14.2 V.
-  'agm-undercharge': ctx({ chemistry: Chemistry.AGM, agmCharging: { restPcts: [64, 70, 77], chargingMaxV: [13.99, 13.9, 14.09] } }),
-  // OPEN_WORK E45 (appended): a NEW battery on the rated basis keeps raising soh_watch / soh_replace at the same
-  // severity; only the wording says to check the rating.
-  'soh-watch-new-battery-rated': ctx({ soh: soh({ soh: 0.674, band: 'watch', basis: 'rated' }), installedAt: NOW - 2 * 86400 }),
-  'soh-replace-new-battery-rated': ctx({ soh: soh({ soh: 0.40, band: 'replace', basis: 'rated' }), installedAt: NOW - 2 * 86400 }),
+  // Review S2: rests spanning 8 days, cool charging hours only.
+  'agm-undercharge': ctx({ chemistry: Chemistry.AGM, agmCharging: { rests: AGM_RESTS, coolChargingMaxV: [13.99, 13.9, 14.09] } }),
+  // OPEN_WORK E45 (appended): a NEW battery (a replacement, review S1) on the rated basis keeps raising soh_watch /
+  // soh_replace at the same severity; only the wording says to check the rating.
+  'soh-watch-new-battery-rated': ctx({ soh: soh({ soh: 0.674, band: 'watch', basis: 'rated' }), installedAt: NOW - 2 * 86400, replacedRecently: true, ratedCca: 640, chemistry: Chemistry.Flooded }),
+  'soh-replace-new-battery-rated': ctx({ soh: soh({ soh: 0.40, band: 'replace', basis: 'rated' }), installedAt: NOW - 2 * 86400, replacedRecently: true, ratedCca: 640, chemistry: Chemistry.Flooded }),
+  // Review R-A4 S3 (appended): without motion evidence alternator_fault is still raised, as a WARN.
+  'alternator-fault-no-motion': ctx({ telemetry: telem({ volts: 12.5, amps: -10, flags: TFlag.ENGINE_RUNNING }), firstSeen: { alternator_fault: NOW - 360 } }),
 };
 
 /** Contexts on which an alert must NOT raise: the "never publish an unguarded number" side. */
@@ -524,10 +532,12 @@ const NEVER_RAISE_VECTORS: Record<string, [AlertContext, AlertKind[]]> = {
   // A key-on engine stop held 120 s (ENGINE_RUNNING without CHARGING under 13.0 V): not an alternator fault.
   'alternator-fault-key-on-stop': [ctx({ telemetry: telem({ volts: 12.42, amps: -9.3, flags: TFlag.ENGINE_RUNNING }), firstSeen: { alternator_fault: NOW - 120 } }), ['alternator_fault']],
   // The AGM advisory: never on a flooded battery, never with one good charging hour, never on thin evidence.
-  'agm-flooded': [ctx({ chemistry: Chemistry.Flooded, agmCharging: { restPcts: [64, 70, 77], chargingMaxV: [13.99, 13.9, 14.09] } }), ['agm_undercharge']],
-  'agm-good-plateau': [ctx({ chemistry: Chemistry.AGM, agmCharging: { restPcts: [64, 70, 77], chargingMaxV: [13.99, 14.45, 14.09] } }), ['agm_undercharge']],
-  'agm-one-full-rest': [ctx({ chemistry: Chemistry.AGM, agmCharging: { restPcts: [64, 85, 77], chargingMaxV: [13.99, 13.9, 14.09] } }), ['agm_undercharge']],
-  'agm-thin-evidence': [ctx({ chemistry: Chemistry.AGM, agmCharging: { restPcts: [64, 70], chargingMaxV: [13.99, 13.9, 14.09] } }), ['agm_undercharge']],
+  'agm-flooded': [ctx({ chemistry: Chemistry.Flooded, agmCharging: { rests: AGM_RESTS, coolChargingMaxV: [13.99, 13.9, 14.09] } }), ['agm_undercharge']],
+  'agm-good-plateau': [ctx({ chemistry: Chemistry.AGM, agmCharging: { rests: AGM_RESTS, coolChargingMaxV: [13.99, 14.45, 14.09] } }), ['agm_undercharge']],
+  'agm-one-full-rest': [ctx({ chemistry: Chemistry.AGM, agmCharging: { rests: AGM_RESTS.map((r, i) => (i === 1 ? { ...r, pct: 85 } : r)), coolChargingMaxV: [13.99, 13.9, 14.09] } }), ['agm_undercharge']],
+  'agm-thin-evidence': [ctx({ chemistry: Chemistry.AGM, agmCharging: { rests: AGM_RESTS.slice(0, 2), coolChargingMaxV: [13.99, 13.9, 14.09] } }), ['agm_undercharge']],
+  // Review S2a: three rests in three days is too thin (the Corolla met three of each in about three days).
+  'agm-short-span': [ctx({ chemistry: Chemistry.AGM, agmCharging: { rests: AGM_RESTS.map((r, i) => ({ ...r, atS: NOW - (3 - i) * 86400 })), coolChargingMaxV: [13.99, 13.9, 14.09] } }), ['agm_undercharge']],
 };
 
 /** Open alerts that must stay open: clearing must not get easier. */

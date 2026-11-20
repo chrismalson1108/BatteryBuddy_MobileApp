@@ -462,6 +462,8 @@
    "probe": "alerts.raiseVectors",
    "value": [
     "agm-undercharge:agm_undercharge:info+",
+    "alternator-fault-no-motion:alternator_fault:info+",
+    "alternator-fault-no-motion:alternator_fault:warn+",
     "alternator-fault:alternator_fault:critical+",
     "alternator-fault:alternator_fault:info+",
     "alternator-fault:alternator_fault:warn+",
@@ -511,7 +513,7 @@
     "temperature-extreme:temperature_extreme:warn+"
    ],
    "looserIs": "removed",
-   "why": "Gate semantics, D51 (alerts never get rarer): contexts on which today's rules raise, as '<vector>:<family>:<severity>+' for every severity at or below the one raised. soh_watch/soh_replace are family 'soh' and soc_low/soc_critical family 'soc' (one condition at two severities); every other kind is its own family. So an escalation (watch -> replace, low -> critical) only ADDS an element - a tightening - while a lost raise, a lowered severity or a de-escalation loses one. The vectors sit at fixed points (the parasitic ones 1 mA over today's point rules); the raise and clear BOUNDARIES are pinned by the alerts.*Below / *Above / *AboveA probe entries. OPEN_WORK E45 (appended, tightenings): agm-undercharge (info), soh-watch-new-battery-rated and soh-replace-new-battery-rated (a new battery on the rated basis still raises, at the same severity).",
+   "why": "Gate semantics, D51 (alerts never get rarer): contexts on which today's rules raise, as '<vector>:<family>:<severity>+' for every severity at or below the one raised. soh_watch/soh_replace are family 'soh' and soc_low/soc_critical family 'soc' (one condition at two severities); every other kind is its own family. So an escalation (watch -> replace, low -> critical) only ADDS an element - a tightening - while a lost raise, a lowered severity or a de-escalation loses one. The vectors sit at fixed points (the parasitic ones 1 mA over today's point rules); the raise and clear BOUNDARIES are pinned by the alerts.*Below / *Above / *AboveA probe entries. OPEN_WORK E45 (appended, tightenings): agm-undercharge (info), soh-watch-new-battery-rated and soh-replace-new-battery-rated (a new battery on the rated basis still raises, at the same severity). Review R-A4 S3 (appended): alternator-fault-no-motion (a WARN: without the car seen moving the board cannot tell a dead alternator from a key left on).",
    "addedBy": "B0.1"
   },
   {
@@ -523,6 +525,7 @@
     "agm-flooded:agm_undercharge",
     "agm-good-plateau:agm_undercharge",
     "agm-one-full-rest:agm_undercharge",
+    "agm-short-span:agm_undercharge",
     "agm-thin-evidence:agm_undercharge",
     "alternator-fault-key-on-stop:alternator_fault",
     "alternator-unsustained:alternator_low",
@@ -552,7 +555,7 @@
     "soh-unknown-band:soh_watch"
    ],
    "looserIs": "removed",
-   "why": "Gate semantics: contexts that must not raise (health band 'unknown', an unzeroed or unknown-zero current channel, an unsettled rest, a zero-frame or rail record, no waveform, missing readings, unsustained, unrested, unconfident). Listed pairs are the silences; losing one publishes an unguarded alert. OPEN_WORK E45 (appended): parasitic-legacy-rest-only and parasitic-no-park-clock (the legacy rest clock alone never settles a park), alternator-fault-key-on-stop (a 120 s key-on engine stop), and agm-flooded / agm-good-plateau / agm-one-full-rest / agm-thin-evidence (the AGM advisory's silences).",
+   "why": "Gate semantics: contexts that must not raise (health band 'unknown', an unzeroed or unknown-zero current channel, an unsettled rest, a zero-frame or rail record, no waveform, missing readings, unsustained, unrested, unconfident). Listed pairs are the silences; losing one publishes an unguarded alert. OPEN_WORK E45 (appended): parasitic-legacy-rest-only and parasitic-no-park-clock (the legacy rest clock alone never settles a park), alternator-fault-key-on-stop (a 120 s key-on engine stop), and agm-flooded / agm-good-plateau / agm-one-full-rest / agm-thin-evidence (the AGM advisory's silences). Review R-A4 S2a (appended): agm-short-span (three rests in three days).",
    "addedBy": "B0.1"
   },
   {
@@ -5849,11 +5852,11 @@
    "addedBy": "E8",
    "supersededBy": "probe.inputsDigestE45",
    "stricterProof": {
-    "decision": "OPEN_WORK.md E45: Chris, 2026-11-20 (\"make all the changes that you need to\"), after the E44 audit: the parasitic point rule is gated on the board's park clock (A4), and alternator_fault is sustained beyond the firmware's 120 s engine hold (A4).",
-    "argument": "Four synthetic inputs are restated, none loosened in what they test. raise:parasitic-critical, raise:parasitic-warn and boundary:parasiticAt (parasiticAt) gain parkQuietS 3600: 'settled an hour' is now the park's own quiet (AlertContext.parkQuietS, the board's park clock from this connection or the phone's watched quiet) instead of the legacy socState.restedSeconds, which carried a 43,200 s seed into a park the board put at 235 s (the Corolla's false critical, 2026-11-17 00:25:26Z, E44). The same contexts raise the same kinds at the same severities and the boundary probes find the same 0.15 / 0.085 A (alerts.raiseVectors, alerts.parasiticCriticalAboveA, alerts.parasiticWarnAboveA unchanged). raise:alternator-fault is sustained 360 s instead of 120 s: SUSTAIN_ALTERNATOR_FAULT_S is 300 s (the Camry's false critical, 2026-11-09 ~00:55Z: a ~65 s key-on engine stop reads ENGINE_RUNNING without CHARGING). Its old 120 s context is kept as a new SILENCE (neverRaise:alternator-fault-key-on-stop) and the legacy-clock context as two more (neverRaise:parasitic-legacy-rest-only, parasitic-no-park-clock). THIS IS A LOOSENING of two alerts and is named as one: on those two contexts the alerts no longer raise, by decision. Every other input hash is identical; the appended E45 vectors (agm-*, soh-*-new-battery-rated, the three silences) are tightenings.",
+    "decision": "OPEN_WORK.md E45: Chris, 2026-11-20 (\"make all the changes that you need to\"), after the E44 audit: the parasitic point rule is gated on the board's park clock (A4), and alternator_fault is sustained beyond the firmware's 120 s engine hold (A4); the lead's review decisions on that delegation (R-A4 B1, S3): the board's cumulative park clock only while this phone saw the link quiet, and alternator_fault critical only with the car seen moving.",
+    "argument": "Four synthetic inputs are restated. raise:parasitic-critical, raise:parasitic-warn and boundary:parasiticAt (parasiticAt) gain parkQuietS 3600: 'settled an hour' is now the park's own quiet (AlertContext.parkQuietS; alertInputs.pointRuleQuietS gives it only to a frame under 0.5 A, from the board's park clock while this phone has seen every frame of the link quiet, else from the phone's own continuous quiet) instead of the legacy socState.restedSeconds, which carried a 43,200 s seed into a park the board put at 235 s (the Corolla's false critical, 2026-11-17 00:25:26Z, E44). The same contexts raise the same kinds at the same severities and the boundary probes find the same 0.15 / 0.085 A (alerts.raiseVectors, alerts.parasiticCriticalAboveA, alerts.parasiticWarnAboveA unchanged). raise:alternator-fault is sustained 360 s instead of 120 s and carries movingDuringFault true: SUSTAIN_ALTERNATOR_FAULT_S is 300 s (the Camry's false critical, 2026-11-09 ~00:55Z: a ~65 s key-on engine stop reads ENGINE_RUNNING without CHARGING), and the alert is CRITICAL only with the car seen moving in the window (review R-A4 S3: a key left on with the engine off, or lights left on after a drive, holds the board's RunningNotCharging indefinitely; the only alternator_fault ever raised in production was false). Without motion the same context still raises alternator_fault, as a WARN (raise:alternator-fault-no-motion). The old 120 s context is a new SILENCE (neverRaise:alternator-fault-key-on-stop) and the legacy-clock context two more (neverRaise:parasitic-legacy-rest-only, parasitic-no-park-clock). THIS IS A LOOSENING of two alerts, by decision, and is named as one: parasitic_drain no longer settles on the legacy clock, and alternator_fault waits 300 s and is critical only with motion evidence. Every other input hash is identical; the appended E45 vectors (agm-* with the review's span and cool-hour evidence, soh-*-new-battery-rated as replacements, alternator-fault-no-motion, agm-short-span, the three silences) are tightenings.",
     "map": {
      "boundary:parasiticAt:1d58a7151e995edb": "boundary:parasiticAt:e3cbe03153b3c736",
-     "raise:alternator-fault:5dd39d7d35e73846": "raise:alternator-fault:7c43eef1c9101e66",
+     "raise:alternator-fault:5dd39d7d35e73846": "raise:alternator-fault:0c3514d0cac2f73a",
      "raise:parasitic-critical:d7e0a7ccb4d361b8": "raise:parasitic-critical:24595d60fb67b245",
      "raise:parasitic-warn:03d92fae9126a500": "raise:parasitic-warn:6b04d25ffac201ef"
     }
@@ -5935,10 +5938,11 @@
     "loadedGate:loaded-anchor-temp-invalid:793f8c5f3981118c",
     "loadedGate:loaded-low-anchor-high-own-v-rest:2a63a30c7243c5ed",
     "loadedGate:loaded-no-anchor:81a855e60191ed48",
-    "neverRaise:agm-flooded:19f8e328970b5088",
-    "neverRaise:agm-good-plateau:607e321b829d3e7f",
-    "neverRaise:agm-one-full-rest:97be373df28de072",
-    "neverRaise:agm-thin-evidence:6babe2838f211157",
+    "neverRaise:agm-flooded:ed4bc1146a194d60",
+    "neverRaise:agm-good-plateau:adafa6a10e8e8c56",
+    "neverRaise:agm-one-full-rest:224f4e99cca8c02f",
+    "neverRaise:agm-short-span:b48589dd72626a3a",
+    "neverRaise:agm-thin-evidence:43533004cc36a33d",
     "neverRaise:alternator-fault-key-on-stop:f8e0c9bbd467f872",
     "neverRaise:alternator-unsustained:cbbbbc26e7c05697",
     "neverRaise:crank-weak-no-wave:ed2097f6ab863500",
@@ -5990,8 +5994,9 @@
     "r3:r3-gap-3h-plus-60s:5efaf4bbc2cf0b14",
     "r3:r3-rest-3.5h-not-direct:640a99082175b8d3",
     "r3:r3-rest-ended-by-engine:f2bb3a98c8e2811b",
-    "raise:agm-undercharge:075745c9d4b2dc8d",
-    "raise:alternator-fault:7c43eef1c9101e66",
+    "raise:agm-undercharge:8e69542e15aa9ae3",
+    "raise:alternator-fault-no-motion:7c43eef1c9101e66",
+    "raise:alternator-fault:0c3514d0cac2f73a",
     "raise:alternator-high:56ce5f935e7d9c92",
     "raise:alternator-low:65b679ce4a0b2f3e",
     "raise:battery-age:96e66e17333da7ac",
@@ -6006,10 +6011,10 @@
     "raise:soc-critical:4a0f902e50e541af",
     "raise:soc-low-at-confidence-gate:5b2508e11970cbc5",
     "raise:soc-low:d71d386274398923",
-    "raise:soh-replace-new-battery-rated:a37f366f661661c5",
+    "raise:soh-replace-new-battery-rated:441ef76c0e578ab2",
     "raise:soh-replace:ccc7e7864cda9ca3",
     "raise:soh-watch-at-confidence-gate:b69c1b18ce1f1c6a",
-    "raise:soh-watch-new-battery-rated:390dcbb19ccd8d4d",
+    "raise:soh-watch-new-battery-rated:9b26111a32cd261b",
     "raise:soh-watch:f2d5a4fc6e0d45cb",
     "raise:temperature-extreme:89643b5e4e3d7f4f",
     "refusal:below-soc-gate:7c5df41a365d436c",
@@ -6173,7 +6178,7 @@
    "export": "SUSTAIN_ALTERNATOR_FAULT_S",
    "value": 300,
    "looserIs": "lower",
-   "why": "OPEN_WORK E45: alternator_fault (critical) raises only after ENGINE_RUNNING without CHARGING under 13.0 V has held this long. A key-on engine stop reads exactly that for as long as the key stays on (firmware CarState.h RunningNotCharging; the Camry 2026-11-09 ~00:55Z, ~65 s); the board's own engine hold is 120 s. Shorter raises a critical 'the alternator is not charging' on a parked car with the key on.",
+   "why": "OPEN_WORK E45: alternator_fault (critical) raises only after ENGINE_RUNNING without CHARGING under 13.0 V has held this long. A key-on engine stop reads exactly that for as long as the key stays on (firmware CarState.h RunningNotCharging; the Camry 2026-11-09 ~00:55Z, ~65 s); the board's own engine hold is 120 s. Shorter raises a critical 'the alternator is not charging' on a parked car with the key on. Review R-A4 S3: and CRITICAL only with the car seen moving during the window (AlertContext.movingDuringFault); otherwise a WARN.",
    "addedBy": "E45 A4"
   }
  ]

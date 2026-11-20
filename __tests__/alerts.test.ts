@@ -405,7 +405,8 @@ describe('alternator_fault: running, not charging, below 13.0 V for SUSTAIN_ALTE
 
   it('raises a critical alternator_fault, and NOT sensor_fault', () => {
     expect(SUSTAIN_ALTERNATOR_FAULT_S).toBe(300);
-    const out = at(dead, { alternator_fault: NOW - 301, alternator_low: NOW - 301 });
+    // E45 review S3: critical only with the car seen moving in the window (the warn without it: e45Alerts.test.ts).
+    const out = at(dead, { alternator_fault: NOW - 301, alternator_low: NOW - 301 }, { movingDuringFault: true });
     const k = out.map((a) => a.kind);
     expect(k).toContain('alternator_fault');
     expect(out.find((a) => a.kind === 'alternator_fault')!.severity).toBe('critical');

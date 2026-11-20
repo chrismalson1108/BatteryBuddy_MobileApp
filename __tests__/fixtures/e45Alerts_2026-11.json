@@ -1745,122 +1745,151 @@
   "charging_hours": [
    {
     "hour_s": 1794358800,
-    "v_max": 13.955
+    "v_max": 13.955,
+    "temp_c": 35.9
    },
    {
     "hour_s": 1794420000,
-    "v_max": 13.954
+    "v_max": 13.954,
+    "temp_c": 31.77
    },
    {
     "hour_s": 1794423600,
-    "v_max": 13.969
+    "v_max": 13.969,
+    "temp_c": 31.53
    },
    {
     "hour_s": 1794499200,
-    "v_max": 14.016
+    "v_max": 14.016,
+    "temp_c": 30.38
    },
    {
     "hour_s": 1794502800,
-    "v_max": 13.966
+    "v_max": 13.966,
+    "temp_c": 42.85
    },
    {
     "hour_s": 1794506400,
-    "v_max": 13.922
+    "v_max": 13.922,
+    "temp_c": 49.81
    },
    {
     "hour_s": 1794510000,
-    "v_max": 13.925
+    "v_max": 13.925,
+    "temp_c": 46.63
    },
    {
     "hour_s": 1794600000,
-    "v_max": 14.049
+    "v_max": 14.049,
+    "temp_c": 27.27
    },
    {
     "hour_s": 1794603600,
-    "v_max": 14.017
+    "v_max": 14.017,
+    "temp_c": 36.27
    },
    {
     "hour_s": 1794607200,
-    "v_max": 13.952
+    "v_max": 13.952,
+    "temp_c": 43.46
    },
    {
     "hour_s": 1794697200,
-    "v_max": 14.052
+    "v_max": 14.052,
+    "temp_c": 25.97
    },
    {
     "hour_s": 1794700800,
-    "v_max": 14.01
+    "v_max": 14.01,
+    "temp_c": 38.59
    },
    {
     "hour_s": 1794708000,
-    "v_max": 13.897
+    "v_max": 13.897,
+    "temp_c": 39.35
    },
    {
     "hour_s": 1794711600,
-    "v_max": 14.063
+    "v_max": 14.063,
+    "temp_c": 27.5
    },
    {
     "hour_s": 1794772800,
-    "v_max": 14.043
+    "v_max": 14.043,
+    "temp_c": 27.01
    },
    {
     "hour_s": 1794776400,
-    "v_max": 14.094
+    "v_max": 14.094,
+    "temp_c": 24.63
    },
    {
     "hour_s": 1794837600,
-    "v_max": 14.078
+    "v_max": 14.078,
+    "temp_c": 21.12
    },
    {
     "hour_s": 1794873600,
-    "v_max": 14.042
+    "v_max": 14.042,
+    "temp_c": 22.79
    },
    {
     "hour_s": 1795035600,
-    "v_max": 14.038
+    "v_max": 14.038,
+    "temp_c": 25.27
    },
    {
     "hour_s": 1795039200,
-    "v_max": 14.026
+    "v_max": 14.026,
+    "temp_c": 35.31
    },
    {
     "hour_s": 1795096800,
-    "v_max": 14.068
+    "v_max": 14.068,
+    "temp_c": 24.29
    },
    {
     "hour_s": 1795100400,
-    "v_max": 14.027
+    "v_max": 14.027,
+    "temp_c": 36.81
    },
    {
     "hour_s": 1795107600,
-    "v_max": 13.958
+    "v_max": 13.958,
+    "temp_c": 46.07
    },
    {
     "hour_s": 1795111200,
-    "v_max": 13.953
+    "v_max": 13.953,
+    "temp_c": 43.84
    },
    {
     "hour_s": 1795118400,
-    "v_max": 13.911
+    "v_max": 13.911,
+    "temp_c": 48.7
    },
    {
     "hour_s": 1795122000,
-    "v_max": 13.953
+    "v_max": 13.953,
+    "temp_c": 47.44
    },
    {
     "hour_s": 1795125600,
-    "v_max": 13.92
+    "v_max": 13.92,
+    "temp_c": 47.59
    },
    {
     "hour_s": 1795136400,
-    "v_max": 13.869
+    "v_max": 13.869,
+    "temp_c": 46.62
    },
    {
     "hour_s": 1795140000,
-    "v_max": 13.877
+    "v_max": 13.877,
+    "temp_c": 44.85
    }
   ],
-  "charging_hours_note": "hourly MAX(volts) over samples with volts >= 13.6 V since 2026-11-08 (bb-read), as DB.hourlyVoltMax / the rollups give it"
+  "charging_hours_note": "hourly MAX(volts) and the mean board temperature of the hour's charging rows (volts >= 13.2 V) since 2026-11-08 (bb-read), as DB.hourlyVoltMax gives them"
  },
  "camry_charging": {
   "device_id": "1c8f5733cfae",
@@ -1884,211 +1913,273 @@
   "charging_hours": [
    {
     "hour_s": 1794240000,
-    "v_max": 14.225
+    "v_max": 14.225,
+    "temp_c": 18.08
    },
    {
     "hour_s": 1794258000,
-    "v_max": 14.122
+    "v_max": 14.122,
+    "temp_c": 26.01
    },
    {
     "hour_s": 1794261600,
-    "v_max": 13.935
+    "v_max": 13.935,
+    "temp_c": 26.17
    },
    {
     "hour_s": 1794268800,
-    "v_max": 14.083
+    "v_max": 14.083,
+    "temp_c": 28.22
    },
    {
     "hour_s": 1794272400,
-    "v_max": 14.023
+    "v_max": 14.023,
+    "temp_c": 25.86
    },
    {
     "hour_s": 1794333600,
-    "v_max": 14.193
+    "v_max": 14.193,
+    "temp_c": 24.1
    },
    {
     "hour_s": 1794337200,
-    "v_max": 13.902
+    "v_max": 13.902,
+    "temp_c": 31.62
    },
    {
     "hour_s": 1794340800,
-    "v_max": 13.821
+    "v_max": 13.821,
+    "temp_c": 42.44
    },
    {
     "hour_s": 1794344400,
-    "v_max": 13.755
+    "v_max": 13.755,
+    "temp_c": 32.99
    },
    {
     "hour_s": 1794348000,
-    "v_max": 13.745
+    "v_max": 13.745,
+    "temp_c": 41.25
    },
    {
     "hour_s": 1794355200,
-    "v_max": 14.124
+    "v_max": 14.124,
+    "temp_c": 34.01
    },
    {
     "hour_s": 1794358800,
-    "v_max": 13.993
+    "v_max": 13.993,
+    "temp_c": 33.47
    },
    {
     "hour_s": 1794409200,
-    "v_max": 14.218
+    "v_max": 14.218,
+    "temp_c": 23.99
    },
    {
     "hour_s": 1794416400,
-    "v_max": 14.009
+    "v_max": 14.009,
+    "temp_c": 35.57
    },
    {
     "hour_s": 1794423600,
-    "v_max": 13.989
+    "v_max": 13.989,
+    "temp_c": 38.69
+   },
+   {
+    "hour_s": 1794427200,
+    "v_max": 13.426,
+    "temp_c": 47.44
    },
    {
     "hour_s": 1794430800,
-    "v_max": 13.925
+    "v_max": 13.925,
+    "temp_c": 43.14
    },
    {
     "hour_s": 1794434400,
-    "v_max": 13.876
+    "v_max": 13.876,
+    "temp_c": 45.96
+   },
+   {
+    "hour_s": 1794438000,
+    "v_max": 13.515,
+    "temp_c": 47.37
    },
    {
     "hour_s": 1794441600,
-    "v_max": 14.034
+    "v_max": 14.034,
+    "temp_c": 36.42
    },
    {
     "hour_s": 1794499200,
-    "v_max": 14.226
+    "v_max": 14.226,
+    "temp_c": 22.08
    },
    {
     "hour_s": 1794502800,
-    "v_max": 13.95
+    "v_max": 13.95,
+    "temp_c": 34.5
    },
    {
     "hour_s": 1794513600,
-    "v_max": 14.104
+    "v_max": 14.104,
+    "temp_c": 31.17
    },
    {
     "hour_s": 1794582000,
-    "v_max": 14.245
+    "v_max": 14.245,
+    "temp_c": 13.42
    },
    {
     "hour_s": 1794585600,
-    "v_max": 14.267
+    "v_max": 14.267,
+    "temp_c": 14.19
    },
    {
     "hour_s": 1794614400,
-    "v_max": 14.193
+    "v_max": 14.193,
+    "temp_c": 16.95
    },
    {
     "hour_s": 1794618000,
-    "v_max": 14.141
+    "v_max": 14.141,
+    "temp_c": 28.25
    },
    {
     "hour_s": 1794679200,
-    "v_max": 14.247
+    "v_max": 14.247,
+    "temp_c": 17.32
    },
    {
     "hour_s": 1794682800,
-    "v_max": 14.137
+    "v_max": 14.137,
+    "temp_c": 17.27
    },
    {
     "hour_s": 1794697200,
-    "v_max": 14.166
+    "v_max": 14.166,
+    "temp_c": 21.09
    },
    {
     "hour_s": 1794787200,
-    "v_max": 14.237
+    "v_max": 14.237,
+    "temp_c": 13.3
    },
    {
     "hour_s": 1794852000,
-    "v_max": 14.276
+    "v_max": 14.276,
+    "temp_c": 15.62
    },
    {
     "hour_s": 1794855600,
-    "v_max": 14.086
+    "v_max": 14.086,
+    "temp_c": 31.01
    },
    {
     "hour_s": 1794859200,
-    "v_max": 13.753
+    "v_max": 13.753,
+    "temp_c": 31.94
    },
    {
     "hour_s": 1794862800,
-    "v_max": 13.99
+    "v_max": 13.99,
+    "temp_c": 35.48
    },
    {
     "hour_s": 1794866400,
-    "v_max": 13.961
+    "v_max": 13.961,
+    "temp_c": 26.15
    },
    {
     "hour_s": 1794870000,
-    "v_max": 13.841
+    "v_max": 13.841,
+    "temp_c": 27.98
    },
    {
     "hour_s": 1794873600,
-    "v_max": 14.18
+    "v_max": 14.18,
+    "temp_c": 24.8
    },
    {
     "hour_s": 1794931200,
-    "v_max": 14.273
+    "v_max": 14.273,
+    "temp_c": 14.23
    },
    {
     "hour_s": 1794934800,
-    "v_max": 13.913
+    "v_max": 13.913,
+    "temp_c": 20.11
    },
    {
     "hour_s": 1794945600,
-    "v_max": 14.148
+    "v_max": 14.148,
+    "temp_c": 26.72
    },
    {
     "hour_s": 1794949200,
-    "v_max": 14.111
+    "v_max": 14.111,
+    "temp_c": 37.32
    },
    {
     "hour_s": 1794952800,
-    "v_max": 14.105
+    "v_max": 14.105,
+    "temp_c": 30.01
    },
    {
     "hour_s": 1794956400,
-    "v_max": 14.143
+    "v_max": 14.143,
+    "temp_c": 26.45
    },
    {
     "hour_s": 1794960000,
-    "v_max": 13.823
+    "v_max": 13.823,
+    "temp_c": 27.09
    },
    {
     "hour_s": 1794963600,
-    "v_max": 14.173
+    "v_max": 14.173,
+    "temp_c": 27.74
    },
    {
     "hour_s": 1795024800,
-    "v_max": 14.24
+    "v_max": 14.24,
+    "temp_c": 23.95
    },
    {
     "hour_s": 1795028400,
-    "v_max": 13.754
+    "v_max": 13.754,
+    "temp_c": 31.89
    },
    {
     "hour_s": 1795032000,
-    "v_max": 13.662
+    "v_max": 13.662,
+    "temp_c": 35.16
    },
    {
     "hour_s": 1795046400,
-    "v_max": 14.183
+    "v_max": 14.183,
+    "temp_c": 23.68
    },
    {
     "hour_s": 1795111200,
-    "v_max": 14.202
+    "v_max": 14.202,
+    "temp_c": 21.76
    },
    {
     "hour_s": 1795114800,
-    "v_max": 13.971
+    "v_max": 13.971,
+    "temp_c": 35.74
    },
    {
     "hour_s": 1795118400,
-    "v_max": 13.953
+    "v_max": 13.953,
+    "temp_c": 33.47
    },
    {
     "hour_s": 1795183200,
-    "v_max": 14.236
+    "v_max": 14.236,
+    "temp_c": 17.14
    }
   ]
  },
@@ -2112,6 +2203,28 @@
    "source": "user"
   },
   "legacy_soh": 0.674,
-  "note": "E44: 67.4 % on the rated basis (R_ref = 2.268 / 640 via derate 0.42); the headline had no rested-start band (insufficient-data), so today's rule (legacy) raised it"
+  "note": "E44: 67.4 % on the rated basis (R_ref = 2.268 / 640 via derate 0.42); the headline had no rested-start band (insufficient-data), so today's rule (legacy) raised it",
+  "vehicle_batteries": [
+   {
+    "id": "c6a66965-caac-440a-9e3d-55c689fc4f18",
+    "installed_at": 1794855327,
+    "removed_at": null
+   },
+   {
+    "id": "d836d453-471a-4aab-8cf8-ae348e0c42c4",
+    "installed_at": 1685638800,
+    "removed_at": 1794855362
+   }
+  ]
+ },
+ "corolla_first_setup": {
+  "note": "the Corolla's only battery row: installed_at 2025-11-01 (owner-fitted), no predecessor - a first setup, not a replacement",
+  "vehicle_batteries": [
+   {
+    "id": "a308aa5c-68a9-487a-815a-4c5b8df2b12a",
+    "installed_at": 1762016400,
+    "removed_at": null
+   }
+  ]
  }
 }

@@ -1585,9 +1585,12 @@ export async function listHourlySoc(deviceId: string, sinceEpoch: number): Promi
  * [fromS, toS], from the RAW samples. sample_rollups only holds hours older than rollupAndPrune's 14-day retention,
  * so recent drives exist only here. The same plausibility floor as the rollup (MIN_PLAUSIBLE_VOLTS).
  */
-export async function hourlyVoltMax(deviceId: string, fromS: number, toS: number): Promise<{ hour_s: number; v_max: number }[]> {
-  return (await db()).getAllAsync<{ hour_s: number; v_max: number }>(
-    `SELECT (epoch_s/3600)*3600 AS hour_s, MAX(volts) AS v_max FROM samples
+export async function hourlyVoltMax(deviceId: string, fromS: number, toS: number): Promise<{ hour_s: number; v_max: number; temp_c: number | null }[]> {
+  // temp_c: the board's mean temperature over the hour's CHARGING rows (13.2 V or more), the temperature the
+  // regulator was compensating for (review S2b); null when none of them carried one.
+  return (await db()).getAllAsync<{ hour_s: number; v_max: number; temp_c: number | null }>(
+    `SELECT (epoch_s/3600)*3600 AS hour_s, MAX(volts) AS v_max,
+            AVG(CASE WHEN volts >= 13.2 THEN temp_c END) AS temp_c FROM samples
       WHERE device_id = ? AND epoch_s >= ? AND epoch_s <= ? AND volts >= ?
       GROUP BY (epoch_s/3600) ORDER BY hour_s`,
     [deviceId, fromS, toS, MIN_PLAUSIBLE_VOLTS]);

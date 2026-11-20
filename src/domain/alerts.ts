@@ -39,7 +39,7 @@ import { ALTERNATOR_OK, OVERCHARGE_VOLTAGE, CRANK_FLOOR_V } from './chemistry';
 import {
   PARASITIC_NORMAL_A, parasiticAlertSeverity, fmtMilliamps, type ParkedDraw,
 } from './parasitic';
-import { notAStart, partlyRecorded, SOH_CLEAR_ABOVE, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
+import { expectedNewResistance, notAStart, partlyRecorded, SOH_CLEAR_ABOVE, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
 import { bandVerdict, currentOffsetBandA, type OffsetCal } from './bands';
 import { CAP_CEILING, LINEAR_FALLBACK, TIER_CONFIDENCE, combine, displayRange, displayText, type Qualified } from './qualifier';
 import { CHARGING_VOLTS, Chemistry, TFlag, CFlag, type WaveformPoint, type CrankEvent, type Telemetry } from '../device/contract';
@@ -198,10 +198,13 @@ export interface AlertContext {
   tempValid?: boolean | null;
   /**
    * E45: seconds THIS PARK has been quiet, for the parasitic POINT rule's
-   * MIN_QUIESCENT_S (30 min) gate: the larger of the board's own park clock
-   * (RawState park_rest_seconds of an OPEN park, from a read taken in THIS
-   * connection) and this phone's own watched quiet (PhoneCount.quietS).
-   * alertInputs.pointRuleQuietS builds it. Absent or null: no evidence the car
+   * MIN_QUIESCENT_S (30 min) gate, from evidence of this connection only
+   * (alertInputs.pointRuleQuietS): none for a frame of 0.5 A or more; the
+   * board's own park clock (RawState park_rest_seconds of an OPEN park, read in
+   * THIS connection) only while this phone has seen every frame of the link
+   * quiet - that clock is cumulative and a module wake does not reset it
+   * (review R-A4 B1) - else this phone's own continuous quiet
+   * (PhoneCount.quietS). Absent or null: no evidence the car
    * has settled, so the point rule raises nothing (the parked band, `parked`,
    * has its own settling gate and is unaffected).
    *
@@ -223,8 +226,24 @@ export interface AlertContext {
    * chamber board, 1c8f5733ce6a on 2026-11-17) gets the board-only wording.
    */
   onCar?: boolean | null;
-  /** E45: the current battery's chemistry byte, for the AGM charging advisory. Absent: no advisory. */
+  /** E45: the current battery's chemistry byte, for the AGM charging advisory (and the new-battery wording's R_ref). Absent: no advisory. */
   chemistry?: number | null;
+  /** E45: the current battery's rated CCA, only to word newBatteryWording's reference (expectedNewResistance). */
+  ratedCca?: number | null;
+  /**
+   * E45 (review S1): is the current battery a REPLACEMENT - a predecessor on this vehicle removed within
+   * NEW_BATTERY_REPLACED_WITHIN_S of this battery's install (alertInputs.isReplacementInstall)? Only `true` lets a
+   * rated-basis health alert take the new-battery wording: the commissioning screen defaults the install date to
+   * today, so a first setup on an old battery also has a recent installed_at.
+   */
+  replacedRecently?: boolean | null;
+  /**
+   * E45 (review S3): did this phone record the car MOVING while alternator_fault's condition held - fixes at
+   * driving speed (routeSession DRIVING_MPS) under this board inside the sustained window
+   * (alertInputs.movingDuring)? Only `true` keeps alternator_fault CRITICAL; otherwise it is raised as a WARN that
+   * says the engine may be off with the key on.
+   */
+  movingDuringFault?: boolean | null;
   /** E45: the AGM charging advisory's evidence (alertInputs.agmChargingEvidence). Absent or null: no advisory. */
   agmCharging?: AgmChargingEvidence | null;
 }
@@ -234,21 +253,30 @@ export interface AlertContext {
  * AGM_ADVISORY.windowDays days of the CURRENT battery.
  */
 export interface AgmChargingEvidence {
-  /** State of charge (percent, on the AGM table) of every stored reading taken after 12 h or more parked. */
-  restPcts: number[];
-  /** The highest voltage of each logged hour in which the alternator was regulating (hourly v_max >= 13.6 V). */
-  chargingMaxV: number[];
+  /** Every stored reading taken after 12 h or more parked: when, and its state of charge (percent, on the AGM table). */
+  rests: { atS: number; pct: number }[];
+  /**
+   * The highest voltage of each logged hour in which the alternator was regulating (hourly v_max >= 13.6 V) AND the
+   * board read AGM_ADVISORY.coolMaxC or cooler (review S2b: a correct AGM regulator temperature-compensates down,
+   * about -20 mV/C, so a hot engine-bay hour at 14.0 V is not evidence of a low regulator).
+   */
+  coolChargingMaxV: number[];
 }
 
 /**
  * E45 / E44 (the Corolla's AGM): an AGM that rests under `fullPct` on every 12 h reading while the highest
- * charging voltage of every charging hour stays under `chargeV` is probably undercharged by a flooded-style
+ * charging voltage of every COOL charging hour stays under `chargeV` is probably undercharged by a flooded-style
  * regulator. The Corolla rested at 64-77 % over 8 rests of 12 h or more and never charged above 14.094 V in 26
- * drives (13.99 V cool, 13.86-13.90 V hot). AGM makers charge at 14.4-14.8 V; 14.2 V is the line under which an AGM
- * is not reliably brought to full. `minRests` / `minChargingHours` keep it from speaking on one bad week.
+ * drives (13.99 V cool, 13.86-13.90 V hot). AGM makers charge at 14.4-14.8 V at 25 C (about -20 mV/C); 14.2 V is the
+ * line under which an AGM is not reliably brought to full at `coolMaxC` or cooler, so only hours whose board
+ * temperature is at or under it count (review S2b). Evidence (review S2a): at least `minRests` rests that either
+ * span `minRestSpanDays` or number `manyRests`, and at least `minChargingHours` cool charging hours - the Corolla met
+ * three of each in about three days, too thin to speak on.
  * INFO only: it never raises or lowers any other alert.
  */
-export const AGM_ADVISORY = { fullPct: 80, chargeV: 14.2, minRests: 3, minChargingHours: 3, windowDays: 30 } as const;
+export const AGM_ADVISORY = {
+  fullPct: 80, chargeV: 14.2, coolMaxC: 30, minRests: 3, minRestSpanDays: 7, manyRests: 5, minChargingHours: 3, windowDays: 30,
+} as const;
 
 /**
  * Sustained-condition thresholds, in seconds.
@@ -271,7 +299,7 @@ export const SUSTAIN = { alternator: 60, socLow: 30 * 60 } as const;
 export const SUSTAIN_ALTERNATOR_LOW_S = 10 * 60;
 
 /**
- * E45: alternator_fault waits five minutes, not the shared 60 s SUSTAIN.alternator.
+ * E45: alternator_fault waits five minutes (it used the shared 60 s SUSTAIN.alternator before E45).
  *
  * ⚠️ AN ENGINE STOPPED WITH THE KEY ON READS EXACTLY LIKE A DEAD ALTERNATOR. The
  * board's classifier (firmware CarState.h) keeps engine_on_ once the engine has
@@ -284,8 +312,10 @@ export const SUSTAIN_ALTERNATOR_LOW_S = 10 * 60;
  * raised. Five minutes is past both that stop and the board's 120 s hold, and a
  * car really running on its battery still has tens of minutes before it stalls.
  * A key left on for more than five minutes after a stop can still raise it: the
- * board has no signal that tells the two apart (no ripple, no rpm), so that case
- * is left to its clear rule (charging again, or the engine-off frame).
+ * board has no signal that tells the two apart (no ripple, no rpm). So (review
+ * S3) the alert is CRITICAL only when this phone recorded the car moving during
+ * the sustained window (AlertContext.movingDuringFault); otherwise it is a WARN
+ * that says the engine may be off with the key on.
  */
 export const SUSTAIN_ALTERNATOR_FAULT_S = 5 * 60;
 
@@ -673,6 +703,11 @@ function healthShown(s: SohResult): boolean {
  * newBatteryWording. 60 days: the commissioning window a learned baseline is formed in (commissioningBaseline.ts).
  */
 export const NEW_BATTERY_DAYS = 60;
+/**
+ * E45 (review S1): a battery counts as a REPLACEMENT when a predecessor on the vehicle was removed within this of its
+ * install (either side) - the same 7-day test the learned reference uses (A2). A first setup has no predecessor.
+ */
+export const NEW_BATTERY_REPLACED_WITHIN_S = 7 * 86400;
 
 /**
  * Whole days since the battery was fitted, when the health figure that raised reports the RATED basis and the
@@ -696,20 +731,27 @@ function newBatteryRatedDays(basis: string | null | undefined, at: number | null
  * and to check the rating on the label (a wrong or copied rating is the likely cause; a battery weaker than its
  * label is the other, so a load test if the label matches).
  */
-function newBatteryWording(v: string, c: Candidate, days: number): Candidate {
+function newBatteryWording(v: string, c: Candidate, days: number, ratedCca: number | null, chem: number | null): Candidate {
   const fitted = days < 1 ? 'less than a day ago' : `${days} day${days === 1 ? '' : 's'} ago`;
+  // The reference as the figure computed it (sohEstimation.expectedNewResistance), never a restated constant.
+  const ref = ratedCca != null && Number.isFinite(ratedCca) && ratedCca > 0
+    ? ` (${(expectedNewResistance(ratedCca, (isChem(chem) ? chem : Chemistry.Flooded) as Chemistry) * 1000).toFixed(2)} mΩ for the ${Math.round(ratedCca)} CCA entered)`
+    : '';
   const body = c.body
     .replace(' Still starting reliably, but plan a replacement.', ' Still starting reliably.')
     .replace(' Below the point where a cold morning is likely to leave you stranded.', '');
   return {
     ...c,
     title: c.kind === 'soh_replace' ? `${v}: new battery reads far weaker than its rating` : `${v}: new battery reads weaker than its rating`,
-    body: `${body} This battery was fitted ${fitted}, and this figure grades it against the resistance its CCA rating implies `
-      + '(2.268 / rated CCA), not against a measurement of this battery when new. On a battery this new, a reading this low '
+    body: `${body} This battery was fitted ${fitted}, replacing the previous one, and this figure grades it against the resistance `
+      + `its CCA rating implies${ref}, not against a measurement of this battery when new. On a battery this new, a reading this low `
       + 'most likely means that rated reference disagrees with this battery\'s measurement: check the CCA rating printed on '
       + 'the label against the one entered for it. If the label matches, have the battery load-tested.',
   };
 }
+
+const isChem = (c: number | null | undefined): boolean =>
+  c === Chemistry.Flooded || c === Chemistry.AGM || c === Chemistry.EFB || c === Chemistry.Gel;
 
 /**
  * E45: the AGM charging advisory, or null. An AGM (ctx.chemistry) with at least AGM_ADVISORY.minRests readings
@@ -720,18 +762,21 @@ function agmUndercharge(ctx: AlertContext): Omit<Candidate, 'title'> & { title: 
   if (ctx.chemistry !== Chemistry.AGM) return null;
   const e = ctx.agmCharging;
   if (!e) return null;
-  const rests = e.restPcts.filter((x) => Number.isFinite(x));
-  const peaks = e.chargingMaxV.filter((x) => Number.isFinite(x));
+  const rests = e.rests.filter((x) => Number.isFinite(x.pct) && Number.isFinite(x.atS));
+  const peaks = e.coolChargingMaxV.filter((x) => Number.isFinite(x));
   if (rests.length < AGM_ADVISORY.minRests || peaks.length < AGM_ADVISORY.minChargingHours) return null;
-  if (!rests.every((x) => x < AGM_ADVISORY.fullPct) || !peaks.every((x) => x < AGM_ADVISORY.chargeV)) return null;
+  const spanDays = (Math.max(...rests.map((x) => x.atS)) - Math.min(...rests.map((x) => x.atS))) / 86400;
+  if (!(spanDays >= AGM_ADVISORY.minRestSpanDays || rests.length >= AGM_ADVISORY.manyRests)) return null;
+  if (!rests.every((x) => x.pct < AGM_ADVISORY.fullPct) || !peaks.every((x) => x < AGM_ADVISORY.chargeV)) return null;
   const top = Math.max(...peaks);
   return {
     kind: 'agm_undercharge',
     severity: 'info',
     title: 'AGM battery not reaching full charge',
     body: `All ${rests.length} readings taken after 12 hours or more parked in the last ${AGM_ADVISORY.windowDays} days put this AGM battery `
-      + `under ${AGM_ADVISORY.fullPct} % charge, and in ${peaks.length} hours of driving the charging voltage never went above `
-      + `${top.toFixed(2)} V. An AGM battery is normally charged at ${AGM_ADVISORY.chargeV.toFixed(1)} V or more, so it is probably not `
+      + `under ${AGM_ADVISORY.fullPct} % charge, and in ${peaks.length} hours of driving with the monitor at ${AGM_ADVISORY.coolMaxC} °C or cooler `
+      + `the charging voltage never went above ${top.toFixed(2)} V. An AGM battery is normally charged at ${AGM_ADVISORY.chargeV.toFixed(1)} V or more `
+      + 'at that temperature, so it is probably not '
       + 'reaching full charge: the car\'s charging voltage looks low for an AGM. A full charge on a smart charger in AGM mode, '
       + 'then a day parked, will tell.',
   };
@@ -937,8 +982,10 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   // The basis is the RAISING figure's: the headline's for the qualified and ceiling rules, the legacy figure's own
   // for today's rule (whose headline can read 'insufficient-data' while it is graded on the rating).
   const health = (c: Candidate, basis: string | null | undefined) => {
-    const nb = newBatteryRatedDays(basis, ctx.installedAt, now);
-    return nb != null ? newBatteryWording(v, c, nb) : c;
+    // Review S1: a recent install date alone is not a new battery (the commissioning picker defaults to today):
+    // only a replacement (a predecessor removed near this install) takes the new-battery wording.
+    const nb = ctx.replacedRecently === true ? newBatteryRatedDays(basis, ctx.installedAt, now) : null;
+    return nb != null ? newBatteryWording(v, c, nb, ctx.ratedCca ?? null, ctx.chemistry ?? null) : c;
   };
   const legacyBasis = lgFig?.ratingAssumed ? null : ctx.soh?.legacy?.basis;
   if (qReplace || lReplace || cReplace) {
@@ -1066,11 +1113,20 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
     // E45: SUSTAIN_ALTERNATOR_FAULT_S (5 min), past a key-on engine stop and the board's 120 s engine hold.
     const fault = alternatorFaultCondition(t) && sustained(ctx, 'alternator_fault', now, SUSTAIN_ALTERNATOR_FAULT_S);
     if (fault) {
-      out.push({
+      const draw = amps < 0 ? `${Math.abs(amps).toFixed(0)} A out of the battery` : 'no charge current';
+      // ⚠️ E45 (review S3): CRITICAL ONLY WITH THE CAR SEEN MOVING. A key left on with the engine off (the Camry
+      // drew 8.5-17 A) or lights left on after a drive holds the board's RunningNotCharging indefinitely; the board
+      // cannot tell it from a dead alternator. The only alternator_fault ever raised in production was that.
+      out.push(ctx.movingDuringFault === true ? {
         kind: 'alternator_fault',
         severity: 'critical',
         title: `${v}: the alternator is not charging`,
-        body: `The engine is running but the battery is not being charged: ${volts.toFixed(2)} V and ${amps < 0 ? `${Math.abs(amps).toFixed(0)} A out of the battery` : 'no charge current'}. The car is running on the battery alone and will stall when it runs flat. Have the charging system checked before the next drive.`,
+        body: `The car is moving but the battery is not being charged: ${volts.toFixed(2)} V and ${draw}. The car is running on the battery alone and will stall when it runs flat. Have the charging system checked before the next drive.`,
+      } : {
+        kind: 'alternator_fault',
+        severity: 'warn',
+        title: `${v}: battery discharging with the ignition on`,
+        body: `${volts.toFixed(2)} V and ${draw} for over ${Math.round(SUSTAIN_ALTERNATOR_FAULT_S / 60)} minutes with the ignition on. The engine may be off with the key on, or the alternator is not charging - this monitor cannot tell which. If the engine is running, have the charging system checked before the next drive; if it is off, switch the key off.`,
       });
     }
 
@@ -1080,7 +1136,7 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
     // alternator_fault supersedes it rather than adding a second alert.
     const alt = alternatorCondition(t);
     // R4: alternator_low gets its own ten-minute sustain (SUSTAIN_ALTERNATOR_LOW_S), not the
-    // shared 60 s alternator_high/fault use.
+    // shared 60 s alternator_high uses (alternator_fault has SUSTAIN_ALTERNATOR_FAULT_S, E45).
     const altSustainS = alt === 'alternator_low' ? SUSTAIN_ALTERNATOR_LOW_S : SUSTAIN.alternator;
     if (alt && sustained(ctx, alt, now, altSustainS) && !(fault && alt === 'alternator_low')) {
       if (alt === 'alternator_high') {
@@ -1163,7 +1219,7 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
         kind: 'temperature_extreme',
         severity: 'warn',
         title: `${v}: monitor board running hot`,
-        body: `The monitor's board reads ${t.tempC.toFixed(0)} °C. This is the board's own temperature - it runs several degrees warmer than the air around it - not the battery's.`
+        body: `The monitor's board reads ${t.tempC.toFixed(0)} °C. This is the board's own temperature - it can run several degrees warmer than the air around it - not the battery's.`
           + (ctx.onCar === true
             ? ' In an engine bay, heat soak after a drive is normal. Sustained heat shortens battery life.'
             : ' Sustained heat shortens a battery\'s life.'),
