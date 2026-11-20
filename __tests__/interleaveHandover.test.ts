@@ -84,10 +84,11 @@ const candidates = (rows: readonly TrackRow[]) => detectInterleave(input({ sampl
 const covered = (c: ReturnType<typeof detectInterleave>, t: number) => c.some((x) => x.from_s <= t && t <= x.to_s!);
 
 describe('rule 6: the constants', () => {
-  test('alternation is 3 runs (X, Y, X); the junction uses rule 4\'s 0.13 C; the detector is version 4', () => {
+  test('alternation is 3 runs (X, Y, X); the junction uses rule 4\'s 0.13 C; the detector is version 4 or later', () => {
     expect(ALTERNATION_MIN_RUNS).toBe(3);
     expect(SPIKE_PASS_SAME_STREAM_TEMP_C).toBe(0.13);
-    expect(DETECT_INTERLEAVE_VERSION).toBe(4);
+    // 5 (E45): rule 5's load edges (interleaveLoadEdge.test.ts); rule 6 is unchanged.
+    expect(DETECT_INTERLEAVE_VERSION).toBe(5);
   });
 });
 
@@ -256,7 +257,7 @@ describe('real second streams alternate, and are still decided', () => {
     expect(new Set(win.map((x) => tr.streamOf[rows.indexOf(x)])).size).toBe(2);
     expect(tr.overlaps.filter((o) => o.lo === lo && o.hi === hi)).toHaveLength(1);
     expect(detectInterleave(input({ samples }))).toEqual([
-      { kind: 'INTERLEAVED', from_s: lo, to_s: hi, params: { rows: 7, overlap: 7, undecided: 0, spike: 0 }, detector: 'detectInterleave', detector_version: 4 },
+      { kind: 'INTERLEAVED', from_s: lo, to_s: hi, params: { rows: 7, overlap: 7, undecided: 0, spike: 0 }, detector: 'detectInterleave', detector_version: DETECT_INTERLEAVE_VERSION },
     ]);
   });
 

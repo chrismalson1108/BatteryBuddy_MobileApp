@@ -41,6 +41,8 @@
  *   5. (detectInterleave v3 - NOT in the dataset's tracker) an overlap whose
  *      rows together are one firmware sequence with edge rows is not two
  *      streams: nothing in it is dropped. See "SAME-STREAM STEPS" below.
+ *      v5 (2026-11-20, E44/E45): an edge row at the overlap's end is checked against the row after the overlap,
+ *      and a step at a parked load edge is accepted; see "LOAD EDGES" below.
  *   6. (detectInterleave v4 - NOT in the dataset's tracker) an overlap whose two
  *      streams do not alternate inside it - all of one stream's rows, then all
  *      of the other's - with a measured temperature continuous where they
@@ -132,6 +134,26 @@
  * the legs are separate filters, not a margin. (Tests:
  * __tests__/interleaveSameStream.test.ts, 'rule 5: which leg rejects a real
  * second stream'.)
+ *
+ * ⚠️ LOAD EDGES (rule 5 v5; OPEN_WORK.md E44/E45). Two v4 INTERLEAVED rows were the E31 pattern again, a parked load
+ * flapping at the classifier's 0.5 A with the firmware's edge rows 1 s after a cadence row:
+ *   - 1c8f5733cfae 2026-11-17 05:53:04-05:54:37 (5 'overlap' rows): every step a cadence or an edge row restarting
+ *     it, except the overlap's LAST row - an edge row whose restarted cadence lies past hi, which v4 never looked at;
+ *   - 1c8f5733ce4a 2026-11-14 22:59:41-23:01:02 (8 'undecided'): a load coming on at 23:00:04 (-1.4 A) and the
+ *     next rows 19 s and 5 s later (-0.7, -0.6 A), the voltage 87 mV down under the load: off the cadence and over
+ *     the 30 mV leg, though every temperature is within 0.06 C.
+ * v5 reads the row after hi for the first, and for the second accepts a step at a LOAD EDGE - the current crossing
+ * REST.currentThresholdA between two parked rows at that step or the next one - when it is at most
+ * ONE_STREAM_LOAD_GAP_MAX_S, skipping the voltage leg on it when a load is on one side. Every other leg stands: a
+ * measured temperature on every row, 0.13 C between consecutive rows, the voltage between quiet rows, the edge
+ * share. On every board's full history (all 8 boards with rows, to 2026-11-20 16:30Z), whole and in truncated views
+ * (6 h with 2 h before, 1 h with 1 h before, 10 min with 4 h before), only those two windows change; the real
+ * overlaps (cfae 11-20 14:40:17 and 11-09 16:29:53, a SetTime stepping the clock back while charging) are decided
+ * as before. The E40 handover's 25 s gap is longer than ONE_STREAM_LOAD_GAP_MAX_S and stays rule 6's.
+ * RESIDUAL RISK (added to rule 5's). A second stream that is within 0.13 C of the first row by row, whose steps off
+ * the cadence all sit next to a crossing of 0.5 A and are at most 21 s, is read as one stream. A floor-stamped
+ * stream starts with a boot row that has no temperature, which fails the measured-temperature leg wherever the
+ * overlap includes it. (Tests: __tests__/interleaveLoadEdge.test.ts.)
  *
  * ⚠️ A HANDOVER IS NOT A SECOND STREAM (rule 6; OPEN_WORK.md E40). Step 1 lets a
  * row join a stream one PARKED cadence (60 s +/- 3 s) after that stream's last
@@ -277,6 +299,18 @@ export const ONE_STREAM_MAX_EDGE_SHARE = 1 / 3;
 export const ALTERNATION_MIN_RUNS = 3;
 
 /**
+ * Rule 5 v5 (OPEN_WORK.md E44/E45): the longest off-cadence step a load edge explains, s. The firmware writes a row
+ * at a parked load edge and defers one that falls inside its rate limit by up to kRestLogIntervalS (10 s,
+ * LogTrigger.h), so around a flapping load at the 10 s rest cadence a step is at most one cadence plus that limit,
+ * plus the 1 s the edge row waits (21 s). Observed: 1c8f5733ce4a 2026-11-14 23:00:04 -> 23:00:23, 19 s. A longer
+ * step is not explained by an edge (the E40 handover's 25 s gap stays unexplained: rule 6 decides it).
+ */
+export const ONE_STREAM_LOAD_GAP_MAX_S = TRACKER_CADENCES_S[0] + 10 + 1;
+
+/** Rule 5 v5's load-edge constants, as one value for the guard ratchet ('any-change': wider exempts more steps). */
+export const TRACKER_LOAD_EDGE = Object.freeze({ ONE_STREAM_LOAD_GAP_MAX_S, PARKED_LOAD_A: REST.currentThresholdA });
+
+/**
  * Rules 4, 5 and 6's constants, as one value for the guard ratchet ('any-change': wider exempts more rows; a higher
  * ALTERNATION_MIN_RUNS exempts overlaps that alternate, a lower one turns rule 6 off).
  */
@@ -341,6 +375,8 @@ const tracked = (r: TrackRow) => r.volts != null && Number.isFinite(r.volts) && 
 const tempOf = (r: TrackRow) => (r.temp_c != null && Number.isFinite(r.temp_c) ? r.temp_c : null);
 /** Resting: below charging voltage and under the rest current (REST.currentThresholdA). */
 const quiet = (r: TrackRow) => r.volts! < CHARGING_VOLTS && (r.amps == null || Math.abs(r.amps) < REST.currentThresholdA);
+/** A parked load: below charging voltage, drawing at least the rest current (the firmware's edge rows sit around these). */
+const parkedLoad = (r: TrackRow) => r.volts! < CHARGING_VOLTS && r.amps != null && Math.abs(r.amps) >= REST.currentThresholdA;
 
 /**
  * Rule 4 of the header: is r, between its live neighbours p and n, a step of the board's own stream rather
@@ -361,26 +397,50 @@ export function sameStreamStep(p: TrackRow, r: TrackRow, n: TrackRow): boolean {
 /**
  * Rule 5 of the header: are the tracked rows of [lo, hi] (every stream's) one firmware sequence with edge rows,
  * rather than two streams? `rows` ascending by epoch_s. Exported for the tests; step 2 is its only caller.
+ *
+ * v5 (OPEN_WORK.md E44/E45), two additions, both read from the rows just outside [lo, hi] as well:
+ *   - an edge row at hi is checked against the row AFTER hi (the cadence it restarts runs past the overlap; v4 read
+ *     the last row as unexplained, 1c8f5733cfae 2026-11-17 05:53:04-05:54:37);
+ *   - a LOAD EDGE explains a step: the current crosses REST.currentThresholdA between two parked rows (below
+ *     CHARGING_VOLTS) at that step or at the step next to it. The firmware writes a row at each parked load edge and a
+ *     deferred one up to its 10 s rate limit later (LogTrigger.h), so the steps around a flapping load are off the
+ *     cadence (1c8f5733ce4a 2026-11-14 23:00:04 -> 23:00:23, 19 s), and the voltage moves by the load (87 mV there):
+ *     on such a step the voltage leg is not tested (as the tracker tests it only between quiet rows) and the gap is
+ *     accepted. Not counted in the edge share. Rows that are ALL above the threshold have no crossing and get no
+ *     exemption (the E40 handover at -0.6 A, and a second stream 4 s behind it, are decided as before).
  */
 export function oneStreamOverlap(rows: readonly TrackRow[], lo: number, hi: number): boolean {
-  const u = rows.filter((r) => tracked(r) && r.epoch_s >= lo && r.epoch_s <= hi);
+  const all = rows.filter(tracked);
+  const first = all.findIndex((r) => r.epoch_s >= lo);
+  if (first < 0) return false;
+  let last = first;
+  while (last + 1 < all.length && all[last + 1].epoch_s <= hi) last++;
+  const u = all.slice(first, last + 1);
   if (u.length < 2 || u.some((r) => tempOf(r) == null)) return false;
   const tol = SPIKE_PASS_SAME_STREAM_CADENCE_S;
   const onCadence = (dt: number) => TRACKER_CADENCES_S.some((c) => Math.abs(dt - c) <= tol);
+  // Step k of all[] is all[k - 1] -> all[k]; a load edge there is a crossing of the rest current between parked rows.
+  const crossing = (k: number) => k >= 1 && k < all.length && all[k - 1].volts! < CHARGING_VOLTS
+    && all[k].volts! < CHARGING_VOLTS && parkedLoad(all[k - 1]) !== parkedLoad(all[k]);
+  const atLoadEdge = (k: number) => crossing(k - 1) || crossing(k) || crossing(k + 1);
   let edges = 0;
-  for (let k = 1; k < u.length; k++) {
-    const p = u[k - 1];
-    const r = u[k];
+  for (let k = first + 1; k <= last; k++) {
+    const p = all[k - 1];
+    const r = all[k];
     if (Math.abs(tempOf(r)! - tempOf(p)!) > SPIKE_PASS_SAME_STREAM_TEMP_C) return false;
-    if (Math.abs(r.volts! - p.volts!) > TRACKER_QUIET_V_TOL) return false;
+    const load = atLoadEdge(k);
+    // The voltage leg is skipped only for a step at a load edge with a load on one side of it (I x R moves it).
+    const skipV = load && (parkedLoad(p) || parkedLoad(r));
+    if (!skipV && Math.abs(r.volts! - p.volts!) > TRACKER_QUIET_V_TOL) return false;
     const g = r.epoch_s - p.epoch_s;
     if (onCadence(g)) continue;
-    // An edge row: at least a second after the row before it, and the next row one cadence after IT.
-    const n = u[k + 1];
+    // An edge row: at least a second after the row before it, and the next row (past hi too) one cadence after IT.
+    const n = all[k + 1];
     if (g >= 1 && n != null && TRACKER_CADENCES_S.some((c) => g < c - tol && Math.abs(n.epoch_s - r.epoch_s - c) <= tol)) {
       edges++;
       continue;
     }
+    if (g >= 1 && g <= ONE_STREAM_LOAD_GAP_MAX_S && load) continue;
     return false;
   }
   return edges <= ONE_STREAM_MAX_EDGE_SHARE * u.length;

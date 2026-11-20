@@ -5958,6 +5958,18 @@
    "looserIs": "removed",
    "why": "OPEN_WORK.md E34, approved by Chris 2026-11-11 (\"go ahead and make the fix\"). A loaded start's charge comes only from a rested anchor, never from its own v_rest, which was read under load (12.229 V on the Corolla's #1 with 18 A out). Each listed vector must stay refused by the health gate: no anchor ('loaded-no-anchor'), an anchor whose temperature is not a measurement, and a low anchor under a high own v_rest (the same start unflagged is admitted on max(own, anchor)). Losing one grades a part-discharged battery as worn.",
    "addedBy": "E34 (2026-11-11)"
+  },
+  {
+   "id": "tracker.loadEdge",
+   "module": "src/domain/streamTracker",
+   "export": "TRACKER_LOAD_EDGE",
+   "value": {
+    "ONE_STREAM_LOAD_GAP_MAX_S": 21,
+    "PARKED_LOAD_A": 0.5
+   },
+   "looserIs": "any-change",
+   "why": "OPEN_WORK E45 (detectInterleave v5, streamTracker rule 5 'LOAD EDGES'). Rule 5 accepts an off-cadence step at a parked load edge (the current crossing PARKED_LOAD_A between two rows below CHARGING_VOLTS at that step or the next) when it is at most ONE_STREAM_LOAD_GAP_MAX_S (the 10 s cadence + the firmware's 10 s edge rate limit + 1 s), and skips the voltage leg on such a step when a load is on one side. Larger exempts more steps; a different threshold moves which steps count. This is a LOOSENING of rule 5 (named in the E45 PR): on every board's full history, whole and in truncated views, it changes only the two v4 rows the E44 verifier found false (cfae 2026-11-17 05:53:04, ce4a 2026-11-14 22:59:41). Residual risk pinned in __tests__/interleaveLoadEdge.test.ts.",
+   "addedBy": "E45 A5 (2026-11-20)"
   }
  ]
 }
