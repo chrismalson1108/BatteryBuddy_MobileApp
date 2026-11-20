@@ -16,7 +16,7 @@ import {
 import { awaitScan, cancelScan } from '../lib/scanBus';
 import { lookupBarcode } from '../lib/barcodeLookup';
 import { factsSummary, listingCcaSource } from '../domain/productLookup';
-import { commissionInstalledAt } from '../domain/configWriteBack';
+import { SAME_RATING_TEXT, commissionInstalledAt, sameRatingAsOutgoing } from '../domain/configWriteBack';
 import { commissionOfferPath, wifiSetupOffer } from '../domain/wifiUplink';
 import { dismissWifiPrompt, rememberBoardWifi } from '../state/boardWifi';
 import type { WifiLink } from '../device/contract';
@@ -234,6 +234,12 @@ export default function CommissionScreen() {
   };
 
   const results = useMemo(() => searchGroups(groupQuery).slice(0, 8), [groupQuery]);
+  // E45 (f): the replacement as it would be saved, against the battery going out.
+  const sameAsOutgoing = isReplacing && sameRatingAsOutgoing({
+    ...ccaForSave(ccaField, group),
+    rated_ah: ah ? Number(ah) : group ? groupDefaults(group).ratedAh ?? null : null,
+    group_size: group?.group ?? null,
+  }, existing?.battery ?? null);
 
   const save = async () => {
     setSaving(true);
@@ -605,6 +611,11 @@ export default function CommissionScreen() {
                   <Caption style={{ marginBottom: space.sm }}>
                     {ccaSourceText(cca ? ccaField.source : 'catalog-midpoint', group)}
                   </Caption>
+                ) : null}
+                {/* E45 (f): a replacement typed with exactly the outgoing battery's rating was probably copied from it
+                    (Luke's Camry, 2026-11-16). Said beside the field; the save is not blocked. */}
+                {sameAsOutgoing ? (
+                  <Caption style={{ marginBottom: space.sm, color: t.watch }}>{SAME_RATING_TEXT}</Caption>
                 ) : null}
                 <Caption>Rating standard on the label (optional)</Caption>
                 <Row gap={6} style={{ flexWrap: 'wrap', marginTop: 4, marginBottom: space.sm }}>

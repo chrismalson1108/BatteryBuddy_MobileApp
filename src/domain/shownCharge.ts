@@ -179,6 +179,68 @@ export function lastRestArg(r: ShownRest | null | undefined, nowS: number): Char
   return { ...arg(r), excluded: r.excluded ?? null, ...(r.prior ? { prior: arg(r.prior) } : {}) };
 }
 
+/* ------------------------------------------------------------------ *
+ * E45 (b): the charge figure starts at the current battery
+ * ------------------------------------------------------------------ */
+
+/**
+ * When the CURRENT battery's charge readings begin: for a replaced battery, the later of its installed_at and the
+ * moment its predecessor was recorded removed (DB.attributionStart); null for a vehicle's first battery, which has
+ * no boundary (its readings are its own however far back they go). Pure.
+ *
+ * ⚠️ THE LATER OF THE TWO. installed_at is a user-picked date and can sit weeks before the swap was recorded (a picked
+ * month is the 1st at midday): a rest read in between was taken while the app still had the OLD battery fitted, and
+ * may well have been the old battery's. The later of the two is the first moment that is certainly the new one's.
+ */
+export function batteryChargeFromS(installedAt: number | null | undefined, replacedAtS: number | null | undefined): number | null {
+  if (replacedAtS == null || !Number.isFinite(replacedAtS)) return null;
+  return installedAt != null && Number.isFinite(installedAt) ? Math.max(installedAt, replacedAtS) : replacedAtS;
+}
+
+/**
+ * E45 (b): a SocState whose count (what the gauge shows, SOC-7) is unanchored when its anchor is older than `fromS`
+ * or unknown: a count anchored on the removed battery's rest says nothing about the new one. Pure.
+ *
+ * The legacy top-level fields (the alert path, D51) are left as they are: they carry no anchor time (only a
+ * secondsSinceAnchor that is not kept current between saves), so their age cannot be placed against the swap, and
+ * their own 30-minute pull re-anchors them on the new battery's first rest. Recorded in the E45 PR, not fixed here.
+ */
+export function socStateForBattery(st: SocState | null | undefined, fromS: number | null | undefined): SocState | null {
+  if (!st) return st ?? null;
+  if (fromS == null || !Number.isFinite(fromS)) return st;
+  const k = st.count;
+  if (k?.anchored && !(k.anchorEpochS != null && Number.isFinite(k.anchorEpochS) && k.anchorEpochS >= fromS)) {
+    return { ...st, count: { ...k, anchored: false, soc: 0, gapUnverifiedFromS: null } };
+  }
+  return st;
+}
+
+/**
+ * E45 (b): the board's count, refused (predatesBattery) when its anchor can be older than `fromS`: the oldest it can
+ * be is atS - anchorAgeMaxS (RawState's upper bound), and an unknown age cannot be shown to be newer. 1c8f5733cfae on
+ * 2026-11-20 14:40Z: anchor age byte 217, about 117 h - the OLD battery's 11-15 17:12Z 12.509 V rest, four days
+ * after the swap. Pure.
+ */
+export function boardForBattery(b: BoardCountInput | null | undefined, fromS: number | null | undefined): BoardCountInput | null {
+  if (!b) return b ?? null;
+  if (fromS == null || !Number.isFinite(fromS) || !b.anchored) return b;
+  const age = b.anchorAgeMaxS;
+  const newer = age != null && Number.isFinite(age) && Number.isFinite(b.atS) && b.atS - age >= fromS;
+  return newer ? b : { ...b, predatesBattery: true };
+}
+
+/** E45 (b): the last rest (and its prior) only when read at or after `fromS`. Pure. */
+export function restForBattery(r: ShownRest | null | undefined, fromS: number | null | undefined): ShownRest | null {
+  if (!r) return r ?? null;
+  if (fromS == null || !Number.isFinite(fromS)) return r;
+  if (!(r.epochS >= fromS)) return null;
+  if (r.prior && !(r.prior.epochS >= fromS)) {
+    const { prior: _old, ...rest } = r;
+    return rest;
+  }
+  return r;
+}
+
 /**
  * The VehicleSummary fields the shown charge reads (store.ts VehicleSummary): the alert pass's, and a few more. A
  * VehicleSummary is one, so both screens hand over the summary itself, never a hand-picked copy of its fields.
@@ -189,6 +251,8 @@ export interface ShownChargeInputs extends Omit<ChargeSummaryInputs, 'lastRest'>
   device?: { device_id: string } | null;
   /** A vehicle whose board has moved on has no current reading and no rest of its own. */
   movedBoard?: unknown;
+  /** E45 (b): batteryChargeFromS for the current battery (fleet refresh); null/absent: no boundary. */
+  chargeFromS?: number | null;
 }
 
 /**
@@ -212,21 +276,27 @@ export interface LiveChargeInputs {
  * did not. Never a figure the vehicle screen withholds, so both refuse it now.
  */
 export function chargeFigureArgs(s: ShownChargeInputs, nowS: number, live?: LiveChargeInputs | null): ChargeFigureArgs {
-  const socState = live ? live.socState : s.socState;
+  // ⚠️ E45 (b): NOTHING FROM BEFORE THE CURRENT BATTERY. The count, the board's count, the last rest and the reading
+  // are each left out when they predate a replaced battery's install - live or from the summary, on both screens.
+  // 1c8f5733cfae, 2026-11-16..20: the board's count stayed anchored on the removed battery's 11-15 rest.
+  const fromS = s.chargeFromS ?? null;
+  const socState = socStateForBattery(live ? live.socState : s.socState, fromS);
   const tempOk = s.tempValid !== false && socState?.tempValid !== false;
   const row = s.lastSample;
-  const reading = s.movedBoard ? null
+  const readingAny = s.movedBoard ? null
     : live?.reading ? { ...live.reading, tempValid: tempOk }
       : row ? { epochS: row.epoch_s, volts: row.volts, amps: row.amps, tempC: row.temp_c, tempValid: tempOk } : null;
+  const reading = readingAny && fromS != null && !(readingAny.epochS >= fromS) ? null : readingAny;
   const ci = s.chargeInputs ?? null;
   const deviceId = s.deviceId ?? s.device?.device_id ?? null;
   return {
     socState,
     reading,
     stopS: reading ? stopForReading(ci?.stop, reading.epochS, live ? live.engine : null) : null,
-    board: live ? live.board : ci?.board ?? null,
+    board: boardForBattery(live ? live.board : ci?.board ?? null, fromS),
     // ⚠️ NO CHARGE ON A VEHICLE WHOSE BOARD HAS MOVED ON: a car with no board on it has no current reading.
-    lastRest: s.movedBoard ? null : lastRestArg(s.lastRest, nowS),
+    lastRest: s.movedBoard ? null : lastRestArg(restForBattery(s.lastRest, fromS), nowS),
+    ...(fromS != null ? { batteryFromS: fromS } : {}),
     chemistry: (s.battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
     nowS,
     // B3.2: the count's capacity comes from the battery's rating; without it there is no phone count.
