@@ -182,6 +182,12 @@ export interface ExportInput {
   locations?: Record<string, { epoch_s: number; lat: number; lng: number;
                                accuracy_m: number | null; speed_mps: number | null;
                                altitude_m: number | null }[]>;
+  /**
+   * E45: stored fixes left out of `locations` because they are not that car's
+   * (routeAttribution.attributeFixes), by device_id. The README names them.
+   */
+  locationsExcluded?: Record<string, { why: 'not-car' | 'known' | 'retired' | 'never-started';
+                                       fromS: number; toS: number; fixes: number }[]>;
   alerts: { id: string; vehicle_id: string | null; kind: string; severity: string;
             title: string; body: string | null; created_at: number;
             acknowledged_at: number | null; resolved_at: number | null }[];
@@ -982,6 +988,14 @@ function qualifiersReadme(used: readonly string[]): string {
   }
   return lines.join('\n') + '\n';
 }
+
+/** E45: why a stored fix is not in locations/*.csv, as the README says it. */
+const LOCATION_EXCLUDED_WHY: Record<'not-car' | 'known' | 'retired' | 'never-started', string> = {
+  'not-car': "the board's own log shows the car parked through the whole session: the phone left in another vehicle",
+  known: "a session the E44 audit found the board's log shows parked throughout: the phone left in another vehicle",
+  retired: 'recorded after the board left this car',
+  'never-started': 'the board has never recorded an engine start: a bench board',
+};
 
 export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
   const out: ZipEntry[] = [];
@@ -1793,6 +1807,14 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
 
   if (has(sel, 'locations')) {
     for (const dv of devices) {
+      // E45: what was left out, and why - an archive that silently dropped fixes would look complete.
+      const out = (d.locationsExcluded?.[dv.device_id] ?? []).filter((x) => inRange(sel, x.fromS) || inRange(sel, x.toS));
+      if (out.length) {
+        const n = out.reduce((k, x) => k + x.fixes, 0);
+        const why = [...new Set(out.map((x) => LOCATION_EXCLUDED_WHY[x.why]))].join('; ');
+        notes.push(`locations/${nameFor(dv.device_id)}: ${n} stored fix${n === 1 ? '' : 'es'} in ${out.length} session${out.length === 1 ? '' : 's'} `
+          + `are left out as not this car's (${why}). They are kept in the database, not deleted.`);
+      }
       const rows = (d.locations?.[dv.device_id] ?? []).filter((r) => inRange(sel, r.epoch_s));
       if (!rows.length) continue;
       const log = d.samples[dv.device_id] ?? [];

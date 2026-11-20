@@ -4,6 +4,7 @@ import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { useRouter } from '../../ui/nav';
 import Svg, { Path, Rect, Line, Text as SvgText } from 'react-native-svg';
 
+import { attributedLocations } from '../../lib/routeHolds';
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { boardsOf, summaryForBoard } from '../../state/fleetSort';
@@ -410,7 +411,9 @@ export default function TripScreen() {
       // The link-event window runs past the drive's end on purpose (see its read below).
       windows = { fixes: [Math.floor(from), Math.floor(to)], links: [found.startedAt - 60, found.endedAt + 6 * 3600] };
       windowKey = await driveWindowKey(deviceId, windows);   // before the two reads, as boardKey
-      const fixes = await DB.listLocations(deviceId, windows.fixes[0], windows.fixes[1]);
+      // E45: only the fixes that are this car's - a phone that left the parked spot in another car is not this drive's
+      // start or end (lib/routeHolds attributedLocations; the board's own log decides).
+      const fixes = (await attributedLocations(deviceId, windows.fixes[0], windows.fixes[1], { log })).fixes;
       // The route is matched to the log by TIME, not by index - the two streams
       // run at different rates (see domain/route.ts).
       next.route = joinRoute(fixes.filter((f) => f.epoch_s >= found.startedAt - 120 && f.epoch_s <= found.endedAt + 120), inTrip);
