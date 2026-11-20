@@ -241,31 +241,33 @@
         "lastErrorCode": 1,
         "uptimeMs": 86400000,
         "freeHeap": 14848,
-        "flagsByte4": "0x87 = EXT_PRESENT | TEMP_TRIM | HEAP | PRESYNC",
+        "flagsByte4": "0xb7 = EXT_PRESENT | TEMP_TRIM | HEAP_MIN | PRESYNC | LARGEST_BLOCK | UNSYNCED_BOOTS",
         "tempTrimC": -7.1,
+        "unsyncedBoots": 2,
         "largestFreeBlock": 10228,
         "minFreeHeap": 5900,
         "preSyncRestamped": 3,
         "preSyncDropped": 0,
         "preSyncHolding": false
       },
-      "hex": "0200000087b90000f42700000c1700000300000000000000000000000100005c2605003a000035f2"
+      "hex": "02000000b7b90200f42700000c1700000300000000000000000000000100005c2605003a000032b5"
     },
     "statusExt047Holding": {
-      "_comment": "As statusExt047 with a zero trim, rows held for the first SetTime, and a dropped count past 0xFFFF that saturates (kStatusExt047Holding).",
+      "_comment": "Early in a holding boot: a zero trim, rows held for the first SetTime, no parked largest-block sample yet (bit 4 clear, bytes 8-11 zero), and unsynced-boot and dropped counts past 0xFFFF that saturate (kStatusExt047Holding).",
       "fields": {
         "lastErrorCode": 1,
         "uptimeMs": 41000,
         "freeHeap": 55588,
-        "flagsByte4": "0x8f = EXT_PRESENT | TEMP_TRIM | HEAP | PRESYNC | PRESYNC_HOLDING",
+        "flagsByte4": "0xaf = EXT_PRESENT | TEMP_TRIM | HEAP_MIN | PRESYNC | PRESYNC_HOLDING | UNSYNCED_BOOTS",
         "tempTrimC": 0,
-        "largestFreeBlock": 45044,
+        "unsyncedBoots": 65535,
+        "largestFreeBlock": null,
         "minFreeHeap": 52000,
         "preSyncRestamped": 0,
         "preSyncDropped": 65535,
         "preSyncHolding": true
       },
-      "hex": "020000008f000000f4af000020cb00000000ffff0000000000000000010028a0000024d90000faa2"
+      "hex": "02000000af00ffff0000000020cb00000000ffff0000000000000000010028a0000024d9000008bd"
     },
     "telemetrySentinels": {
       "fields": {

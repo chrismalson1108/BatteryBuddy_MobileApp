@@ -1512,6 +1512,12 @@ export function itcApplied(c: Pick<DeviceConfig, 'itcCountsPerC' | 'zeroed' | 'z
     && c.zeroed === true && c.zeroTempC != null;
 }
 
+/**
+ * ⚠️ STATUS BYTES 1-27 ARE RETIRED WiFi FIELDS - never fill them with WiFi
+ * state; WiFi is on GATT.WIFI. Every firmware sends wifi 0, rssi 0, ssidLen 0
+ * and ip 0 (still decoded below), and bytes 4-23 - the old ssid[20] - carry the
+ * firmware 0.47.0 extension when ssidLen is 0 (BleWire.h packStatus).
+ */
 export interface DeviceStatus {
   wifi: WifiState;
   ssid: string | null;
@@ -1542,7 +1548,17 @@ export interface DeviceStatus {
    * "no trim". No Config byte was free for it.
    */
   tempTrimC?: number | null;
-  /** Bytes 8-11: heap_caps_get_largest_free_block - free heap minus this is fragmentation. */
+  /**
+   * Bytes 6-7: boots since the last accepted SetTime that started on a clock no
+   * phone set, this one included (firmware NVS count). The held log rows of all
+   * but the newest were lost to a reset or power loss before a phone connected.
+   */
+  unsyncedBoots?: number | null;
+  /**
+   * Bytes 8-11: heap_caps_get_largest_free_block, sampled by the board only
+   * while parked, at most once a minute (so it can be minutes old); null until
+   * the first parked sample of the boot. Free heap minus this is fragmentation.
+   */
   largestFreeBlock?: number | null;
   /** Bytes 12-15: esp_get_minimum_free_heap_size() since boot (RawState 100-103 holds the same, read at another moment). */
   minFreeHeap?: number | null;
@@ -1561,10 +1577,17 @@ export interface DeviceStatus {
 export const StatusFlag = {
   /** Byte 4 is a flag byte; every earlier firmware sends 0x00. */
   EXT_PRESENT: 1 << 7,
+  /** Byte 5. */
   TEMP_TRIM: 1 << 0,
-  HEAP: 1 << 1,
+  /** Bytes 12-15. */
+  HEAP_MIN: 1 << 1,
+  /** Bytes 16-19. */
   PRESYNC: 1 << 2,
   PRESYNC_HOLDING: 1 << 3,
+  /** Bytes 8-11 (a parked sample exists this boot). */
+  LARGEST_BLOCK: 1 << 4,
+  /** Bytes 6-7. */
+  UNSYNCED_BOOTS: 1 << 5,
 } as const;
 
 export interface CrankEvent {

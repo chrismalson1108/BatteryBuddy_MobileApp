@@ -25,3 +25,35 @@ comment on column public.devices.largest_free_block is
   'heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) at the latest Status read (firmware 0.47.0+ Status bytes 8-11). free_heap minus this is fragmentation. NULL = not reported.';
 comment on column public.devices.min_free_heap is
   'esp_get_minimum_free_heap_size() since boot at the latest Status read (firmware 0.47.0+ Status bytes 12-15). NULL = not reported.';
+
+-- !! THE TWO NEW devices COLUMNS ARE OBSERVATIONS, SO THE STALE-PHONE GUARD KEEPS THEM TOO. guard_stale_device_update
+-- (20261002050000) keeps a row's observations when a push carries an older last_seen_at; without these two lines a
+-- phone that last saw the board days ago could overwrite today's heap figures. The body is 20261002050000's verbatim
+-- plus largest_free_block and min_free_heap (stalePushGuards.test.ts reads the LAST definition of the function).
+create or replace function public.guard_stale_device_update()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if old.last_seen_at is not null
+     and (new.last_seen_at is null or new.last_seen_at < old.last_seen_at) then
+    new.firmware           := old.firmware;
+    new.hardware           := old.hardware;
+    new.last_seen_at       := old.last_seen_at;
+    new.clock_epoch_s      := old.clock_epoch_s;
+    new.clock_uptime_ms    := old.clock_uptime_ms;
+    new.free_heap          := old.free_heap;
+    new.last_error_code    := old.last_error_code;
+    -- the build of the phone that made those observations, kept with them
+    new.js_build           := old.js_build;
+    -- firmware 0.47.0 Status bytes 8-15 (this migration)
+    new.largest_free_block := old.largest_free_block;
+    new.min_free_heap      := old.min_free_heap;
+  end if;
+  return new;
+end
+$$;
+
+comment on function public.guard_stale_device_update() is
+  'BEFORE UPDATE on devices: a push whose last_seen_at is older than the row''s keeps the row''s observations (firmware, hardware, last_seen_at, clock, free_heap, last_error_code, js_build, largest_free_block, min_free_heap). 20261002050000, extended 20261120120000.';

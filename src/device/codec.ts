@@ -407,8 +407,9 @@ export function decodeStatus(bytes: Uint8Array): DeviceStatus {
     uptimeMs: dv.getUint32(30, true),
     freeHeap: dv.getUint32(34, true),
     tempTrimC: has(StatusFlag.TEMP_TRIM) ? dv.getInt8(5) / 10 : null,
-    largestFreeBlock: has(StatusFlag.HEAP) ? dv.getUint32(8, true) : null,
-    minFreeHeap: has(StatusFlag.HEAP) ? dv.getUint32(12, true) : null,
+    unsyncedBoots: has(StatusFlag.UNSYNCED_BOOTS) ? dv.getUint16(6, true) : null,
+    largestFreeBlock: has(StatusFlag.LARGEST_BLOCK) ? dv.getUint32(8, true) : null,
+    minFreeHeap: has(StatusFlag.HEAP_MIN) ? dv.getUint32(12, true) : null,
     preSyncRestamped: has(StatusFlag.PRESYNC) ? dv.getUint16(16, true) : null,
     preSyncDropped: has(StatusFlag.PRESYNC) ? dv.getUint16(18, true) : null,
     preSyncHolding: has(StatusFlag.PRESYNC) ? (f & StatusFlag.PRESYNC_HOLDING) !== 0 : null,
@@ -444,10 +445,17 @@ export function encodeStatus(s: DeviceStatus, version = CONTRACT_VERSION): Uint8
       f |= StatusFlag.TEMP_TRIM;
       dv.setInt8(5, Math.max(-127, Math.min(127, Math.round(s.tempTrimC * 10))));
     }
-    if (s.largestFreeBlock != null || s.minFreeHeap != null) {
-      f |= StatusFlag.HEAP;
-      dv.setUint32(8, (s.largestFreeBlock ?? 0) >>> 0, true);
-      dv.setUint32(12, (s.minFreeHeap ?? 0) >>> 0, true);
+    if (s.unsyncedBoots != null) {
+      f |= StatusFlag.UNSYNCED_BOOTS;
+      dv.setUint16(6, Math.min(0xffff, s.unsyncedBoots), true);
+    }
+    if (s.largestFreeBlock != null) {
+      f |= StatusFlag.LARGEST_BLOCK;
+      dv.setUint32(8, s.largestFreeBlock >>> 0, true);
+    }
+    if (s.minFreeHeap != null) {
+      f |= StatusFlag.HEAP_MIN;
+      dv.setUint32(12, s.minFreeHeap >>> 0, true);
     }
     if (s.preSyncRestamped != null || s.preSyncDropped != null || s.preSyncHolding != null) {
       f |= StatusFlag.PRESYNC;

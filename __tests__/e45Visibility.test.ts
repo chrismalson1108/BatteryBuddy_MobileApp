@@ -74,9 +74,9 @@ describe('statusExt: the words and numbers the app makes of Status bytes 4-23', 
   test('a 0.47 status: the three device columns, and the link_events text', () => {
     const st = decodeStatus(unhex(FWV.statusExt047.hex));
     expect(statusExt(st)).toEqual({ tempTrimC: -7.1, largestFreeBlock: 10228, minFreeHeap: 5900 });
-    expect(statusExtText(st)).toBe(' block=10228 minheap=5900 trim=-7.1 C presync=3/0');
+    expect(statusExtText(st)).toBe(' block=10228 minheap=5900 trim=-7.1C presync=3/0 unsynced=2');
     const h = decodeStatus(unhex(FWV.statusExt047Holding.hex));
-    expect(statusExtText(h)).toBe(' block=45044 minheap=52000 trim=0.0 C presync=0/65535H');
+    expect(statusExtText(h)).toBe(' minheap=52000 trim=0.0C presync=0/65535H unsynced=65535');
   });
   test('a status from firmware before 0.47: nothing invented, the link_events reason unchanged', () => {
     const st = decodeStatus(unhex(FWV.statusReset6.hex));
@@ -89,6 +89,10 @@ describe('statusExt: the words and numbers the app makes of Status bytes 4-23', 
     expect(trimLabel(0.04)).toBe('none');
     expect(trimLabel(-7.1)).toBe('-7.1 C (cal temp), already in the reading');
     expect(formatTrim(2)).toBe('+2.0 C');
+    // Not "firmware before 0.47.0" before the first Status read, nor for the simulator.
+    expect(trimLabel(null, { statusRead: false })).toBe('reading…');
+    expect(trimLabel(null, { statusRead: true, simulated: true })).toBe('not reported (simulator)');
+    expect(trimLabel(null, { statusRead: true })).toBe('not reported (firmware before 0.47.0)');
   });
   test('fragmentation is free minus the largest block, and only when both are known', () => {
     expect(heapFragmentation(14848, 10228)).toBe(4620);

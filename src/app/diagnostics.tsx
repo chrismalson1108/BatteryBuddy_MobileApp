@@ -522,7 +522,8 @@ export default function DiagnosticsScreen() {
               {/* E45 F2: the board's `cal temp` trim (firmware 0.47.0 Status byte 5). It is ADDED
                   before the board reports any temperature, so boards with different trims report on
                   different scales - 1c8f5733cfae carries about -7 °C. Not reported is said, never "none". */}
-              <KeyValue k="Board temperature trim" v={trimLabel(status?.tempTrimC)} />
+              <KeyValue k="Board temperature trim"
+                v={trimLabel(status?.tempTrimC, { statusRead: status != null, simulated: transport?.kind === 'sim' })} />
               <Divider />
               <Row gap={space.lg}>
                 {/* ⚠️ "SINCE BOOT", AND NO MORE DECIMALS THAN THE CHANNEL HAS
@@ -961,10 +962,17 @@ export default function DiagnosticsScreen() {
                   mark beside the free figure, so fragmentation and the in-boot decline are visible;
                   and the log rows held until this boot's first time sync. Absent = not reported. */}
               {status.largestFreeBlock != null ? (
-                <KeyValue k="Largest free block"
+                <KeyValue k="Largest free block (last parked sample)"
                   v={`${(status.largestFreeBlock / 1024).toFixed(1)} KB (fragmented ${(heapFragmentation(status.freeHeap, status.largestFreeBlock)! / 1024).toFixed(1)} KB)`} />
               ) : null}
               {status.minFreeHeap != null ? <KeyValue k="Lowest free heap this boot" v={`${(status.minFreeHeap / 1024).toFixed(1)} KB`} /> : null}
+              {status.unsyncedBoots != null && status.unsyncedBoots > 0 ? (
+                <KeyValue k="Boots before a time sync"
+                  v={status.unsyncedBoots > 1
+                    ? `${status.unsyncedBoots} since the last sync - the log rows of ${status.unsyncedBoots - 1} were lost`
+                    : 'this boot only - its log rows were held for the time sync, none lost'}
+                  color={status.unsyncedBoots > 1 ? t.watch : undefined} />
+              ) : null}
               {status.preSyncRestamped != null ? (
                 <KeyValue k="Rows before time sync"
                   v={status.preSyncHolding

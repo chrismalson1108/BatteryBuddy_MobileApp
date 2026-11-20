@@ -896,7 +896,7 @@ describe('firmware 0.28 goldens decode field for field', () => {
     // - null, never "trim 0" or "0 rows dropped".
     expect(s).toEqual({
       wifi: WifiState.Disabled, ssid: null, rssi: null, ip: null, lastErrorCode: 6, uptimeMs: 12300, freeHeap: 90000,
-      tempTrimC: null, largestFreeBlock: null, minFreeHeap: null,
+      tempTrimC: null, unsyncedBoots: null, largestFreeBlock: null, minFreeHeap: null,
       preSyncRestamped: null, preSyncDropped: null, preSyncHolding: null,
     });
   });
@@ -905,11 +905,12 @@ describe('firmware 0.28 goldens decode field for field', () => {
     const s = decodeStatus(unhex(FWV.statusExt047.hex));
     expect(s).toEqual({
       wifi: WifiState.Disabled, ssid: null, rssi: null, ip: null, lastErrorCode: 1, uptimeMs: 86400000, freeHeap: 14848,
-      tempTrimC: -7.1, largestFreeBlock: 10228, minFreeHeap: 5900,
+      tempTrimC: -7.1, unsyncedBoots: 2, largestFreeBlock: 10228, minFreeHeap: 5900,
       preSyncRestamped: 3, preSyncDropped: 0, preSyncHolding: false,
     });
     const h = decodeStatus(unhex(FWV.statusExt047Holding.hex));
-    expect(h).toMatchObject({ tempTrimC: 0, largestFreeBlock: 45044, minFreeHeap: 52000,
+    // No parked largest-block sample yet: null under its clear bit, while the low-water mark is reported.
+    expect(h).toMatchObject({ tempTrimC: 0, unsyncedBoots: 0xffff, largestFreeBlock: null, minFreeHeap: 52000,
       preSyncRestamped: 0, preSyncDropped: 0xffff, preSyncHolding: true });
     // Both round-trip byte for byte through the app's encoder.
     expect(hex(encodeStatus(s, 2))).toBe(FWV.statusExt047.hex);
@@ -923,13 +924,13 @@ describe('firmware 0.28 goldens decode field for field', () => {
     dv.setUint16(38, crc16(b.subarray(0, 38)), true);
     const s = decodeStatus(b);
     expect(s.ssid).not.toBeNull();
-    expect([s.tempTrimC, s.largestFreeBlock, s.minFreeHeap, s.preSyncRestamped, s.preSyncDropped, s.preSyncHolding])
-      .toEqual([null, null, null, null, null, null]);
+    expect([s.tempTrimC, s.unsyncedBoots, s.largestFreeBlock, s.minFreeHeap, s.preSyncRestamped, s.preSyncDropped, s.preSyncHolding])
+      .toEqual([null, null, null, null, null, null, null]);
   });
 
   it('Status byte 4 without EXT_PRESENT reads as not reported', () => {
     const b = unhex(FWV.statusExt047.hex);
-    b[4] = 0x07;   // the group bits without bit 7
+    b[4] = 0x37;   // the group bits without bit 7
     new DataView(b.buffer).setUint16(38, crc16(b.subarray(0, 38)), true);
     const s = decodeStatus(b);
     expect([s.tempTrimC, s.largestFreeBlock, s.preSyncDropped]).toEqual([null, null, null]);
