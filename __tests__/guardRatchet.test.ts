@@ -116,6 +116,7 @@ import VEC_JSON from './fixtures/guardRatchet.vectors.json';
 import EMA_RESTS from './fixtures/ocvEmaRests_733a.json';
 import RESTS_1002 from './fixtures/rests_2026-10-02.json';
 import FROZEN_FIX from './fixtures/frozenTemp_733a_2026-10-18.json';
+import E45_SWAP from './fixtures/e45Swap_1c8f5733cfae.json';
 import {
   CFlag, Chemistry, TFlag, measuredRInt,
   type CrankEvent, type RawEstimatorState, type Telemetry, type WaveformPoint,
@@ -137,7 +138,8 @@ import {
 } from '../src/domain/restReadings';
 import { frozenRunAround, type TempRow } from '../src/domain/frozenTemp';
 import { APP_R_SEGMENT } from '../src/domain/firmwareTimeline';
-import { crankSegmentKey, loadedStart, provisionalSoh, withStartGaps, type GradedCrank } from '../src/domain/sohEstimation';
+import { crankSegmentKey, learnedReference, loadedStart, provisionalSoh, withStartGaps, type GradedCrank } from '../src/domain/sohEstimation';
+import { restedStart, restLogRows, restUnknownIsFinal } from '../src/domain/restClass';
 import { eolMethods } from '../src/domain/methodsSoh';
 import { wearCard } from '../src/domain/vehicleView';
 import type { WearTrend } from '../src/domain/wearTrend';
@@ -953,6 +955,56 @@ function sohProducerRaises(): string[] {
 }
 
 /**
+ * E45 (d), REAL (in-sample regression pin, NOT evidence): the new battery of 1c8f5733cfae (fixtures/e45Swap_*, its
+ * starts #36-#49 by time), judged as of each of its starts as fleetHealth would then - the starts so far, marked
+ * (rest class from the record, the other crank records and the real log; final unknowns; capture revision 4), the
+ * battery row's rating (640 CCA, 'user'), its learned reference from the starts so far, read ten minutes later.
+ * learned = false is the rated basis, what the app did before E45: from #42 (11-17 21:56Z) it raised soh_watch, as it
+ * did in the field (11-17 21:57Z). The lock records that the learned basis no longer does, citing the evidence
+ * (alerts.sohRatedBasisCfaeNewE45 superseded by alerts.sohLearnedBasisE45).
+ */
+const E45_NEW = 'c6a66965-caac-440a-9e3d-55c689fc4f18';
+const E45_REMOVED = 1794855362;
+const E45_ARGS = { installedAt: 1794855327, createdAt: 1794855362, replacedAtS: E45_REMOVED, ratedCca: 640, readDelayS: 600 } as const;
+function e45Marked(): GradedCrank[] {
+  const rows = (E45_SWAP.samples as number[][]).map(([epoch_s, volts, amps]) => ({ epoch_s, volts, amps })).sort((a, b) => a.epoch_s - b.epoch_s);
+  const newest = rows[rows.length - 1].epoch_s;
+  const board = (E45_SWAP.cranks as any[]).map((c) => ({ seq: c.seq, epochS: c.epoch_s }));
+  return (E45_SWAP.cranks as any[]).filter((c) => c.epoch_s >= E45_REMOVED).map((c) => {
+    const k = crank({
+      seq: c.seq, uptimeMs: c.uptime_ms, epochS: c.epoch_s, vRest: c.v_rest, vMin: c.v_min, iPeak: c.i_peak, durationMs: c.duration_ms,
+      rInt: c.r_int, ccaEst: c.cca_est, tempC: c.temp_c, sampleCount: c.sample_count, flags: c.flags, bucketMs: c.bucket_ms,
+      prePoints: c.pre_points ?? 0, vMax: c.v_max, iMax: c.i_max, iAtVmin: c.i_at_vmin, tVminMs: c.t_vmin_ms, tIpeakMs: c.t_ipeak_ms,
+      tRecoverMs: c.t_recover_ms, tCatchMs: c.t_catch_ms,
+    });
+    const w = restLogRows(rows, k.epochS);
+    const restClass = restedStart(k, w, { cranks: board });
+    const restFinal = restClass === 'unknown' && restUnknownIsFinal(k, w, { cranks: board }, newest);
+    return { ...k, restClass, captureRev: c.capture_rev, dqKinds: [], ...(restFinal ? { restFinal } : {}) } as GradedCrank;
+  });
+}
+function sohLearnedBasisRaises(learned: boolean): string[] {
+  const all = e45Marked().sort((a, b) => ((b.epochS ?? 0) - (a.epochS ?? 0)) || (b.seq - a.seq));
+  const board = (E45_SWAP.cranks as any[]).map((c) => ({ seq: c.seq, epochS: c.epoch_s }));
+  const out: string[] = [];
+  all.forEach((asOf, i) => {
+    const sofar = all.slice(i);
+    const nowS = asOf.epochS! + E45_ARGS.readDelayS;
+    const L = learned ? learnedReference({
+      cranks: sofar, chemistry: Chemistry.Flooded, installedAt: E45_ARGS.installedAt, createdAt: E45_ARGS.createdAt,
+      replacedAtS: E45_ARGS.replacedAtS, deviceCranks: board.filter((b) => b.epochS <= asOf.epochS!),
+    }) : null;
+    const r = computeSoh({
+      cranks: sofar, legacyCranks: sofar.slice(0, HEADLINE_CRANK_WINDOW), ratedCca: E45_ARGS.ratedCca, chemistry: Chemistry.Flooded,
+      baselineResistance: null, learnedReference: L, installedAt: E45_ARGS.installedAt, now: nowS, restedOcv: [],
+    });
+    out.push(...raisedAtLeast(`cfaeNew@#${asOf.seq}`, evaluateAlerts(ctx({ soh: r, now: nowS }))
+      .filter((a) => a.kind === 'soh_replace' || a.kind === 'soh_watch')));
+  });
+  return out.sort();
+}
+
+/**
  * E10: a battery inside SOH_BOX at 25 °C, so outside-validated-domain can come
  * only from the capture segment. Hashed in probe.inputsDigest.
  */
@@ -1207,6 +1259,8 @@ function probeInputsDigest(): string[] {
   out.push(`socProducer:__args__:${digest(SOC_PRODUCER_ARGS)}`);
   for (const [id, s] of Object.entries(SOH_PRODUCER_SYNTHETIC)) out.push(`sohProducer:${id}:${digest(sohSyntheticInput(s))}`);
   out.push(`sohProducer:__real__:${digest(SOH_REAL_ARGS)}`);
+  // E45 (d): the real swap rows and the battery arguments the learned-basis probe reads.
+  out.push(`sohLearnedE45:__real__:${digest({ args: E45_ARGS, cranks: E45_SWAP.cranks, samples: E45_SWAP.samples })}`);
   out.push(`uncheckedSegment:__input__:${digest(UNCHECKED_SEGMENT_INPUT)}`);
   out.push(`healthUsable:__args__:${digest(SOH_USABLE_ARGS)}`);
   for (const [id, b] of Object.entries(BOUNDARY_BASES)) out.push(`boundary:${id}:${digest(b)}`);
@@ -1288,6 +1342,8 @@ const PROBES: Record<string, () => unknown> = {
   'alerts.socProducerVectors': () => socProducerRaises(),
   'alerts.socLiveSeedRefusals': () => refusedIds(Object.entries(LIVE_SEED_VECTORS).map(([id, v]) => ({ id, accepted: liveSeed(v) != null }))),
   'alerts.sohProducerVectors': () => sohProducerRaises(),
+  // E45 (d): the real new battery of 1c8f5733cfae on its learned basis (sohLearnedBasisRaises).
+  'alerts.sohLearnedBasisE45': () => sohLearnedBasisRaises(true),
   'verdict.cranks.recordAdmission': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: isAdmissibleCrankRecord(vecCrank(v)) }))),
   'verdict.cranks.notAStart': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: !notAStart(vecCrank(v)) }))),
   'verdict.stretches.boardRules': () => refusedIds(VEC.stretches.map((s) => ({ id: s.id, accepted: boardVerdict(...s.raw).kind !== 'refused' }))),
