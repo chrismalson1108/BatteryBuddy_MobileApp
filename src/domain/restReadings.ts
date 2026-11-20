@@ -210,15 +210,17 @@ export function isBoard12hRestedS(restedS: number, firmware: string | null | und
 
 /**
  * Is this the board's 12-hour reading on the quiet clock - firmware 0.47.0 or
- * later, or a rested_s only that clock can give (over 43,260 s)? Then
- * epoch - rested_s is not when its rest began, and its windows are not the
- * windows after the stop. A reading of unknown firmware at 43,200 s keeps the
- * old meaning, so the history recorded before v22 reads exactly as before.
+ * later, or a rested_s only that clock can give (over 43,260 s: before 0.47.0
+ * the board published at the first pass past 43,200 s, so 43,200-43,201)?
+ * Then epoch - rested_s is not when its rest began, and its windows are not
+ * the windows after the stop. The rested_s test also covers a board flashed
+ * with the new rest clock before its version said so. A reading of older or
+ * unknown firmware at 43,200 s keeps the old meaning, so the history recorded
+ * before v22 reads exactly as before.
  */
 export function quietClockReading(b: Pick<BoardOcv, 'method' | 'rested_s' | 'firmware'>): boolean {
   if (b.method !== OcvMethod.TrueRested) return false;
-  const fw = quietClockFirmware(b.firmware);
-  return fw === true || (fw == null && b.rested_s > TRUE_REST_S + 60);
+  return quietClockFirmware(b.firmware) === true || b.rested_s > TRUE_REST_S + 60;
 }
 
 /**

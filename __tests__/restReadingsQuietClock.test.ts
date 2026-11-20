@@ -70,7 +70,8 @@ describe('the shape of the board\'s 12-hour ocv_readings row (isBoard12hRestedS)
     expect(quietClockFirmware(null)).toBeNull();
   });
 
-  it('which readings run on the quiet clock: 0.47.0+ 12-hour readings, or unknown firmware past 43,260 s', () => {
+  it('which readings run on the quiet clock: 0.47.0+ 12-hour readings, or any past 43,260 s (only that clock gives one)', () => {
+    expect(quietClockReading(board({ firmware: '0.46.0', rested_s: 50_400 }))).toBe(true);
     expect(quietClockReading(board({}))).toBe(true);
     expect(quietClockReading(board({ firmware: '0.46.0', rested_s: 43_200 }))).toBe(false);
     expect(quietClockReading(board({ firmware: null, rested_s: 43_200 }))).toBe(false);
