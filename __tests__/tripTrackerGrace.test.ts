@@ -49,7 +49,7 @@ jest.mock('../src/db', () => ({
   recordLocation: jest.fn(async () => {}),
   recordHeldLocation: jest.fn(async () => {}),
   closeRouteHold: jest.fn(async () => {}),
-  rejectRouteHold: jest.fn(async () => true),
+  judgeRouteHold: jest.fn(async () => true),
   releaseRouteHold: jest.fn(async () => ({ copied: 0, fromS: 0 })),
 }));
 // E42: the tracker now writes its lifecycle to app_events; this file's database

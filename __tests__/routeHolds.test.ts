@@ -137,6 +137,58 @@ describe('a held route, decided by the board\'s own log', () => {
   });
 });
 
+describe('R-A1 review: nothing live is final, and a verdict follows its evidence', () => {
+  it('a hold closed with the live "left without the car" hint, whose board log shows the engine: released, the hint in the diary only', async () => {
+    const { DB, holds } = load(null);
+    await seedCorolla(DB);
+    const id = holds.holdIdOf(COROLLA, REAL[0] * 1000);
+    for (const [e, lat, lng] of fixesIn([REAL[0], REAL[0] + 120])) await DB.recordHeldLocation(id, COROLLA, { epochS: e, lat, lng });
+    await DB.closeRouteHold(id, REAL[0] + 130, holds.liveHint('left without the car? the board said its engine was not running while the phone drove'));
+    await DB.insertSamples(COROLLA, logIn(REAL[0] - 1800, REAL[1] + 1800));
+    expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['car']);
+    expect((await DB.listLocations(COROLLA, REAL[0], REAL[0] + 120)).length).toBe(fixesIn([REAL[0], REAL[0] + 120]).length);
+  });
+
+  it('a "not the car\'s" made on stale-clock rows is judged again when a CLOCK_SHIFTED annotation arrives: then the car\'s', async () => {
+    const { DB, holds } = load(null);
+    await seedCorolla(DB);
+    const night = (fx as any).corollaNight_20261119.log as number[][];
+    const { engineRuns } = require('../src/domain/routeAttribution') as typeof import('../src/domain/routeAttribution');
+    const run = engineRuns(night.map(([e, v, a]) => ({ epoch_s: e, volts: v, amps: a })))
+      .find((r) => r.fromS >= Date.UTC(2026, 10, 19, 21, 50) / 1000)!;
+    // The reviewer's synthetic on the real 21:56Z drive: boot 10 min before, stamped 40 min behind until SetTime.
+    const B = run.fromS - 600, P = 1800, OFF = 2400, C = run.toS + OFF + 900;
+    const stale = night.filter(([e]) => e < B - P || e >= B)
+      .map(([e, v, a]) => ({ epochS: e >= B && e < C ? e - OFF : e, volts: v, amps: a, tempC: 20, soc: null }));
+    await DB.insertSamples(COROLLA, stale);
+    const id = holds.holdIdOf(COROLLA, run.fromS * 1000);
+    for (let t = run.fromS; t <= run.toS; t += 30) await DB.recordHeldLocation(id, COROLLA, { epochS: t, lat: 33, lng: -96.6 });
+    await DB.closeRouteHold(id, run.toS + 300);
+    expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['not-car']);
+    expect(await holds.resolveRouteHolds(COROLLA)).toEqual([]);              // same evidence: not judged again
+    await DB.upsertAnnotation({
+      id: `${COROLLA}:CLOCK_SHIFTED:${B - OFF}`, device_id: COROLLA, kind: 'CLOCK_SHIFTED', from_s: B - OFF, to_s: C - OFF - 1,
+      source: 'detector', detector: 'detectClock', detector_version: 1, params: { offset_s: OFF }, note: null,
+      retracted_at: null, created_at: NOW_S, updated_at: NOW_S,
+    });
+    expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['car']);
+    expect((await DB.getRouteHold(id))!.verdict).toBe('car');
+    expect((await DB.listLocations(COROLLA, run.fromS, run.toS)).length).toBeGreaterThan(20);
+  });
+
+  it('a "not the car\'s" whose window gains a row that no longer brackets it parked goes back to pending', async () => {
+    const { DB, holds } = load(null);
+    await seedCorolla(DB);
+    const id = await heldSession(DB, holds, GHOST);
+    await DB.insertSamples(COROLLA, logIn(GHOST[0] - 1800, GHOST[1] + 1800));
+    expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['not-car']);
+    // A late charging row in the middle (an alternator blip under 2 min): no longer provably parked.
+    await DB.insertSamples(COROLLA, [{ epochS: GHOST[0] + 1500, volts: 13.8, amps: 2, tempC: 20, soc: null }]);
+    expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['pending']);
+    expect((await DB.getRouteHold(id))!.verdict).toBe('pending');
+  });
+});
+
 describe('fixes already stored: the cloud\'s ghosts, or a phone on an older build', () => {
   async function stored(DB: Repo) {
     await seedCorolla(DB);
@@ -202,5 +254,12 @@ describe('boardEligibility from the database', () => {
     await DB.archiveVehicle(old);
     expect(await holds.boardEligibility('441d644f733a')).toEqual({ eligible: false, why: 'retired' });
     expect(await holds.boardEligibility('aabbccddeeff')).toEqual({ eligible: null, why: 'unknown' });
+    // The lead's rule: an engine run in the board's own log since its vehicle's battery went in also makes it a car.
+    await DB.insertSamples('1c8f5733ce6a', Array.from({ length: 30 }, (_, i) => ({
+      epochS: NOW_S - 7200 + i * 10, volts: 14.1, amps: 5, tempC: 20, soc: null })));
+    expect(await holds.boardEligibility('1c8f5733ce6a')).toEqual({ eligible: true, why: 'car' });
+    // The engine frame alone (startTracking) never needs a stored start; retired still refuses.
+    expect(await holds.liveEligibility('aabbccddeeff')).toEqual({ eligible: null, why: 'unknown' });
+    expect(await holds.liveEligibility('441d644f733a')).toEqual({ eligible: false, why: 'retired' });
   });
 });

@@ -36,9 +36,13 @@
  * Corolla while its board logged the car at rest (E44). Until the board's
  * engine signal is heard (`engineHeard`), a session's fixes are HELD - written
  * aside, not under the board (record actions with `held`) - and its stop
- * carries a verdict for them: 'car' (engine heard), 'not-car' (the board was
- * heard saying parked while the phone drove: left without the car), or
- * 'pending' (the board's own log decides once it syncs, lib/routeHolds.ts).
+ * carries a verdict for them: 'car' (engine heard) or 'pending' (the board's
+ * own log decides once it syncs, lib/routeHolds.ts). The board heard saying
+ * "not running" while the phone drove ends the session as "left without the
+ * car" - a HINT for the diary, never a verdict: the firmware sends frames
+ * without ENGINE_RUNNING while the engine runs (idle sag in the key-on state,
+ * a boot before the first reading - cfae 11-16 19:37:53 and 11-17 21:57:49,
+ * 26-28 s after a driving fix, log at 13.55-13.93 V; R-A1 review).
  */
 
 export interface FixIn {
@@ -116,16 +120,17 @@ export const DRIVING_AT_LOSS_MS = STATIONARY_STOP_MS;   // stop-and-go traffic i
 
 /**
  * What becomes of a session's HELD fixes when it stops (E45): 'car' - the
- * engine was heard, they are the car's; 'not-car' - they are not; 'pending' -
- * the board's own log decides when it syncs.
+ * engine was heard, they are the car's; 'pending' - the board's own log
+ * decides when it syncs. Nothing live makes them "not the car's": only the log.
  */
-export type HoldVerdict = 'car' | 'not-car' | 'pending';
+export type HoldVerdict = 'car' | 'pending';
 
 export type Action =
   /** `held`: written aside until the car's engine is heard (E45), not under the board. */
   | { kind: 'record'; fixes: FixIn[]; held: boolean }
   /** The engine was heard: everything this session held is the car's. */
   | { kind: 'release' }
+  /** leftWithoutCar: the live hint that the phone left without the car (diary only; the log decides). */
   | { kind: 'stop'; park: Spot | null; arm: boolean; verdict: HoldVerdict; leftWithoutCar?: boolean };
 
 /** Did this session hear the board's engine? (An older build's stored session: by its mode.) */
@@ -268,15 +273,16 @@ export function onEngineRunning(s0: RouteSession, nowMs: number): { s: RouteSess
  *
  * ⚠️ E45: UNLESS THE PHONE IS DRIVING AND THE ENGINE WAS NEVER HEARD. The board
  * within BLE range saying "not running" while the phone moves at driving
- * speed is the phone going past the parked car in another one - Chris's case,
- * had the link still been up. Left without the car: the session ends, nothing
- * is parked or armed, and what it held is not the car's. A session that heard
- * the engine is an ordinary engine-off (a crank sets ENGINE_RUNNING at once,
- * so a real drive cannot pull away under a "not running" board unheard).
+ * speed is most likely the phone going past the parked car in another one -
+ * Chris's case, had the link still been up. The session ends with nothing
+ * parked or armed, flagged left-without-the-car for the diary. Its held fixes
+ * stay PENDING: the same frame comes from a running engine sagging at idle
+ * (see the header), so only the board's log may say they are not the car's;
+ * if the engine is running, its next frame starts an engine session at once.
  */
 export function onEngineOff(s: RouteSession, nowMs: number): { s: null; actions: Action[] } {
   if (!hasEngineEvidence(s) && drivingNow(s, nowMs)) {
-    return { s: null, actions: [{ kind: 'stop', park: null, arm: false, verdict: 'not-car', leftWithoutCar: true }] };
+    return { s: null, actions: [{ kind: 'stop', park: null, arm: false, verdict: 'pending', leftWithoutCar: true }] };
   }
   const park = s.confirmed && s.lastFix ? spotOf(s.lastFix) : null;
   return { s: null, actions: [{ kind: 'stop', park, arm: park != null && armable(s), verdict: verdictOf(s) }] };

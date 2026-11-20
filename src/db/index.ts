@@ -2663,6 +2663,8 @@ export type RouteHoldVerdict = 'pending' | 'car' | 'not-car';
 export interface RouteHoldRow {
   id: string; device_id: string; from_s: number; to_s: number; verdict: RouteHoldVerdict;
   reason: string | null; created_at: number; closed_at: number | null; decided_at: number | null;
+  /** The evidence a log verdict was made on (lib/routeHolds evidenceKey); null until judged. */
+  evidence_key: string | null;
   /** How many fixes it holds (counted, not stored). */
   fixes: number;
 }
@@ -2691,7 +2693,7 @@ export async function recordHeldLocation(
 }
 
 const HOLD_COLS = `h.id, h.device_id, h.from_s, h.to_s, h.verdict, h.reason, h.created_at, h.closed_at, h.decided_at,
-  (SELECT COUNT(*) FROM route_held_fixes f WHERE f.hold_id = h.id) AS fixes`;
+  h.evidence_key, (SELECT COUNT(*) FROM route_held_fixes f WHERE f.hold_id = h.id) AS fixes`;
 
 export async function getRouteHold(id: string): Promise<RouteHoldRow | null> {
   return (await db()).getFirstAsync<RouteHoldRow>(`SELECT ${HOLD_COLS} FROM route_holds h WHERE h.id = ?`, [id]);
@@ -2704,40 +2706,51 @@ export async function listRouteHolds(deviceId: string, verdict?: RouteHoldVerdic
     [deviceId, verdict ?? null, verdict ?? null]);
 }
 
-/** The session behind a hold has ended (its first end is kept). No hold, no-op. */
-export async function closeRouteHold(id: string, at = nowS()): Promise<void> {
-  await (await db()).runAsync('UPDATE route_holds SET closed_at = COALESCE(closed_at, ?) WHERE id = ?', [at, id]);
+/**
+ * The session behind a hold has ended (its first end is kept). `hint`: what
+ * the live link suggested (left without the car), kept for the diary only -
+ * the verdict stays the log's. No hold, no-op.
+ */
+export async function closeRouteHold(id: string, at = nowS(), hint: string | null = null): Promise<void> {
+  await (await db()).runAsync(
+    'UPDATE route_holds SET closed_at = COALESCE(closed_at, ?), reason = COALESCE(reason, ?) WHERE id = ?', [at, hint, id]);
 }
 
 /**
- * Not the car's, for good: the fixes stay where they are and are never shown
- * or pushed. A hold already decided is left as it is.
+ * The board's log says not the car's ('not-car'), or no longer says so
+ * ('pending'), on the evidence `evidenceKey`. The fixes stay where they are
+ * and are never shown or pushed while not-car. A hold already released ('car')
+ * is left as it is.
  */
-export async function rejectRouteHold(id: string, reason: string, at = nowS()): Promise<boolean> {
+export async function judgeRouteHold(
+  id: string, verdict: 'not-car' | 'pending', reason: string, evidenceKey: string, at = nowS(),
+): Promise<boolean> {
   const res = await (await db()).runAsync(
-    `UPDATE route_holds SET verdict = 'not-car', reason = ?, decided_at = ?, closed_at = COALESCE(closed_at, ?)
-      WHERE id = ? AND verdict = 'pending'`, [reason, at, at, id]);
+    `UPDATE route_holds SET verdict = ?, reason = ?, evidence_key = ?, decided_at = ?
+      WHERE id = ? AND verdict <> 'car'`, [verdict, reason, evidenceKey, at, id]);
   return res.changes > 0;
 }
 
 /**
  * The car's: its held fixes become the board's route (INSERT OR IGNORE, so a
- * fix already stored for that second - another phone's - stands). Returns how
- * many were copied and the earliest one, for the push watermark; null when the
- * hold was not pending.
+ * fix already stored for that second - another phone's - stands). From
+ * pending, or from a not-car the board's changed log has overturned. Returns
+ * how many were copied and the earliest one, for the push watermark; null when
+ * the hold was already the car's.
  */
-export async function releaseRouteHold(id: string, reason: string, at = nowS()):
+export async function releaseRouteHold(id: string, reason: string, at = nowS(), evidenceKey: string | null = null):
     Promise<{ copied: number; fromS: number } | null> {
   const d = await db();
   let out: { copied: number; fromS: number } | null = null;
   await inTransaction(async () => {
     const h = await d.getFirstAsync<{ from_s: number; verdict: string }>(
       'SELECT from_s, verdict FROM route_holds WHERE id = ?', [id]);
-    if (!h || h.verdict !== 'pending') return;
+    if (!h || h.verdict === 'car') return;
     const res = await d.runAsync(
       `INSERT OR IGNORE INTO location_points (device_id,epoch_s,lat,lng,accuracy_m,speed_mps,altitude_m)
        SELECT device_id,epoch_s,lat,lng,accuracy_m,speed_mps,altitude_m FROM route_held_fixes WHERE hold_id = ?`, [id]);
-    await d.runAsync(`UPDATE route_holds SET verdict = 'car', reason = ?, decided_at = ? WHERE id = ?`, [reason, at, id]);
+    await d.runAsync(`UPDATE route_holds SET verdict = 'car', reason = ?, decided_at = ?, evidence_key = ? WHERE id = ?`,
+      [reason, at, evidenceKey, id]);
     out = { copied: res.changes, fromS: h.from_s };
   });
   return out;

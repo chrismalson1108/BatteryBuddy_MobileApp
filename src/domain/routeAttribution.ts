@@ -39,7 +39,7 @@
  * engine session, never a fresh guess.
  */
 import { CHARGING_VOLTS } from '../device/contract';
-import type { DqAnnotation } from './dataQuality';
+import { exclusionIndex, trueEpoch, type DqAnnotation } from './dataQuality';
 import { deriveTrips, MAX_GAP_S } from './trips';
 
 /* ---- the evidence --------------------------------------------------------- */
@@ -68,52 +68,109 @@ export const ROLLUP_MIN_ROWS = 12;
 /** Fixes further apart than this are separate sessions (a session ends after 5 min without driving). */
 export const SESSION_GAP_S = 600;
 
+/**
+ * A row counts as evidence, either way, only at a plausible battery voltage. A
+ * 0 V row (the board on USB, an ADC reading nothing) or a rail is not a parked
+ * car (R-A1 review). Well below any lead-acid battery that can crank.
+ */
+export const MIN_EVIDENCE_VOLTS = 10;
+
 /** The engine's runs in this log, as the trips derivation finds them. */
 export function engineRuns(log: readonly LogRow[]): { fromS: number; toS: number }[] {
-  const rows = log.map((r) => ({ epoch_s: r.epoch_s, volts: r.volts, amps: r.amps, temp_c: null, soc: null }));
+  const rows = log.filter((r) => Number.isFinite(r.volts) && r.volts >= MIN_EVIDENCE_VOLTS)
+    .map((r) => ({ epoch_s: r.epoch_s, volts: r.volts, amps: r.amps, temp_c: null, soc: null }));
   return deriveTrips('', rows, []).map((t) => ({ fromS: t.startedAt, toS: t.endedAt }));
 }
 
 /**
+ * The board's evidence, prepared once and judged many times (R-A1 review: the
+ * trips were re-derived for every cluster - 11 s over Luke's 39,566 fixes).
+ *
+ * ⚠️ ON THE TRUE CLOCK, AND NOT AT ALL WHERE THE CLOCK IS NOT KNOWN. A row under
+ * a CLOCK_SHIFTED annotation with an offset is re-timed (dataQuality.trueEpoch);
+ * a row under any other annotation that excludes 'time' (INTERLEAVED,
+ * CLOCK_UNRELIABLE, BENCH, an offset-less shift) is dropped - a hole, so the
+ * window it falls in cannot be called covered. A firmware <= 0.46 power-loss
+ * boot stamps rows from a stale clock floor until SetTime (E44): read at face
+ * value, the drive after it can look like a parked car.
+ */
+export interface Evidence {
+  /** Valid rows, on the true clock, ascending. */
+  rows: readonly LogRow[];
+  runs: readonly { fromS: number; toS: number }[];
+  hours: ReadonlyMap<number, HourRow>;
+}
+
+export function prepareEvidence(
+  log: readonly LogRow[], hours: readonly HourRow[] = [],
+  annotations: readonly DqAnnotation[] = [], deviceId = '',
+): Evidence {
+  const anns = annotations.filter((a) => a.retracted_at == null && (!deviceId || a.device_id === deviceId));
+  const dev = deviceId || anns[0]?.device_id || '';
+  const rows: LogRow[] = [];
+  const timeBad = anns.length ? exclusionIndex(anns, dev, 'time') : null;
+  for (const r of log) {
+    if (!Number.isFinite(r.volts) || !Number.isFinite(r.epoch_s) || r.volts < MIN_EVIDENCE_VOLTS) continue;
+    if (timeBad && timeBad(r.epoch_s, r.epoch_s)) {
+      const t = trueEpoch(anns, dev, r.epoch_s);
+      if (t === r.epoch_s) continue;                     // no correction known: a hole
+      rows.push({ ...r, epoch_s: t });
+    } else rows.push(r);
+  }
+  rows.sort((a, b) => a.epoch_s - b.epoch_s);
+  return { rows, runs: engineRuns(rows), hours: new Map(hours.map((h) => [h.hour_s, h] as const)) };
+}
+
+/** The first index whose epoch_s is >= t. */
+function lowerBound(rows: readonly LogRow[], t: number): number {
+  let lo = 0, hi = rows.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (rows[m].epoch_s < t) lo = m + 1; else hi = m; }
+  return lo;
+}
+
+/**
  * Was the window [fromS, toS] (a session's first and last fix) this car
- * driving? From the board's log, ascending; `hours` (the hourly rollups) only
- * when the raw log has no row in the window (pruned after 14 days).
+ * driving? From the board's prepared evidence; the hourly rollups only when
+ * the raw log has no row in the window (pruned after 14 days).
  *
  * ⚠️ 'not-car' NEEDS POSITIVE COVERAGE. No row is not "no engine": a board
  * that was not logging, not synced yet, or pruned says nothing. And any row at
  * or above CHARGING_VOLTS that is not a sustained run leaves it 'pending' -
  * an alternator that came up for less than two minutes is not proof either way.
  */
-export function sessionVerdict(
-  fromS: number, toS: number, log: readonly LogRow[], hours: readonly HourRow[] = [],
-): RouteVerdict {
+export function verdictOn(ev: Evidence, fromS: number, toS: number): RouteVerdict {
   const lo = fromS - EVIDENCE_MARGIN_S, hi = toS + EVIDENCE_MARGIN_S;
-  if (engineRuns(log).some((r) => r.fromS <= hi && r.toS >= lo)) return 'car';
-  const finite = log.filter((r) => Number.isFinite(r.volts));
-  if (finite.some((r) => r.epoch_s >= lo && r.epoch_s <= hi)) {
+  if (ev.runs.some((r) => r.fromS <= hi && r.toS >= lo)) return 'car';
+  const rows = ev.rows;
+  const first = lowerBound(rows, lo);
+  if (first < rows.length && rows[first].epoch_s <= hi) {
     // ⚠️ BRACKETED, NOT MERELY TOUCHED: a row at or before the window's start and one at or after its end, and
     // every gap between them inside LOG_COVER_GAP_S. One row in the window of an hourly log says nothing about
     // the hour around it.
-    let a = -1, b = -1;
-    for (let i = 0; i < finite.length; i++) {
-      if (finite[i].epoch_s <= lo) a = i;
-      if (b < 0 && finite[i].epoch_s >= hi) b = i;
-    }
-    if (a < 0 || b < 0) return 'pending';
+    const a = rows[first].epoch_s === lo ? first : first - 1;
+    const b = lowerBound(rows, hi);
+    if (a < 0 || b >= rows.length) return 'pending';
     for (let i = a; i <= b; i++) {
-      if (finite[i].volts >= CHARGING_VOLTS) return 'pending';
-      if (i > a && finite[i].epoch_s - finite[i - 1].epoch_s > LOG_COVER_GAP_S) return 'pending';
+      if (rows[i].volts >= CHARGING_VOLTS) return 'pending';
+      if (i > a && rows[i].epoch_s - rows[i - 1].epoch_s > LOG_COVER_GAP_S) return 'pending';
     }
     return 'not-car';
   }
   // Pruned: every hour the window touches must be summarised, and never charging.
-  const byHour = new Map(hours.map((h) => [h.hour_s, h] as const));
   for (let h = Math.floor(lo / 3600) * 3600; h <= hi; h += 3600) {
-    const r = byHour.get(h);
+    const r = ev.hours.get(h);
     if (!r || !(r.n >= ROLLUP_MIN_ROWS) || r.v_max == null || !Number.isFinite(r.v_max)) return 'pending';
     if (r.v_max >= CHARGING_VOLTS) return 'pending';
   }
   return 'not-car';
+}
+
+/** verdictOn for one window: prepares the evidence itself. Callers judging many windows prepare once. */
+export function sessionVerdict(
+  fromS: number, toS: number, log: readonly LogRow[], hours: readonly HourRow[] = [],
+  annotations: readonly DqAnnotation[] = [], deviceId = '',
+): RouteVerdict {
+  return verdictOn(prepareEvidence(log, hours, annotations, deviceId), fromS, toS);
 }
 
 /* ---- the fixes ------------------------------------------------------------- */
@@ -160,7 +217,7 @@ export function inKnownNotThisCar(deviceId: string, epochS: number): boolean {
   return (KNOWN_NOT_THIS_CAR[deviceId] ?? []).some(([a, b]) => epochS >= a && epochS <= b);
 }
 
-export type ExcludedWhy = 'not-car' | 'known' | 'retired' | 'never-started';
+export type ExcludedWhy = 'not-car' | 'known' | 'retired';
 
 export interface Attribution<F extends FixRow> {
   kept: F[];
@@ -171,34 +228,46 @@ export interface Attribution<F extends FixRow> {
 /**
  * The fixes stored under `deviceId` that are this car's, from all of them.
  *
+ * ⚠️ A SESSION THE BOARD'S OWN LOG SHOWS DRIVING IS NEVER DROPPED (R-A1 review).
+ * Not for a known window (they are all parked), not after the board was
+ * retired, and not for a board the fleet calls a bench board: the bench
+ * chamber board 1c8f5733ce6a has no stored start, yet its log shows a 20-min
+ * drive on 10-29 15:38Z with 380 fixes, from its weeks as the Camry's board.
+ * Whether a board may record a NEW route (routeEligibility) is a live
+ * question; whose the stored fixes are is the log's.
+ *
  * @param fixes  ascending; read wider than the range shown (a session is judged
  *               whole: its tail alone, after the engine stopped, would look parked)
  * @param log    the board's log over the same span, ascending
  * @param hours  its hourly rollups, for spans the raw log no longer holds
  * @param board  retiredFromS: when the board left the car (replaced, or its
- *               vehicle archived / merged / deleted), or null; neverStarted:
- *               the board has no engine start on record (a bench board)
+ *               vehicle archived / merged / deleted), or null; annotations: the
+ *               board's data annotations (the clock kinds re-time or drop rows)
  */
 export function attributeFixes<F extends FixRow>(
   deviceId: string, fixes: readonly F[], log: readonly LogRow[], hours: readonly HourRow[] = [],
-  board: { retiredFromS?: number | null; neverStarted?: boolean } = {},
+  board: { retiredFromS?: number | null; annotations?: readonly DqAnnotation[] } = {},
 ): Attribution<F> {
   const kept: F[] = [];
   const excluded: Attribution<F>['excluded'] = [];
   const drop = (why: ExcludedWhy, fs: readonly F[]) => {
     if (fs.length) excluded.push({ why, fromS: fs[0].epoch_s, toS: fs[fs.length - 1].epoch_s, fixes: fs.length });
   };
-  if (board.neverStarted) { drop('never-started', fixes); return { kept, excluded }; }
+  const ev = prepareEvidence(log, hours, board.annotations ?? [], deviceId);
   const retired = board.retiredFromS != null && Number.isFinite(board.retiredFromS) ? board.retiredFromS : null;
-  const live = retired == null ? fixes : fixes.filter((f) => f.epoch_s < retired);
-  if (retired != null) drop('retired', fixes.filter((f) => f.epoch_s >= retired));
-  for (const cluster of clusterFixes(live)) {
+  for (const cluster of clusterFixes(fixes)) {
+    const v = verdictOn(ev, cluster[0].epoch_s, cluster[cluster.length - 1].epoch_s);
+    if (v === 'car') { kept.push(...cluster); continue; }
     const known = cluster.filter((f) => inKnownNotThisCar(deviceId, f.epoch_s));
     drop('known', known);
-    const rest = known.length ? cluster.filter((f) => !inKnownNotThisCar(deviceId, f.epoch_s)) : cluster;
+    let rest = known.length ? cluster.filter((f) => !inKnownNotThisCar(deviceId, f.epoch_s)) : cluster;
+    if (retired != null) {
+      drop('retired', rest.filter((f) => f.epoch_s >= retired));
+      rest = rest.filter((f) => f.epoch_s < retired);
+    }
     if (!rest.length) continue;
-    const v = sessionVerdict(rest[0].epoch_s, rest[rest.length - 1].epoch_s, log, hours);
-    if (v === 'not-car') drop('not-car', rest); else kept.push(...rest);
+    const vr = rest.length === cluster.length ? v : verdictOn(ev, rest[0].epoch_s, rest[rest.length - 1].epoch_s);
+    if (vr === 'not-car') drop('not-car', rest); else kept.push(...rest);
   }
   return { kept, excluded };
 }
@@ -212,7 +281,7 @@ export type EligibilityWhy =
   | 'retired'        // replaced, or its vehicle archived, merged or deleted
   | 'no-vehicle'     // on no vehicle
   | 'bench'          // inside an open BENCH annotation
-  | 'never-started'; // no engine start outside a BENCH window: a bench board
+  | 'never-started'; // since its battery went in, no stored start and no engine run in its log: a bench board
 
 export interface Eligibility {
   /** null = unknown: the callers keep what they did before rather than guess. */
@@ -227,6 +296,10 @@ export interface EligibilityInput {
   startEpochs: readonly (number | null)[];
   annotations: readonly DqAnnotation[];
   nowS: number;
+  /** When the vehicle's current battery went in; starts and runs before it do not count. null = unknown: all count. */
+  installedFromS?: number | null;
+  /** The board's own log shows an engine run (engineRuns) since then. Asked only when no start is stored. */
+  engineRunSinceInstall?: boolean;
 }
 
 const benchAt = (anns: readonly DqAnnotation[], deviceId: string, t: number) => anns.some((a) =>
@@ -240,8 +313,11 @@ const benchAt = (anns: readonly DqAnnotation[], deviceId: string, t: number) => 
  * vehicle ("Bat test", 2026-11-17) and its lifetime crank COUNTER is non-zero
  * from its weeks on a Camry, so E43's `car` rule (crankCount > 0) gave it a
  * geofence and it recorded speed-confirmed fixes on 11-12 and 11-19. What does
- * say bench: an open BENCH annotation, and no engine start stored for the
- * board outside a BENCH window (ce6a has none at all). Retired is the fleet's
+ * say bench (decided by the lead on Chris's delegation, E45 review): an open
+ * BENCH annotation; or, since the vehicle's current battery was installed, no
+ * engine start stored outside a BENCH window AND no engine run (>= 2 min at
+ * >= 13.2 V) in the board's own log. This gates LIVE tracking only - geofence
+ * and sessions - never whose the stored fixes are (attributeFixes). Retired is the fleet's
  * own word: devices.replaced_at, or the vehicle archived, merged or deleted
  * (441d644f733a: LukesmobileN16, archived and merged into Luke v2.2 on 11-05,
  * still started probation sessions on 11-16 and 11-19 from a parked spot an
@@ -257,8 +333,10 @@ export function routeEligibility(x: EligibilityInput): Eligibility {
   if (!v) return { eligible: null, why: 'unknown' };
   if (v.archived_at != null || v.merged_into != null || v.deleted_at != null) return { eligible: false, why: 'retired' };
   if (benchAt(x.annotations, d.device_id, x.nowS)) return { eligible: false, why: 'bench' };
-  const started = x.startEpochs.some((t) => t == null || !Number.isFinite(t) || !benchAt(x.annotations, d.device_id, t));
-  if (!started) return { eligible: false, why: 'never-started' };
+  const since = x.installedFromS != null && Number.isFinite(x.installedFromS) ? x.installedFromS : -Infinity;
+  const started = x.startEpochs.some((t) => t == null || !Number.isFinite(t)
+    || (t >= since && !benchAt(x.annotations, d.device_id, t)));
+  if (!started && !x.engineRunSinceInstall) return { eligible: false, why: 'never-started' };
   return { eligible: true, why: 'car' };
 }
 

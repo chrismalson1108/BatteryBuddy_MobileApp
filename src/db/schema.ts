@@ -894,7 +894,9 @@ export const MIGRATIONS: string[] = [
    * session: pending until the board's engine is heard (live) or its own log
    * shows the engine running across the window ('car': the fixes are copied
    * into location_points and pushed), or the log covers the window with the
-   * car at rest ('not-car': kept here, never shown, never uploaded). LOCAL
+   * car at rest ('not-car': kept here, never shown, never uploaded - and
+   * judged again whenever that evidence changes). Nothing live ever decides
+   * 'not-car'. LOCAL
    * ONLY: never synced. Nothing here is deleted by a verdict; the rows are the
    * record of what was judged and why (src/lib/routeHolds.ts). */
   `
@@ -907,7 +909,10 @@ export const MIGRATIONS: string[] = [
     reason      TEXT,
     created_at  INTEGER NOT NULL,
     closed_at   INTEGER,
-    decided_at  INTEGER
+    decided_at  INTEGER,
+    -- the board's evidence a 'not-car' verdict was made on (rows + clock annotations over the window):
+    -- when it changes, the hold is judged again (lib/routeHolds.ts). NULL until judged from the log.
+    evidence_key TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_route_holds_device ON route_holds(device_id, verdict);
   CREATE TABLE IF NOT EXISTS route_held_fixes (

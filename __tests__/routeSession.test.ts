@@ -233,3 +233,28 @@ test('a stop noticed hours late (the app was dead) parks nowhere; one noticed on
   const onTime = onTick(base, T + 10_000 + STATIONARY_STOP_MS + 60_000);
   expect((onTime.actions[0] as any).park).not.toBeNull();
 });
+
+// E45 + R-A1 review: the board heard saying "not running" while the phone drives, the engine never heard, is a HINT -
+// the firmware sends such frames while an engine idles (key-on sag), so the held route stays pending for the log.
+test('probation, driving, the board says "not running": ended, nothing parked or armed, flagged left-without-the-car, verdict pending', () => {
+  const r = run(startProbationSession('L', T), [
+    (s) => onFix(s, fix(0, 12), T),
+    (s) => onFix(s, fix(10, 13, 130), T + 10_000),
+    (s) => onEngineOff(s, T + 25_000),
+  ]);
+  expect(r.s).toBeNull();
+  expect(stops(r.actions)[0]).toEqual({ kind: 'stop', park: null, arm: false, verdict: 'pending', leftWithoutCar: true });
+});
+
+test('the same frame once the phone has stopped (walked back to the parked car): an ordinary stop, pending, no hint', () => {
+  const r = run(startProbationSession('L', T), [
+    (s) => onFix(s, fix(0, 12), T),
+    (s) => onFix(s, fix(10, 13, 130), T + 10_000),
+    (s) => onFix(s, fix(70, 0, 5), T + 70_000),
+    (s) => onEngineOff(s, T + 80_000),
+  ]);
+  const st = stops(r.actions)[0];
+  expect(st.verdict).toBe('pending');
+  expect(st.leftWithoutCar).toBeUndefined();
+  expect(st.arm).toBe(false);
+});

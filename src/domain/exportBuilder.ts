@@ -186,7 +186,7 @@ export interface ExportInput {
    * E45: stored fixes left out of `locations` because they are not that car's
    * (routeAttribution.attributeFixes), by device_id. The README names them.
    */
-  locationsExcluded?: Record<string, { why: 'not-car' | 'known' | 'retired' | 'never-started';
+  locationsExcluded?: Record<string, { why: 'not-car' | 'known' | 'retired';
                                        fromS: number; toS: number; fixes: number }[]>;
   alerts: { id: string; vehicle_id: string | null; kind: string; severity: string;
             title: string; body: string | null; created_at: number;
@@ -990,11 +990,10 @@ function qualifiersReadme(used: readonly string[]): string {
 }
 
 /** E45: why a stored fix is not in locations/*.csv, as the README says it. */
-const LOCATION_EXCLUDED_WHY: Record<'not-car' | 'known' | 'retired' | 'never-started', string> = {
+const LOCATION_EXCLUDED_WHY: Record<'not-car' | 'known' | 'retired', string> = {
   'not-car': "the board's own log shows the car parked through the whole session: the phone left in another vehicle",
   known: "a session the E44 audit found the board's log shows parked throughout: the phone left in another vehicle",
-  retired: 'recorded after the board left this car',
-  'never-started': 'the board has never recorded an engine start: a bench board',
+  retired: 'recorded after the board left this car, with no engine run in its log',
 };
 
 export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
@@ -1813,7 +1812,9 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         const n = out.reduce((k, x) => k + x.fixes, 0);
         const why = [...new Set(out.map((x) => LOCATION_EXCLUDED_WHY[x.why]))].join('; ');
         notes.push(`locations/${nameFor(dv.device_id)}: ${n} stored fix${n === 1 ? '' : 'es'} in ${out.length} session${out.length === 1 ? '' : 's'} `
-          + `are left out as not this car's (${why}). They are kept in the database, not deleted.`);
+          + `are left out as not this car's (${why}). They are kept in the database, not deleted. A session is left `
+          + 'out only on that evidence; one whose log cannot say (not synced, or an engine run under 2 minutes, '
+          + 'which is not a drive) stays in.');
       }
       const rows = (d.locations?.[dv.device_id] ?? []).filter((r) => inRange(sel, r.epoch_s));
       if (!rows.length) continue;

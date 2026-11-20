@@ -45,7 +45,7 @@ import {
   onLinkUp, onTick, startEngineSession, startProbationSession, type Action, type FixIn, type RouteSession, type Spot,
 } from '../domain/routeSession';
 import type { Eligibility } from '../domain/routeAttribution';
-import { boardEligibility, holdIdOf, releaseHold, resolveRouteHolds } from './routeHolds';
+import { boardEligibility, holdIdOf, liveEligibility, liveHint, releaseHold, resolveRouteHolds } from './routeHolds';
 
 /**
  * How often to take a point.
@@ -276,13 +276,13 @@ function noteEnded(s: RouteSession, why: string, stop?: Extract<Action, { kind: 
   const minutes = Math.max(0, Math.round((Date.now() - s.startedAtMs) / 60_000));
   const engine = hasEngineEvidence(s);
   // E45: a route without the engine is held, not recorded, and the line says which.
-  const what = engine || n === 0 ? 'recorded'
-    : stop?.verdict === 'not-car' ? 'held, not this car\'s' : 'held until the board\'s log confirms the car drove';
+  const what = engine || n === 0 ? 'recorded' : 'held until the board\'s log says whose they are';
   note(stop?.leftWithoutCar ? 'trip.left_without_car' : 'trip.ended',
     `Route recording ended (${why}): ${n} fix${n === 1 ? '' : 'es'} ${what}`, s.deviceId, {
       detail: [
         `started_by=${s.fromGeofence ? 'geofence' : 'engine'}`, `confirmed=${s.confirmed}`, `minutes=${minutes}`,
         `driven_while_linked=${s.drivenWhileLinked}`, `engine_heard=${engine}`,
+        ...(stop?.leftWithoutCar ? ['live_hint=left_without_car'] : []),
         ...(stop ? [`parked=${stop.park ? 'yes' : 'no'}`, `geofence_moves=${stop.park && stop.arm ? 'yes' : 'no'}`,
           `verdict=${stop.verdict}`] : []),
       ].join(' '),
@@ -348,8 +348,12 @@ async function record(deviceId: string, fixes: FixIn[], holdId: string | null = 
 /** The session a stop action ends, and why - for its diary line. */
 interface Ending { s: RouteSession; why: string }
 
-/** What a left-without-the-car stop says in the diary (E45). */
-const LEFT_WITHOUT_CAR_WHY = 'left without the car: the board said its engine was not running while the phone drove';
+/**
+ * What a left-without-the-car stop says in the diary (E45). A HINT: the same
+ * frame comes from a running engine sagging at idle, so the hold stays pending
+ * for the board's log (R-A1 review).
+ */
+const LEFT_WITHOUT_CAR_WHY = 'left without the car? the board said its engine was not running while the phone drove';
 
 /**
  * Carry the actions out. Returns how many fixes were written to the route.
@@ -373,7 +377,7 @@ async function apply(deviceId: string, actions: Action[], ending?: Ending, s?: R
       await stopUpdates();
       if (ending) noteEnded(ending.s, a.leftWithoutCar ? LEFT_WITHOUT_CAR_WHY : ending.why, a);
       const engine = from ? hasEngineEvidence(from) : true;
-      if (holdId && !engine) await settleHold(deviceId, holdId, a.verdict);
+      if (holdId && !engine) await settleHold(deviceId, holdId, a.leftWithoutCar ? LEFT_WITHOUT_CAR_WHY : null);
       // A held session's parked spot is held with its route: it is where the PHONE stopped.
       if (a.park) await rememberParked(deviceId, a.park, a.arm, engine ? null : holdId);
     }
@@ -382,18 +386,15 @@ async function apply(deviceId: string, actions: Action[], ending?: Ending, s?: R
 }
 
 /**
- * A session without the engine has ended (E45): close its hold. 'not-car' is
- * final; 'pending' is decided from the board's log - now, if this phone has
- * it, or on a later sync (resolveRouteHolds).
+ * A session without the engine has ended (E45): close its hold, pending. The
+ * board's log decides - now, if this phone has it, or on a later sync
+ * (resolveRouteHolds). `hint` (left without the car) is kept for the diary,
+ * never as a verdict.
  */
-async function settleHold(deviceId: string, holdId: string, verdict: Extract<Action, { kind: 'stop' }>['verdict']): Promise<void> {
+async function settleHold(deviceId: string, holdId: string, hint: string | null): Promise<void> {
   try {
-    if (verdict === 'not-car') {
-      await DB.rejectRouteHold(holdId, LEFT_WITHOUT_CAR_WHY);
-    } else {
-      await DB.closeRouteHold(holdId);
-      void resolveRouteHolds(deviceId).catch(() => { /* left pending: the next sync decides */ });
-    }
+    await DB.closeRouteHold(holdId, undefined, hint ? liveHint(hint) : null);
+    void resolveRouteHolds(deviceId).catch(() => { /* left pending: the next sync decides */ });
   } catch (e) { void report('trip.hold_failed', e); }
 }
 
@@ -446,7 +447,8 @@ async function eligibility(deviceId: string): Promise<Eligibility> {
   const hit = eligibilityCache.get(deviceId);
   if (hit && Date.now() - hit.atMs < ELIGIBILITY_TTL_MS) return hit.e;
   const e = await boardEligibility(deviceId);
-  eligibilityCache.set(deviceId, { atMs: Date.now(), e });
+  // ⚠️ A REFUSAL IS NEVER CACHED (R-A1 review): a board whose first start has not synced yet must be asked again.
+  if (e.eligible !== false) eligibilityCache.set(deviceId, { atMs: Date.now(), e }); else eligibilityCache.delete(deviceId);
   return e;
 }
 
@@ -573,6 +575,15 @@ const linkArmedAt = new Map<string, number>();
  * while this is fresh is the phone leaving WITHOUT the car.
  */
 const lastParkedFrameMs = new Map<string, number>();
+
+/**
+ * Every telemetry frame of a live link (the store): one that does not say
+ * parked (engine running, key on, cranking, no reading yet) means the phone is
+ * no longer beside a PARKED car, whatever the last parked frame said.
+ */
+export function noteBoardFrame(deviceId: string, parked: boolean): void {
+  if (!parked) lastParkedFrameMs.delete(deviceId);
+}
 /** A parked frame this recent means the link is live now (frames come at 2 Hz). */
 export const PARKED_LINK_LIVE_MS = 15_000;
 
@@ -989,9 +1000,12 @@ export function startTracking(deviceId: string): Promise<void> {
       return;
     }
     // ⚠️ E45: A BENCH SUPPLY AT 14 V READS AS AN ENGINE. A board the fleet's own
-    // rows say is not a car (bench, retired) starts no route - and does not end
-    // a car's either.
-    const e = await eligibility(deviceId);
+    // rows say is not a car (retired, on no vehicle, an open BENCH annotation)
+    // starts no route - and does not end a car's either. "Never started" does
+    // not refuse here: this ENGINE_RUNNING frame is itself a start, and a newly
+    // installed board's first crank may not be on the phone yet (R-A1 review).
+    // Asked every time, never cached.
+    const e = await liveEligibility(deviceId);
     if (e.eligible === false) {
       noteRefused(deviceId, `The board says its engine is running, but ${notACar(e)}: no route is recorded for it`,
         `eligibility=${e.why}`);
@@ -999,6 +1013,7 @@ export function startTracking(deviceId: string): Promise<void> {
     }
     if (s) {                                                       // a different car
       noteEnded(s, 'another board\'s engine started');
+      await closeHeld(s);                                         // its held route, for its own board's log to decide
       await stopUpdates(); await save(null); s = null;
     }
     const perm = await ensurePermission();

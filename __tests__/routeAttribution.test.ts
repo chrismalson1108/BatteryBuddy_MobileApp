@@ -14,8 +14,8 @@
 import fx from './fixtures/routeAttribution_2026-11-20.json';
 import { CHARGING_VOLTS } from '../src/device/contract';
 import {
-  attributeFixes, clusterFixes, inKnownNotThisCar, KNOWN_NOT_THIS_CAR, retiredFromS, routeEligibility, sessionVerdict,
-  type HourRow, type LogRow,
+  attributeFixes, clusterFixes, engineRuns, inKnownNotThisCar, KNOWN_NOT_THIS_CAR, retiredFromS, routeEligibility,
+  sessionVerdict, type HourRow, type LogRow,
 } from '../src/domain/routeAttribution';
 import { buildExport, type ExportInput } from '../src/domain/exportBuilder';
 import type { DqAnnotation } from '../src/domain/dataQuality';
@@ -27,6 +27,7 @@ const CAMRY = '1c8f5733cfae';
 const BENCH = '1c8f5733ce6a';
 const RETIRED = '441d644f733a';
 
+const timeAnns = (d: string) => (fx as any).timeAnnotations.filter((a: any) => a.device_id === d) as DqAnnotation[];
 const fixesOf = (d: string) => boards[d].fixes.map(([e, lat, lng]) => ({ epoch_s: e, lat, lng }));
 const logOf = (d: string): LogRow[] => boards[d].log.map(([e, v, a]) => ({ epoch_s: e, volts: v, amps: a }));
 const ghostWindows = KNOWN_NOT_THIS_CAR[COROLLA];
@@ -160,17 +161,34 @@ describe('attributeFixes: what every screen, the push and the export now read', 
 
   it('Luke\'s Camry: untouched, every fix kept', () => {
     const all = fixesOf(CAMRY);
-    const r = attributeFixes(CAMRY, all, logOf(CAMRY), [], { retiredFromS: null, neverStarted: false });
+    const r = attributeFixes(CAMRY, all, logOf(CAMRY), [], { retiredFromS: null, annotations: timeAnns(CAMRY) });
     expect(r.kept).toEqual(all);
     expect(r.excluded).toEqual([]);
   });
 
-  it('the bench board ce6a: its speed-confirmed fixes (11-12, 11-19) are not a car\'s - it has never started an engine', () => {
+  // ⚠️ R-A1 REVIEW: this pin was "a bench board's fixes are all dropped", and it dropped a real drive. ce6a has no
+  // crank_events row, yet its own log shows a 20-minute engine run on 10-29 15:38Z with 380 fixes, from its weeks
+  // as the Camry's board. Bench status gates LIVE tracking only; whose a stored fix is, is the log's.
+  it('the bench board ce6a: its 10-29 drive as the Camry\'s board stays (its log shows the engine); nothing of it is dropped for being a bench board', () => {
     const all = fixesOf(BENCH);
-    expect(all).toHaveLength(4);
-    const r = attributeFixes(BENCH, all, [], [], { neverStarted: true });
-    expect(r.kept).toEqual([]);
-    expect(r.excluded.map((x) => x.why)).toEqual(['never-started']);
+    const log = logOf(BENCH);
+    const drive = all.filter((f) => f.epoch_s >= Date.UTC(2026, 9, 29, 15, 30) / 1000 && f.epoch_s <= Date.UTC(2026, 9, 29, 16, 5) / 1000);
+    expect(drive.length).toBeGreaterThan(10);
+    expect(sessionVerdict(drive[0].epoch_s, drive[drive.length - 1].epoch_s, log)).toBe('car');
+    const r = attributeFixes(BENCH, all, log, [], { annotations: timeAnns(BENCH) });
+    expect(r.kept).toEqual(expect.arrayContaining(drive));
+    // Its only left-out fixes are ones its own log shows it parked through.
+    for (const x of r.excluded) {
+      expect(x.why).toBe('not-car');
+      expect(sessionVerdict(x.fromS, x.toS, log)).toBe('not-car');
+    }
+  });
+
+  it('a retired board\'s session its log shows driving is never dropped either', () => {
+    const all = fixesOf(CAMRY);
+    const r = attributeFixes(CAMRY, all, logOf(CAMRY), [], { retiredFromS: all[0].epoch_s });
+    expect(r.kept.length).toBeGreaterThanOrEqual(all.length - 7);          // the 3 short-run clusters (pending) go
+    expect(r.excluded.every((x) => x.why === 'retired')).toBe(true);
   });
 
   it('the retired 441d644f733a: fixes after its vehicle was archived and merged (11-05) are not a car\'s', () => {
@@ -182,7 +200,10 @@ describe('attributeFixes: what every screen, the push and the export now read', 
     expect(all.every((f) => f.epoch_s >= from!)).toBe(true);
     const r = attributeFixes(RETIRED, all, [], [], { retiredFromS: from });
     expect(r.kept).toEqual([]);
-    expect(r.excluded).toEqual([{ why: 'retired', fromS: all[0].epoch_s, toS: all[all.length - 1].epoch_s, fixes: 51 }]);
+    // Per session (11-09 01:24Z, 11-14 18:56Z). They are real Camry drives recorded under the retired board by a
+    // phone that kept its parked spot (R-A1); its log has no row then, so nothing says they are THIS board's car's.
+    expect(r.excluded.map((x) => x.why)).toEqual(['retired', 'retired']);
+    expect(r.excluded.reduce((n, x) => n + x.fixes, 0)).toBe(51);
   });
 
   it('the export: the Corolla\'s CSV has no ghost row, and the README says how many were left out and why', () => {
@@ -194,6 +215,88 @@ describe('attributeFixes: what every screen, the push and the export now read', 
     const n = fixes.filter((f) => isGhost(f.epoch_s)).length;
     expect(readme).toContain(`${n} stored fixes in 11 sessions are left out as not this car's`);
     expect(readme).toContain('They are kept in the database, not deleted.');
+  });
+});
+
+describe('R-A1 review regressions', () => {
+  const night = (fx as any).corollaNight_20261119.log.map(([e, v, a]: number[]) => ({ epoch_s: e, volts: v, amps: a })) as LogRow[];
+  const RUN = engineRuns(night).find((r) => r.fromS >= Date.UTC(2026, 10, 19, 21, 50) / 1000)!;   // 21:56:55-22:08:37Z
+  // A firmware <= 0.46 power-loss boot 10 min before the drive: rows stamped 40 min behind until SetTime, which the
+  // phone sends ~55 min after parking; the board was off for the 30 min before the boot (the reviewer's synthetic,
+  // built on the real Corolla drive).
+  const B = RUN.fromS - 600, P = 1800, OFF = 2400, C = RUN.toS + OFF + 900;
+  const stale = night.filter((r) => r.epoch_s < B - P || r.epoch_s >= B)
+    .map((r) => (r.epoch_s >= B && r.epoch_s < C ? { ...r, epoch_s: r.epoch_s - OFF } : r))
+    .sort((a, b) => a.epoch_s - b.epoch_s);
+  const ann = (kind: string, from: number, to: number, params: Record<string, unknown> | null = null): DqAnnotation => ({
+    id: `${COROLLA}:${kind}:${from}`, device_id: COROLLA, kind: kind as any, from_s: from, to_s: to, source: 'detector',
+    detector: 'test', detector_version: 1, params, note: null, retracted_at: null, created_at: NOW, updated_at: NOW,
+  });
+
+  it('a real drive on the stale clock reads, at face value, as a parked car (the limit without an annotation)', () => {
+    expect(sessionVerdict(RUN.fromS, RUN.toS, night)).toBe('car');
+    expect(sessionVerdict(RUN.fromS, RUN.toS, stale)).toBe('not-car');
+  });
+
+  it('with the stale rows under a CLOCK_SHIFTED annotation: re-timed onto the true clock, the drive is the car\'s again', () => {
+    const shifted = [ann('CLOCK_SHIFTED', B - OFF, C - OFF - 1, { offset_s: OFF })];
+    expect(sessionVerdict(RUN.fromS, RUN.toS, stale, [], shifted, COROLLA)).toBe('car');
+  });
+
+  it('under an INTERLEAVED (or offset-less) annotation: the rows are a hole, so it is pending, never "not the car\'s"', () => {
+    expect(sessionVerdict(RUN.fromS, RUN.toS, stale, [], [ann('INTERLEAVED', B - OFF, C - OFF - 1)], COROLLA)).toBe('pending');
+    expect(sessionVerdict(RUN.fromS, RUN.toS, stale, [], [ann('CLOCK_SHIFTED', B - OFF, C - OFF - 1)], COROLLA)).toBe('pending');
+    // A retracted annotation is no annotation.
+    expect(sessionVerdict(RUN.fromS, RUN.toS, stale, [], [{ ...ann('INTERLEAVED', B - OFF, C - OFF - 1), retracted_at: NOW }], COROLLA))
+      .toBe('not-car');
+  });
+
+  it('0 V and rail rows (USB power, an ADC reading nothing) are not a parked car', () => {
+    const [a, b] = ghostWindows[8];
+    const log = logOf(COROLLA);
+    expect(sessionVerdict(a, b, log)).toBe('not-car');
+    const usb = log.map((r) => (r.epoch_s >= a - 1800 && r.epoch_s <= b + 1800 ? { ...r, volts: 0 } : r));
+    expect(sessionVerdict(a, b, usb)).toBe('pending');
+    const someZero = log.map((r, i) => (r.epoch_s >= a && r.epoch_s <= b && i % 3 === 0 ? { ...r, volts: 0.004 } : r));
+    expect(sessionVerdict(a, b, someZero)).toBe('not-car');      // the 60 s cadence still brackets it with real rows
+  });
+
+  it('with the boards\' real clock annotations (CLOCK_SHIFTED, INTERLEAVED) the verdicts are unchanged', () => {
+    for (const d of [COROLLA, CAMRY, BENCH]) {
+      const plain = attributeFixes(d, fixesOf(d), logOf(d));
+      const real = attributeFixes(d, fixesOf(d), logOf(d), [], { annotations: timeAnns(d) });
+      expect(real.kept).toEqual(plain.kept);
+    }
+    expect(timeAnns(COROLLA).length + timeAnns(CAMRY).length).toBeGreaterThan(0);
+  });
+
+  it('replay (the reviewer\'s, on the frozen rows of every board): no cluster the board\'s log shows driving is ever left out', () => {
+    for (const d of [COROLLA, CAMRY, BENCH, RETIRED]) {
+      const dev = (fx.devices as any)[d];
+      const from = retiredFromS(dev, (fx.vehicles as any)[dev.vehicle_id]);
+      const r = attributeFixes(d, fixesOf(d), logOf(d), [], { retiredFromS: from, annotations: timeAnns(d) });
+      const kept = new Set(r.kept.map((f) => f.epoch_s));
+      for (const c of clusterFixes(fixesOf(d))) {
+        if (sessionVerdict(c[0].epoch_s, c[c.length - 1].epoch_s, logOf(d), [], timeAnns(d), d) !== 'car') continue;
+        expect(c.every((f) => kept.has(f.epoch_s))).toBe(true);
+      }
+    }
+  });
+
+  it('performance: the engine runs are derived once per call (Luke\'s scale: 57k log rows, 40k fixes)', () => {
+    const base = logOf(CAMRY);
+    const span = base[base.length - 1].epoch_s - base[0].epoch_s + 3600;
+    const log: LogRow[] = [];
+    for (let k = 0; log.length < 57_000; k++) for (const r of base) log.push({ ...r, epoch_s: r.epoch_s + k * span });
+    const fx0 = fixesOf(CAMRY);
+    const fixes: { epoch_s: number }[] = [];
+    for (let k = 0; fixes.length < 40_000; k++) {
+      for (const f of fx0) for (let j = 0; j < 4; j++) fixes.push({ epoch_s: f.epoch_s + k * span + j * 12 });
+    }
+    fixes.sort((a, b) => a.epoch_s - b.epoch_s);
+    const t = Date.now();
+    attributeFixes(CAMRY, fixes, log.slice(0, 57_000));
+    expect(Date.now() - t).toBeLessThan(3000);                    // 11.1 s before (R-A1)
   });
 });
 
@@ -212,10 +315,17 @@ describe('routeEligibility: which boards may have a geofence or a route session'
     expect(elig(CAMRY)).toEqual({ eligible: true, why: 'car' });
   });
 
-  it('the bench chamber board ce6a ("Bat test", no engine start stored): no - whatever its lifetime crank counter says', () => {
+  it('the bench chamber board ce6a ("Bat test", no engine start stored, no engine run in its log since its battery went in): no - whatever its lifetime crank counter says', () => {
     expect((fx.starts as any)[BENCH]).toEqual([]);
     expect((fx.vehicles as any)[(fx.devices as any)[BENCH].vehicle_id].archived_at).toBeNull();
     expect(elig(BENCH)).toEqual({ eligible: false, why: 'never-started' });
+    // The lead's rule (E45 review): an engine run in the board's own log since the battery went in also makes it a car.
+    const dev = (fx.devices as any)[BENCH];
+    const base = { device: dev, vehicle: (fx.vehicles as any)[dev.vehicle_id], startEpochs: [], annotations: [], nowS: NOW };
+    expect(routeEligibility({ ...base, engineRunSinceInstall: true })).toEqual({ eligible: true, why: 'car' });
+    // ...and a start from before the current battery went in does not.
+    expect(routeEligibility({ ...base, startEpochs: [NOW - 90 * 86400], installedFromS: NOW - 3 * 86400 }).why).toBe('never-started');
+    expect(routeEligibility({ ...base, startEpochs: [NOW - 86400], installedFromS: NOW - 3 * 86400 }).why).toBe('car');
   });
 
   it('the retired 441d644f733a (LukesmobileN16, archived and merged into Luke v2.2): no, though it has 107 starts', () => {
