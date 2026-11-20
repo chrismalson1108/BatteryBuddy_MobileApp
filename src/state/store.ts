@@ -53,6 +53,8 @@ import { APP_RESTED_PARKED, APP_YIELDED } from '../domain/problems';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
 import { lastResetSummary } from '../domain/crashReport';
+import { statusExt, statusExtText } from '../domain/statusExt';
+import { calibrationCommandEvent } from '../domain/calibrationLog';
 import { isUnpopulatedRawState } from '../domain/rawState';
 import { configWriteBack, newestBatteryRecord } from '../domain/configWriteBack';
 import { DEVICE_WAVEFORM_RING, wantedWaveformKeys } from '../domain/waveformRetry';
@@ -1643,7 +1645,7 @@ export const useApp = create<AppState>((set, get) => ({
       // fails the sync around it (appA:APP-02 item 6).
       try {
         const st = await transport.readStatus();
-        await DB.setDeviceHealth(activeDeviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode);
+        await DB.setDeviceHealth(activeDeviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode, statusExt(st));
       } catch { /* an older board, or a read that failed - the sync does not care */ }
 
       /* ---- which reboot has been dealt with --------------------------------- *
@@ -1993,9 +1995,24 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   async sendCommand(cmd, arg) {
-    const { transport } = get();
+    const { transport, activeDeviceId } = get();
     if (!transport) throw new Error('Not connected');
-    await transport.sendCommand(cmd, arg);
+    // ⚠️ EVERY CALIBRATION COMMAND IS RECORDED, WITH ITS VALUE AND BOARD
+    // (OPEN_WORK E45 F2). The one path every sender takes - Developer Mode's
+    // controls and terminal, Diagnostics' zero - so none can skip it. A
+    // simulated board's commands are demo, not a calibration, and stay out.
+    const logCal = (error: string | null) => {
+      if (transport.kind === 'sim') return;
+      const ev = calibrationCommandEvent(cmd, arg, activeDeviceId, error);
+      if (ev) logEvent(ev);
+    };
+    try {
+      await transport.sendCommand(cmd, arg);
+    } catch (e: any) {
+      logCal(e?.message ?? String(e));
+      throw e;
+    }
+    logCal(null);
   },
 
 
@@ -2430,7 +2447,14 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     // the shunt and trims, and on 0.28 the ADC's reinit/CRC counters - so a
     // sample or a crank can be traced to the calibration it was taken under.
     // Its own try: a provenance row must never cost the CCA write-back below.
-    try { await DB.recordDeviceCalibration(info.deviceId, cfg); }
+    // The `cal temp` trim rides on Status (firmware 0.47.0, byte 5 - no Config
+    // byte was free), so it is read here, beside the Config it is recorded
+    // with: each snapshot then names the temperature scale it was taken on.
+    // A failed or older Status read records NULL ("not reported").
+    // An async wrapper, so even a transport without readStatus cannot throw
+    // past the CCA write-back below.
+    const trim = await (async () => (await transport.readStatus()).tempTrimC ?? null)().catch(() => null);
+    try { await DB.recordDeviceCalibration(info.deviceId, cfg, undefined, trim); }
     catch { /* the live zeroed bit above is what the verdicts read */ }
     await writeBackBattery(transport, info.deviceId, vehicleId, cfg);
   } catch { /* the board still works; its own estimates just stay quiet */ }
@@ -2682,7 +2706,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     bootUptimeMs = st.uptimeMs;
     const rr = resetReasonFromWire(st.lastErrorCode);
     try {
-      await DB.setDeviceHealth(info.deviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode);
+      await DB.setDeviceHealth(info.deviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode, statusExt(st));
     } catch { /* the 'up' row below still carries the same facts */ }
     // ⚠️ AND THE CRASH REPORT RIDES ON THE SAME ROW. Firmware 0.29 says in
     // DeviceInfo, read a few lines up on this very connect, which task starved
@@ -2692,7 +2716,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     const crash = info.lastReset ? ` ${lastResetSummary(info.lastReset)}` : '';
     await DB.recordLinkEvent(
       info.deviceId, 'up',
-      `boot=${resetReasonName(rr)} uptime=${(st.uptimeMs / 1000).toFixed(1)}s heap=${st.freeHeap}${crash}`,
+      `boot=${resetReasonName(rr)} uptime=${(st.uptimeMs / 1000).toFixed(1)}s heap=${st.freeHeap}${statusExtText(st)}${crash}`,
       Math.floor(Date.now() / 1000),
       { resetReason: rr, uptimeMs: st.uptimeMs, lastReset: info.lastReset ?? null },
     ).catch(() => {});

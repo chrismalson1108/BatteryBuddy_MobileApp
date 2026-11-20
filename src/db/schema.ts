@@ -885,4 +885,16 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE vehicles ADD COLUMN merged_into TEXT;
   `,
+
+  /* v25 - what firmware 0.47.0's Status bytes 4-23 report (OPEN_WORK E45 F2). The board's `cal temp` trim
+   * (degC ADDED to every temperature it reports; board 1c8f5733cfae carries about -7 C since 2026-11-08 and nothing
+   * showed it), and the heap's largest free block and low-water mark beside free_heap, so fragmentation and the
+   * in-boot decline can be read from the data. On devices the latest read; on device_calibration the trim each
+   * calibration snapshot was taken under. NULL = not reported (firmware before 0.47.0), never 0. */
+  `
+  ALTER TABLE devices ADD COLUMN temp_trim_c REAL;
+  ALTER TABLE devices ADD COLUMN largest_free_block INTEGER;
+  ALTER TABLE devices ADD COLUMN min_free_heap INTEGER;
+  ALTER TABLE device_calibration ADD COLUMN temp_trim_c REAL;
+  `,
 ];

@@ -276,6 +276,53 @@ async function accuracySchemaPresent(sb: any, deviceIds: string[]): Promise<bool
   return false;
 }
 
+/* ------------------------------------------------------------------------ *
+ * ⚠️ THE E45 VISIBILITY COLUMNS (migration 20261120120000_e45_visibility.sql)
+ * FOLLOW THE SAME RULE AS THE ACCURACY BATCH ABOVE, WITH THEIR OWN PROBE.
+ * device_calibration.temp_trim_c (the `cal temp` trim, firmware 0.47.0 Status
+ * byte 5) and devices.largest_free_block / min_free_heap (bytes 8-15) are sent
+ * only once a probe has seen device_calibration.temp_trim_c in the project.
+ * Until then the payloads are exactly what they were, so an app published
+ * before the migration is pushed keeps syncing everything else, and the first
+ * sync that finds the column resets the calibration push marks once so the
+ * snapshots that went up without the trim are sent again with it.
+ * ------------------------------------------------------------------------ */
+
+export const VISIBILITY_SCHEMA_SCOPE = 'cloud_schema:e45_visibility';
+
+/** A PostgREST / Postgres "no such column" refusal (42703, PGRST204, or the message). */
+export function isMissingColumn(e: { message?: string | null; code?: string | null } | null | undefined): boolean {
+  if (!e) return false;
+  return e.code === '42703' || e.code === 'PGRST204'
+    || /column .* does not exist|could not find the .* column/i.test(e.message ?? '');
+}
+
+/** 'present' | 'absent' | 'unknown' (a transport failure, or any other refusal). */
+export async function probeVisibilitySchema(sb: any): Promise<'present' | 'absent' | 'unknown'> {
+  try {
+    const { error } = await sb.from('device_calibration').select('temp_trim_c').limit(1);
+    if (!error) return 'present';
+    return isMissingColumn(error) || isMissingRelation(error) ? 'absent' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/** Whether this sync may send the E45 visibility columns. See the block above. */
+export async function visibilitySchemaPresent(sb: any, deviceIds: string[]): Promise<boolean> {
+  const state = await DB.syncWatermark(VISIBILITY_SCHEMA_SCOPE, '');
+  if (state >= SCHEMA_CONFIRMED) return true;
+  if ((await probeVisibilitySchema(sb)) === 'present') {
+    if (state === SCHEMA_PUSHED_WITHOUT) {
+      for (const id of deviceIds) await DB.setSyncWatermark('calibration', id, 0);
+    }
+    await DB.setSyncWatermark(VISIBILITY_SCHEMA_SCOPE, '', SCHEMA_CONFIRMED);
+    return true;
+  }
+  await DB.setSyncWatermark(VISIBILITY_SCHEMA_SCOPE, '', SCHEMA_PUSHED_WITHOUT);
+  return false;
+}
+
 /** The known faults are written before the first annotation push; a failure there is not a sync failure. */
 async function seedKnownAnnotationsQuietly(): Promise<void> {
   try { await seedKnownAnnotations(); } catch { /* retried by the next run's detectors */ }
@@ -515,6 +562,9 @@ async function pullEverything(
         last_seen_at: d.last_seen_at,
         clock_epoch_s: d.clock_epoch_s, clock_uptime_ms: d.clock_uptime_ms,
         free_heap: d.free_heap, last_error_code: d.last_error_code,
+        // E45 visibility columns: absent from a project without the migration,
+        // so undefined -> NULL, which upsertDevice's COALESCE keeps as "nothing newer".
+        largest_free_block: d.largest_free_block ?? null, min_free_heap: d.min_free_heap ?? null,
       });
     } else if (localD) {
       // Our copy is newer, so the observations stay. Only adopt the pairing
@@ -976,8 +1026,8 @@ function cloudEstimatorRow(r: any): DB.EstimatorStateRow {
  * nine unmigrated crank columns reports the wrong table's columns, or none.
  * ------------------------------------------------------------------------ */
 
-async function pushDevices(ownerId: string, devices: DB.DeviceRow[]): Promise<void> {
-  await upsertChunked('devices', devices.map((d) => deviceRow(d, ownerId, JS_BUILD)), 'owner_id,device_id');
+async function pushDevices(ownerId: string, devices: DB.DeviceRow[], vis = false): Promise<void> {
+  await upsertChunked('devices', devices.map((d) => deviceRow(d, ownerId, JS_BUILD, vis)), 'owner_id,device_id');
 }
 
 /**
@@ -988,7 +1038,7 @@ async function pushDevices(ownerId: string, devices: DB.DeviceRow[]): Promise<vo
  * a phone that did wrote (appA:APP-02), which is the same COALESCE rule
  * upsertDevice applies locally.
  */
-export const deviceRow = (d: DB.DeviceRow, ownerId: string, jsBuild: number | null = null): Row => ({
+export const deviceRow = (d: DB.DeviceRow, ownerId: string, jsBuild: number | null = null, vis = false): Row => ({
   device_id: d.device_id, owner_id: ownerId, vehicle_id: d.vehicle_id,
   label: d.label, firmware: d.firmware, hardware: d.hardware,
   transport: d.transport, last_seen_at: d.last_seen_at,
@@ -1001,6 +1051,9 @@ export const deviceRow = (d: DB.DeviceRow, ownerId: string, jsBuild: number | nu
   // it, every later measurement is dated to a known pair of code versions.
   // pushDevices passes JS_BUILD; absent when not given, like the health set.
   ...known({ js_build: jsBuild }),
+  // Firmware 0.47.0 Status bytes 8-15 (E45 visibility migration): with the
+  // schema, and only when this phone has read them.
+  ...(vis ? known({ largest_free_block: d.largest_free_block, min_free_heap: d.min_free_heap }) : {}),
 });
 
 /**
@@ -1081,11 +1134,11 @@ export const estimatorRow = (r: DB.EstimatorStateRow, ownerId: string, acc = fal
  * hour of overlap re-sends a snapshot re-read within the same second, which
  * the local INSERT OR REPLACE can rewrite.
  */
-async function pushCalibration(ownerId: string, deviceId: string, acc = false): Promise<void> {
+async function pushCalibration(ownerId: string, deviceId: string, acc = false, vis = false): Promise<void> {
   const mark = await DB.syncWatermark('calibration', deviceId);
   const rows = await DB.deviceCalibrationForSync(deviceId, pushSince(mark, ESTIMATOR_PUSH_OVERLAP_S, 0));
   if (!rows.length) return;
-  await upsertChunked('device_calibration', rows.map((r) => calibrationRow(r, ownerId, acc)), 'owner_id,device_id,read_at');
+  await upsertChunked('device_calibration', rows.map((r) => calibrationRow(r, ownerId, acc, vis)), 'owner_id,device_id,read_at');
   await DB.setSyncWatermark('calibration', deviceId, rows.reduce((m, r) => Math.max(m, r.read_at), mark));
 }
 
@@ -1095,7 +1148,7 @@ async function pushCalibration(ownerId: string, deviceId: string, acc = false): 
  * NULL - a 0.22-0.27 board did not report the 0.28 fields, and "false" or
  * "0 bad frames" would be a measurement nobody made.
  */
-export const calibrationRow = (r: DB.DeviceCalibrationRow, ownerId: string, acc = false): Row => ({
+export const calibrationRow = (r: DB.DeviceCalibrationRow, ownerId: string, acc = false, vis = false): Row => ({
   owner_id: ownerId, device_id: r.device_id, read_at: r.read_at,
   calibrated_at: r.calibrated_at,
   volts_calibrated: r.volts_calibrated == null ? null : r.volts_calibrated !== 0,
@@ -1112,6 +1165,9 @@ export const calibrationRow = (r: DB.DeviceCalibrationRow, ownerId: string, acc 
     zero_forced: r.zero_forced == null ? null : r.zero_forced !== 0,
     self_current_set: r.self_current_set == null ? null : r.self_current_set !== 0,
   }) : {}),
+  // The `cal temp` trim this snapshot was taken under (firmware 0.47.0 Status
+  // byte 5; E45 visibility migration): with the schema, and only when reported.
+  ...(vis ? known({ temp_trim_c: r.temp_trim_c }) : {}),
 });
 
 /**
@@ -1594,6 +1650,8 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   let pushedVehicles = 0;
   // Asked once per sync, before any push: see accuracySchemaPresent.
   const acc = await accuracySchemaPresent(sb, devices.map((d) => d.device_id));
+  // And the E45 visibility columns, by their own probe (visibilitySchemaPresent).
+  const vis = await visibilitySchemaPresent(sb, devices.map((d) => d.device_id));
 
   // ⚠️ THE PER-VEHICLE LOOP BELOW LEARNED THIS LESSON AND THESE NEVER DID.
   // upsertChunked throws, and these were outside every catch in the function -
@@ -1627,7 +1685,7 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   // and firmware version never reached the mirror because a telemetry table
   // was behind (appA:APP-02).
   try {
-    await pushDevices(ownerId, devices);
+    await pushDevices(ownerId, devices, vis);
   } catch (e: any) {
     failures.push(`devices: ${e?.message ?? String(e)}`);
   }
@@ -1644,7 +1702,7 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   }
   for (const dev of devices) {
     try {
-      await pushCalibration(ownerId, dev.device_id, acc);
+      await pushCalibration(ownerId, dev.device_id, acc, vis);
     } catch (e: any) {
       failures.push(`calibration: ${e?.message ?? String(e)}`);
     }

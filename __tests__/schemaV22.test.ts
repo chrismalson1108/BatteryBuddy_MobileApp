@@ -74,7 +74,9 @@ describe('local v22 over a v21 database', () => {
     // Every pre-existing value is unchanged, and every new column is NULL.
     const NEW = new Set(['capture_rev', 'capture_rev_source', 'firmware', 'anchor_byte', 'itc_counts_per_c', 'shunt_verified',
       'zero_forced', 'self_current_set', 'rated_cca_source', 'rating_standard', 'anchor_kind', 'anchor_epoch_s',
-      'anchor_parked_s', 'anchor_temp_c', 'anchor_temp_valid', 'anchor_volts_cal']);
+      'anchor_parked_s', 'anchor_temp_c', 'anchor_temp_valid', 'anchor_volts_cal',
+      // v25 (OPEN_WORK E45 F2) runs too, since runMigrations goes to the latest: its column is NULL as well.
+      'temp_trim_c']);
     for (const t of tables) {
       const after = await d.getAllAsync(`SELECT * FROM ${t}`) as Record<string, unknown>[];
       expect(after).toHaveLength((before[t] as unknown[]).length);

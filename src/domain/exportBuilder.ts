@@ -177,7 +177,9 @@ export interface ExportInput {
                                   itc_counts_per_c?: number | null; shunt_verified?: number | null;
                                   /** v22, firmware 0.34+: 1 = the stored zero was forced (socCharge.snapshotZeroed refuses it). */
                                   zero_forced?: number | null;
-                                  self_current_set?: number | null }[]>;
+                                  self_current_set?: number | null;
+                                  /** v25, firmware 0.47+ (Status byte 5): the `cal temp` trim, degC. NULL = not reported. */
+                                  temp_trim_c?: number | null }[]>;
   /** Keyed by device_id. Empty unless the user asked for routes. */
   locations?: Record<string, { epoch_s: number; lat: number; lng: number;
                                accuracy_m: number | null; speed_mps: number | null;
@@ -1082,11 +1084,11 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
     if (cal.length) {
       const cl = [row('device_id', 'file_stem', 'read_at_iso', 'read_at', 'calibrated_at_iso',
         'volts_calibrated', 'zeroed', 'zero_temp_C', 'shunt_micro_ohm', 'v_gain_ppm', 'v_offset_uv',
-        'zero_counts', 'crc_proven', 'crc_enforced', 'crc_bad', 'reinits')];
+        'zero_counts', 'crc_proven', 'crc_enforced', 'crc_bad', 'reinits', 'temp_trim_C')];
       for (const { dv, c } of cal) {
         cl.push(row(dv.device_id, nameFor(dv.device_id), iso(c.read_at), c.read_at, iso(c.calibrated_at),
           c.volts_calibrated, c.zeroed, c.zero_temp_c, c.shunt_micro_ohm, c.v_gain_ppm, c.v_offset_uv,
-          c.zero_counts, c.crc_proven, c.crc_enforced, c.crc_bad, c.reinits));
+          c.zero_counts, c.crc_proven, c.crc_enforced, c.crc_bad, c.reinits, c.temp_trim_c ?? null));
       }
       add('calibration.csv', cl.join('\n'), cal.length);
     }
@@ -2247,6 +2249,10 @@ function readme(
     '                    since boot, zero_counts the zero in raw counts. Blank =',
     '                    not reported by that firmware, never zero. Match a',
     '                    current to the newest row at or before its time.',
+    '                    temp_trim_C (firmware 0.47+): the board\'s `cal temp`',
+    '                    trim, ADDED to every temperature it reports - boards',
+    '                    with different trims are on different scales. Blank =',
+    '                    not reported (older firmware), 0 = no trim.',
     '  last_error_code   devices.csv: the reset reason code at the last status',
     '                    read; 0 or blank = not reported',
     '  dq_flags          plan 4.2 data-quality bits, decimal, OR of every live',

@@ -24,6 +24,8 @@ import { RecoverStarts } from '../ui/RecoverStarts';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 import { DriveElsewhereNote } from '../ui/DriveElsewhereNote';
 import { setDeveloperOpen } from '../state/linkKeeper';
+import { recordCalibrationAfterCommand } from '../lib/calibrationSnapshot';
+import { isCalibrationConsoleLine } from '../domain/calibrationLog';
 
 /**
  * ⚠️ DEVELOPER MODE - BENCH ONLY. The serial console over BLE on ONE screen:
@@ -173,6 +175,8 @@ export default function DeveloperScreen() {
       await new Promise((r) => setTimeout(r, SETTLE_MS));
       const after = await transport.readConfig();
       setCfg(after);
+      // E45 F2: recorded now, so the CALIBRATION_CHANGE point lands at this command, not the next connect.
+      await recordCalibrationAfterCommand(transport, activeDeviceId, after);
       const d = diffConfig(cmd, before, after);
       if (d.unchanged) append({ line, detail: [noChangeHint(cmd, transport.kind === 'sim' ? null : firmware)], tone: 'unchanged' }, cmd);
       else append({ line, detail: d.changed, tone: 'changed' }, cmd);
@@ -609,7 +613,25 @@ function TerminalPane({ connected, calibrating, kbUp, bottomInset, onFocusChange
   const onViewportLayout = () => { if (following.current) scroll.current?.scrollToEnd({ animated: false }); };
 
   // Not while a calibration's poll-and-diff is running (see `disabled` in DeveloperScreen).
-  const send = () => { if (!calibrating) void sendDraft(sendCommand, CAL_OVER_BLE_FIRMWARE); };
+  // ⚠️ A `cal ...` / `zero ...` TYPED HERE IS A CALIBRATION TOO (OPEN_WORK E45 F2): store.sendCommand logs
+  // it to app_events, and here the Config re-read after the same settle the controls use is recorded as a
+  // calibration snapshot at the command, as the controls' run() does (lib/calibrationSnapshot).
+  const send = () => {
+    if (calibrating) return;
+    void sendDraft(async (cmd, arg) => {
+      await sendCommand(cmd, arg);
+      const line = String.fromCharCode(...Array.from(arg));
+      if (cmd === Command.ConsoleLine && isCalibrationConsoleLine(line)) {
+        const { transport, activeDeviceId } = useApp.getState();
+        setTimeout(() => {
+          void (async () => {
+            try { await recordCalibrationAfterCommand(transport, activeDeviceId, await transport?.readConfig()); }
+            catch { /* provenance only: the line's own reply is in the transcript */ }
+          })();
+        }, SETTLE_MS);
+      }
+    }, CAL_OVER_BLE_FIRMWARE);
+  };
 
   return (
     <>

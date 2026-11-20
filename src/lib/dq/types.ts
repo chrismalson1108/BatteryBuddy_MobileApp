@@ -28,6 +28,8 @@ export interface DqCalibrationRead {
   read_at: number;
   zero_counts: number | null; v_gain_ppm: number | null; v_offset_uv: number | null;
   shunt_micro_ohm: number | null; zeroed: number | null; itc_counts_per_c?: number | null;
+  /** v25, firmware 0.47.0+: the `cal temp` trim, degC. NULL = not reported. */
+  temp_trim_c?: number | null;
 }
 
 export interface DetectorInput {

@@ -34,6 +34,8 @@ import { checkAgainstReferences, LAG_TEMP_LABEL, PROBE_MAX_RMS_C, PROBE_MIN_EACH
 import { OCV_MAX_DECAY_RATIO } from '../domain/ocvFit';
 import { configZeroed, configZeroForced, phoneCountQualified, withheldCharge } from '../domain/socCharge';
 import { isChemistry } from '../domain/chemistry';
+import { heapFragmentation, trimLabel } from '../domain/statusExt';
+import { recordCalibrationAfterCommand } from '../lib/calibrationSnapshot';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 import { DriveElsewhereNote } from '../ui/DriveElsewhereNote';
@@ -461,6 +463,8 @@ export default function DiagnosticsScreen() {
               await new Promise((r) => setTimeout(r, 1500));
               const after = await transport?.readConfig();
               if (after) setCfg(after);
+              // E45 F2: the re-read is a calibration snapshot, recorded at the command (lib/calibrationSnapshot).
+              await recordCalibrationAfterCommand(transport, activeDeviceId, after);
               // ⚠️ "STORED", NOT "TRUSTWORTHY". A stored zero has passed the
               // board's band, not the acceptance checks of procedure P3: the
               // cable-off mean and a clamp-meter comparison decide whether the
@@ -517,6 +521,11 @@ export default function DiagnosticsScreen() {
                 <Stat label="Current" value={telemetry.amps?.toFixed(4) ?? '—'} unit="A" />
                 <Stat label="Temp" value={telemetry.tempC?.toFixed(2) ?? '—'} unit="°C" />
               </Row>
+              {/* E45 F2: the board's `cal temp` trim (firmware 0.47.0 Status byte 5). It is ADDED
+                  before the board reports any temperature, so boards with different trims report on
+                  different scales - 1c8f5733cfae carries about -7 °C. Not reported is said, never "none". */}
+              <KeyValue k="Board temperature trim"
+                v={trimLabel(status?.tempTrimC, { statusRead: status != null, simulated: transport?.kind === 'sim' })} />
               <Divider />
               <Row gap={space.lg}>
                 {/* ⚠️ "SINCE BOOT", AND NO MORE DECIMALS THAN THE CHANNEL HAS
@@ -950,7 +959,29 @@ export default function DiagnosticsScreen() {
               {wifiLink ? null : <KeyValue k="WiFi" v={WifiState[status.wifi] ?? String(status.wifi)} />}
               {!wifiLink && status.ssid ? <KeyValue k="Network" v={`${status.ssid}${status.rssi ? ` (${status.rssi} dBm)` : ''}`} /> : null}
               {!wifiLink && status.ip ? <KeyValue k="Address" v={status.ip} /> : null}
-              <KeyValue k="Free heap" v={`${(status.freeHeap / 1024).toFixed(0)} KB`} />
+              <KeyValue k="Free heap" v={`${(status.freeHeap / 1024).toFixed(1)} KB`} />
+              {/* E45 F2 (firmware 0.47.0 Status bytes 8-19): the largest block and the low-water
+                  mark beside the free figure, so fragmentation and the in-boot decline are visible;
+                  and the log rows held until this boot's first time sync. Absent = not reported. */}
+              {status.largestFreeBlock != null ? (
+                <KeyValue k="Largest free block (last parked sample)"
+                  v={`${(status.largestFreeBlock / 1024).toFixed(1)} KB (fragmented ${(heapFragmentation(status.freeHeap, status.largestFreeBlock)! / 1024).toFixed(1)} KB)`} />
+              ) : null}
+              {status.minFreeHeap != null ? <KeyValue k="Lowest free heap this boot" v={`${(status.minFreeHeap / 1024).toFixed(1)} KB`} /> : null}
+              {status.unsyncedBoots != null && status.unsyncedBoots > 0 ? (
+                <KeyValue k="Boots before a time sync"
+                  v={status.unsyncedBoots > 1
+                    ? `${status.unsyncedBoots} since the last sync - the log rows of ${status.unsyncedBoots - 1} were lost`
+                    : 'this boot only - its log rows were held for the time sync, none lost'}
+                  color={status.unsyncedBoots > 1 ? t.watch : undefined} />
+              ) : null}
+              {status.preSyncRestamped != null ? (
+                <KeyValue k="Rows before time sync"
+                  v={status.preSyncHolding
+                    ? 'held, waiting for the time sync'
+                    : `${status.preSyncRestamped} re-timed from uptime${status.preSyncDropped ? `, ${status.preSyncDropped} thinned (not kept)` : ''}`}
+                  color={status.preSyncDropped ? t.watch : undefined} />
+              ) : null}
             </>
           ) : null}
           {wifiLink ? (

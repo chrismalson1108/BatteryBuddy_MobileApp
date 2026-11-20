@@ -79,7 +79,7 @@
         "11": "NotifyTelemetry",
         "12": "NotifyStatus",
         "13": "NotifyBulk",
-        "14": "NotifyOta", "15": "NotifyWifi", "16": "WifiRead", "17": "NotifyConsole"
+        "14": "NotifyOta", "15": "NotifyWifi", "16": "WifiRead", "17": "NotifyConsole", "18": "StatusRead"
       },
       "samplerPhaseNames": {
         "0": "Top",
@@ -232,6 +232,42 @@
         "resetReason": "ESP_RST_TASK_WDT = 6"
       },
       "hex": "0200000000000000000000000000000000000000000000000000000006000c300000905f01009c2b"
+    },
+    "statusExt047": {
+      "_comment": "Firmware 0.47.0 (OPEN_WORK E45 F2): Status bytes 4-23 under ssidLen 0. Emitted by the firmware's packStatus (test/wire_vectors.cpp kStatusExt047), copied verbatim.",
+      "fields": {
+        "wifi": 0,
+        "ssid": null,
+        "lastErrorCode": 1,
+        "uptimeMs": 86400000,
+        "freeHeap": 14848,
+        "flagsByte4": "0xb7 = EXT_PRESENT | TEMP_TRIM | HEAP_MIN | PRESYNC | LARGEST_BLOCK | UNSYNCED_BOOTS",
+        "tempTrimC": -7.1,
+        "unsyncedBoots": 2,
+        "largestFreeBlock": 10228,
+        "minFreeHeap": 5900,
+        "preSyncRestamped": 3,
+        "preSyncDropped": 0,
+        "preSyncHolding": false
+      },
+      "hex": "02000000b7b90200f42700000c1700000300000000000000000000000100005c2605003a000032b5"
+    },
+    "statusExt047Holding": {
+      "_comment": "Early in a holding boot: a zero trim, rows held for the first SetTime, no parked largest-block sample yet (bit 4 clear, bytes 8-11 zero), and unsynced-boot and dropped counts past 0xFFFF that saturate (kStatusExt047Holding).",
+      "fields": {
+        "lastErrorCode": 1,
+        "uptimeMs": 41000,
+        "freeHeap": 55588,
+        "flagsByte4": "0xaf = EXT_PRESENT | TEMP_TRIM | HEAP_MIN | PRESYNC | PRESYNC_HOLDING | UNSYNCED_BOOTS",
+        "tempTrimC": 0,
+        "unsyncedBoots": 65535,
+        "largestFreeBlock": null,
+        "minFreeHeap": 52000,
+        "preSyncRestamped": 0,
+        "preSyncDropped": 65535,
+        "preSyncHolding": true
+      },
+      "hex": "02000000af00ffff0000000020cb00000000ffff0000000000000000010028a0000024d9000008bd"
     },
     "telemetrySentinels": {
       "fields": {

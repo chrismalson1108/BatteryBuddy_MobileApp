@@ -57,6 +57,8 @@ export const BLE_PHASE_NAMES: Readonly<Record<number, string>> = {
   15: 'NotifyWifi', 16: 'WifiRead',
   // 0.36.0, both builds: loopTask in the CHR_CONSOLE_OUT notify (pumpConsoleOut).
   17: 'NotifyConsole',
+  // 0.47.0: the host task repacking STATUS on a read (OPEN_WORK E45 F2).
+  18: 'StatusRead',
 };
 
 /** crash::SamplerPhase - the sampler task's step. */

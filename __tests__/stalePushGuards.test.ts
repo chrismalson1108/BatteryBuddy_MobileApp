@@ -43,8 +43,10 @@ describe('stale-push guards', () => {
   test('devices: an older or missing last_seen_at keeps every observation column', () => {
     const b = lastBody('guard_stale_device_update');
     expect(b).toMatch(/new\.last_seen_at is null or new\.last_seen_at < old\.last_seen_at/);
-    for (const c of ['firmware', 'hardware', 'last_seen_at', 'clock_epoch_s', 'clock_uptime_ms', 'free_heap', 'last_error_code', 'js_build'])
-      expect(b).toContain(`new.${c} := old.${c}`);
+    // + the two heap figures of 20261120120000 (OPEN_WORK E45 F2): observations like free_heap.
+    for (const c of ['firmware', 'hardware', 'last_seen_at', 'clock_epoch_s', 'clock_uptime_ms', 'free_heap', 'last_error_code', 'js_build',
+      'largest_free_block', 'min_free_heap'])
+      expect(b.replace(/\s+/g, ' ')).toContain(`new.${c} := old.${c}`);
     // Decisions are NOT pinned: a re-pairing or a rename made on another phone still lands.
     for (const c of ['vehicle_id', 'label', 'transport', 'replaced_at']) expect(b).not.toContain(`new.${c} :=`);
   });
