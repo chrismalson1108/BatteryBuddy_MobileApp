@@ -36,8 +36,8 @@
  * phone syncs, erases it. The log keeps the curve, and averaging it over the
  * board's own windows reproduces the board's V0/V1/V2 to within a millivolt,
  * so a lost reading is REBUILT with the board's own rules - and always
- * labelled as one. A reading the board REFUSED is never rebuilt into one: see
- * fateOf.
+ * labelled as one. A reading the board REFUSED (or withdrew, or held back) is
+ * never rebuilt into one: see fateDetail.
  *
  * ⚠️ NOTHING HERE IS STORED. Like ocvFit.ts, every entry is recomputed from
  * what the board sent (estimator_state, ocv_readings) and logged (samples), so
@@ -408,24 +408,86 @@ export interface Reading65 {
    *   'replaced'  - same uptime, but already holding a NEWER reading: any
    *                 reading for this stretch was overwritten before a sync.
    *   'restarted' - the board restarted before any phone read it again.
-   *   'withdrawn' - same uptime, holding NO reading, after it had held one:
-   *                 the board withdrew its readings (firmware 0.47.0+ does
-   *                 on a battery install-date change). Whether it measured
-   *                 this stretch cannot be told, so this is never 'refused'.
+   *   'withdrawn' - same uptime: the first reads after the 65 minutes held
+   *                 NO reading, the run of reads just before them held one,
+   *                 and no read between the stretch's start and its 65
+   *                 minutes was empty - the board withdrew its readings
+   *                 (firmware 0.47.0+ does on a battery install-date change).
+   *                 Whether it measured this stretch cannot be told, and a
+   *                 withdrawn reading may predate the change: NO reading here,
+   *                 the logged windows for reference only.
+   *   'held'      - same uptime, still holding THIS park's 12-hour reading
+   *                 (firmware 0.47.0+): the board keeps a park's 12-hour
+   *                 reading for the rest of the park and publishes no later
+   *                 65-minute result. NO reading here.
    *   'unknown'   - no phone read the board after it.
+   * A rebuilt number is shown only for 'replaced', 'restarted' and 'unknown'.
    */
   boardFate: BoardFate | null;
 }
 
-export type BoardFate = 'refused' | 'replaced' | 'restarted' | 'withdrawn' | 'unknown';
+export type BoardFate = 'refused' | 'replaced' | 'restarted' | 'withdrawn' | 'held' | 'unknown';
 
-/** Why the board's own result for a stretch is not on this phone, per fate (never 'refused': that one has its own note). */
-const FATE_TEXT: Record<Exclude<BoardFate, 'refused'>, string> = {
+/** Fates whose stretch is rebuilt into a number from the log (labelled as rebuilt), and why the board's own result is missing. */
+const FATE_TEXT: Record<'restarted' | 'replaced' | 'unknown', string> = {
   restarted: 'the board restarted before a phone read it',
   replaced: 'a later reading replaced it before a phone synced',
-  withdrawn: 'the board withdrew its readings when the battery\'s install date changed',
   unknown: 'no phone read the board afterwards',
 };
+
+/** A fate that gives a stretch NO number, whatever the logged readings make of it. */
+const NO_NUMBER_FATES: ReadonlySet<BoardFate> = new Set<BoardFate>(['refused', 'withdrawn', 'held']);
+
+/** One estimator_state read, as DB.listBoardOcvReads selects it: what the board held, and when. */
+export interface BoardReadRow { reboots: number | null; ocv_epoch: number; read_at: number; firmware: string | null }
+
+/**
+ * The reads, collapsed into RUNS: consecutive reads (in read_at order) of one
+ * uptime holding the same reading (DB.listBoardOcvReads).
+ *
+ * ⚠️ RUNS, NOT ONE GROUP PER (uptime, reading) (E45 review R-RC A-1). Before
+ * firmware 0.47.0 an uptime only ever went from no reading to a reading and on
+ * to newer ones, so each (reboots, ocv_epoch) was one contiguous run anyway
+ * (cfae, ce4a, 733a and 50692 give identical groups and runs). From 0.47.0 the
+ * board can WITHDRAW its reading and hold none again in the same uptime; one
+ * group of every empty read would then span the whole uptime and stand for
+ * reads that were not made when it says. A board whose reboot counter was reset
+ * by a reflash (ce6a: 1..38 on 0.37-0.39, then 1..6 on 0.46.0) also no longer
+ * has two uptimes merged into one group. Reads with no reboot count keep one
+ * group per reading, as before (nothing reads them as runs).
+ *
+ * `firmware`: the highest version among the run's reads, compared as numbers
+ * (one uptime runs one firmware; reads written before v22 have none).
+ */
+export function readRuns(rows: readonly BoardReadRow[]): BoardRead[] {
+  const sorted = [...rows].filter((r) => Number.isFinite(r.read_at)).sort((x, y) => x.read_at - y.read_at);
+  const out: BoardRead[] = [];
+  const keepFw = (a: string | null | undefined, b: string | null | undefined) =>
+    !a ? (b ?? null) : !b ? a : firmwareAtLeast(b, a) === true && firmwareAtLeast(a, b) !== true ? b : a;
+  let run: BoardRead | null = null;
+  const nullGroups = new Map<number, BoardRead>();
+  for (const r of sorted) {
+    const ep = r.ocv_epoch ?? 0;
+    if (r.reboots == null) {
+      const g = nullGroups.get(ep);
+      if (g) { g.last_read = r.read_at; g.firmware = keepFw(g.firmware, r.firmware); }
+      else {
+        const n: BoardRead = { reboots: null, ocv_epoch: ep, first_read: r.read_at, last_read: r.read_at, firmware: r.firmware ?? null };
+        nullGroups.set(ep, n);
+        out.push(n);
+      }
+      continue;
+    }
+    if (run && run.reboots === r.reboots && run.ocv_epoch === ep) {
+      run.last_read = r.read_at;
+      run.firmware = keepFw(run.firmware, r.firmware);
+    } else {
+      run = { reboots: r.reboots, ocv_epoch: ep, first_read: r.read_at, last_read: r.read_at, firmware: r.firmware ?? null };
+      out.push(run);
+    }
+  }
+  return out;
+}
 
 export type DirectKind = 'board-12h' | 'latest' | 'at-12h' | 'phone';
 
@@ -911,35 +973,51 @@ function buildRestsInner(a: {
    * still holding 06:23. Presenting the rebuild as the reading the board
    * would have taken would be inventing one.
    */
+  // Runs of reads (readRuns), oldest first; they do not overlap in time.
   const byFirst = [...reads].filter((g) => g.reboots != null).sort((x, y) => x.first_read - y.first_read);
   /**
-   * `olderThan`: a reading held at the first read after `markS` older than
-   * this is "still holding an older reading" (default: the stretch's start).
+   * What the reads say became of the board's measurement of a stretch that
+   * began at `startS`, judged at the first read at or after `markS`.
+   * `olderThan`: a reading held then that is older than this is "still holding
+   * an older reading" (default: the stretch's start). `heldEpoch` / `seenAt`:
+   * the reading the board held then, and the latest time that run of reads saw
+   * it (for 'refused').
    *
-   * ⚠️ NO READING IS NOT ALWAYS NO MEASUREMENT (E45). From firmware 0.47.0 the
-   * board WITHDRAWS its reading on a battery install-date change, in the same
-   * uptime. A read holding none after one that held a reading in that uptime is
-   * a withdrawal ('withdrawn'), not evidence that the board refused this
-   * stretch. Before 0.47.0 an uptime only ever went from none to a reading, so
-   * nothing recorded before it reads differently.
+   * ⚠️ NO READING IS NOT ALWAYS NO MEASUREMENT, AND NOT ALWAYS A WITHDRAWAL
+   * (E45, review R-RC A-1). From firmware 0.47.0 the board WITHDRAWS its reading
+   * on a battery install-date change, in the same uptime. Only when the run of
+   * reads just before the first post-mark run held a reading, in the same
+   * uptime, and no read between the stretch's start and its mark was empty, is
+   * an empty read a withdrawal ('withdrawn'). An empty read during the stretch,
+   * or reads that were empty since before it, mean the board refused it, as
+   * before 0.47.0. Neither fate gives a number.
    */
-  const fateOf = (startS: number, markS: number, olderThan = startS): BoardFate => {
+  const fateDetail = (startS: number, markS: number, olderThan = startS)
+    : { fate: BoardFate; heldEpoch: number | null; seenAt: number | null } => {
+    const none = (fate: BoardFate) => ({ fate, heldEpoch: null, seenAt: null });
     // The board's uptime when the stretch began: the latest observation before it.
     let before: number | null = null;
     for (const g of byFirst) if (g.first_read <= startS) before = g.reboots;
-    if (before == null) return 'unknown';
+    if (before == null) return none('unknown');
     let restarted = false;
-    for (const g of byFirst) {
+    for (let i = 0; i < byFirst.length; i++) {
+      const g = byFirst[i];
       if (g.last_read < markS) continue;
       if (g.reboots === before) {
-        if (g.ocv_epoch === 0
-            && byFirst.some((h) => h.reboots === before && h.ocv_epoch > 0 && h.first_read < g.last_read)) return 'withdrawn';
-        if (g.ocv_epoch < olderThan) return 'refused';
-        return 'replaced';
+        if (g.ocv_epoch === 0) {
+          const prev = i > 0 ? byFirst[i - 1] : null;
+          const emptyInStretch = byFirst.some((h) => h.reboots === before && h.ocv_epoch === 0
+            && h.first_read < markS && h.last_read >= startS);
+          if (g.first_read >= markS && prev && prev.reboots === before && prev.ocv_epoch > 0 && !emptyInStretch) {
+            return none('withdrawn');
+          }
+        }
+        if (g.ocv_epoch < olderThan) return { fate: 'refused', heldEpoch: g.ocv_epoch, seenAt: g.last_read };
+        return { fate: 'replaced', heldEpoch: g.ocv_epoch, seenAt: g.last_read };
       }
       if (g.reboots! > before) restarted = true;
     }
-    return restarted ? 'restarted' : 'unknown';
+    return none(restarted ? 'restarted' : 'unknown');
   };
   /**
    * The firmware the board ran at `t`: the reads of the latest uptime that
@@ -968,15 +1046,24 @@ function buildRestsInner(a: {
       const why = rc.lastRestart
         ? `${RESTART_TEXT[rc.lastRestart.why]} at ${clock(rc.lastRestart.atS)} restarted it`
         : 'its quiet time, with the wakes left out, never reached 12 hours with 2 hours since the last wake';
-      return `By the log, ${why}, which is why the board never reached its 12-hour reading.`;
+      // Never checked against the reads, and the log's rows are coarser than the board's passes: a likely reason, not a proof.
+      return `By the log, ${why}, which would explain why no 12-hour reading from the board reached this phone `
+        + '(the board judges every pass; the log keeps a row every 10-60 s).';
     }
-    const fate = fateOf(p.startS, rc.readyS, rc.readyS - START_SLACK_S);
-    const why = fate === 'refused'
-      ? 'a phone read the board after that, with no restart in between, and it held no reading that new - the board '
-        + 'judges every pass where the log keeps a row every 10-60 s, and by its own passes the rest did not complete'
-      : fate === 'replaced'
+    const d = fateDetail(p.startS, rc.readyS, rc.readyS - START_SLACK_S);
+    const why = d.fate === 'refused'
+      ? `when a phone read the board at ${clock(d.seenAt!)}, with no restart in between, it still held an older reading: `
+        + `by the board's own passes, which see more than the log's 10-60 s rows, the rest had not completed by ${clock(d.seenAt!)}`
+      : d.fate === 'replaced'
         ? 'when a phone next read the board it already held a later reading, which replaces a 12-hour one'
-        : FATE_TEXT[fate];
+        : d.fate === 'restarted'
+          // 0.47.0 keeps a 12-hour reading across a restart (its saved snapshot) but not the rest clock, so a restart
+          // DURING the rest is the likelier cause; the reads cannot say when it happened.
+          ? 'the board restarted before a phone read it again - most likely during the rest, since a restart starts its '
+            + 'rest clock again (a 12-hour reading already taken is kept); when it restarted cannot be told from the reads'
+          : d.fate === 'withdrawn'
+            ? 'the board withdrew its readings before a phone read it (it does when the battery\'s install date changes)'
+            : 'no phone read the board afterwards';
     const paused = rc.tolerated ? ` (${rc.tolerated === 1 ? 'one wake' : `${rc.tolerated} wakes`} paused it)` : '';
     return `By the log the rest met that rule at ${clock(rc.readyS)}${paused}, but no 12-hour reading from the board `
       + `reached this phone: ${why}.`;
@@ -1061,8 +1148,18 @@ function buildRestsInner(a: {
      * its V0/V1/V2 are the windows after the LAST wake (the firmware publishes
      * NaN when it carried one). They are placed only on a stretch of this log
      * whose own windows match them within WINDOWS_AGREE_V, from that stretch's
-     * logged start - never assumed to begin at the stop.
+     * logged start - never assumed to begin at the stop. (The firmware sends
+     * finite windows only when no wake was carried, and then epoch - rested_s
+     * IS the rest start and the match finds the stretch from the stop; the
+     * match is what keeps an older build's or an edge row's windows honest.)
+     * "No stretch matched" is said only when some stretch could be compared.
      */
+    /** Is there a stretch long and well-logged enough to compare a reading's windows with at all? */
+    const comparable = (b: BoardOcv) => stretches.some((x) => {
+      if (x.startS + WINDOWS_END_S > b.epoch_s || x.endS - x.startS < WINDOWS_END_S) return false;
+      const lw = logWindows(x.rows, x.startS);
+      return !!lw && lw.n.every((k) => k >= MIN_LOGGED_PER_WINDOW);
+    });
     const matchStretch = (b: BoardOcv): Stretch | null => {
       if (b.v0 == null || b.v1 == null || b.v2 == null || ![b.v0, b.v1, b.v2].every(Number.isFinite)) return null;
       const w = [b.v0, b.v1, b.v2];
@@ -1086,7 +1183,7 @@ function buildRestsInner(a: {
             + `the engine running ${hrs(Math.max(0, parked))} before it - so it is shown at ${hrs(Math.max(0, parked))}.`);
         }
         const hasWindows = [b.v0, b.v1, b.v2].every((v) => v != null && Number.isFinite(v));
-        if (quiet && !s && hasWindows) {
+        if (quiet && !s && hasWindows && comparable(b)) {
           notes.push(`The board's ${fmtT(b.epoch_s)} 12-hour reading carries window averages that match no quiet stretch `
             + 'of 65 minutes or more in its log, so the 65-minute prediction it carries is not shown.');
         }
@@ -1135,7 +1232,9 @@ function buildRestsInner(a: {
     }
 
     /* ---- quiet stretches the board said nothing about ----------------- */
-    const fates: Record<BoardFate, number> = { refused: 0, replaced: 0, restarted: 0, withdrawn: 0, unknown: 0 };
+    const fates: Record<BoardFate, number> = { refused: 0, replaced: 0, restarted: 0, withdrawn: 0, held: 0, unknown: 0 };
+    // E45 (R-RC A-2): this park's quiet-clock 12-hour readings - from 0.47.0 the board holds one for the rest of the park.
+    const parkTwelves = mine.filter((b) => quietClockReading(b));
     for (const s of stretches) {
       if (covered.has(s) || s.endS - s.startS < WINDOWS_END_S) continue;
       const lw = logWindows(s.rows, s.startS);
@@ -1143,13 +1242,16 @@ function buildRestsInner(a: {
       const verdict: Verdict = thin ? { kind: 'refused', why: 'thin' } : boardVerdict(...lw!.v);
       const at = s.startS + WINDOWS_END_S;
       const near = s.rows.find((r) => r.epoch_s >= at) ?? s.rows[s.rows.length - 1];
-      const boardFate = fateOf(s.startS, at);
+      const d = fateDetail(s.startS, at);
+      // Still holding THIS park's 12-hour reading, taken before the stretch began: the firmware's per-park hold.
+      const boardFate: BoardFate = d.fate === 'refused' && d.heldEpoch != null && parkTwelves.some((b) =>
+        Math.abs(b.epoch_s - d.heldEpoch!) <= SAME_READING_S && b.epoch_s <= s.startS) ? 'held' : d.fate;
       readings65.push({
         source: 'log', startS: s.startS, atS: at, windows: lw ? lw.v : null, logWindows: lw ? lw.v : null,
         verdict, todayVerdict: null,
-        // A stretch the board demonstrably refused gives no reading, whatever
-        // the logged readings make of it.
-        volts: verdict.kind === 'refused' || boardFate === 'refused' ? null : verdict.volts,
+        // A stretch the board demonstrably refused, withdrew or held back gives
+        // no reading, whatever the logged readings make of it.
+        volts: verdict.kind === 'refused' || NO_NUMBER_FATES.has(boardFate) ? null : verdict.volts,
         tempC: near.temp_c, method: null, aligned: null, windowsAgree: null, boardFate,
       });
       fates[boardFate]++;
@@ -1161,9 +1263,21 @@ function buildRestsInner(a: {
         + 'holding an older reading. Its rules turned the curve down, so the logged windows are shown for reference and '
         + 'never used.');
     }
-    const rebuilt = fates.replaced + fates.restarted + fates.withdrawn + fates.unknown;
+    const n1 = (k: number) => (k === 1 ? 'one quiet stretch' : `${k} quiet stretches`);
+    if (fates.withdrawn) {
+      notes.push(`The board withdrew its readings before a phone read its result for ${n1(fates.withdrawn)} of 65 minutes `
+        + 'or more (firmware 0.47.0 and later does when the battery\'s install date changes). Whether it measured '
+        + `${fates.withdrawn === 1 ? 'that stretch' : 'them'} cannot be told, and a withdrawn reading may come from before the `
+        + 'change, so the logged windows are shown for reference and never used.');
+    }
+    if (fates.held) {
+      notes.push(`The board had already published its 12-hour reading for this park, and from firmware 0.47.0 it keeps `
+        + `that reading for the rest of the park, so it published no 65-minute result for ${n1(fates.held)} after it. `
+        + 'The logged windows are shown for reference and never used.');
+    }
+    const rebuilt = fates.replaced + fates.restarted + fates.unknown;
     if (rebuilt) {
-      const why = (['restarted', 'replaced', 'withdrawn', 'unknown'] as const)
+      const why = (['restarted', 'replaced', 'unknown'] as const)
         .filter((f) => fates[f]).map((f) => FATE_TEXT[f]).join('; ');
       notes.push(`The board's own result for ${rebuilt === 1 ? 'one quiet stretch' : `${rebuilt} quiet stretches`} of 65 minutes or `
         + `more is not on this phone (${why}), so the app rebuilt ${rebuilt === 1 ? 'it' : 'them'} from the board's log with `
@@ -1572,6 +1686,8 @@ export function restSummaryLine(r: Rest, nowS: number): string {
 /** Why a rest has no reading worth showing. */
 export function noReadingReason(r: Rest): string {
   if (r.readings65.some((x) => x.boardFate === 'refused')) return 'The board measured and published nothing';
+  if (r.readings65.some((x) => x.boardFate === 'held')) return 'The board kept this park\'s 12-hour reading';
+  if (r.readings65.some((x) => x.boardFate === 'withdrawn')) return 'The board withdrew its readings (battery install date changed)';
   const refused = r.readings65.find((x) => x.verdict?.kind === 'refused');
   if (refused && refused.verdict?.kind === 'refused') return `No reading: ${REFUSAL_TEXT[refused.verdict.why]}`;
   return 'Not parked long enough for a reading';

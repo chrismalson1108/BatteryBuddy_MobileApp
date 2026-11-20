@@ -18,12 +18,13 @@
 import { OcvMethod } from '../src/device/contract';
 import {
   BOARD_12H_MIN_S, QUIET_AFTER_WAKE_S, TRUE_REST_S, WINDOWS_END_S, buildRests, isBoard12hRestedS, logWindows,
-  ocvExtrapolate, parkedPeriods, quietClockFirmware, quietClockReading, restBehindReadingLabel, restClockByLog,
+  ocvExtrapolate, parkedPeriods, quietClockFirmware, quietClockReading, readRuns, restBehindReadingLabel, restClockByLog,
   type BoardOcv, type BoardRead, type Rest, type RestLogRow, type StoredOcv,
 } from '../src/domain/restReadings';
 import { buildExport, type ExportInput } from '../src/domain/exportBuilder';
 import { DEFAULT_SELECTION, type ExportSelection } from '../src/domain/exportSelection';
 import F from './fixtures/restClock_cfae_2026-11-18.json';
+import F19 from './fixtures/restClock_cfae_2026-11-19.json';
 
 const LOG: RestLogRow[] = (F.rows as number[][]).map(([epoch_s, volts, amps, temp_c]) => ({ epoch_s, volts, amps, temp_c }));
 const STOP = F.stopS;
@@ -197,6 +198,14 @@ describe('a 0.47.0 12-hour reading on the real night: placed by the log, never b
     expect(r.notes.join(' ')).toMatch(/carries window averages that match no quiet stretch/);
   });
 
+  it('a log too thin to compare with: nothing carried, and no claim that no stretch matched (R-RC A-4)', () => {
+    const thin = LOG.filter((_, i) => i % 6 === 0);
+    const b = { ...twelve, v0: lw.v[0] + 0.02, v1: lw.v[1] + 0.02, v2: lw.v[2] + 0.02, extrapolated: 12.7 };
+    const r = night(buildRests({ log: thin, board: [b], stored: [], reads: [] }));
+    expect(r.readings65.filter((x) => x.source === 'board')).toEqual([]);
+    expect(r.notes.join(' ')).not.toMatch(/match no quiet stretch/);
+  });
+
   it('0.46.0 (unchanged): the same row at 43,200 s is placed at epoch - rested_s, as before', () => {
     const [v0, v1, v2] = lw.v;
     const b = { ...twelve, firmware: '0.46.0', rested_s: TRUE_REST_S, v0, v1, v2, extrapolated: ocvExtrapolate(v0, v1, v2) };
@@ -227,56 +236,167 @@ describe('the wake note on a 12-hour park with no 12-hour reading from the board
     expect(n).not.toMatch(/Each one restarts/);
   });
 
-  it('0.47.0, read afterwards in the same uptime still holding an older reading: the board did not complete the rest', () => {
-    const n = noteOf([read({}), read({ ocv_epoch: STOP - 86_400, first_read: STOP - 7200, last_read: LAST - 600 })]);
-    expect(n).toMatch(/held no reading that new .* by its own passes the rest did not complete\.$/);
+  it('0.47.0, read afterwards in the same uptime still holding an older reading: not completed by that read (R-RC A-3)', () => {
+    const n = noteOf([read({ last_read: LAST - 600 })]);
+    expect(n).toMatch(/when a phone read the board at .*, with no restart in between, it still held an older reading: by the board's own passes, which see more than the log's 10-60 s rows, the rest had not completed by .*\.$/);
+    expect(n).not.toMatch(/did not complete/);
   });
 
-  it('0.47.0, the board restarted / nobody read it: says so', () => {
+  it('0.47.0, the board restarted: most likely during the rest, and when cannot be told (R-RC A-3); nobody read it: says so', () => {
     expect(noteOf([read({}), read({ reboots: 231, ocv_epoch: 0, first_read: LAST + 100, last_read: LAST + 200 })]))
-      .toMatch(/the board restarted before a phone read it\.$/);
+      .toMatch(/the board restarted before a phone read it again - most likely during the rest, .* when it restarted cannot be told from the reads\.$/);
     expect(noteOf([read({})])).toMatch(/no phone read the board afterwards\.$/);
   });
 
-  it('0.47.0, a heavy wake restarted the clock: says which, and that this is why there was no reading', () => {
+  it('0.47.0, a heavy wake restarted the clock by the log: says which, as the likely reason, not a proof (R-RC A-3)', () => {
     const heavy = LOG.map((r) => (r.epoch_s > STOP + 4.9 * 3600 && r.epoch_s < STOP + 5.2 * 3600 && Math.abs(r.amps) >= 0.5
       ? { ...r, amps: -3 } : r));
-    expect(noteOf([read({})], heavy))
-      .toMatch(/By the log, a wake averaging over 2 A at .* restarted it, which is why the board never reached its 12-hour reading\.$/);
+    const n = noteOf([read({})], heavy);
+    expect(n).toMatch(/By the log, a wake averaging over 2 A at .* restarted it, which would explain why no 12-hour reading from the board reached this phone \(the board judges every pass; the log keeps a row every 10-60 s\)\.$/);
+    expect(n).not.toMatch(/which is why/);
   });
 });
 
-describe('fateOf: a reading the board withdrew is not one it refused', () => {
-  // The +0.5 h .. +5 h stretch is long enough for a 65-minute reading; the board published none on this phone.
-  const fateOfStretch = (reads: BoardRead[]) => night(buildRests({ log: LOG, board: [], stored: [], reads }))
-    .readings65.find((x) => x.source === 'log' && x.startS > STOP + 1800 && x.startS < STOP + 3 * 3600)!;
-
-  it('held a reading earlier this uptime, then none after the 65 minutes: withdrawn (battery changed), rebuilt and labelled', () => {
-    const x = fateOfStretch([
-      { reboots: 230, ocv_epoch: STOP - 86_400, first_read: STOP - 7200, last_read: STOP - 3600, firmware: '0.47.0' },
-      { reboots: 230, ocv_epoch: 0, first_read: STOP + 3 * 3600, last_read: STOP + 4 * 3600, firmware: '0.47.0' },
+describe('readRuns: the reads as ordered runs, not one group per (uptime, reading) (R-RC A-1)', () => {
+  it('an uptime that holds none, a reading, then none again is three runs; the firmware is picked as a version', () => {
+    expect(readRuns([
+      { reboots: 5, ocv_epoch: 0, read_at: 100, firmware: '0.47.0' },
+      { reboots: 5, ocv_epoch: 0, read_at: 200, firmware: null },
+      { reboots: 5, ocv_epoch: 900, read_at: 300, firmware: '0.47.0' },
+      { reboots: 5, ocv_epoch: 0, read_at: 400, firmware: '0.47.0' },
+      { reboots: 6, ocv_epoch: 0, read_at: 500, firmware: '0.10.0' },
+      { reboots: 6, ocv_epoch: 0, read_at: 600, firmware: '0.9.0' },
+    ])).toEqual([
+      { reboots: 5, ocv_epoch: 0, first_read: 100, last_read: 200, firmware: '0.47.0' },
+      { reboots: 5, ocv_epoch: 900, first_read: 300, last_read: 300, firmware: '0.47.0' },
+      { reboots: 5, ocv_epoch: 0, first_read: 400, last_read: 400, firmware: '0.47.0' },
+      // '0.9.0' > '0.10.0' as strings; as versions 0.10.0 is the newer.
+      { reboots: 6, ocv_epoch: 0, first_read: 500, last_read: 600, firmware: '0.10.0' },
     ]);
+  });
+
+  it('reads with no reboot count keep one group per reading, as before', () => {
+    expect(readRuns([
+      { reboots: null, ocv_epoch: 7, read_at: 1, firmware: null },
+      { reboots: null, ocv_epoch: 8, read_at: 2, firmware: null },
+      { reboots: null, ocv_epoch: 7, read_at: 3, firmware: null },
+    ])).toEqual([
+      { reboots: null, ocv_epoch: 7, first_read: 1, last_read: 3, firmware: null },
+      { reboots: null, ocv_epoch: 8, first_read: 2, last_read: 2, firmware: null },
+    ]);
+  });
+});
+
+describe('fateDetail: a reading the board withdrew is not one it refused, and neither gives a number', () => {
+  // The +0.5 h .. +5 h stretch is long enough for a 65-minute reading; the board published none on this phone.
+  const stretchOf = (reads: BoardRead[]) => night(buildRests({ log: LOG, board: [], stored: [], reads }))
+    .readings65.filter((x) => x.source === 'log');
+  const rr = (rows: [number, number, number][]) => readRuns(rows.map(([reboots, ocv_epoch, read_at]) => ({ reboots, ocv_epoch, read_at, firmware: '0.47.0' })));
+
+  it('the run just before the first post-mark reads held a reading, and none was empty during the stretch: withdrawn, NO number', () => {
+    const reads = rr([[230, STOP - 86_400, STOP - 7200], [230, STOP - 86_400, STOP - 3600], [230, 0, STOP + 3 * 3600], [230, 0, STOP + 4 * 3600]]);
+    const x = stretchOf(reads).find((y) => y.startS > STOP + 1800 && y.startS < STOP + 3 * 3600)!;
     expect(x.boardFate).toBe('withdrawn');
-    const r = night(buildRests({ log: LOG, board: [], stored: [], reads: [
-      { reboots: 230, ocv_epoch: STOP - 86_400, first_read: STOP - 7200, last_read: STOP - 3600, firmware: '0.47.0' },
-      { reboots: 230, ocv_epoch: 0, first_read: STOP + 3 * 3600, last_read: STOP + 4 * 3600, firmware: '0.47.0' },
-    ] }));
-    expect(r.notes.join(' ')).toMatch(/the board withdrew its readings when the battery's install date changed/);
+    expect(x.volts).toBeNull();
+    expect(x.windows).not.toBeNull();   // shown for reference
+    const r = night(buildRests({ log: LOG, board: [], stored: [], reads }));
+    expect(r.notes.join(' ')).toMatch(/The board withdrew its readings before a phone read its result for one quiet stretch .* may come from before the change, so the logged windows are shown for reference and never used\./);
+    expect(r.notes.join(' ')).not.toMatch(/rebuilt .* withdrew/);
+  });
+
+  // R-RC probe A: empty from 2 h before the stop through the night (a withdrawal BEFORE the rest): the board refused both.
+  it('probe A - empty since before the stop: refused, not withdrawn', () => {
+    const reads = rr([[230, STOP - 86_400, STOP - 9000], [230, STOP - 86_400, STOP - 8000], [230, 0, STOP - 7200], [230, 0, STOP + 20 * 3600]]);
+    const xs = stretchOf(reads);
+    expect(xs.length).toBeGreaterThan(0);
+    for (const x of xs) { expect(x.boardFate).toBe('refused'); expect(x.volts).toBeNull(); }
+  });
+
+  // R-RC probe B: the uptime began empty, held an OLDER reading through the night (the board refused), withdrawal 29 h later.
+  it('probe B - an older reading held through the night, a withdrawal later: refused', () => {
+    const reads = rr([[230, 0, STOP - 20 * 3600], [230, STOP - 86_400, STOP - 19 * 3600], [230, STOP - 86_400, STOP + 20 * 3600],
+      [230, 0, STOP + 29 * 3600]]);
+    for (const x of stretchOf(reads)) expect(x.boardFate).toBe('refused');
+  });
+
+  it('an empty read during the stretch: refused, not withdrawn', () => {
+    const reads = rr([[230, STOP - 86_400, STOP - 7200], [230, 0, STOP + 0.8 * 3600], [230, STOP - 86_400 + 1, STOP + 1.0 * 3600],
+      [230, 0, STOP + 3 * 3600]]);
+    const x = stretchOf(reads).find((y) => y.startS > STOP + 1800 && y.startS < STOP + 3 * 3600)!;
+    expect(x.boardFate).toBe('refused');
+  });
+
+  // R-RC probe C1: a clean relaxation the log passes, which the board demonstrably refused (it held a 24 h-old reading at
+  // T+6 h), then one empty read 30 h later in the same uptime (the install date reached the board on a later connection).
+  it('probe C1 - refused, then a withdrawal a day later: still refused, NO number, never the rest\'s reading', () => {
+    const T = 1_795_200_000;
+    const rows: RestLogRow[] = [];
+    for (let t = T - 1800; t < T; t += 30) rows.push({ epoch_s: t, volts: 13.9, amps: 20, temp_c: 15 });
+    for (let t = T + 10; t <= T + 3 * 3600; t += 10) rows.push({ epoch_s: t, volts: 12.60 + 0.15 * Math.exp(-(t - T) / 1500), amps: -0.03, temp_c: 15 });
+    const run = (reads: BoardRead[]) => buildRests({ log: rows, board: [], stored: [], reads }).find((x) => Math.abs(x.startS - T) < 60)!;
+    const c1 = run(readRuns([
+      { reboots: 5, ocv_epoch: 0, read_at: T - 20 * 3600, firmware: '0.47.0' },
+      { reboots: 5, ocv_epoch: T - 86_400, read_at: T - 19 * 3600, firmware: '0.47.0' },
+      { reboots: 5, ocv_epoch: T - 86_400, read_at: T + 6 * 3600, firmware: '0.47.0' },
+      { reboots: 5, ocv_epoch: 0, read_at: T + 30 * 3600, firmware: '0.47.0' },
+    ]));
+    expect(c1.readings65.map((x) => [x.boardFate, x.volts])).toEqual([['refused', null]]);
+    expect(c1.best?.kind).not.toBe('prediction');
+    expect(c1.notes.join(' ')).not.toMatch(/withdrew/);
+    // The same probe as the reviewer wrote it, with every empty read in ONE group (the old query's shape).
+    const grouped = run([
+      { reboots: 5, ocv_epoch: 0, first_read: T - 20 * 3600, last_read: T + 30 * 3600, firmware: '0.47.0' },
+      { reboots: 5, ocv_epoch: T - 86_400, first_read: T - 19 * 3600, last_read: T + 6 * 3600, firmware: '0.47.0' },
+    ]);
+    expect(grouped.readings65.map((x) => [x.boardFate, x.volts])).toEqual([['refused', null]]);
   });
 
   it('none held since the boot (every firmware before 0.47.0 starts an uptime this way): still refused, as before', () => {
-    const x = fateOfStretch([
+    const x = stretchOf([
       { reboots: 230, ocv_epoch: 0, first_read: STOP - 7200, last_read: STOP + 4 * 3600, firmware: '0.46.0' },
       { reboots: 230, ocv_epoch: STOP + 10 * 3600, first_read: STOP + 11 * 3600, last_read: STOP + 12 * 3600, firmware: '0.46.0' },
-    ]);
+    ]).find((y) => y.startS > STOP + 1800 && y.startS < STOP + 3 * 3600)!;
     expect(x.boardFate).toBe('refused');
     expect(x.volts).toBeNull();
   });
 
   it('an older reading still held in the same uptime: refused, as before', () => {
-    expect(fateOfStretch([
+    expect(stretchOf([
       { reboots: 230, ocv_epoch: STOP - 86_400, first_read: STOP - 7200, last_read: STOP + 4 * 3600, firmware: '0.47.0' },
-    ]).boardFate).toBe('refused');
+    ]).find((y) => y.startS > STOP + 1800 && y.startS < STOP + 3 * 3600)!.boardFate).toBe('refused');
+  });
+});
+
+describe('the firmware\'s per-park hold: a later stretch of a park that already has its 12-hour reading (R-RC A-2)', () => {
+  // Real: cfae 11-19 (fixtures/restClock_cfae_2026-11-19.json). Wakes at +0.5, +5.0 and +16.47 h; the stretch after the
+  // last one is 1.34 h, its 65 minutes end at +17.57 h - after the 12-hour reading 0.47.0 would have taken at ~+12.2 h.
+  const L19: RestLogRow[] = (F19.rows as number[][]).map(([epoch_s, volts, amps, temp_c]) => ({ epoch_s, volts, amps, temp_c }));
+  const P19 = parkedPeriods(L19).find((p) => p.startS === F19.stopS)!;
+  const c19 = restClockByLog(P19)!;
+  const at19 = P19.rows.find((r) => r.epoch_s >= c19.readyS!)!;
+  const twelve19 = board({ epoch_s: at19.epoch_s, volts: at19.volts, temp_c: at19.temp_c, rested_s: TRUE_REST_S + 3 });
+  const late = (twelve: BoardOcv) => {
+    const r = buildRests({ log: L19, board: [twelve], stored: [], reads: [
+      { reboots: 231, ocv_epoch: STOP - 86_400, first_read: F19.stopS - 7200, last_read: F19.stopS - 3600, firmware: twelve.firmware },
+      { reboots: 231, ocv_epoch: twelve.epoch_s, first_read: twelve.epoch_s + 1800, last_read: P19.rows[P19.rows.length - 1].epoch_s + 600, firmware: twelve.firmware },
+    ] }).find((x) => x.startS === F19.stopS)!;
+    return { r, x: r.readings65.find((y) => y.source === 'log' && y.startS > F19.stopS + 16 * 3600)! };
+  };
+
+  it('0.47.0: held, NO number, and the note says why - not "its rules turned the curve down"', () => {
+    expect((c19.readyS! - F19.stopS) / 3600).toBeGreaterThan(12.1);
+    const { r, x } = late(twelve19);
+    expect((x.atS - F19.stopS) / 3600).toBeCloseTo(17.57, 1);
+    expect(x.boardFate).toBe('held');
+    expect(x.volts).toBeNull();
+    expect(r.notes.join(' ')).toMatch(/already published its 12-hour reading for this park, and from firmware 0\.47\.0 it keeps that reading for the rest of the park, so it published no 65-minute result for one quiet stretch after it\./);
+    expect(r.notes.join(' ')).not.toMatch(/Its rules turned the curve down/);
+  });
+
+  it('0.46.0 (unchanged): the same reads are the board refusing that stretch', () => {
+    const { x } = late({ ...twelve19, firmware: '0.46.0', rested_s: TRUE_REST_S });
+    expect(x.boardFate).toBe('refused');
+    expect(x.volts).toBeNull();
   });
 });
 
