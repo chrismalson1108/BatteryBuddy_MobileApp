@@ -535,7 +535,7 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'cold-curve': {
     value: COLD_CURVE, unit: 'fraction', kind: 'assumption',
-    citation: 'C11: below 21 °C (coldest valid crank 21.25 °C) the CDR curve is unchecked. u = factor x (cdrTempFactor(T)/cdrTempFactor(21) - 1). OPEN_WORK E44/E45: factor 1.0 (was 0.5): on the first winter data the new Camry battery\'s cold-soak start #40 (board 10.9 °C) sat 7-8 % from its warm figures, against u = 3.9 % at factor 0.5 and 7.8 % at 1.0 (E44 R vs T: below 25 °C the CDR curve over-corrects against board temperature, fitted -0.14..-0.18 %/°C vs -0.74 %/°C). Still an assumption: one battery, board not battery temperature, every cold point a soak.',
+    citation: 'C11: below 21 °C (coldest valid crank 21.25 °C) the CDR curve is unchecked. u = factor x (cdrTempFactor(T)/cdrTempFactor(21) - 1). OPEN_WORK E44/E45: factor 1.0 (was 0.5): on the first winter data the new Camry battery\'s cold-soak start #40 (board 10.9 °C) sat 0.07-0.08 of R25 from its warm figures, against u = 0.039 at factor 0.5 and 0.078 at 1.0 (E44 R vs T: below 25 °C the CDR curve over-corrects against board temperature, fitted -0.14..-0.18 %/°C vs -0.74 %/°C). Still an assumption: one battery, board not battery temperature, every cold point a soak.',
     remedy: 'Cranks below 21 °C with a battery-case probe.', date: DATE,
   },
   'catalog-rating': {
