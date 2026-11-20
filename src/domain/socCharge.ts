@@ -380,6 +380,12 @@ export interface BoardCountInput {
   /** RawState byte 2 bit 6 (B4.7, CURRENT_REFUSED since the last anchor), when reported. */
   currentRefused?: boolean | null;
   /**
+   * E45 (b): the count's anchor can be older than the current battery's install (shownCharge.boardForBattery: the
+   * oldest the anchor can be, atS - anchorAgeMaxS, is before it, or its age is unknown). Refused: it is the removed
+   * battery's reading, carried across the swap.
+   */
+  predatesBattery?: boolean | null;
+  /**
    * RawState byte 2 bit 5 (B2.6, OCV_UNANCHORED): the reading in lastOcv* did NOT anchor the counter. true:
    * the anchor's reading is unknown, so the count cannot be banded and the tier is refused.
    */
@@ -447,6 +453,7 @@ export function countWindowFromLog(
 function boardInapplicable(b: BoardCountInput): string | null {
   if (!rawStateMeaning(b.firmware).anchorByte) return 'the monitor\'s firmware does not report how its count was anchored (0.34.0 or later does)';
   if (!b.anchored) return 'the monitor\'s count is not anchored';
+  if (b.predatesBattery === true) return 'the monitor\'s count is anchored on a reading from before this battery was installed';
   if (b.anchorKind == null) return 'the monitor did not say how its count was anchored';
   if (!finite(b.soc)) return 'the monitor sent no count';
   return null;
@@ -803,6 +810,15 @@ export function chargeFigureImpl(a: ChargeFigureArgs): QualifiedChargeFigure {
         ? 'The count rests on time the phone did not watch; it is shown once this connection has synced the log of that time and found no drive, charge or crank in it.'
         : 'The count is too uncertain to show a number; a 12-hour rest re-anchors it.',
       q: withheldCount, ...extra(),
+    };
+  }
+  // E45 (b): a replaced battery with nothing of its own yet says so, rather than "not measured" (the removed battery's
+  // rests and counts were left out by shownCharge.chargeFigureArgs / fleetCharge, never quoted for this one).
+  if (a.batteryFromS != null && Number.isFinite(a.batteryFromS) && !a.lastRest && chem != null) {
+    return {
+      pct: null, kind: 'none', label: 'no rest reading since this battery was installed',
+      detail: 'Readings from before the battery was replaced belong to the old battery. The first rest of the new one gives its charge.',
+      q: withheldCharge('no rest reading since this battery was installed'), ...extra(),
     };
   }
   return {
