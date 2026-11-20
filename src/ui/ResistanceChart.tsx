@@ -1,8 +1,9 @@
-import React from 'react';
-import { View, Text } from 'react-native';
+import React, { useState } from 'react';
+import { View, Text, Pressable, type GestureResponderEvent } from 'react-native';
 import Svg, { Circle, Line, Path, Text as SvgText } from 'react-native-svg';
 
 import type { ResistanceChartPoint } from '../domain/history';
+import { MarkerLines, markersOnAxis, nearestByX, selectedWhen, type ChartMarker } from './charts';
 import { type as T, useTheme } from './theme';
 
 /**
@@ -25,11 +26,14 @@ export const RESISTANCE_CHART_UNIT_Y = 9;
 export const RESISTANCE_CHART_PAD_T = 22;
 
 export function ResistanceChart({
-  points, width, height = 180, color,
+  points, width, height = 180, color, markers,
 }: {
   points: readonly ResistanceChartPoint[]; width: number; height?: number; color?: string;
+  /** A new battery's start (E45 A3, history.batteryMarkers): a dashed line, and points can be tapped to name their battery. */
+  markers?: readonly ChartMarker[];
 }) {
   const t = useTheme();
+  const [picked, setPicked] = useState<ResistanceChartPoint | null>(null);
   const stroke = color ?? t.chartLine;
   const padL = 36, padR = 8, padT = RESISTANCE_CHART_PAD_T, padB = 20;
   const w = Math.max(60, width - padL - padR);
@@ -40,12 +44,16 @@ export function ResistanceChart({
   // segment must not take its break with it, or the line would join across the firmware change.
   const pts = points
     .filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v) && Number.isFinite(p.whisker) && p.whisker >= 0)
-    .map((p, i, kept) => ({ ...p, breakBefore: i > 0 && (p.breakBefore || kept[i - 1].segment !== p.segment) }));
+    // ...and across a battery change (E45 A3), on the kept points too.
+    .map((p, i, kept) => ({
+      ...p, breakBefore: i > 0 && (p.breakBefore || kept[i - 1].segment !== p.segment || kept[i - 1].batteryId !== p.batteryId),
+    }));
   if (pts.length < 2) {
     return <View style={{ height, alignItems: 'center', justifyContent: 'center' }}><Text style={[T.caption, { color: t.textFaint }]}>Not enough starts yet</Text></View>;
   }
   const t0 = Math.min(...pts.map((p) => p.t));
-  const t1 = Math.max(...pts.map((p) => p.t));
+  const shownMarkers = markersOnAxis(markers, t0);
+  const t1 = Math.max(...pts.map((p) => p.t), ...shownMarkers.map((m) => m.t));
   const span = t1 - t0 || 1;
   const lo = Math.min(...pts.map((p) => p.v - p.whisker));
   const hi = Math.max(...pts.map((p) => p.v + p.whisker));
@@ -53,10 +61,16 @@ export function ResistanceChart({
   const x = (tt: number) => padL + ((tt - t0) / span) * w;
   const y = (v: number) => padT + h - ((v - lo) / range) * h;
   const line = pts.map((p, i) => `${i === 0 || p.breakBefore ? 'M' : 'L'} ${x(p.t).toFixed(1)} ${y(p.v).toFixed(1)}`).join(' ');
-  const breaks = pts.filter((p) => p.breakBefore);
+  // The dashed capture-change lines; a battery change has its own labelled marker instead.
+  const breaks = pts.filter((p, i) => p.breakBefore && !(i > 0 && pts[i - 1].batteryId !== p.batteryId));
   const ticks = [lo, (lo + hi) / 2, hi];
   const day = (s: number) => { const d = new Date(s * 1000); return `${d.getMonth() + 1}/${d.getDate()}`; };
-  return (
+  const selectable = shownMarkers.length > 0 || pts.some((p) => p.batteryLabel != null);
+  const onPress = (e: GestureResponderEvent) => {
+    const px = e?.nativeEvent?.locationX;
+    if (Number.isFinite(px)) setPicked(nearestByX(pts, px, x));
+  };
+  const svg = (
     <Svg width={width} height={height}>
       {ticks.map((v, i) => (
         <React.Fragment key={i}>
@@ -77,6 +91,19 @@ export function ResistanceChart({
       <SvgText x={padL} y={height - 5} fontSize="9" fill={t.textFaint}>{day(t0)}</SvgText>
       <SvgText x={padL + w} y={height - 5} fontSize="9" fill={t.textFaint} textAnchor="end">{day(t1)}</SvgText>
       <SvgText x={2} y={RESISTANCE_CHART_UNIT_Y} fontSize="9" fill={t.textFaint}>mΩ</SvgText>
+      <MarkerLines markers={shownMarkers} x={x} padT={padT} h={h} left={padL} right={padL + w} color={t.textDim} bg={t.surface} />
+      {picked ? <Line x1={x(picked.t)} y1={padT} x2={x(picked.t)} y2={padT + h} stroke={t.textFaint} strokeWidth={1} /> : null}
     </Svg>
+  );
+  if (!selectable) return svg;
+  return (
+    <View>
+      <Pressable testID="resistance-chart-plot" onPress={onPress} accessibilityLabel="Tap a start to see whose it is">{svg}</Pressable>
+      <Text testID="resistance-chart-selected" style={[T.caption, { color: t.textDim, marginTop: 2 }]}>
+        {picked
+          ? `${selectedWhen(picked.t)} · ${picked.v.toFixed(2)} mΩ at 25 °C${picked.batteryLabel ? ` · ${picked.batteryLabel}` : ''}`
+          : 'Tap the chart to see a start and which battery it belongs to.'}
+      </Text>
+    </View>
   );
 }
