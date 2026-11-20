@@ -47,6 +47,7 @@ jest.mock('react-native-safe-area-context', () => require('react-native-safe-are
 import * as DB from '../src/db';
 import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 import { vehicleHealth } from '../src/state/fleetHealth';
+import { batteryChargeFromS } from '../src/domain/shownCharge';
 import { ResistanceChart } from '../src/ui/ResistanceChart';
 import { TrendChart } from '../src/ui/charts';
 import { fixtureStore, resetFixture } from '../test-utils/storeFixture';
@@ -87,6 +88,9 @@ async function show() {
   const base = fixtureStore.getState().fleet[0];
   fixtureStore.setState({
     fleet: [{ ...base, vehicle, battery, device, soh: health.soh, socState: null, lastSample: null, crankAnchors: health.crankAnchors,
+      // As refreshFleet carries them (store.ts): the headline's learned reference, the withheld end-of-life reason, the charge boundary.
+      learnedReference: health.learnedReference, eolWithheld: health.eolWithheld,
+      chargeFromS: battery ? batteryChargeFromS(battery.installed_at, await DB.attributionStart(battery.id, vehicle.id)) : null,
       earlierBoards: earlierBoards.length ? earlierBoards : undefined }] as any,
     activeDeviceId: null, transport: null,
   } as any);
@@ -154,5 +158,26 @@ describe('three batteries', () => {
     expect(rows.filter((c) => c.batteryId === MIDB).every((c) => c.epochS >= MID && c.epochS < LUKE.installedS)).toBe(true);
     expect(rows.filter((c) => c.batteryId === LUKE.oldBattery).every((c) => c.epochS < MID)).toBe(true);
     expect((t.root.findAllByType(ResistanceChart)[0].props.markers as any[]).map((m) => m.t)).toEqual([MID, LUKE.removedS]);
+  });
+});
+
+describe('E45 B1: an earlier battery keeps the learned reference it had while it was current', () => {
+  it('battery B\'s chart input carries exactly what fleetHealth learned for it when it was the current battery', async () => {
+    const H = require('../src/domain/history') as typeof import('../src/domain/history');
+    const spy = jest.spyOn(H, 'batterySohInput');
+    try {
+      await screen('../src/app/vehicle/[id]');
+      const vehicle = (await DB.getVehicle(LUKE.vehicle))!;
+      const device = (await DB.getDeviceForVehicle(LUKE.vehicle))!;
+      const b = (await DB.batteryById(MIDB))!;
+      // fleetHealth with B as the battery: attributionStart(B) is A's removal (the new battery is not removed).
+      const asCurrent = (await vehicleHealth({ vehicle, battery: b, device })).learnedReference;
+      expect(asCurrent).not.toBeNull();
+      const inputs = spy.mock.calls.filter(([x]) => x.id === MIDB).map(([, a]) => a.learnedReference ?? null);
+      expect(inputs.length).toBeGreaterThan(0);
+      for (const l of inputs) expect(l).toEqual(asCurrent);
+      // A, the vehicle's first battery, has no predecessor: nothing learned.
+      for (const [, a] of spy.mock.calls.filter(([x]) => x.id === LUKE.oldBattery)) expect(a.learnedReference ?? null).toBeNull();
+    } finally { spy.mockRestore(); }
   });
 });

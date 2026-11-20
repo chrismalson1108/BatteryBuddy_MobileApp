@@ -58,13 +58,20 @@ const earlier = (a: { epochS: number | null; seq: number }, b: { epochS: number 
  * is in `undecidedSeqs` (markFrozenTemps' decidedOnly left it out). An undated
  * crank cannot be placed, so it is undecided and sorts first: nothing is
  * decided while one is in the set. Pure.
+ *
+ * ⚠️ E45 (c): AN 'unknown' MARKED restFinal IS DECIDED - not rested, for good
+ * (restClass.restUnknownIsFinal: a clear REST_8H bit forbids 'rested' whatever
+ * arrives later). It stays in the list, so baselineFromCranks drops it as it
+ * drops every start that is not rested, and it no longer cuts the list: on
+ * 1c8f5733cfae #49 (bit clear, log rested) blocked every later start of the new
+ * battery for ever.
  */
-export function decidedEarliest<T extends { seq: number; epochS: number | null; restClass?: string }>(
+export function decidedEarliest<T extends { seq: number; epochS: number | null; restClass?: string; restFinal?: boolean }>(
   cranks: readonly T[], undecidedSeqs: ReadonlySet<number> = new Set(),
 ): T[] {
   const sorted = [...cranks].sort(earlier);
   const cut = sorted.findIndex((c) => c.epochS == null || !Number.isFinite(c.epochS)
-    || c.restClass == null || c.restClass === 'unknown' || undecidedSeqs.has(c.seq));
+    || c.restClass == null || (c.restClass === 'unknown' && c.restFinal !== true) || undecidedSeqs.has(c.seq));
   return cut < 0 ? sorted : sorted.slice(0, cut);
 }
 

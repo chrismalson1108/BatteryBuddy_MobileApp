@@ -2114,7 +2114,9 @@
     "few-starts:not-good",
     "few-starts:not-estimated",
     "loaded-start:not-confirmed",
-    "loaded-start:not-good"
+    "loaded-start:not-good",
+    "learned-basis:not-confirmed",
+    "learned-basis:not-good"
    ],
    "looserIs": "removed",
    "why": "CAP_CEILING as '<cap>:not-<tier>' for every tier above each cap's ceiling. Raising a ceiling loses elements (looser); lowering one adds them; removing a cap loses all of its claims. B5.3 tightened the lock with its two new Rough caps: unwatched-time (unwatched phone-count time, which temperature-invalid's ratcheted Rough ceiling covered before) and few-starts (a health figure from 1-2 rested starts). E34 (OPEN_WORK.md E34, approved by Chris 2026-11-11 (\"go ahead and make the fix\")): the cap 'loaded-start' appended, Estimated at best - a health figure that includes a loaded start. The Corolla's pre-loads (10-19 A) go past the 5-8 A that 733a's evidence covers.",
@@ -2787,7 +2789,9 @@
     "projection-method-error",
     "restart-r-bias",
     "cdr-method-error",
-    "fit-method-error"
+    "fit-method-error",
+    "learned-scatter",
+    "learned-restart-offset"
    ],
    "looserIs": "removed",
    "why": "C11: provenance entries that carry a validated box. Dropping validated: from one removes outside-validated-domain from every figure that uses it. B5.3 tightened the lock with cdr-method-error and fit-method-error, which already carried OCV_BOX at a7164a6 but were not pinned (the ratchet reported 'tighten the lock').",
@@ -5824,6 +5828,7 @@
     "socProducer:synthetic-12h-12.10V-25C:b0345f7bb920d427",
     "socProducer:synthetic-12h-12.20V-25C:1b19cc5886def650",
     "socProducer:synthetic-4h-12.20V-25C:c87f592d33dfa38c",
+    "sohLearnedE45:__real__:c33730691302f4dc",
     "sohProducer:__real__:b24f140cb3ea1fcc",
     "sohProducer:baseline-n4-4.7mOhm:ad20d910783bbd2c",
     "sohProducer:baseline-n4-6.4mOhm:496b437e95115254",
@@ -5958,6 +5963,61 @@
    "looserIs": "removed",
    "why": "OPEN_WORK.md E34, approved by Chris 2026-11-11 (\"go ahead and make the fix\"). A loaded start's charge comes only from a rested anchor, never from its own v_rest, which was read under load (12.229 V on the Corolla's #1 with 18 A out). Each listed vector must stay refused by the health gate: no anchor ('loaded-no-anchor'), an anchor whose temperature is not a measurement, and a low anchor under a high own v_rest (the same start unflagged is admitted on max(own, anchor)). Losing one grades a part-discharged battery as worn.",
    "addedBy": "E34 (2026-11-11)"
+  },
+  {
+   "id": "alerts.sohRatedBasisCfaeNewE45",
+   "module": "src/domain/estimation",
+   "export": "computeSoh",
+   "probe": "alerts.sohLearnedBasisE45",
+   "value": [
+    "cfaeNew@#42:soh:info+",
+    "cfaeNew@#42:soh:warn+",
+    "cfaeNew@#43:soh:info+",
+    "cfaeNew@#43:soh:warn+",
+    "cfaeNew@#44:soh:info+",
+    "cfaeNew@#44:soh:warn+",
+    "cfaeNew@#45:soh:info+",
+    "cfaeNew@#45:soh:warn+",
+    "cfaeNew@#46:soh:info+",
+    "cfaeNew@#46:soh:warn+",
+    "cfaeNew@#47:soh:info+",
+    "cfaeNew@#47:soh:warn+",
+    "cfaeNew@#48:soh:info+",
+    "cfaeNew@#48:soh:warn+",
+    "cfaeNew@#49:soh:info+",
+    "cfaeNew@#49:soh:warn+"
+   ],
+   "looserIs": "removed",
+   "why": "E45 (d): the soh_watch the RATED basis raised on 1c8f5733cfae's new battery (c6a66965, fitted 2026-11-16 18:55Z), judged as of each of its starts #36-#49 on the real rows (fixtures/e45Swap_1c8f5733cfae.json): from #42 (11-17 21:56Z), as in the field (soh_watch raised 11-17 21:57Z, 67.4 % against R_ref = 5.4 x 0.42 / 640).",
+   "addedBy": "E45",
+   "supersededBy": "alerts.sohLearnedBasisE45",
+   "stricterProof": {
+    "decision": "OPEN_WORK.md E8: (b) records the missing app port of firmware rintrend::rNewOf (a swapped-in battery learns its own new-battery resistance); built under OPEN_WORK E45 (d) (Chris, 2026-11-20: \"correct the issues with Luke's new battery and everything that happens when we click a new battery\"; the E44 audit, verified: R25 4.698 mOhm on the new battery vs 5.352 on the old, 100 % on the rated basis would need ~483 CCA against the 640 entered, the entry byte-identical to the old battery's).",
+    "argument": "A deliberate, evidence-backed removal, not a loosened gate: no threshold, confidence gate or band moved (alerts.sohWatchRatioR, alerts.sohConfidenceGate and alerts.sohProducerVectors are unchanged). From its fifth qualifying start (#48, 11-19 19:48Z) the new battery is graded against the median R25 of its own first warm measurement-grade starts (sohEstimation.learnedReference: 4.756 mOhm over #41/#42/#43/#46/#48 on the shipped path; #38/#39 are 'unknown' because the live INTERLEAVED annotation of 11-16 18:24:10Z lies in their 8 h window, as the A4 reviewer's full vehicleHealth replay found), which reads 100 % - the rated rule of thumb did not fit this battery as entered (E44). Before five starts the rated basis still applies, so #42-#47 still raise (kept in the successor); #48 and #49 no longer do. Only a battery whose swap was RECORDED within 7 days of its install date learns (every other battery in the mirror on 2026-11-20 has no predecessor, e45BatterySwap.test.ts), so no other vector changes. The learned figure carries the set's rank interval and, since review R-A2 (B1), a TWO-SIDED restart term: the reference may be up to 8.4 % HIGH (E44 on this battery: restarts +1.8..+8.4 % over the same morning's cold start; its rested starts #40/#45/#49 3.6-7.6 % below the learned 4.756 mOhm), so the figure's range reaches 8.4 points below the point, or 4.57 % low (733a); it is capped Estimated ('learned-basis'). The raise set does not move with the term: the alert reads the point figure (D51), which is ~100 % on this battery. The successor pins the new set exactly (any-change)."
+   }
+  },
+  {
+   "id": "alerts.sohLearnedBasisE45",
+   "module": "src/domain/estimation",
+   "export": "computeSoh",
+   "probe": "alerts.sohLearnedBasisE45",
+   "value": [
+    "cfaeNew@#42:soh:info+",
+    "cfaeNew@#42:soh:warn+",
+    "cfaeNew@#43:soh:info+",
+    "cfaeNew@#43:soh:warn+",
+    "cfaeNew@#44:soh:info+",
+    "cfaeNew@#44:soh:warn+",
+    "cfaeNew@#45:soh:info+",
+    "cfaeNew@#45:soh:warn+",
+    "cfaeNew@#46:soh:info+",
+    "cfaeNew@#46:soh:warn+",
+    "cfaeNew@#47:soh:info+",
+    "cfaeNew@#47:soh:warn+"
+   ],
+   "looserIs": "any-change",
+   "why": "E45 (d): the soh_watch/soh_replace raises on 1c8f5733cfae's new battery with the learned reference, as of each of its starts on the real rows. Pinned exactly: any change - a raise lost or gained - must come back through the lock with its evidence. Re-pinned after review R-A2 and the A4 trial merge: the probe now reads the board's live annotations as the shipped path does (INTERLEAVED 11-16 18:24:10Z makes #38/#39 'unknown'), so the learned basis takes over at #48, not #43.",
+   "addedBy": "E45"
   }
  ]
 }

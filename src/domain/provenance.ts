@@ -318,6 +318,16 @@ export const SOC_R_EFFECT = { gainMax: 0.45, kneeSoc: 0.8 } as const;
  * restart: v x (1 - 1/(1 + RESTART_R_BIAS)).
  */
 export const RESTART_R_BIAS = 0.0457;
+/**
+ * E45 (d), review B1: a reference LEARNED from restarts may also sit HIGH against this battery's own rested starts, so
+ * health read against it may be overstated. On 1c8f5733cfae's new battery (E44, verified) restarts read R25 +1.8 to
+ * +8.4 % above the same morning's cold start (3 mornings), and its rested starts #40/#45/#49 read 7.6 / 3.6 / 5.2 %
+ * BELOW the restart-learned reference (app CDR R25 4.394 / 4.585 / 4.510 vs 4.756 mOhm, #41/#42/#43/#46/#48). The larger observed figure,
+ * 8.4 %, sizes the term's low side. Confounded with the CDR curve's over-correction below 25 C (E44: every cold point
+ * is a soak, every warm one a restart), so it is a bound from the data, not a measured restart effect. In-sample, one
+ * battery, n = 3 mornings.
+ */
+export const LEARNED_REF_HIGH_MAX = 0.084;
 /** Rank interval of the median: two-sided alpha per side, and the smallest n given a range. */
 export const MEDIAN_INTERVAL = { alphaPerSide: 0.025, minN: 3 } as const;
 
@@ -380,6 +390,8 @@ export const PROVENANCE_IDS = [
   'soh-precision', 'derate', 'temp-curve', 'cold-curve', 'catalog-rating',
   'r-repeat', 'r25-condition', 'eol-trend', 'projection-method-error',
   'soc-r-effect', 'restart-r-bias',
+  // E45 (d): the learned new-battery reference's own terms (sohEstimation.learnedReference, bands.sohTerms).
+  'learned-scatter', 'learned-restart-offset',
   // B5.4 review round 2: the rejected Arrhenius curve's own scatter (methodsSoh's comparison rows only).
   'arrhenius-scatter',
   // B3.1: the comparison rows' method errors (ocvQuality.ts).
@@ -562,6 +574,17 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
     citation: 'Soaked (6 h+ since the engine ran) against warm (< 1 h) starts on 733a: +4.57 % mean raw R, 16 vs 26 scorable cranks with no plan 4.2 time fault (B2.2; the plan\'s +4.8 % sits between the looser +4.72 and +4.86). In-sample, one battery. A health figure read from restarts reads high by up to v - clamp(2 - (2 - v) x 1.0457) on the linear scale (v x (1 - 1/1.0457) under the D3 ratio): one-sided, on the low side (B3.3 review round 2).',
     n: 42, fixture: `${DATASET} crank_events.json`, metric: 'crank.soakedVsWarm', validated: SOH_BOX,
     remedy: 'Let the car sit 8 h or more before the start that is read.', date: DATE,
+  },
+  'learned-scatter': {
+    value: MEDIAN_INTERVAL, unit: 'rank interval of the learned R_ref', kind: 'literature',
+    citation: 'E45 (d): a battery recorded as a replacement when it was fitted divides by the median R25 of its first 5-20 measurement-grade, non-loaded, 21-60 °C starts (rested or restart, no re-crank within 120 s, one capture segment: sohEstimation.learnedReference, the app counterpart of firmware rintrend::rNewOf). The reference\'s own uncertainty is the distribution-free rank interval of that median (as soh-precision; n = 5 gives min..max, 93.75 %), carried into health as R25 / R_ref x 1/(1 + f). Per battery, from its own starts.',
+    validated: SOH_BOX, remedy: 'Five or more starts after 8 h of rest at 21 °C or warmer give a commissioning baseline, which replaces it.', date: '2026-11-20',
+  },
+  'learned-restart-offset': {
+    value: { lo: LEARNED_REF_HIGH_MAX, hi: RESTART_R_BIAS }, unit: 'fraction of R_ref (two-sided: reference high by up to lo, low by up to hi)', kind: 'design',
+    citation: 'E45 (d): when the learned reference holds any start within 8 h of a drive, it can be wrong either way against the battery\'s rested starts. LOW side of health (the reference may be HIGH, health overstated): 8.4 %, the larger figure measured on the battery it was built for - 1c8f5733cfae\'s new battery (E44, verified): restarts +1.8..+8.4 % above the same morning\'s cold start (3 mornings), and its rested starts #40 / #45 / #49 7.6 / 3.6 / 5.2 % below the restart-learned 4.756 mOhm (#41/#42/#43/#46/#48) (fixtures/e45Swap_1c8f5733cfae.json); confounded with the CDR curve below 25 C, in-sample, n = 3. HIGH side (the reference may be low): the soaked-over-warm offset restart-r-bias, +4.57 % mean raw R (733a, B2.2, metric crank.soakedVsWarm), in-sample on 733a. Neither side is wider than what was observed.',
+    validated: SOH_BOX,
+    remedy: 'Five or more starts after 8 h of rest at 21 °C or warmer give a commissioning baseline, which replaces it.', date: '2026-11-20',
   },
   'eol-trend': {
     value: EOL_RATIO, unit: 'hi/lo ratio', kind: 'design',

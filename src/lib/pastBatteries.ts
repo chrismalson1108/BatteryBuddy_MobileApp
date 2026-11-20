@@ -21,7 +21,7 @@
 import * as DB from '../db';
 import { Chemistry } from '../device/contract';
 import { batterySpans, inSpan, type BatterySpan } from '../domain/history';
-import type { GradedCrank, RestedAnchor } from '../domain/sohEstimation';
+import { learnedReference, type GradedCrank, type LearnedReference, type RestedAnchor } from '../domain/sohEstimation';
 import { deviceTimeline, earlierBoardsMarked } from '../state/fleetHealth';
 import { historyAnchors } from './crankAnchors';
 import { markCrankContext, markFrozenAnchors, markFrozenTemps } from './tempHealth';
@@ -39,6 +39,14 @@ export interface PastBattery {
   dots: RestedAnchor[];
   /** Every start of the board and the merged boards, any battery (a re-crank test needs the board's whole record). */
   deviceCranks: { seq: number; epochS: number | null }[];
+  /**
+   * E45 B1: the new-battery reference this battery learned from its own first starts after its own swap
+   * (sohEstimation.learnedReference), with exactly fleetHealth's arguments for the battery it is graded as: its marked
+   * starts (this board's and the merged boards'), its install date, the predecessor's recorded removal as replacedAtS
+   * (fleetHealth's attributionStart while it was current), its anchors, and every start of the boards. null for a
+   * vehicle's first battery (no predecessor: nothing is learned) or one that does not qualify.
+   */
+  learned: LearnedReference | null;
 }
 
 export interface BatteryHistoryRead {
@@ -82,11 +90,13 @@ export async function loadPastBatteries(a: {
   let merged: Awaited<ReturnType<typeof earlierBoardsMarked>> | null = null;
   let timeline: Awaited<ReturnType<typeof deviceTimeline>> | null = null;
   const past: PastBattery[] = [];
-  for (const span of spans) {
+  for (const [idx, span] of spans.entries()) {
     if (span.batteryId === a.currentBatteryId) continue;
     if (a.onlyBatteryId && span.batteryId !== a.onlyBatteryId) continue;
     const battery = rows.find((r) => r.id === span.batteryId)!;
-    const key = [boardKey, allDevice.length, battery.id, span.fromS, span.toS, battery.chemistry, battery.updated_at].join('#');
+    // The predecessor's recorded removal: what DB.attributionStart returned for this battery while it was current.
+    const replacedAtS = idx > 0 ? spans[idx - 1].removedAt : null;
+    const key = [boardKey, allDevice.length, battery.id, span.fromS, span.toS, battery.chemistry, battery.updated_at, replacedAtS].join('#');
     const hit = cache.get(key);
     if (hit) { past.push({ ...hit, battery, span }); continue; }
     merged ??= boards.length ? await earlierBoardsMarked(boards, null) : { cranks: [], anchors: [], boundaries: [], setups: [] };
@@ -97,13 +107,13 @@ export async function loadPastBatteries(a: {
     const deviceCranks = allDevice.map((c) => ({ seq: c.seq, epochS: c.epochS }));
     const marked = await markCrankContext(a.deviceId, own, { timeline, deviceCranks });
     const dots = (await markFrozenAnchors(a.deviceId, await historyAnchors(a.deviceId, own, chem, null))).filter((x) => inSpan(x.epochS, span));
-    const one: PastBattery = {
-      battery, span,
-      cranks: [...marked, ...merged.cranks.filter((c) => inSpan(c.epochS, span))],
-      anchors: [...dots, ...merged.anchors.filter((x) => inSpan(x.epochS, span))],
-      dots,
-      deviceCranks: [...deviceCranks, ...merged.cranks.map((c) => ({ seq: c.seq, epochS: c.epochS }))],
-    };
+    const cranks = [...marked, ...merged.cranks.filter((c) => inSpan(c.epochS, span))];
+    const anchors = [...dots, ...merged.anchors.filter((x) => inSpan(x.epochS, span))];
+    const boardCranks = [...deviceCranks, ...merged.cranks.map((c) => ({ seq: c.seq, epochS: c.epochS }))];
+    const learned = learnedReference({
+      cranks, chemistry: chem, installedAt: battery.installed_at, replacedAtS, anchors, deviceCranks: boardCranks,
+    });
+    const one: PastBattery = { battery, span, cranks, anchors, dots, deviceCranks: boardCranks, learned };
     cache.set(key, one);
     past.push(one);
   }

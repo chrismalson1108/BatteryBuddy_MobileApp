@@ -49,6 +49,7 @@ jest.mock('react-native-safe-area-context', () => require('react-native-safe-are
 import * as DB from '../src/db';
 import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 import { vehicleHealth } from '../src/state/fleetHealth';
+import { batteryChargeFromS } from '../src/domain/shownCharge';
 import { ResistanceChart } from '../src/ui/ResistanceChart';
 import { TrendChart } from '../src/ui/charts';
 import { fixtureStore, resetFixture } from '../test-utils/storeFixture';
@@ -89,6 +90,9 @@ async function show() {
   const base = fixtureStore.getState().fleet[0];
   fixtureStore.setState({
     fleet: [{ ...base, vehicle, battery, device, soh: health.soh, socState: null, lastSample: null, crankAnchors: health.crankAnchors,
+      // As refreshFleet carries them (store.ts): the headline's learned reference, the withheld end-of-life reason, the charge boundary.
+      learnedReference: health.learnedReference, eolWithheld: health.eolWithheld,
+      chargeFromS: battery ? batteryChargeFromS(battery.installed_at, await DB.attributionStart(battery.id, vehicle.id)) : null,
       earlierBoards: earlierBoards.length ? earlierBoards : undefined }] as any,
     activeDeviceId: null, transport: null,
   } as any);
@@ -193,6 +197,32 @@ describe('Luke v2.2 after its 2026-11-16 battery swap: the vehicle screen', () =
       expect(flat(t)).toContain("This car's earlier batteries could not be read, so these charts show the current battery only.");
       expect(markerLines(t)).toHaveLength(0);
       expect(chartById(t, 'vehicle-soh-chart')).toBeUndefined();
+    } finally { spy.mockRestore(); }
+  });
+});
+
+describe('E45 B1: each battery is graded on the reference it had (A2\'s learned new-battery reference)', () => {
+  it('the current battery\'s chart input carries the headline\'s learned reference; the old battery (no predecessor) has none', async () => {
+    const H = require('../src/domain/history') as typeof import('../src/domain/history');
+    const spy = jest.spyOn(H, 'batterySohInput');
+    try {
+      const t = await vehicleScreen();
+      const health = fixtureStore.getState().fleet[0];
+      // The headline learned R_new = 4.756 mOhm from #41/#42/#43/#46/#48 (A2, on these rows with their annotations).
+      expect(health.learnedReference?.seqs).toEqual([41, 42, 43, 46, 48]);
+      expect(health.learnedReference!.r25 * 1000).toBeCloseTo(4.756, 3);
+      const calls = spy.mock.calls.map(([b, a]) => ({ id: b.id, learned: a.learnedReference ?? null }));
+      const cur = calls.filter((c) => c.id === LUKE.newBattery);
+      expect(cur.length).toBeGreaterThan(0);
+      for (const c of cur) expect(c.learned).toEqual(health.learnedReference);
+      const old = calls.filter((c) => c.id === LUKE.oldBattery);
+      expect(old.length).toBeGreaterThan(0);
+      for (const c of old) expect(c.learned).toBeNull();
+      // And what is drawn for the current battery is sohHistory on that input: on these rows the headline has too few
+      // rested starts for a band at any start (A2: "the provisional figure carries the basis"), so - learned or rated -
+      // the history draws no point for it, and says why.
+      const soh = t.root.findAllByType(TrendChart).find((c) => c.props.testID === 'vehicle-soh-chart')!;
+      expect((soh.props.data as any[]).filter((p) => p.label === NEW_LABEL)).toEqual([]);
     } finally { spy.mockRestore(); }
   });
 });

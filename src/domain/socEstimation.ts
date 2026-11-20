@@ -879,6 +879,12 @@ export interface ChargeFigureArgs {
   board?: import('./socCharge').BoardCountInput | null;
   /** When the engine last stopped, epoch s (RawState.parkSeconds when live, else the log's last row at 13.2 V or above). */
   stopS?: number | null;
+  /**
+   * E45 (b): when the current battery's readings begin (shownCharge.batteryChargeFromS: a replaced battery's install),
+   * or null/absent for a vehicle's first battery. The caller has already left out everything older; with nothing of
+   * its own the figure says "no rest reading since this battery was installed".
+   */
+  batteryFromS?: number | null;
 }
 
 export const CHARGE_PARKED_MAX_A = 1.0;

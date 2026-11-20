@@ -8,7 +8,7 @@ import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { liveEngineWatch } from '../../state/liveEngine';
 import { loadRestInputs, restOcvRows } from '../../state/restInputs';
-import { chargeFigureArgs, shownRests } from '../../domain/shownCharge';
+import { chargeFigureArgs, shownRests, socStateForBattery } from '../../domain/shownCharge';
 import { phoneCountQualified, snapshotZeroed, snapshotZeroForced, voltsCalibratedAt, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
 import { historyAnchors } from '../../lib/crankAnchors';
 import { markCrankContext, markFrozenAnchors, markFrozenTemps, markStartGaps, tempInvalidAtFor } from '../../lib/tempHealth';
@@ -598,6 +598,8 @@ export default function VehicleScreen() {
   const hbCcaSource = hb?.rated_cca_source ?? null;
   const hbGroup = hb?.group_size ?? null;
   const hbStandard = hb?.rating_standard ?? null;
+  // E45 (d): the learned new-battery reference the headline used (fleetHealth), so a history point is the headline's figure.
+  const hbLearned = summary?.learnedReference ?? null;
   // ⚠️ THE SAME SohInput FIELDS AS fleetHealth's computeSoh (B4.2 hand-off): the rating's source, its group's
   // CCA range, the capacity, the device and the rating standard - and B4.4's legacyAssumedRatedCca (the alert
   // input only; it moves no point or band). Without them a history point would not be the headline's figure.
@@ -610,8 +612,10 @@ export default function VehicleScreen() {
   // chemistry, baseline, install date, device, standard, legacyAssumedRatedCca), built in the one place every battery's is.
   const sohSeries = useMemo(() => {
     if (!hbChart) return [];
-    return sohHistory(batterySohInput(hbChart, { cranks: historyCranks, restedOcv: pooledAnchorRows, deviceId, chemistry: hbChem }));
-  }, [hbChart, hbChem, historyCranks, pooledAnchorRows, deviceId]);
+    return sohHistory(batterySohInput(hbChart, {
+      cranks: historyCranks, restedOcv: pooledAnchorRows, deviceId, chemistry: hbChem, learnedReference: hbLearned,
+    }));
+  }, [hbChart, hbChem, historyCranks, pooledAnchorRows, deviceId, hbLearned]);
   // ⚠️ E45 A3: EVERY BATTERY, EACH ON ITS OWN (history.ts "Across batteries"). Only when every earlier battery's rows were
   // read: a battery missing from the read would otherwise be drawn as one with nothing to show.
   const spans = useMemo<BatterySpan[]>(() => batteryRead?.spans ?? [], [batteryRead]);
@@ -627,12 +631,18 @@ export default function VehicleScreen() {
       const p = span.batteryId === hbChart.id ? null : pastOf(span.batteryId);
       return {
         span,
+        // ⚠️ E45 B1: EACH BATTERY ON THE REFERENCE IT HAD (A2's learned new-battery reference). The current battery on the
+        // headline's own (summary.learnedReference, from fleetHealth); an earlier battery on the one it learned from its
+        // own first starts after its own swap (lib/pastBatteries, fleetHealth's arguments), never re-graded on the rated
+        // basis once a newer battery is fitted.
         input: p
-          ? batterySohInput(p.battery, { cranks: p.cranks, restedOcv: p.anchors, deviceId })
-          : batterySohInput(hbChart, { cranks: historyCranks, restedOcv: pooledAnchorRows, deviceId, chemistry: hbChem }),
+          ? batterySohInput(p.battery, { cranks: p.cranks, restedOcv: p.anchors, deviceId, learnedReference: p.learned })
+          : batterySohInput(hbChart, {
+            cranks: historyCranks, restedOcv: pooledAnchorRows, deviceId, chemistry: hbChem, learnedReference: hbLearned,
+          }),
       };
     }));
-  }, [across, hbChart, spans, pastOf, deviceId, historyCranks, pooledAnchorRows, hbChem]);
+  }, [across, hbChart, spans, pastOf, deviceId, historyCranks, pooledAnchorRows, hbChem, hbLearned]);
   const sohShown = sohAcross?.points ?? sohSeries;
   // The stretches where starts were refused because the temperature was not a measurement (caption marks them).
   const sohGaps = useMemo(() => [
@@ -740,7 +750,9 @@ export default function VehicleScreen() {
   }
 
   const { vehicle, battery, soh, device } = summary;
-  const socState = isLive ? liveSoc : summary.socState;
+  // E45 (b): a count anchored before the current battery was installed is never this screen's (the gauge, the methods
+  // panel's phone row) - live or from the summary.
+  const socState = socStateForBattery(isLive ? liveSoc : summary.socState, summary.chargeFromS ?? null);
   // ⚠️ displaySoh, NOT soh.soh. computeSoh returns `soh: NaN` alongside
   // `band: 'unknown'` for insufficient data, so the raw value is never shown.
   // B4.1 (SOH-8, TEM-6(2)): the headline is its Qualified figure, and the
@@ -1626,6 +1638,13 @@ export default function VehicleScreen() {
               </Card>
             ) : null}
           </>
+        ) : summary.eolWithheld ? (
+          <>
+            {/* E45 (d): health on the learned basis has no end-of-life card yet; the row says why. */}
+            <SectionRow testID="vehicle-eol-toggle" title="End of life" summary="Not enough history yet"
+              open={isOpen('eol')} onToggle={() => toggleSection('eol')} />
+            {isOpen('eol') ? <Card><Caption>{summary.eolWithheld}</Caption></Card> : null}
+          </>
         ) : null}
 
         {/* ---------------- technical details ---------------- *
@@ -1836,6 +1855,12 @@ export default function VehicleScreen() {
                     {/* ⚠️ THE REFERENCE IS A TEXTBOOK CONSTANT, AND THE CAPTION SAYS SO
                         (W2-139). Its plausible spread is a term of the range above, when one is shown. */}
                     <Caption>{ratedBasisCaption(battery?.rated_cca, false)}</Caption>
+                  </>
+                ) : soh.basis === 'learned' && soh.learned ? (
+                  <>
+                    <Divider />
+                    {/* E45 (d): the reference is this battery's own first starts, and the caption says so. */}
+                    <Caption>{`Measured against this battery's own first ${soh.learned.n} starts after it was fitted (learned only over its first 60 days, and assuming it was new then), not a rested baseline - Estimated at best until 5 starts after 8 h of rest at 21 °C or warmer record one.`}</Caption>
                   </>
                 ) : null}
               </Card>

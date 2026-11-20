@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { socStateForBattery } from '../domain/shownCharge';
 import { ScrollView, View, Text, TextInput, Pressable, useWindowDimensions, Alert } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { useRouter } from '../ui/nav';
@@ -343,7 +344,8 @@ export default function DiagnosticsScreen() {
   }) : [];
   // SOC-8 / B3.2 hand-off: the SOC-7 count, "—" unless anchored. `count` is
   // B3.2's PhoneCount; read structurally so this compiles either side of it.
-  const appCount = appCountView(liveSoc as ({ count?: CountLike | null } | null));
+  // E45 (b): a count anchored before this vehicle's current battery was installed is not shown (shownCharge).
+  const appCount = appCountView(socStateForBattery(liveSoc, countSummary?.chargeFromS ?? null) as ({ count?: CountLike | null } | null));
   // B3.2 x B4.3 integration: the anchored count is shown through B3.2's
   // phoneCountQualified - its tier, or "—" with the reason - with the same
   // inputs the vehicle screen's methods panel uses (the battery's rating, the

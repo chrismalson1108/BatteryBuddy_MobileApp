@@ -21,7 +21,7 @@ import type { ExportSelection } from './exportSelection';
 import { has, inRange } from './exportSelection';
 import {
   ccaFromResistance, computeSoh, dqKindsAt, dqRefusalFor, headlineWindow, HEADLINE_CRANK_WINDOW, internalResistance, measurementRefusal,
-  notAStart, partlyRecorded, preCrankTemp, preCrankTempFromRollups, qualifiedRestedAnchors, resistanceAt25C, resistanceAt25C_Cdr,
+  learnedReference, notAStart, partlyRecorded, preCrankTemp, preCrankTempFromRollups, qualifiedRestedAnchors, resistanceAt25C, resistanceAt25C_Cdr,
   restedAnchorBefore, TEMP_IMPLAUSIBLE_C, TEMP_IMPLAUSIBLE_MIN_ROWS, withStartGaps, loadedStart, type GradedCrank, type MeasurementRefusal, type RestedAnchor,
   type SocState,
 } from './estimation';
@@ -1212,7 +1212,15 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         const b = gs[0].battery!;
         const desc = gs.map((g) => g.marked).sort((a, z) => ((z.epochS ?? 0) - (a.epochS ?? 0)) || (z.seq - a.seq));
         const group = b.group_size ? findGroup(b.group_size) : null;
+        // E45 (d): the learned new-battery reference, as fleetHealth takes it (every crank of the battery, re-cranks
+        // against every crank of the board).
+        const learned = learnedReference({
+          cranks: desc, chemistry: b.chemistry as Chemistry, installedAt: b.installed_at,
+          replacedAtS: attributionStartOf(d, b), anchors: anchors.get(b.id) ?? [],
+          deviceCranks: grades.map((x) => ({ seq: x.marked.seq, epochS: x.marked.epochS })),
+        });
         const base = {
+          learnedReference: learned,
           ratedCca: b.rated_cca, chemistry: b.chemistry as Chemistry, baselineResistance: b.baseline_resistance,
           installedAt: b.installed_at, restedOcv: anchors.get(b.id) ?? [],
           ratedCcaSource: (b.rated_cca_source ?? null) as Parameters<typeof computeSoh>[0]['ratedCcaSource'],

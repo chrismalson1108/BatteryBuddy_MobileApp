@@ -1342,12 +1342,22 @@ export function batteryMarkers(spans: readonly BatterySpan[]): BatteryMarker[] {
  * (OPEN_WORK E45 A2: a learned baseline for a new battery) reaches every battery's line by changing it here.
  */
 export function batterySohInput(
-  b: ChartBattery, a: { cranks: GradedCrank[]; restedOcv: RestedAnchor[]; deviceId: string | null; chemistry?: Chemistry },
+  b: ChartBattery,
+  a: {
+    cranks: GradedCrank[]; restedOcv: RestedAnchor[]; deviceId: string | null; chemistry?: Chemistry;
+    /**
+     * E45 B1: the battery's learned new-battery reference (sohEstimation.learnedReference) - the current battery's is
+     * the headline's (fleetHealth -> summary.learnedReference), an earlier battery's is learned from its own first
+     * starts with fleetHealth's arguments (lib/pastBatteries). Absent or null: the rated basis, as computeSoh decides.
+     */
+    learnedReference?: SohInput['learnedReference'];
+  },
 ): Omit<SohInput, 'now'> {
   const group = b.group_size ? findGroup(b.group_size) : null;
   return {
     cranks: a.cranks, ratedCca: b.rated_cca ?? null, chemistry: (a.chemistry ?? b.chemistry ?? 0) as Chemistry,
-    baselineResistance: b.baseline_resistance ?? null, installedAt: b.installed_at, restedOcv: a.restedOcv,
+    baselineResistance: b.baseline_resistance ?? null, learnedReference: a.learnedReference ?? null, installedAt: b.installed_at,
+    restedOcv: a.restedOcv,
     ratedCcaSource: b.rated_cca_source ?? null, groupRange: group ? { ccaMin: group.ccaMin, ccaMax: group.ccaMax } : null,
     ratedAh: b.rated_ah ?? null, deviceId: a.deviceId, ratingStandard: b.rating_standard ?? null,
     legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA,

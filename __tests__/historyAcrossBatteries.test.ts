@@ -192,6 +192,32 @@ describe('sohAcrossBatteries', () => {
     expect(removedEmpty).toContain(`Battery 1 (${DAY(1685638800)} to ${DAY(LUKE.removedS)}) has no health figure, so its stretch is empty.`);
   });
 
+  test('E45 B1: batterySohInput carries a learned reference, and the battery\'s points are sohHistory on it', () => {
+    // The new battery's learned reference as fleetHealth computes it on these rows (A2: #41/#42/#43/#46/#48, 4.756 mOhm).
+    const L = {
+      r25: 0.004756207828375092, r25Lo: 0.004668808939275237, r25Hi: 0.004879441977289748, coverage: 0.9375, n: 5,
+      seqs: [41, 42, 43, 46, 48], restarts: 5, segment: 'C', fromS: 1794947981, toS: 1795117699,
+    };
+    const learnedIn = batterySohInput(newRow, { cranks: ofBattery(LUKE.newBattery), restedOcv: allAnchors, deviceId: LUKE.board, learnedReference: L });
+    expect(learnedIn.learnedReference).toEqual(L);
+    expect(newInput.learnedReference).toBeNull();
+    const across = sohAcrossBatteries([{ span: spans[0], input: oldInput }, { span: spans[1], input: learnedIn }]);
+    const pts = across.points.filter((p) => p.batteryId === LUKE.newBattery);
+    const own = sohHistory({
+      ...learnedIn, cranks: learnedIn.cranks.filter((c) => inSpan(c.epochS, spans[1])),
+      restedOcv: (learnedIn.restedOcv ?? []).filter((a) => inSpan(a.epochS, spans[1])),
+    });
+    expect(strip(pts)).toEqual(strip(own));
+    // ...and the reference moves them: on the rated basis the same starts read lower (E44: 67.4 % against ~100 %).
+    const rated = ofB(LUKE.newBattery);
+    const withL = new Map(pts.map((p) => [p.t, p.soh]));
+    const both = rated.filter((p) => withL.has(p.t));
+    expect(both.length).toBeGreaterThan(0);
+    for (const p of both) expect(withL.get(p.t)!).toBeGreaterThan(p.soh);
+    // The old battery's points do not move with the new battery's reference.
+    expect(strip(across.points.filter((p) => p.batteryId === LUKE.oldBattery))).toEqual(strip(ofB(LUKE.oldBattery)));
+  });
+
   test('the wear span in the caption is one battery\'s, not first-to-last across both', () => {
     const pts: SohHistoryPoint[] = [
       { t: 0, soh: 0.9, band: 'good', cranksUsed: 5, batteryId: 'a' },
