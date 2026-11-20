@@ -8,9 +8,12 @@
  * SETTLED_REST_S (4 h) alone turned a reading into "Confirmed". The voltage
  * still sits 79-165 mV above its 12-hour value at 4 h on this car. Here the
  * clock is time since the engine stopped, from the log (`parkedS`); with no
- * log it is the board's own rested_s, which is a LOWER bound (a wake restarts
- * the board's count), so a board-only reading never gets a longer clock than
- * its own rested_s.
+ * log it is the board's own rested_s, which is a LOWER bound, so a board-only
+ * reading never gets a longer clock than its own rested_s. Before firmware
+ * 0.47.0 a wake restarted the board's count; from 0.47.0 a short parked wake
+ * pauses it and is left out (E45, ocvw::RestClock), so a 12-hour reading's
+ * rested_s is QUIET time - 43,200 s or more, still never longer than the time
+ * since the stop - and a long, heavy or charging wake restarts it as before.
  *
  * ⚠️ THE TIER IS THE LOWER OF THE BAND AND THE CAPS, AND THIS MODULE ONLY
  * EVER ADDS CAPS. No percentage under 65 minutes or while a wake is still
@@ -59,7 +62,8 @@ export const OCV_QUIET_MIN_S = REST.minSeconds;
  *  - 'board-65': the board's 65-minute result (Extrapolated or
  *    SettledTerminal), or the app's rebuild of one from the log with the
  *    board's rules - a prediction either way;
- *  - 'board-12h': the board's TrueRested reading (12 h of ITS quiet clock);
+ *  - 'board-12h': the board's TrueRested reading (12 h of ITS quiet clock;
+ *    from firmware 0.47.0 quiet time with short parked wakes left out);
  *  - 'log': a reading taken from the log (the 10-minute average);
  *  - 'phone': a row the phone wrote while connected.
  */

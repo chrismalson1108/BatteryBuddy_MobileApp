@@ -17,6 +17,7 @@ import { rememberBoardWifi } from '../state/boardWifi';
 import { agoText, signalText, uplinkHoldText, uplinkResultName, uplinkResultText, wifiStateName } from '../domain/wifiUplink';
 import { ContractError } from '../device/codec';
 import { firmwareAtLeast, resetReasonLabel } from '../domain/resetReason';
+import { restBehindReadingLabel } from '../domain/restReadings';
 import { describeLastReset } from '../domain/crashReport';
 import { storageVerdict } from '../domain/storageHealth';
 import { currentCaveat, fmtChargeAh, offsetSentence, zeroDriftCaveat } from '../domain/currentCaveat';
@@ -710,9 +711,12 @@ export default function DiagnosticsScreen() {
                       does NOT publish it, so the honest live number is the
                       app's own - which only advances while the phone is
                       connected. Both are shown, labelled as what they are. */}
-                  {raw.lastOcvVolts != null ? (
-                    <KeyValue k="Rest behind that reading" v={fmtRest(raw.lastOcvRestedS)} />
-                  ) : null}
+                  {/* E45: from firmware 0.47.0 a 12-hour reading's rested_s is QUIET time - short parked
+                      wakes paused the board's clock and are left out - so it is labelled as that. */}
+                  {raw.lastOcvVolts != null ? (() => {
+                    const l = restBehindReadingLabel(raw.ocvMethod, firmware);
+                    return <KeyValue k={l.k} v={`${fmtRest(raw.lastOcvRestedS)}${l.suffix}`} />;
+                  })() : null}
                   {/* The BOARD's clock when it publishes one (0.17.0+), because
                       that is the timer the 65-minute extrapolation actually runs
                       on. The phone's own is the fallback for older firmware and

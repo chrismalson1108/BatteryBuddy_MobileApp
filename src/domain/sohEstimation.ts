@@ -694,8 +694,10 @@ export interface RestedAnchor {
   tempFrozen?: boolean;
   /**
    * SOH-5: seconds since the engine stopped when read; the settling bound is
-   * taken at it. Absent: restedS stands for it (the board's rest clock, which
-   * restarts at every 0.5 A load, so it is never longer than the true time).
+   * taken at it. Absent: restedS stands for it (the board's rest clock: it
+   * restarted at every 0.5 A load before firmware 0.47.0, and from 0.47.0 a
+   * short parked wake pauses it and is left out - quiet time either way, so it
+   * is never longer than the true time).
    * The store's pre-crank LOG anchors (lib/crankAnchors.ts) carry the log's
    * parkedS here - time since the engine stop, B3.1's single rest clock - not
    * the board's rest clock (B5.3 corrected this comment).
