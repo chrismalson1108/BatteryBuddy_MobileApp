@@ -9,6 +9,8 @@ import { fetchCloudWaveform } from '../../lib/sync';
 import { resolveCrankTrace } from '../../lib/crankTrace';
 import { useApp } from '../../state/store';
 import { summaryForBoard } from '../../state/fleetSort';
+import { loadPastBatteries } from '../../lib/pastBatteries';
+import type { RestedAnchor } from '../../domain/sohEstimation';
 import { exportCrank } from '../../lib/export';
 import { CFlag, Chemistry, type CrankEvent, type WaveformPoint } from '../../device/contract';
 import {
@@ -33,7 +35,7 @@ import { crankIdentityText } from '../../domain/crankKey';
 import { rest8hFromFlags } from '../../device/codec';
 
 export default function CrankDetailScreen() {
-  const { id, vehicle } = useLocalSearchParams<{ id: string; vehicle?: string }>();
+  const { id, vehicle, battery } = useLocalSearchParams<{ id: string; vehicle?: string; battery?: string }>();
   const [deviceId, seqStr] = (id ?? '').split(':');
   const seq = Number(seqStr);
   const t = useTheme();
@@ -50,9 +52,30 @@ export default function CrankDetailScreen() {
   const summary = fleet.find((f) => f.vehicle.id === vehicle) ?? summaryForBoard(fleet, deviceId);
   const summaryName = summary?.vehicle.name ?? deviceId;
   const earlier = summary?.earlierBoards?.find((b) => b.deviceId === deviceId && deviceId !== summary?.device?.device_id) ?? null;
-  const chem = (earlier?.chemistry ?? summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+  // ⚠️ E45 A3 review S7: A START OF AN EARLIER BATTERY IS GRADED AS THAT BATTERY'S (opened from the start history with
+  // `battery`): its chemistry and its own anchors, cut to its span (lib/pastBatteries) - the anchors the history chart
+  // plotted it with. The current battery's would refuse some it plotted (cfae #32, #35, 441d #23). Until they are read
+  // (or if they cannot be), the current battery's, as before.
+  const pastId = battery && summary?.battery && battery !== summary.battery.id ? battery : null;
+  const [pastGrade, setPastGrade] = useState<{ chemistry: Chemistry; anchors: RestedAnchor[] } | null>(null);
+  const summaryKey = `${summary?.vehicle.id ?? ''}|${summary?.battery?.id ?? ''}|${summary?.device?.device_id ?? ''}`;
+  useEffect(() => {
+    let cancelled = false;
+    setPastGrade(null);
+    if (!pastId || !summary?.battery || !summary.device) return undefined;
+    loadPastBatteries({
+      vehicleId: summary.vehicle.id, deviceId: summary.device.device_id, currentBatteryId: summary.battery.id,
+      earlierBoards: summary.earlierBoards ?? [], onlyBatteryId: pastId,
+    }).then((r) => {
+      const p = r?.past.find((x) => x.battery.id === pastId);
+      if (!cancelled && p) setPastGrade({ chemistry: (p.battery.chemistry ?? Chemistry.Flooded) as Chemistry, anchors: p.anchors });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pastId, summaryKey]);
+  const chem = (pastGrade?.chemistry ?? earlier?.chemistry ?? summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   // Every board's, on a merged vehicle (fleetHealth): the store grades the start with these too.
-  const crankAnchors = summary?.crankAnchors;
+  const crankAnchors = pastGrade ? pastGrade.anchors : summary?.crankAnchors;
 
   const [event, setEvent] = useState<GradedCrank | null>(null);
   // Plan B4.2 (PRE-4, TEM-9): the gate's verdict on this crank, graded exactly as the health figure

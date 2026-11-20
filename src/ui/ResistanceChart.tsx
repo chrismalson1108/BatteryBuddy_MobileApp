@@ -3,7 +3,7 @@ import { View, Text, Pressable, type GestureResponderEvent } from 'react-native'
 import Svg, { Circle, Line, Path, Text as SvgText } from 'react-native-svg';
 
 import type { ResistanceChartPoint } from '../domain/history';
-import { MarkerLines, markersOnAxis, nearestByX, selectedWhen, type ChartMarker } from './charts';
+import { MARKER_ROW_H, MarkerLines, markerLayout, markersOnAxis, nearestByX, selectedWhen, type ChartMarker } from './charts';
 import { type as T, useTheme } from './theme';
 
 /**
@@ -35,9 +35,8 @@ export function ResistanceChart({
   const t = useTheme();
   const [picked, setPicked] = useState<ResistanceChartPoint | null>(null);
   const stroke = color ?? t.chartLine;
-  const padL = 36, padR = 8, padT = RESISTANCE_CHART_PAD_T, padB = 20;
+  const padL = 36, padR = 8, padB = 20;
   const w = Math.max(60, width - padL - padR);
-  const h = height - padT - padB;
   // ⚠️ A POINT WHOSE WHISKER IS NOT A FINITE NUMBER IS DROPPED, never drawn with none (B4.2 review round 2): no
   // whisker reads as the MOST precise point. (isMeasurementGrade refuses such a crank today; this keeps it so.)
   // The breaks are worked out again on the KEPT points (review round 3): a dropped point that opened a new capture
@@ -55,10 +54,14 @@ export function ResistanceChart({
   const shownMarkers = markersOnAxis(markers, t0);
   const t1 = Math.max(...pts.map((p) => p.t), ...shownMarkers.map((m) => m.t));
   const span = t1 - t0 || 1;
+  const x = (tt: number) => padL + ((tt - t0) / span) * w;
+  // The markers' labels get a band of their own above the plot (review S5), under the unit.
+  const layout = markerLayout(shownMarkers, x, padL, padL + w);
+  const padT = RESISTANCE_CHART_PAD_T + layout.rows * MARKER_ROW_H;
+  const h = height - padT - padB;
   const lo = Math.min(...pts.map((p) => p.v - p.whisker));
   const hi = Math.max(...pts.map((p) => p.v + p.whisker));
   const range = hi - lo || 1;
-  const x = (tt: number) => padL + ((tt - t0) / span) * w;
   const y = (v: number) => padT + h - ((v - lo) / range) * h;
   const line = pts.map((p, i) => `${i === 0 || p.breakBefore ? 'M' : 'L'} ${x(p.t).toFixed(1)} ${y(p.v).toFixed(1)}`).join(' ');
   // The dashed capture-change lines; a battery change has its own labelled marker instead.
@@ -91,7 +94,7 @@ export function ResistanceChart({
       <SvgText x={padL} y={height - 5} fontSize="9" fill={t.textFaint}>{day(t0)}</SvgText>
       <SvgText x={padL + w} y={height - 5} fontSize="9" fill={t.textFaint} textAnchor="end">{day(t1)}</SvgText>
       <SvgText x={2} y={RESISTANCE_CHART_UNIT_Y} fontSize="9" fill={t.textFaint}>mΩ</SvgText>
-      <MarkerLines markers={shownMarkers} x={x} padT={padT} h={h} left={padL} right={padL + w} color={t.textDim} bg={t.surface} />
+      <MarkerLines layout={layout} bandTop={RESISTANCE_CHART_PAD_T - 2} plotBottom={padT + h} color={t.text} />
       {picked ? <Line x1={x(picked.t)} y1={padT} x2={x(picked.t)} y2={padT + h} stroke={t.textFaint} strokeWidth={1} /> : null}
     </Svg>
   );
@@ -99,9 +102,11 @@ export function ResistanceChart({
   return (
     <View>
       <Pressable testID="resistance-chart-plot" onPress={onPress} accessibilityLabel="Tap a start to see whose it is">{svg}</Pressable>
-      <Text testID="resistance-chart-selected" style={[T.caption, { color: t.textDim, marginTop: 2 }]}>
+      {/* ⚠️ WITH THE WHISKER THE CHART DRAWS (review S6): a bare "5.21 mΩ" reads more precise than the point is. Tapping
+          the line clears the selection (review N7). */}
+      <Text testID="resistance-chart-selected" onPress={picked ? () => setPicked(null) : undefined} style={[T.caption, { color: t.textDim, marginTop: 2 }]}>
         {picked
-          ? `${selectedWhen(picked.t)} · ${picked.v.toFixed(2)} mΩ at 25 °C${picked.batteryLabel ? ` · ${picked.batteryLabel}` : ''}`
+          ? `${selectedWhen(picked.t)} · ${picked.v.toFixed(2)} ± ${picked.whisker.toFixed(2)} mΩ at 25 °C${picked.rested ? ' (after 8 h or more of rest)' : ''}${picked.batteryLabel ? ` · ${picked.batteryLabel}` : ''} (tap here to clear)`
           : 'Tap the chart to see a start and which battery it belongs to.'}
       </Text>
     </View>

@@ -7,13 +7,12 @@ import * as DB from '../../db';
 import { markCrankContext, markFrozenTemps } from '../../lib/tempHealth';
 import { useApp } from '../../state/store';
 import { boardOf } from '../../state/fleetSort';
-import { deviceTimeline, earlierBoardsMarked } from '../../state/fleetHealth';
-import { historyAnchors } from '../../lib/crankAnchors';
-import { markFrozenAnchors } from '../../lib/tempHealth';
+import { deviceTimeline } from '../../state/fleetHealth';
+import { loadPastBatteries } from '../../lib/pastBatteries';
 import { CFlag, Chemistry, type CrankEvent } from '../../device/contract';
 import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank, type RestedAnchor, type ResistanceTrendPoint } from '../../domain/estimation';
 import {
-  batteryChartNote, batteryMarkers, batterySpans, crankDqExcludedBy, crankRExcludedBy, dqWindowWords, inSpan, resistanceAcrossBatteries,
+  batteryChartNote, batteryMarkers, crankDqExcludedBy, crankRExcludedBy, dqWindowWords, inSpan, resistanceAcrossBatteries,
   resistanceChartSeries, type BatteryCount, type BatterySpan,
 } from '../../domain/history';
 import { crankShown, crankTierHint, LOADED_START_MARK } from '../../domain/crankShown';
@@ -131,9 +130,15 @@ export default function HistoryScreen() {
     const grades = new Map<string, PastGrade>();
     if (!summary?.movedBoard && summary?.battery && deviceId) {
       try {
-        const rowsB = await DB.batteryHistory(summary.vehicle.id);
-        spansB = rowsB.length > 1 ? batterySpans(rowsB) : [];
-        for (const r of rowsB) if (r.id !== summary.battery.id) grades.set(r.id, { anchors: [], chemistry: (r.chemistry ?? Chemistry.Flooded) as Chemistry });
+        // lib/pastBatteries: the spans only when they end on this battery as the current one (review S2), and each
+        // earlier battery's anchors and chemistry, cut to its span (review S4/N6), read once per what they come from.
+        const read = await loadPastBatteries({
+          vehicleId: summary.vehicle.id, deviceId, currentBatteryId: summary.battery.id, earlierBoards: earlier,
+        });
+        spansB = read?.spans ?? [];
+        for (const p of read?.past ?? []) {
+          grades.set(p.battery.id, { anchors: p.anchors, chemistry: (p.battery.chemistry ?? Chemistry.Flooded) as Chemistry });
+        }
       } catch { spansB = []; failedPast = true; }
     }
     const cur = summary?.battery?.id ?? null;
@@ -151,20 +156,9 @@ export default function HistoryScreen() {
           const rows = (await DB.listCranksForBattery(deviceId, sp.batteryId, HISTORY_LIMIT)).filter((c) => inSpan(c.epochS, sp));
           for (const c of rows) batteryOf.set(`${deviceId}:${c.seq}`, sp.batteryId);
           past.push(...rows);
-          const g = grades.get(sp.batteryId);
-          if (g) g.anchors.push(...await markFrozenAnchors(deviceId, await historyAnchors(deviceId, await markFrozenTemps(deviceId, rows), g.chemistry, null)));
         } catch { failedPast = true; }
       }
       byBoard.set(deviceId, [...own, ...past]);
-    }
-    if (spansB.length && earlier.length) {
-      try {
-        const m = await earlierBoardsMarked(earlier, null);
-        for (const [bid, g] of grades) {
-          const sp = spansB.find((x) => x.batteryId === bid);
-          if (sp) g.anchors.push(...m.anchors.filter((a) => inSpan(a.epochS, sp)));
-        }
-      } catch { failedPast = true; }
     }
     for (const b of earlier) {
       // Not the old battery's starts, once this car has a new one: the same rule as the headline (fleetHealth). With
@@ -434,7 +428,7 @@ export default function HistoryScreen() {
           // null means no waveform, which means no verdict: render nothing.
           const weak = verdicts.get(`${item.deviceId}:${item.seq}`) ?? null;
           return (
-            <Card onPress={() => router.push(`/crank/${item.deviceId}:${item.seq}?vehicle=${id}`)} style={{ paddingVertical: space.md }}>
+            <Card onPress={() => router.push(`/crank/${item.deviceId}:${item.seq}?vehicle=${id}${item.batteryId && item.batteryId !== curBatteryId ? `&battery=${item.batteryId}` : ''}`)} style={{ paddingVertical: space.md }}>
               <Row style={{ justifyContent: 'space-between' }}>
                 <View style={{ flex: 1 }}>
                   <Text style={[T.body, { color: t.text, fontWeight: '600' }]}>

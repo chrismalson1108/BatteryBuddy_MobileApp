@@ -10,16 +10,20 @@
  * swap; a battery with nothing graded has nothing drawn; and the new battery's count is never banded from the old
  * battery's anchor. IN-SAMPLE REGRESSION PINS, not accuracy evidence.
  */
+
 import { CHARGING_VOLTS, Chemistry, type CrankEvent, measuredRInt } from '../src/device/contract';
 import { resistanceTrendPoints, type GradedCrank } from '../src/domain/estimation';
 import {
   batteryChartNote, batteryMarkers, batterySohInput, batterySpans, breakAtMarkers, clipSocHistory, inSpan, rebootSpansFrom,
   resistanceAcrossBatteries, restedPointText, socAcrossBatteries, socAnchorsFrom, socHistory, socHistoryForSpan, socHistoryHours,
-  socHomeSpan, socPointText, sohAcrossBatteries, sohHistory, sohHistoryCaption, sohPointText, type BatterySpan, type HourlySoc,
+  socHistoryCaption, socHomeSpan, socPointText, sohAcrossBatteries, sohHistory, sohHistoryCaption, sohPointText, type BatterySpan, type HourlySoc,
   type SocHistory, type SohHistoryPoint,
 } from '../src/domain/history';
 import { qualifiedRestedAnchors } from '../src/domain/sohEstimation';
 import { LUKE, loadLukeSwap } from '../test-utils/lukeSwap';
+// Dates in labels are the phone's local dates (review N4): the expected words are built the same way, so these pass in any zone.
+const DAY = (t: number) => new Date(t * 1000).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+
 
 const fx = loadLukeSwap();
 const H = 3600;
@@ -46,27 +50,54 @@ const at = (s: string) => Date.parse(s) / 1000;
 describe('batterySpans and batteryMarkers on the real battery rows', () => {
   const spans = batterySpans(mainBatteries);
 
-  test('two spans meeting at the recorded removal, the newer one current', () => {
+  test('two spans: the old battery to the new one\'s install date, the new one from the recorded removal, current', () => {
     expect(spans.map((s) => [s.batteryId, s.fromS, s.toS, s.current])).toEqual([
-      [LUKE.oldBattery, null, LUKE.removedS, false],
+      [LUKE.oldBattery, null, LUKE.installedS, false],
       [LUKE.newBattery, LUKE.removedS, null, true],
     ]);
-    // installed_at (18:55:27Z) is 35 s before the removal was recorded: the later of the two starts the new battery.
+    // installed_at (18:55:27Z) is 35 s before the removal was recorded: inside AMBIGUOUS_INSTALL_S, so those 35 s are
+    // NEITHER battery's (review S3), and the new battery starts at the recorded removal.
     expect(newRow.installed_at).toBe(LUKE.installedS);
-    expect(spans[1].fromS! - LUKE.installedS).toBe(35);
-    expect(spans[0].label).toBe('Battery 1 (Jun 1, 2023 to Nov 16, 2026)');
-    expect(spans[1].label).toBe('Current battery (since Nov 16, 2026)');
+    expect(spans[1]).toMatchObject({ installBeforeSwapS: 35, ambiguousFromS: LUKE.installedS });
+    expect(inSpan(LUKE.installedS + 10, spans[0]) || inSpan(LUKE.installedS + 10, spans[1])).toBe(false);
+    expect(spans[0].label).toBe(`Battery 1 (${DAY(1685638800)} to ${DAY(LUKE.removedS)})`);
+    expect(spans[1].label).toBe(`Current battery (since ${DAY(LUKE.removedS)})`);
   });
 
   test('one marker, labelled, at the new battery\'s start; none for a single battery', () => {
-    expect(batteryMarkers(spans)).toEqual([{ t: LUKE.removedS, batteryId: LUKE.newBattery, label: 'New battery · Nov 16, 2026' }]);
+    expect(batteryMarkers(spans)).toEqual([{ t: LUKE.removedS, batteryId: LUKE.newBattery, label: `New battery · ${DAY(LUKE.removedS)}` }]);
     expect(batteryMarkers(batterySpans([oldRow]))).toEqual([]);
     expect(batterySpans([oldRow])[0]).toMatchObject({ fromS: null, toS: null, current: false });
   });
 
-  test('a user-picked install date before the recorded removal does not move the boundary into the old battery', () => {
+  test('an install date up to 14 days before the recorded swap leaves that window to neither, and the note says so', () => {
+    const picked = batterySpans([oldRow, { ...newRow, installed_at: at('2026-11-13T12:00:00Z') }]);
+    expect(picked.map((x) => [x.fromS, x.toS])).toEqual([[null, at('2026-11-13T12:00:00Z')], [LUKE.removedS, null]]);
+    const note = batteryChartNote(picked.map((span) => ({ span, n: 1 })), 'health');
+    expect(note).toContain(`The battery fitted ${DAY(LUKE.removedS)} has an install date 3 days before the swap was recorded; either battery could have been fitted then, so that stretch is drawn on neither side.`);
+    // Luke's own 35 s.
+    expect(batteryChartNote(batterySpans(mainBatteries).map((span) => ({ span, n: 1 })), 'health')).toContain('an install date 1 min before the swap was recorded');
+  });
+
+  test('beyond 14 days the predecessor keeps the window up to the recorded swap, and the note says so', () => {
     const picked = batterySpans([oldRow, { ...newRow, installed_at: at('2026-11-01T12:00:00Z') }]);
-    expect(picked[1].fromS).toBe(LUKE.removedS);
+    expect(picked.map((x) => [x.fromS, x.toS])).toEqual([[null, LUKE.removedS], [LUKE.removedS, null]]);
+    expect(picked[1].ambiguousFromS).toBeUndefined();
+    expect(batteryChartNote(picked.map((span) => ({ span, n: 1 })), 'charge')).toContain(
+      `The battery fitted ${DAY(LUKE.removedS)} has an install date 15 days before the swap was recorded, too far back to be the swap: it is drawn from the recorded swap, and the battery before it up to then.`);
+  });
+
+  test('ordered by removal, not by install date: a replacement dated before the old battery, or with no date, is still last and current (review S2)', () => {
+    for (const installed_at of [oldRow.installed_at - 86400, null]) {
+      const s2 = batterySpans([{ ...newRow, installed_at }, oldRow]);
+      expect(s2.map((x) => [x.batteryId, x.fromS, x.toS, x.current])).toEqual([
+        [LUKE.oldBattery, null, LUKE.removedS, false], [LUKE.newBattery, LUKE.removedS, null, true],
+      ]);
+      expect(batteryMarkers(s2)).toEqual([{ t: LUKE.removedS, batteryId: LUKE.newBattery, label: `New battery · ${DAY(LUKE.removedS)}` }]);
+    }
+  });
+
+  test('an install date after the recorded removal starts the new battery there (the gap is the old battery\'s)', () => {
     // ...and one picked after it starts the new battery there (the gap is the old battery's).
     const later = batterySpans([oldRow, { ...newRow, installed_at: LUKE.removedS + 3 * H }]);
     expect(later[1].fromS).toBe(LUKE.removedS + 3 * H);
@@ -77,9 +108,9 @@ describe('batterySpans and batteryMarkers on the real battery rows', () => {
     const third = { ...newRow, id: 'third', installed_at: at('2027-03-01T12:00:00Z'), removed_at: null };
     const s3 = batterySpans([third, { ...newRow, removed_at: at('2027-03-01T12:00:00Z') }, oldRow]);
     expect(s3.map((s) => s.batteryId)).toEqual([LUKE.oldBattery, LUKE.newBattery, 'third']);
-    expect(s3.map((s) => [s.fromS, s.toS])).toEqual([[null, LUKE.removedS], [LUKE.removedS, at('2027-03-01T12:00:00Z')], [at('2027-03-01T12:00:00Z'), null]]);
+    expect(s3.map((s) => [s.fromS, s.toS])).toEqual([[null, LUKE.installedS], [LUKE.removedS, at('2027-03-01T12:00:00Z')], [at('2027-03-01T12:00:00Z'), null]]);
     expect(s3.filter((s) => s.current).map((s) => s.batteryId)).toEqual(['third']);
-    expect(s3[1].label).toBe('Battery 2 (Nov 16, 2026 to Mar 1, 2027)');
+    expect(s3[1].label).toBe(`Battery 2 (${DAY(LUKE.removedS)} to ${DAY(at('2027-03-01T12:00:00Z'))})`);
   });
 });
 
@@ -134,17 +165,31 @@ describe('sohAcrossBatteries', () => {
     expect(i).toBeGreaterThan(0);
     expect(fake.points[i]).toMatchObject({ breakBefore: true, batteryBreak: true, batteryId: LUKE.newBattery });
     expect(fake.points.filter((p) => p.batteryBreak)).toHaveLength(1);
-    // The caption counts capture breaks only; the battery change is the battery note's.
-    expect(sohHistoryCaption(fake.points)).not.toMatch(/breaks (once|\d+ times) where the monitor's crank capture changed[^.]*\. .*breaks/);
+    // The caption counts capture breaks only; the battery change is the battery note's (review N5: exact count).
+    const capture = fake.points.filter((p) => p.breakBefore && !p.batteryBreak).length;
+    const all = fake.points.filter((p) => p.breakBefore).length;
+    expect(all).toBe(capture + 1);
+    const say = (n: number) => `The line breaks ${n === 1 ? 'once' : `${n} times`} where the monitor's crank capture changed`;
+    const cap = sohHistoryCaption(fake.points);
+    if (capture > 0) expect(cap).toContain(say(capture)); else expect(cap).not.toContain('The line breaks');
+    expect(cap).not.toContain(say(all));
   });
 
-  test('the new battery has no graded figure yet on these rows: nothing is drawn for it, and the note says so', () => {
-    expect(out.counts.map((c) => [c.span.batteryId, c.n > 0])).toEqual([[LUKE.oldBattery, true], [LUKE.newBattery, ofB(LUKE.newBattery).length > 0]]);
-    const note = batteryChartNote(out.counts, 'health');
-    expect(note).toContain('the dashed line marks the new battery fitted Nov 16, 2026');
+  test('the counts are each battery\'s points; a battery with none gets the note\'s empty-stretch sentence (review N5)', () => {
+    // These cranks are unmarked (computeSoh's deprecated unclassified path), so the new battery grades here; on the
+    // screens, marked as fleetHealth marks them, it does not (batterySwapCharts.screens). In-sample pin.
+    expect(out.counts.map((c) => [c.span.batteryId, c.n])).toEqual([[LUKE.oldBattery, ofB(LUKE.oldBattery).length], [LUKE.newBattery, 8]]);
+    expect(batteryChartNote(out.counts, 'health')).not.toContain('has no health figure');
+    const none = sohAcrossBatteries([{ span: spans[0], input: oldInput }, { span: spans[1], input: { ...newInput, cranks: [] } }]);
+    expect(none.points.filter((p) => p.batteryId === LUKE.newBattery)).toHaveLength(0);
+    const note = batteryChartNote(none.counts, 'health');
+    expect(note).toContain(`the dashed line marks the new battery fitted ${DAY(LUKE.removedS)}`);
     expect(note).toContain("judged against its own rating and baseline");
-    if (!ofB(LUKE.newBattery).length) expect(note).toContain('Current battery (since Nov 16, 2026) has no health figure yet, so its stretch is empty.');
+    expect(note).toContain(`Current battery (since ${DAY(LUKE.removedS)}) has no health figure yet, so its stretch is empty.`);
     expect(batteryChartNote(out.counts.slice(0, 1), 'health')).toBe('');
+    // A removed battery will never have one: no "yet" (review N3).
+    const removedEmpty = batteryChartNote([{ ...out.counts[0], n: 0 }, out.counts[1]], 'health');
+    expect(removedEmpty).toContain(`Battery 1 (${DAY(1685638800)} to ${DAY(LUKE.removedS)}) has no health figure, so its stretch is empty.`);
   });
 
   test('the wear span in the caption is one battery\'s, not first-to-last across both', () => {
@@ -172,9 +217,9 @@ describe('resistanceAcrossBatteries on the real starts', () => {
     expect(n.length).toBeGreaterThan(2);
     expect(o.every((p) => p.t < swapS) && n.every((p) => p.t >= swapS)).toBe(true);
     const first = out.points.findIndex((p) => p.batteryId === LUKE.newBattery);
-    expect(out.points[first]).toMatchObject({ breakBefore: true, batteryBreak: true, batteryLabel: 'Current battery (since Nov 16, 2026)' });
+    expect(out.points[first]).toMatchObject({ breakBefore: true, batteryBreak: true, batteryLabel: `Current battery (since ${DAY(LUKE.removedS)})` });
     expect(out.points.filter((p) => p.batteryBreak)).toHaveLength(1);
-    expect(out.markers).toEqual([{ t: swapS, batteryId: LUKE.newBattery, label: 'New battery · Nov 16, 2026' }]);
+    expect(out.markers).toEqual([{ t: swapS, batteryId: LUKE.newBattery, label: `New battery · ${DAY(LUKE.removedS)}` }]);
     // The two batteries really differ (E44: R25 4.70 vs 5.35 mOhm): a joined line would have read as a 12 % "improvement".
     const med = (xs: number[]) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)];
     expect(med(n.map((p) => p.v))).toBeLessThan(med(o.map((p) => p.v)) * 0.92);
@@ -219,25 +264,19 @@ describe('the charge count across the swap (cfae log 11-15 16:00Z .. 11-17 16:00
     expect(newSoc.counted.every((p) => p.t >= swapS)).toBe(true);
     expect([...oldSoc.counted, ...newSoc.counted].some((p) => p.t === swapHour)).toBe(false);
     expect(oldSoc.counted.length).toBeGreaterThan(20);
-    expect(newSoc.counted.length).toBeGreaterThan(15);
   });
 
-  test('⚠️ no hour of the new battery is banded from the old battery\'s anchor: each is "before the first re-anchor"', () => {
-    expect(newSoc.counted.every((p) => p.lo == null && p.hi == null)).toBe(true);
-    expect(newSoc.breaks?.noAnchor).toBe(newSoc.counted.length);
-    // The same rows unsplit: on these rows the swap's power cycle (a reboot between two estimator reads) already
-    // breaks the band, so none of those hours was banded either - but under the wrong reason.
+  test('⚠️ the new battery\'s count before its own first re-anchor is not drawn at all, and is counted (review S1)', () => {
+    // Every hour of the new battery in this window is the board's count still anchored on the OLD battery's 11-15 rest:
+    // the headline refuses that count (shownCharge.boardForBattery), so the chart does not draw it either.
     const unsplit = socHistory(base);
     const after = unsplit.counted.filter((p) => p.t >= swapS);
-    expect(after).toHaveLength(newSoc.counted.length);
-    expect(after.every((p) => p.lo == null)).toBe(true);
-    // Without a reboot the phone saw (a swap with the board held up, or reads missed across it), the unsplit count WOULD
-    // be banded from the old battery's 11-15 rest; split, it is not.
-    const quiet = { ...base, rebootSpans: [] };
-    const unsplitQuiet = socHistory(quiet).counted.filter((p) => p.t >= swapS);
-    const splitQuiet = socHistoryForSpan(quiet, spans[1]).counted;
-    expect(unsplitQuiet.length).toBe(splitQuiet.length);
-    expect(splitQuiet.every((p) => p.lo == null)).toBe(true);
+    expect(after.length).toBeGreaterThan(15);
+    expect(newSoc.counted).toEqual([]);
+    expect(newSoc.beforeOwnAnchor).toBe(after.length);
+    expect(socHistoryCaption(newSoc, false)).toContain(`${after.length} hours after a battery change are not drawn: the monitor's count was still anchored on the previous battery's resting reading`);
+    // The old battery has no predecessor here: nothing of its own is withheld.
+    expect(oldSoc.beforeOwnAnchor).toBeUndefined();
   });
 
   test('the dots are each battery\'s own resting readings', () => {
@@ -245,15 +284,21 @@ describe('the charge count across the swap (cfae log 11-15 16:00Z .. 11-17 16:00
   });
 
   test('socAcrossBatteries: one series, broken at the swap, tagged, counts summed, marker', () => {
-    const all = socAcrossBatteries([{ span: spans[0], soc: oldSoc }, { span: spans[1], soc: newSoc }]);
-    expect(all.counted).toHaveLength(oldSoc.counted.length + newSoc.counted.length);
+    // The new battery re-anchored on its own after the window: a reading at 11-17 12:00Z (synthetic, inside the log).
+    const own = { epochS: at('2026-11-17T12:00:00Z'), kind: 'rested65orRestored' as const, volts: 12.68, tempC: 20, tempValid: true, parkedS: 3900, source: 'reading' as const };
+    const newOwn = socHistoryForSpan({ ...base, countAnchors: [...countAnchors, own] }, spans[1]);
+    expect(newOwn.counted.length).toBeGreaterThan(0);
+    expect(newOwn.counted.every((p) => p.t >= own.epochS)).toBe(true);
+    const all = socAcrossBatteries([{ span: spans[0], soc: oldSoc }, { span: spans[1], soc: newOwn }]);
+    expect(all.counted).toHaveLength(oldSoc.counted.length + newOwn.counted.length);
     const i = all.counted.findIndex((p) => p.batteryId === LUKE.newBattery);
     expect(all.counted[i]).toMatchObject({ breakBefore: true, batteryBreak: true });
     expect(all.counted.filter((p) => p.breakBefore)).toHaveLength(1);
-    expect(all.breaks!.noAnchor).toBe(oldSoc.breaks!.noAnchor + newSoc.breaks!.noAnchor);
+    expect(all.breaks!.noAnchor).toBe(oldSoc.breaks!.noAnchor + newOwn.breaks!.noAnchor);
+    expect(all.beforeOwnAnchor).toBe(newOwn.beforeOwnAnchor);
     expect(all.markers).toEqual(batteryMarkers(spans));
-    expect(all.caveats).toEqual(newSoc.caveats);
-    expect(batteryChartNote(all.counts, 'charge')).toContain('a new battery\'s count has no band until it is re-anchored on a resting reading of its own');
+    expect(all.caveats).toEqual(newOwn.caveats);
+    expect(batteryChartNote(all.counts, 'charge')).toContain("a new battery's line starts only once the count is re-anchored on a resting reading of its own");
   });
 });
 
@@ -269,14 +314,13 @@ describe('SYNTHETIC: a count banded from the old battery\'s anchor is not carrie
     ratedAh: 50, ratedCca: 640, zeroed: true, deviceId: LUKE.board,
     cal: { deviceId: LUKE.board, zeroed: true, zeroedAtS: anchorS - 86400, zeroTempC: 25, shuntMicroOhm: 100, itcCountsPerC: 0 },
   };
-  test('unsplit, the hours after the swap carry the old anchor\'s band; per battery they carry none', () => {
+  test('unsplit, the hours after the swap carry the old anchor\'s band; per battery they are not drawn', () => {
     const unsplit = socHistory(base).counted.filter((p) => p.t >= swapS);
     const split = socHistoryForSpan(base, spans[1]);
     expect(unsplit.length).toBeGreaterThan(0);
     expect(unsplit.every((p) => p.lo != null && p.hi != null)).toBe(true);
-    expect(split.counted.map((p) => p.t)).toEqual(unsplit.map((p) => p.t));
-    expect(split.counted.every((p) => p.lo == null && p.hi == null)).toBe(true);
-    expect(split.breaks!.noAnchor).toBe(split.counted.length);
+    expect(split.counted).toEqual([]);
+    expect(split.beforeOwnAnchor).toBe(unsplit.length);
     // The old battery keeps its own band.
     expect(socHistoryForSpan(base, spans[0]).counted.some((p) => p.lo != null)).toBe(true);
   });

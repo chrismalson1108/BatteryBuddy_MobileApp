@@ -4,6 +4,7 @@
  * marker, and a tap names the battery a point belongs to with the figure's range and tier. SYNTHETIC inputs; the
  * real-row composition is __tests__/historyAcrossBatteries.test.ts and the screens batterySwapCharts.screens.test.tsx.
  */
+
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 
@@ -42,7 +43,9 @@ describe('TrendChart across a battery change', () => {
     const tree = render(<TrendChart data={[...old, ...fresh]} width={300} color="#00f" markers={[MARKER]} />);
     const lines = byName(tree, 'Line').filter((l) => l.props.testID === 'chart-battery-marker');
     expect(lines).toHaveLength(1);
-    expect(lines[0].props.strokeDasharray).toBe('4 3');
+    // Distinct from a capture-change break (1 px, '3 3', faint): heavier, longer dashes, the text colour (review N1).
+    expect(lines[0].props.strokeDasharray).toBe('6 3');
+    expect(lines[0].props.strokeWidth).toBeGreaterThan(1.5);
     expect(svgTexts(tree)).toContain('New battery · Nov 16, 2026');
     // Between the batteries: right of the last old point, left of the first new one.
     const x = lines[0].props.x1 as number;
@@ -74,9 +77,45 @@ describe('TrendChart across a battery change', () => {
     const said = () => textOf(tree.root.findAll((n) => n.props.testID === 'c-selected')[0].props.children);
     expect(said()).toContain('Tap the chart');
     act(() => { plot.props.onPress({ nativeEvent: { locationX: 34 } }); });
-    expect(said()).toMatch(/· Count 77 % \(70–90 %, Rough\) · Battery 1$/);
+    expect(said()).toMatch(/· Count 77 % \(70–90 %, Rough\) · Battery 1 \(tap here to clear\)$/);
     act(() => { plot.props.onPress({ nativeEvent: { locationX: 292 } }); });
-    expect(said()).toMatch(/· 95\.0 · Current battery$/);
+    expect(said()).toMatch(/· 95\.0 · Current battery \(tap here to clear\)$/);
+    // Tapping the line clears it (review N7).
+    const line = tree.root.findAll((n) => n.props.testID === 'c-selected' && typeof n.props.onPress === 'function')[0];
+    act(() => { line.props.onPress(); });
+    expect(said()).toContain('Tap the chart');
+  });
+
+  test('a resting-reading dot wins a tap over the count line at nearly the same place (review N7)', () => {
+    const dot = { t: old[2].t + 600, v: 85, color: '#000', label: 'Battery 1', detail: 'Resting reading 85 % at 12.600 V (80–90 %, Estimated)' };
+    const tree = render(<TrendChart testID="d" data={[...old, ...fresh]} width={300} color="#00f" markers={[MARKER]} marks={[dot]} />);
+    const plot = tree.root.findAll((n) => n.props.testID === 'd-plot' && typeof n.props.onPress === 'function')[0];
+    const xs = (byName(tree, 'Path').find((p) => p.props.fill === 'none')!.props.d as string).match(/[ML] (-?\d+\.\d)/g)!.map((m) => Number(m.slice(2)));
+    act(() => { plot.props.onPress({ nativeEvent: { locationX: xs[2] } }); });
+    expect(textOf(tree.root.findAll((n) => n.props.testID === 'd-selected')[0].props.children)).toContain('Resting reading 85 %');
+  });
+
+  test('⚠️ the marker labels sit in a band ABOVE the plot, not over the data (review S5); close labels take two rows', () => {
+    const top = render(<TrendChart data={[...old, ...fresh].map((p) => ({ ...p, v: 100 }))} width={300} color="#00f" yMin={0} yMax={100} markers={[MARKER]} />);
+    const label = top.root.findAll((n) => n.props?.children === 'New battery · Nov 16, 2026' && n.props?.fontSize != null)[0];
+    const line = byName(top, 'Path').find((p) => p.props.fill === 'none')!.props.d as string;
+    const plotTop = Math.min(...line.match(/[ML] -?\d+\.\d (-?\d+\.\d)/g)!.map((m) => Number(m.split(' ')[2])));
+    expect(label.props.y).toBeLessThan(plotTop - 2);
+    // Without markers the plot starts where it always did.
+    const plain = render(<TrendChart data={[...old, ...fresh].map((p) => ({ ...p, v: 100 }))} width={300} color="#00f" yMin={0} yMax={100} />);
+    const plainTop = Math.min(...(byName(plain, 'Path').find((p) => p.props.fill === 'none')!.props.d as string).match(/[ML] -?\d+\.\d (-?\d+\.\d)/g)!.map((m) => Number(m.split(' ')[2])));
+    expect(plainTop).toBe(10);
+    // Two markers a few hours apart: two rows.
+    const two = render(<TrendChart data={[...old, ...fresh]} width={300} color="#00f" markers={[MARKER, { t: SWAP + 3 * H, label: 'New battery · Nov 16, 2026' }]} />);
+    const ys = two.root.findAll((n) => n.props?.children === 'New battery · Nov 16, 2026' && n.props?.fontSize != null).map((n) => n.props.y as number);
+    expect(new Set(ys).size).toBe(2);
+  });
+
+  test('untilS runs the axis on to today, so a battery with nothing yet shows how long it has been fitted (review N2)', () => {
+    const tree = render(<TrendChart data={old} width={300} color="#00f" markers={[MARKER]} untilS={SWAP + 100 * H} />);
+    const mx = byName(tree, 'Line').filter((l) => l.props.testID === 'chart-battery-marker')[0].props.x1 as number;
+    // The marker is no longer at the right edge (x = 34 + 258).
+    expect(mx).toBeLessThan(200);
   });
 
   test('a chart with no markers and no labels is exactly as before: no tap layer, no caption', () => {
@@ -113,6 +152,7 @@ describe('ResistanceChart across a battery change', () => {
     const plot = tree.root.findAll((n) => n.props.testID === 'resistance-chart-plot' && typeof n.props.onPress === 'function')[0];
     act(() => { plot.props.onPress({ nativeEvent: { locationX: 290 } }); });
     const said = textOf(tree.root.findAll((n) => n.props.testID === 'resistance-chart-selected')[0].props.children);
-    expect(said).toMatch(/4\.72 mΩ at 25 °C · Current battery$/);
+    // With the whisker the chart draws (review S6).
+    expect(said).toMatch(/4\.72 ± 0\.13 mΩ at 25 °C · Current battery \(tap here to clear\)$/);
   });
 });

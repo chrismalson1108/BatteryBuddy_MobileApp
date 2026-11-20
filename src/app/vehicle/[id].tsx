@@ -61,6 +61,7 @@ import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { chargeColor, chargeWords, healthColor, healthFigureColor, healthFigureWords, healthLabel, shownFraction, radius, space, type as T, useTheme } from '../../ui/theme';
 import { checkForUpdate, firmwareChannelFor, type UpdateCheck } from '../../lib/firmwareUpdate';
 import { loadEarlierHistory, type EarlierHistory } from '../../lib/earlierBoardHistory';
+import { loadPastBatteries, type BatteryHistoryRead } from '../../lib/pastBatteries';
 import { ResistanceChart } from '../../ui/ResistanceChart';
 import { ReplaceLineBar } from '../../ui/ReplaceLineBar';
 import { fetchDeviceLive } from '../../lib/deviceUplink';
@@ -79,8 +80,6 @@ const DEVICE_LIVE_POLL_MS = 30_000;
  */
 const CRANK_LIST_N = 40;
 
-/** An earlier battery of this vehicle as its charts need it (E45 A3): its row, its starts and anchors (every board's), its own board's resting readings. */
-interface PastBattery { battery: DB.BatteryRow; cranks: GradedCrank[]; anchors: RestedAnchor[]; dots: RestedAnchor[] }
 /** The history list's read cap ("every crank on this battery"); a list this long may not be every one. */
 const HISTORY_CRANK_LIMIT = 100_000;
 
@@ -157,8 +156,7 @@ export default function VehicleScreen() {
   const [earlierHistoryFailed, setEarlierHistoryFailed] = useState(false);
   // OPEN_WORK E45 A3: the vehicle's batteries (a HISTORY, CLAUDE.md) and each earlier battery's own starts, anchors and
   // resting readings, so the charts span every battery, each graded on its own (history.ts "Across batteries").
-  const [batteryRows, setBatteryRows] = useState<DB.BatteryRow[]>([]);
-  const [pastBatteries, setPastBatteries] = useState<PastBattery[]>([]);
+  const [batteryRead, setBatteryRead] = useState<BatteryHistoryRead | null>(null);
   const [pastBatteriesFailed, setPastBatteriesFailed] = useState(false);
   // Where the charge and voltage charts begin: 30 days back, or the first earlier monitor's first start.
   const [chartSinceS, setChartSinceS] = useState<number | null>(null);
@@ -487,33 +485,19 @@ export default function VehicleScreen() {
     setEarlierHistory(past);
     setEarlierHistoryFailed(pastFailed);
     // ⚠️ E45 A3: EVERY BATTERY OF THE VEHICLE, EACH WITH ITS OWN STARTS. The charts above stopped at the current battery's
-    // start, so a swap took the old battery's whole record off them (Luke's Camry, 2026-11-16). Each earlier battery's
-    // starts are this board's strictly by battery (listCranksForBattery: never another battery's NULL ones) plus every
-    // merged board's (cut to the battery's span by the chart), marked as the current battery's are. Not for a vehicle
-    // whose board has moved on (its screen stops at that board's last start), and nothing on a failed read: the charts
-    // then show the current battery alone and say so.
-    let rowsB: DB.BatteryRow[] = [];
-    const pastB: PastBattery[] = [];
+    // start, so a swap took the old battery's whole record off them (Luke's Camry, 2026-11-16). lib/pastBatteries reads
+    // each earlier battery on its own, cut to its span. Not for a vehicle whose board has moved on (its screen stops at
+    // that board's last start), and nothing on a failed read: the charts then show the current battery alone and say so.
+    let readB: BatteryHistoryRead | null = null;
     let pastBFailed = false;
     if (untilS == null && summary?.battery) {
       try {
-        rowsB = await DB.batteryHistory(summary.vehicle.id);
-        const olds = rowsB.filter((b) => b.id !== summary.battery!.id);
-        if (olds.length) {
-          const timeline = await deviceTimeline(deviceId, Math.floor(Date.now() / 1000));
-          const deviceCranks = (await DB.listCranks(deviceId, HISTORY_CRANK_LIMIT)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
-          const merged = earlierBoards.length ? await earlierBoardsMarked(earlierBoards, null) : { cranks: [], anchors: [] };
-          for (const b of olds) {
-            const own = await markFrozenTemps(deviceId, await DB.listCranksForBattery(deviceId, b.id, HISTORY_CRANK_LIMIT));
-            const marked = await markCrankContext(deviceId, own, { timeline, deviceCranks });
-            const dots = await markFrozenAnchors(deviceId, await historyAnchors(deviceId, own, (b.chemistry ?? Chemistry.Flooded) as Chemistry, null));
-            pastB.push({ battery: b, cranks: [...marked, ...merged.cranks], anchors: [...dots, ...merged.anchors], dots });
-          }
-        }
-      } catch { pastBFailed = true; }
+        readB = await loadPastBatteries({
+          vehicleId: summary.vehicle.id, deviceId, currentBatteryId: summary.battery.id, earlierBoards,
+        });
+      } catch { readB = null; pastBFailed = true; }
     }
-    setBatteryRows(pastBFailed ? [] : rowsB);
-    setPastBatteries(pastBFailed ? [] : pastB);
+    setBatteryRead(readB);
     setPastBatteriesFailed(pastBFailed);
   }, [deviceId, summary?.battery?.id, untilS, earlierKey]);
 
@@ -630,7 +614,8 @@ export default function VehicleScreen() {
   }, [hbChart, hbChem, historyCranks, pooledAnchorRows, deviceId]);
   // ⚠️ E45 A3: EVERY BATTERY, EACH ON ITS OWN (history.ts "Across batteries"). Only when every earlier battery's rows were
   // read: a battery missing from the read would otherwise be drawn as one with nothing to show.
-  const spans = useMemo<BatterySpan[]>(() => (batteryRows.length > 1 ? batterySpans(batteryRows) : []), [batteryRows]);
+  const spans = useMemo<BatterySpan[]>(() => batteryRead?.spans ?? [], [batteryRead]);
+  const pastBatteries = useMemo(() => batteryRead?.past ?? [], [batteryRead]);
   const across = hbChart != null && spans.length > 1 && spans[spans.length - 1].batteryId === hbChart.id
     && spans.every((sp) => sp.batteryId === hbChart.id || pastBatteries.some((p) => p.battery.id === sp.batteryId));
   const pastOf = useCallback((id: string) => pastBatteries.find((p) => p.battery.id === id) ?? null, [pastBatteries]);
@@ -1523,6 +1508,9 @@ export default function VehicleScreen() {
                 <TrendChart
                   testID="vehicle-soh-chart"
                   markers={markers}
+                  // Review N2: the battery fitted now with no health figure yet - run the axis to today, so its empty
+                  // stretch is as long as it has really been fitted.
+                  untilS={sohAcross?.counts.some((c) => c.span.current && c.n === 0) ? Math.floor(Date.now() / 1000) : undefined}
                   data={sohShown.map((p) => ({
                     t: p.t, v: p.soh * 100,
                     detail: sohPointText(p), ...(p.batteryId != null ? { label: spanLabel(p.batteryId) } : {}),

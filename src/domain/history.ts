@@ -253,6 +253,7 @@ export function joinSocHistory(earlier: readonly SocHistory[], own: SocHistory):
     notPlotted: all.reduce((n, h) => n + (h.notPlotted ?? 0), 0),
     withheld: all.reduce((n, h) => n + (h.withheld ?? 0), 0),
     excludedOcv: all.reduce((n, h) => n + (h.excludedOcv ?? 0), 0),
+    ...(all.some((h) => h.beforeOwnAnchor) ? { beforeOwnAnchor: all.reduce((n, h) => n + (h.beforeOwnAnchor ?? 0), 0) } : {}),
     breaks: {
       noAnchor: all.reduce((n, h) => n + (h.breaks?.noAnchor ?? 0), 0),
       fault: all.reduce((n, h) => n + (h.breaks?.fault ?? 0), 0),
@@ -365,6 +366,12 @@ export interface SocHistory {
   anchorUnbandable?: number;
   /** Hours carrying no band because the battery has no rating (capacity) or no known chemistry: no points to put the range in. */
   noRating?: number;
+  /**
+   * socHistoryForSpan (E45 A3 review S1): hours of a REPLACED battery's span before the board's first re-anchor inside
+   * it, left out of the line - the board's count there was still anchored on the previous battery's rest (the
+   * headline refuses the same count: shownCharge.boardForBattery / socStateForBattery).
+   */
+  beforeOwnAnchor?: number;
   /**
    * The current-channel caveat from THIS board's band (B3.4 acceptance): its calibration, its shunt, the
    * newest MEASURED board temperature in the summaries (else unknown) and its capacity. `currentCaveat` is
@@ -986,6 +993,9 @@ export function socHistoryCaption(h: SocHistory, zeroed: number | boolean | null
   } else {
     parts.push('The monitor logged no charge count in this window - it counts only once a resting reading has anchored it.');
   }
+  if (h.beforeOwnAnchor) {
+    parts.push(`${plural(h.beforeOwnAnchor, 'hour')} after a battery change ${h.beforeOwnAnchor === 1 ? 'is' : 'are'} not drawn: the monitor's count was still anchored on the previous battery's resting reading until it re-anchored on the new one.`);
+  }
   const filled = h.rested.filter((r) => r.settled).length;
   const hollow = h.rested.length - filled;
   const left = h.notPlotted ?? 0;
@@ -1221,12 +1231,21 @@ export interface BatterySpan {
   n: number;
   /** From here, inclusive; null = no lower bound (the vehicle's first battery: everything before the next is its). */
   fromS: number | null;
-  /** Up to here, exclusive; null = no later battery. */
+  /**
+   * Up to here, exclusive; null = no later battery. Usually the next span's fromS; EARLIER than it when the next
+   * battery's install date falls up to AMBIGUOUS_INSTALL_S before the recorded swap (that window is neither's).
+   */
   toS: number | null;
   installedAt: number | null;
   removedAt: number | null;
-  /** The battery fitted now (the newest, not recorded removed). */
+  /** The battery fitted now (the last span, not recorded removed). */
   current: boolean;
+  /**
+   * This battery's install date lies BEFORE its predecessor's recorded removal: by how many seconds, and whether that
+   * window was left to neither battery (<= AMBIGUOUS_INSTALL_S) or given to the predecessor (beyond it).
+   */
+  installBeforeSwapS?: number;
+  ambiguousFromS?: number;
   /** Words for a selection and the caption, e.g. "Battery 1 (Jun 1, 2023 to Nov 16, 2026)". */
   label: string;
 }
@@ -1234,43 +1253,67 @@ export interface BatterySpan {
 const longDay = (t: number) => new Date(t * 1000).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 
 /**
+ * How far before the recorded swap a new battery's picked install date may fall and still be taken as a possible
+ * swap time (OPEN_WORK E45 A3 review, the lead on Chris's delegation): within it, the window between the two is drawn
+ * on NEITHER battery's side (either could have been fitted then - DB.coveringBattery treats the overlap as ambiguous
+ * too); beyond it, the picked date is too far back to be the swap and the predecessor keeps it up to its recorded
+ * removal. Either way the battery note says the install date precedes the recorded swap.
+ */
+export const AMBIGUOUS_INSTALL_S = 14 * 86400;
+
+/**
  * The vehicle's batteries as consecutive spans, oldest first.
  *
- * ⚠️ A LATER BATTERY STARTS AT max(its installed_at, the previous battery's removed_at) - the rule
- * fleetHealth already applies to a merged board's starts (Math.max(installed_at, attributionStart)). installed_at is
- * a user-picked date that may sit days before the swap was recorded ("the 1st at midday"); removed_at is the phone's
- * clock at the moment the swap was recorded. Spans tile the axis: each runs to the next one's start, so a reading is
- * in exactly one. Luke's Camry: the old battery to 2026-11-16 18:56:02Z (removed_at 1794855362), the new one from there
- * (installed_at 1794855327, 35 s earlier).
+ * ⚠️ ORDERED BY REMOVAL, NOT BY INSTALL DATE (review S2). installed_at is a user-picked date: a replacement can carry
+ * one earlier than the battery it replaced (commission.tsx's picker), or none. The batteries recorded removed come
+ * first in the order they were removed, the one not recorded removed last; installed_at only breaks ties and is a
+ * lower bound. A later battery starts at its predecessor's recorded removal (the phone's clock at the swap), or at its
+ * own installed_at when that is later - the rule fleetHealth applies to a merged board's starts (Math.max(installed_at,
+ * attributionStart)). Luke's Camry: the old battery to 2026-11-16 18:56:02Z (removed_at 1794855362), the new one from
+ * there (installed_at 1794855327, 35 s earlier - inside AMBIGUOUS_INSTALL_S, so those 35 s are neither's).
  */
 export function batterySpans(batteries: readonly ChartBattery[]): BatterySpan[] {
-  const key = (x: number | null | undefined) => (finite(x) ? x : -Infinity);
-  const sorted = [...batteries].sort((a, b) => (key(a.installed_at) - key(b.installed_at))
-    || (finite(a.removed_at) ? a.removed_at : Infinity) - (finite(b.removed_at) ? b.removed_at : Infinity));
+  const fin = (x: number | null | undefined): x is number => finite(x);
+  const sorted = [...batteries].sort((a, b) => {
+    const ra = fin(a.removed_at) ? a.removed_at : Infinity;
+    const rb = fin(b.removed_at) ? b.removed_at : Infinity;
+    if (ra !== rb) return ra - rb;
+    return (fin(a.installed_at) ? a.installed_at : -Infinity) - (fin(b.installed_at) ? b.installed_at : -Infinity);
+  });
   const out: BatterySpan[] = [];
-  let prevFrom: number | null = null as number | null;
   for (let i = 0; i < sorted.length; i++) {
     const b = sorted[i];
+    const prev = i > 0 ? sorted[i - 1] : null;
+    const prevSpan = out[i - 1] ?? null;
+    const inst = fin(b.installed_at) ? b.installed_at : null;
     let fromS: number | null = null;
-    if (i > 0) {
-      const cands: number[] = [b.installed_at, sorted[i - 1].removed_at, prevFrom].filter(finite);
-      fromS = cands.length ? Math.max(...cands) : prevFrom;
+    let installBeforeSwapS: number | undefined;
+    let ambiguousFromS: number | undefined;
+    if (prev) {
+      const swap = fin(prev.removed_at) ? prev.removed_at : null;
+      const cands: number[] = [inst, swap, prevSpan?.fromS ?? null].filter(fin);
+      fromS = cands.length ? Math.max(...cands) : null;
+      if (swap != null && inst != null && inst < swap) {
+        installBeforeSwapS = swap - inst;
+        if (installBeforeSwapS <= AMBIGUOUS_INSTALL_S) ambiguousFromS = Math.max(inst, prevSpan?.fromS ?? -Infinity);
+      }
     }
-    prevFrom = fromS;
     out.push({
-      batteryId: b.id, n: i + 1, fromS, toS: null, installedAt: finite(b.installed_at) ? b.installed_at : null,
-      removedAt: finite(b.removed_at) ? b.removed_at : null, current: false, label: '',
+      batteryId: b.id, n: i + 1, fromS, toS: null, installedAt: inst, removedAt: fin(b.removed_at) ? b.removed_at : null,
+      current: false, label: '',
+      ...(installBeforeSwapS != null ? { installBeforeSwapS } : {}), ...(ambiguousFromS != null ? { ambiguousFromS } : {}),
     });
   }
   for (let i = 0; i < out.length; i++) {
     const s = out[i];
-    if (i + 1 < out.length) s.toS = out[i + 1].fromS;
+    const next = out[i + 1];
+    if (next) s.toS = next.ambiguousFromS ?? next.fromS;
     s.current = i === out.length - 1 && s.removedAt == null;
     const from = s.fromS ?? s.installedAt;
     s.label = s.current
       ? (out.length > 1 && from != null ? `Current battery (since ${longDay(from)})` : 'Current battery')
-      : `Battery ${s.n}${from != null && s.toS != null ? ` (${longDay(from)} to ${longDay(s.toS)})`
-        : s.toS != null ? ` (until ${longDay(s.toS)})` : ''}`;
+      : `Battery ${s.n}${from != null && s.toS != null ? ` (${longDay(from)} to ${longDay(next?.fromS ?? s.toS)})`
+        : s.toS != null ? ` (until ${longDay(next?.fromS ?? s.toS)})` : ''}`;
   }
   return out;
 }
@@ -1349,18 +1392,40 @@ export function sohAcrossBatteries(parts: readonly { span: BatterySpan; input: O
  * the battery change belong to neither battery; the dots are that battery's resting readings; and ⚠️ THE COUNT IS
  * BANDED ONLY FROM A RE-ANCHOR INSIDE THE SPAN. The board's count runs on across a swap from the OLD battery's anchor
  * (E44: cfae's count was still anchored on the old battery's 11-15 rest on 11-20), so a band carried over would be the
- * old battery's range drawn as the new one's. With no re-anchor of its own yet, each of the new battery's hours is
- * "before the first re-anchor this phone knows of" and carries no band, as the caption says.
+ * old battery's range drawn as the new one's - and for a replaced battery the line itself starts at its first
+ * re-anchor inside the span (review S1): the hours before it are counted under `beforeOwnAnchor`, not drawn. A
+ * byte anchor whose reading is unknown sits at the OLDEST time it can be (socAnchorsFrom), so it may start the line
+ * up to its age code's step early: the refusing direction is not available for it without its reading.
  */
-export function socHistoryForSpan(a: Parameters<typeof socHistory>[0], span: Pick<BatterySpan, 'fromS' | 'toS'>): SocHistory {
-  return socHistory({
+export function socHistoryForSpan(
+  a: Parameters<typeof socHistory>[0], span: Pick<BatterySpan, 'fromS' | 'toS'>,
+): SocHistory {
+  const countAnchors = a.countAnchors ? a.countAnchors.filter((x) => inSpan(x.epochS, span)) : undefined;
+  const reanchorsS = a.reanchorsS ? a.reanchorsS.filter((t) => inSpan(t, span)) : undefined;
+  // ⚠️ A REPLACED BATTERY'S LINE STARTS AT ITS OWN FIRST RE-ANCHOR (review S1). Before it the board's count is the
+  // previous battery's count carried on (cfae 11-16..11-17: still anchored on the old battery's 11-15 rest), which
+  // the headline refuses outright; drawn here without a band it still read as this battery's charge. Those hours are
+  // left out and counted. A vehicle's first battery (fromS null) has no predecessor to be anchored on.
+  let firstOwn = Infinity;
+  if (span.fromS != null) {
+    for (const x of countAnchors ?? []) firstOwn = Math.min(firstOwn, x.epochS);
+    for (const t of reanchorsS ?? []) firstOwn = Math.min(firstOwn, t);
+  }
+  // An hour that holds the first re-anchor averages the carried-over count too: it is left out with them.
+  const own = (hourS: number) => span.fromS == null || hourS >= firstOwn;
+  const inRaw = a.raw.filter((r) => hourInSpan(r.hour_s, span));
+  const inRollups = a.rollups.filter((r) => hourInSpan(r.hour_s, span));
+  const withheld = new Set([...inRaw.map((r) => r.hour_s), ...inRollups.filter((r) => r.soc_avg != null).map((r) => r.hour_s)]
+    .filter((h) => h >= a.sinceS && !own(h)));
+  const out = socHistory({
     ...a,
-    raw: a.raw.filter((r) => hourInSpan(r.hour_s, span)),
-    rollups: a.rollups.filter((r) => hourInSpan(r.hour_s, span)),
+    raw: inRaw.filter((r) => own(r.hour_s)),
+    rollups: inRollups.filter((r) => own(r.hour_s)),
     anchors: a.anchors.filter((x) => inSpan(x.epochS, span)),
-    ...(a.countAnchors ? { countAnchors: a.countAnchors.filter((x) => inSpan(x.epochS, span)) } : {}),
-    ...(a.reanchorsS ? { reanchorsS: a.reanchorsS.filter((t) => inSpan(t, span)) } : {}),
+    ...(countAnchors ? { countAnchors } : {}),
+    ...(reanchorsS ? { reanchorsS } : {}),
   });
+  return withheld.size ? { ...out, beforeOwnAnchor: withheld.size } : out;
 }
 
 /**
@@ -1449,13 +1514,24 @@ export function batteryChartNote(counts: readonly BatteryCount[], what: 'health'
     what === 'health'
       ? "Each battery's health is its own, judged against its own rating and baseline, and the line is not joined across a change: a step there is the new battery, not wear."
       : what === 'charge'
-        ? "Each battery's line and dots are its own and are not joined across a change. The monitor's count runs on through a swap from the old battery's last re-anchor, so a new battery's count has no band until it is re-anchored on a resting reading of its own."
+        ? "Each battery's line and dots are its own and are not joined across a change. The monitor's count runs on through a swap from the old battery's last re-anchor, so a new battery's line starts only once the count is re-anchored on a resting reading of its own."
         : "Each battery's starts are its own and the line is not joined across a change: a step there is the new battery, not wear.",
   ];
+  // ⚠️ WHEN THE INSTALL DATE PRECEDES THE RECORDED SWAP, SAY SO (review S3), and what was done with the window.
+  for (const c of counts) {
+    const sp = c.span;
+    if (sp.installBeforeSwapS == null || sp.installedAt == null || sp.fromS == null) continue;
+    const gap = sp.installBeforeSwapS;
+    const span = gap < 3600 ? `${Math.max(1, Math.round(gap / 60))} min` : gap < 2 * 86400 ? `${Math.round(gap / 3600)} h` : `${Math.round(gap / 86400)} days`;
+    parts.push(sp.ambiguousFromS != null
+      ? `The battery fitted ${longDay(sp.fromS)} has an install date ${span} before the swap was recorded; either battery could have been fitted then, so that stretch is drawn on neither side.`
+      : `The battery fitted ${longDay(sp.fromS)} has an install date ${span} before the swap was recorded, too far back to be the swap: it is drawn from the recorded swap, and the battery before it up to then.`);
+  }
   const empty = counts.filter((c) => c.n === 0);
   if (empty.length) {
     const thing = what === 'health' ? 'no health figure' : what === 'charge' ? 'no charge history' : 'no start that passes the health checks';
-    parts.push(`${empty.map((c) => c.span.label).join(' and ')} ${empty.length === 1 ? 'has' : 'have'} ${thing} yet, so ${empty.length === 1 ? 'its' : 'their'} stretch is empty.`);
+    // "Yet" only of the battery fitted now: a removed battery will never have one (review N3).
+    for (const c of empty) parts.push(`${c.span.label} has ${thing}${c.span.current ? ' yet' : ''}, so its stretch is empty.`);
   }
   return parts.join(' ');
 }
