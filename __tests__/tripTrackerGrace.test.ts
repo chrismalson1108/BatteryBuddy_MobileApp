@@ -42,7 +42,16 @@ jest.mock('expo-location', () => ({
   GeofencingEventType: { Enter: 1, Exit: 2 },
 }));
 
-jest.mock('../src/db', () => ({ recordLocation: jest.fn(async () => {}) }));
+// E45: recordHeldLocation is where a session that has not heard the board's engine writes its fixes, and the hold's
+// close/reject are what its stop does with them; no other route table is modelled here (routeHolds reads fall back
+// to "unknown", which keeps every geofence and session these tests drive).
+jest.mock('../src/db', () => ({
+  recordLocation: jest.fn(async () => {}),
+  recordHeldLocation: jest.fn(async () => {}),
+  closeRouteHold: jest.fn(async () => {}),
+  judgeRouteHold: jest.fn(async () => true),
+  releaseRouteHold: jest.fn(async () => ({ copied: 0, fromS: 0 })),
+}));
 // E42: the tracker now writes its lifecycle to app_events; this file's database
 // mock has no app_events, so the log is a stub here (tripRearmFromLink.test.ts
 // checks what is written).
@@ -249,13 +258,34 @@ describe('a drive started at the parked spot\'s geofence (app not open)', () => 
     } finally { now.mockRestore(); }
   });
 
-  it('driving away: what was held back is written once it is clearly a drive', async () => {
+  // ⚠️ E45 CHANGED THIS PIN DELIBERATELY: the held-back start used to be written under the board here, on speed
+  // alone, and that is how another car's drives became the Silverback Corolla's (E44). It is now written ASIDE, to
+  // the session's hold, until the board's engine is heard (the next test) or its log decides (routeHolds).
+  it('driving away: what was held back is written once it is clearly a drive - aside, until the engine says it is this car', async () => {
+    const held = DB.recordHeldLocation as jest.Mock;
     await ENTER('park:d');
     await EXIT('park:d');
     await locationTask({ data: { locations: [loc(3), loc(9, 90)] }, error: null });
-    expect(record).not.toHaveBeenCalled();                     // one fast fix is not enough
+    expect(held).not.toHaveBeenCalled();                       // one fast fix is not enough
     await locationTask({ data: { locations: [loc(11, 110)] }, error: null });
-    expect(record).toHaveBeenCalledTimes(3);                   // the start of the drive is kept
+    expect(held).toHaveBeenCalledTimes(3);                     // the start of the drive is kept, held
+    expect(record).not.toHaveBeenCalled();                     // and nothing is under the board yet
+  });
+
+  it('E45: the board\'s engine heard mid-route releases what was held to the board, and later fixes go straight to it', async () => {
+    const held = DB.recordHeldLocation as jest.Mock;
+    const release = DB.releaseRouteHold as jest.Mock;
+    await ENTER('park:d');
+    await EXIT('park:d');
+    await locationTask({ data: { locations: [loc(9), loc(10, 100), loc(11, 110)] }, error: null });
+    expect(held).toHaveBeenCalledTimes(3);
+    await startTracking('d');                                  // the phone reached the board in the car, 73-264 s in (E42)
+    await settle();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release.mock.calls[0][0]).toMatch(/^d:\d+$/);       // the session's hold
+    await locationTask({ data: { locations: [loc(12, 120)] }, error: null });
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(held).toHaveBeenCalledTimes(3);
   });
 
   it('an enter event, a foreign region, or a session already running does nothing', async () => {

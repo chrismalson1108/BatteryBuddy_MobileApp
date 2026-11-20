@@ -1,0 +1,265 @@
+/**
+ * E45 through the real database, the push and the export, on frozen production rows
+ * (__tests__/fixtures/routeAttribution_2026-11-20.json).
+ *
+ * A session that began at a car's geofence and has not heard that board's engine HOLDS its fixes (route_holds,
+ * local schema v26): nothing shows them, nothing uploads them. When the board's own log covers the window the hold is
+ * decided - the engine ran across it: the fixes become the board's route and go up; the car sat parked: not the car's,
+ * for good (kept on the phone, never shown, never uploaded). Fixes already stored (the cloud's 11 ghost Corolla
+ * sessions, a phone still on an older build) are left out on read and on the push by the same rule. Nothing is
+ * deleted anywhere.
+ */
+jest.mock('expo-sqlite', () => require('../test-utils/expoSqliteShim'));
+
+import fx from './fixtures/routeAttribution_2026-11-20.json';
+import { FakeSupabase, supabaseModule } from '../test-utils/fakeSupabase';
+import { KNOWN_NOT_THIS_CAR } from '../src/domain/routeAttribution';
+import { buildExport } from '../src/domain/exportBuilder';
+
+type Sync = typeof import('../src/lib/sync');
+type Repo = typeof import('../src/db');
+type Holds = typeof import('../src/lib/routeHolds');
+type Export = typeof import('../src/lib/export');
+
+function load(cloud: FakeSupabase | null): { sync: Sync; DB: Repo; holds: Holds; exp: Export } {
+  let sync!: Sync; let DB!: Repo; let holds!: Holds; let exp!: Export;
+  jest.isolateModules(() => {
+    jest.doMock('../src/lib/supabase', () => supabaseModule(cloud));
+    jest.doMock('../src/state/store', () => ({
+      useApp: { getState: () => ({ transport: null, activeDeviceId: null }) },
+    }));
+    DB = require('../src/db');
+    sync = require('../src/lib/sync');
+    holds = require('../src/lib/routeHolds');
+    exp = require('../src/lib/export');
+  });
+  return { sync, DB, holds, exp };
+}
+
+const OWNER = 'owner-1';
+const COROLLA = '1c8f5733ce4a';
+const VID = 'a948a1f9-1ff7-4514-92c9-98aa97af9d71';
+const board = (fx.boards as any)[COROLLA] as { fixes: number[][]; log: number[][] };
+/** 11-18 14:24-15:37Z: 784 fixes in the database, the board at 12.44-12.47 V throughout. */
+const GHOST = KNOWN_NOT_THIS_CAR[COROLLA][8];
+/** 11-19 14:11-14:38Z: a real Corolla drive, the board charging at up to 14.07 V. */
+const REAL: [number, number] = [1795097485, 1795099113];
+const NOW_S = 1795200000;
+
+const fixesIn = ([a, b]: readonly [number, number]) => board.fixes.filter(([e]) => e >= a && e <= b);
+const logIn = (a: number, b: number) => board.log.filter(([e]) => e >= a && e <= b)
+  .map(([e, v, amps]) => ({ epochS: e, volts: v, amps, tempC: 20, soc: null }));
+
+let nowSpy: jest.SpyInstance<number, []>;
+beforeEach(() => { nowSpy = jest.spyOn(Date, 'now').mockReturnValue(NOW_S * 1000); });
+afterEach(() => nowSpy.mockRestore());
+
+async function seedCorolla(DB: Repo) {
+  await DB.createVehicle({ id: VID, name: 'Silverback Corolla' });
+  await DB.upsertDevice({ device_id: COROLLA, vehicle_id: VID, transport: 'ble', firmware: '0.46.0' });
+  const starts = (fx.starts as any)[COROLLA] as number[];
+  await DB.insertCranks(COROLLA, null, starts.map((t, i) => ({
+    seq: i + 1, uptimeMs: 1, epochS: t, vRest: 12.3, vMin: 9.6, iPeak: -600, durationMs: 900, rInt: 0.006, ccaEst: 560,
+    tempC: 25, sampleCount: 4000, bucketMs: 0.256, vMax: 12.6, iMax: 1, iAtVmin: -600, tVminMs: 0, tIpeakMs: 0,
+    tRecoverMs: 500, tCatchMs: null, prePoints: 900, flags: 0,
+  })));
+}
+
+/** The tracker's writes for a geofence session that never heard the board (lib/tripTracker record + settleHold). */
+async function heldSession(DB: Repo, holds: Holds, w: readonly [number, number]) {
+  const id = holds.holdIdOf(COROLLA, w[0] * 1000);
+  for (const [e, lat, lng] of fixesIn(w)) await DB.recordHeldLocation(id, COROLLA, { epochS: e, lat, lng, accuracyM: 5 });
+  await DB.closeRouteHold(id, w[1] + 300);
+  return id;
+}
+
+describe('a held route, decided by the board\'s own log', () => {
+  it('Chris\'s case (11-18 14:24Z): held, never under the board, never uploaded; the board\'s rows arrive -> not the car\'s, for good', async () => {
+    const cloud = new FakeSupabase({ userId: OWNER, clock: () => NOW_S * 1000 });
+    const { sync, DB, holds } = load(cloud);
+    await seedCorolla(DB);
+    const id = await heldSession(DB, holds, GHOST);
+    const n = fixesIn(GHOST).length;
+    expect(n).toBeGreaterThan(50);
+
+    // The board's rows for the window have not synced yet: pending, nothing shown, nothing pushed.
+    expect(await holds.resolveRouteHolds(COROLLA)).toEqual([]);
+    expect((await DB.getRouteHold(id))!.verdict).toBe('pending');
+    expect(await DB.listLocations(COROLLA, 0, 2e9)).toEqual([]);
+    await sync.syncToCloud();
+    expect(cloud.rows('location_points')).toEqual([]);
+
+    // They arrive: 12.44-12.47 V, never charging, logged every minute.
+    await DB.insertSamples(COROLLA, logIn(GHOST[0] - 1800, GHOST[1] + 1800));
+    expect(await holds.resolveRouteHolds(COROLLA)).toEqual([{ id, verdict: 'not-car', fixes: n }]);
+    const h = (await DB.getRouteHold(id))!;
+    expect(h).toMatchObject({ verdict: 'not-car', fixes: n });       // kept, not deleted
+    expect(h.reason).toMatch(/parked through the whole route/);
+    expect(await DB.listLocations(COROLLA, 0, 2e9)).toEqual([]);
+    await sync.syncToCloud();
+    expect(cloud.rows('location_points')).toEqual([]);
+    // Final: a later pass changes nothing.
+    expect(await holds.resolveRouteHolds(COROLLA)).toEqual([]);
+  });
+
+  it('a real Corolla drive the phone never heard the board on (11-19 14:11Z): held until the board\'s rows show the engine, then the car\'s route, pushed', async () => {
+    const cloud = new FakeSupabase({ userId: OWNER, clock: () => NOW_S * 1000 });
+    const { sync, DB, holds } = load(cloud);
+    await seedCorolla(DB);
+    // A later fix already went up, so the push mark is past this drive: the release has to lower it.
+    await DB.recordLocation(COROLLA, { epochS: REAL[1] + 200_000, lat: 32.99, lng: -96.6 });
+    await DB.insertSamples(COROLLA, logIn(REAL[1] + 199_000, REAL[1] + 201_000));
+    await sync.syncToCloud();
+    expect(cloud.rows('location_points')).toHaveLength(1);
+
+    const id = await heldSession(DB, holds, REAL);
+    const n = fixesIn(REAL).length;
+    expect(await holds.resolveRouteHolds(COROLLA)).toEqual([]);           // no board rows yet
+    await DB.insertSamples(COROLLA, logIn(REAL[0] - 1800, REAL[1] + 1800));
+    expect(await holds.resolveRouteHolds(COROLLA)).toEqual([{ id, verdict: 'car', fixes: n }]);
+    expect((await DB.listLocations(COROLLA, REAL[0], REAL[1])).map((f) => f.epoch_s)).toEqual(fixesIn(REAL).map(([e]) => e));
+    await sync.syncToCloud();
+    const up = cloud.rows('location_points').filter((r) => r.epoch_s >= REAL[0] && r.epoch_s <= REAL[1]);
+    expect(up).toHaveLength(n);
+    expect(up.every((r) => r.device_id === COROLLA && r.owner_id === OWNER)).toBe(true);
+  });
+
+  it('an abandoned hold (the session never closed it) is decided once no session could still be running', async () => {
+    const { DB, holds } = load(null);
+    await seedCorolla(DB);
+    const id = holds.holdIdOf(COROLLA, GHOST[0] * 1000);
+    for (const [e, lat, lng] of fixesIn(GHOST)) await DB.recordHeldLocation(id, COROLLA, { epochS: e, lat, lng });
+    await DB.insertSamples(COROLLA, logIn(GHOST[0] - 1800, GHOST[1] + 1800));
+    nowSpy.mockReturnValue((GHOST[1] + 600) * 1000);
+    expect(await holds.resolveRouteHolds(COROLLA)).toEqual([]);           // could still be recording
+    nowSpy.mockReturnValue((GHOST[1] + holds.ABANDONED_HOLD_S + 1) * 1000);
+    expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['not-car']);
+  });
+});
+
+describe('R-A1 review: nothing live is final, and a verdict follows its evidence', () => {
+  it('a hold closed with the live "left without the car" hint, whose board log shows the engine: released, the hint in the diary only', async () => {
+    const { DB, holds } = load(null);
+    await seedCorolla(DB);
+    const id = holds.holdIdOf(COROLLA, REAL[0] * 1000);
+    for (const [e, lat, lng] of fixesIn([REAL[0], REAL[0] + 120])) await DB.recordHeldLocation(id, COROLLA, { epochS: e, lat, lng });
+    await DB.closeRouteHold(id, REAL[0] + 130, holds.liveHint('left without the car? the board said its engine was not running while the phone drove'));
+    await DB.insertSamples(COROLLA, logIn(REAL[0] - 1800, REAL[1] + 1800));
+    expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['car']);
+    expect((await DB.listLocations(COROLLA, REAL[0], REAL[0] + 120)).length).toBe(fixesIn([REAL[0], REAL[0] + 120]).length);
+  });
+
+  it('a "not the car\'s" made on stale-clock rows is judged again when a CLOCK_SHIFTED annotation arrives: then the car\'s', async () => {
+    const { DB, holds } = load(null);
+    await seedCorolla(DB);
+    const night = (fx as any).corollaNight_20261119.log as number[][];
+    const { engineRuns } = require('../src/domain/routeAttribution') as typeof import('../src/domain/routeAttribution');
+    const run = engineRuns(night.map(([e, v, a]) => ({ epoch_s: e, volts: v, amps: a })))
+      .find((r) => r.fromS >= Date.UTC(2026, 10, 19, 21, 50) / 1000)!;
+    // The reviewer's synthetic on the real 21:56Z drive: boot 10 min before, stamped 40 min behind until SetTime.
+    const B = run.fromS - 600, P = 1800, OFF = 2400, C = run.toS + OFF + 900;
+    const stale = night.filter(([e]) => e < B - P || e >= B)
+      .map(([e, v, a]) => ({ epochS: e >= B && e < C ? e - OFF : e, volts: v, amps: a, tempC: 20, soc: null }));
+    await DB.insertSamples(COROLLA, stale);
+    const id = holds.holdIdOf(COROLLA, run.fromS * 1000);
+    for (let t = run.fromS; t <= run.toS; t += 30) await DB.recordHeldLocation(id, COROLLA, { epochS: t, lat: 33, lng: -96.6 });
+    await DB.closeRouteHold(id, run.toS + 300);
+    expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['not-car']);
+    expect(await holds.resolveRouteHolds(COROLLA)).toEqual([]);              // same evidence: not judged again
+    await DB.upsertAnnotation({
+      id: `${COROLLA}:CLOCK_SHIFTED:${B - OFF}`, device_id: COROLLA, kind: 'CLOCK_SHIFTED', from_s: B - OFF, to_s: C - OFF - 1,
+      source: 'detector', detector: 'detectClock', detector_version: 1, params: { offset_s: OFF }, note: null,
+      retracted_at: null, created_at: NOW_S, updated_at: NOW_S,
+    });
+    expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['car']);
+    expect((await DB.getRouteHold(id))!.verdict).toBe('car');
+    expect((await DB.listLocations(COROLLA, run.fromS, run.toS)).length).toBeGreaterThan(20);
+  });
+
+  it('a "not the car\'s" whose window gains a row that no longer brackets it parked goes back to pending', async () => {
+    const { DB, holds } = load(null);
+    await seedCorolla(DB);
+    const id = await heldSession(DB, holds, GHOST);
+    await DB.insertSamples(COROLLA, logIn(GHOST[0] - 1800, GHOST[1] + 1800));
+    expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['not-car']);
+    // A late charging row in the middle (an alternator blip under 2 min): no longer provably parked.
+    await DB.insertSamples(COROLLA, [{ epochS: GHOST[0] + 1500, volts: 13.8, amps: 2, tempC: 20, soc: null }]);
+    expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['pending']);
+    expect((await DB.getRouteHold(id))!.verdict).toBe('pending');
+  });
+});
+
+describe('fixes already stored: the cloud\'s ghosts, or a phone on an older build', () => {
+  async function stored(DB: Repo) {
+    await seedCorolla(DB);
+    for (const [e, lat, lng] of [...fixesIn(GHOST), ...fixesIn(REAL)]) {
+      await DB.recordLocation(COROLLA, { epochS: e, lat, lng, accuracyM: 5 });
+    }
+    await DB.insertSamples(COROLLA, logIn(GHOST[0] - 1800, GHOST[1] + 1800));
+    await DB.insertSamples(COROLLA, logIn(REAL[0] - 1800, REAL[1] + 1800));
+  }
+
+  it('are not pushed under the board; the real drive is', async () => {
+    const cloud = new FakeSupabase({ userId: OWNER, clock: () => NOW_S * 1000 });
+    const { sync, DB } = load(cloud);
+    await stored(DB);
+    await sync.syncToCloud();
+    const up = cloud.rows('location_points').map((r) => r.epoch_s).sort((a, b) => a - b);
+    expect(up).toEqual(fixesIn(REAL).map(([e]) => e));
+    // Not deleted on the phone either.
+    expect((await DB.listLocations(COROLLA, 0, 2e9)).length).toBe(fixesIn(GHOST).length + fixesIn(REAL).length);
+  });
+
+  it('are not on the drive screen\'s read, nor in the export; the README says what was left out', async () => {
+    const { DB, holds, exp } = load(null);
+    await stored(DB);
+    const shown = await holds.attributedLocations(COROLLA, 0, 2e9);
+    expect(shown.fixes.map((f) => f.epoch_s)).toEqual(fixesIn(REAL).map(([e]) => e));
+    expect(shown.excluded.map((x) => x.fixes)).toEqual([fixesIn(GHOST).length]);
+
+    const sel = { vehicleIds: [VID], kinds: ['locations'] } as any;
+    const entries = buildExport(sel, await exp.gatherExportInput(sel, 'test'));
+    const csv = entries.find((e) => /^locations\/.*\.csv$/.test(e.name))!;
+    const rows = Buffer.from(csv.data).toString('utf8').split('\n').slice(1).filter(Boolean);
+    expect(rows.map((r) => Number(r.split(',')[1]))).toEqual(fixesIn(REAL).map(([e]) => e));
+    const readme = Buffer.from(entries.find((e) => e.name === 'README.txt')!.data).toString('utf8');
+    expect(readme).toContain(`${fixesIn(GHOST).length} stored fixes in 1 session are left out as not this car's`);
+  });
+
+  it('a phone that cannot read the board\'s context keeps showing what it stored (never a blank on a read error)', async () => {
+    const { DB, holds } = load(null);
+    await stored(DB);
+    jest.spyOn(DB, 'listRollups').mockRejectedValueOnce(new Error('disk'));
+    const shown = await holds.attributedLocations(COROLLA, 0, 2e9);
+    expect(shown.fixes.length).toBe(fixesIn(GHOST).length + fixesIn(REAL).length);
+  });
+});
+
+describe('boardEligibility from the database', () => {
+  it('a car; a bench board on an active vehicle with no start; a retired board; a board this phone does not know', async () => {
+    const { DB, holds } = load(null);
+    await seedCorolla(DB);
+    expect(await holds.boardEligibility(COROLLA)).toEqual({ eligible: true, why: 'car' });
+    const bench = await DB.createVehicle({ name: 'Bat test' });
+    await DB.upsertDevice({ device_id: '1c8f5733ce6a', vehicle_id: bench, transport: 'ble' });
+    expect(await holds.boardEligibility('1c8f5733ce6a')).toEqual({ eligible: false, why: 'never-started' });
+    const old = await DB.createVehicle({ name: 'LukesmobileN16' });
+    await DB.upsertDevice({ device_id: '441d644f733a', vehicle_id: old, transport: 'ble' });
+    await DB.insertCranks('441d644f733a', null, [{
+      seq: 1, uptimeMs: 1, epochS: 1793000000, vRest: 12.5, vMin: 9.5, iPeak: -600, durationMs: 900, rInt: 0.006,
+      ccaEst: 500, tempC: 20, sampleCount: 4000, bucketMs: 0.256, vMax: 12.6, iMax: 1, iAtVmin: -600, tVminMs: 0,
+      tIpeakMs: 0, tRecoverMs: 500, tCatchMs: null, prePoints: 900, flags: 0,
+    }]);
+    expect((await holds.boardEligibility('441d644f733a')).eligible).toBe(true);
+    await DB.archiveVehicle(old);
+    expect(await holds.boardEligibility('441d644f733a')).toEqual({ eligible: false, why: 'retired' });
+    expect(await holds.boardEligibility('aabbccddeeff')).toEqual({ eligible: null, why: 'unknown' });
+    // The lead's rule: an engine run in the board's own log since its vehicle's battery went in also makes it a car.
+    await DB.insertSamples('1c8f5733ce6a', Array.from({ length: 30 }, (_, i) => ({
+      epochS: NOW_S - 7200 + i * 10, volts: 14.1, amps: 5, tempC: 20, soc: null })));
+    expect(await holds.boardEligibility('1c8f5733ce6a')).toEqual({ eligible: true, why: 'car' });
+    // The engine frame alone (startTracking) never needs a stored start; retired still refuses.
+    expect(await holds.liveEligibility('aabbccddeeff')).toEqual({ eligible: null, why: 'unknown' });
+    expect(await holds.liveEligibility('441d644f733a')).toEqual({ eligible: false, why: 'retired' });
+  });
+});

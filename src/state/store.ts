@@ -47,7 +47,7 @@ import { countSeedExclusion } from '../domain/vehicleView';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
 import { AGM_ADVISORY, NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { agmChargingEvidence, boardOnCar, chargingHoursCached, isReplacementInstall, movingDuring, type ChargingHour, chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, pointRuleQuietS, type ParkRowCache } from '../domain/alertInputs';
-import { armedParkedEpochs, endDrive, forgetDevice, noteParkedLink, sessionDeviceId, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
+import { armedParkedEpochs, endDrive, forgetDevice, noteBoardFrame, noteParkedLink, sessionDeviceId, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import * as keeper from './linkKeeper';
 import { APP_RESTED_PARKED, APP_YIELDED } from '../domain/problems';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
@@ -2535,6 +2535,10 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     const followTheEngine = () => {
       const rec = typeof sessionDeviceId === 'function' ? sessionDeviceId() : null;
       const benchOverDrive = rec != null && rec !== info.deviceId && !keeper.isVehicleBoard(transport.id);
+      // E45: a frame that does not say parked means the phone is no longer beside a PARKED car.
+      if (typeof noteBoardFrame === 'function') {
+        noteBoardFrame(info.deviceId, !!(t.flags & TFlag.AT_REST) && !(t.flags & TFlag.ENGINE_RUNNING) && !(t.flags & TFlag.CRANK_IN_PROGRESS));
+      }
       if (t.flags & TFlag.ENGINE_RUNNING) {
         if (!benchOverDrive) startTracking(info.deviceId).catch(() => { /* the tracker reports its own failures */ });
       } else if (tracking()) {

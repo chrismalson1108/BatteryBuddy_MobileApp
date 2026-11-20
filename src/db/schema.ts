@@ -897,4 +897,46 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE devices ADD COLUMN min_free_heap INTEGER;
   ALTER TABLE device_calibration ADD COLUMN temp_trim_c REAL;
   `,
+
+  /* v26 - a route held until the car's engine says it is the car's (OPEN_WORK E45).
+   * A session that began at a car's geofence and has not heard that board's
+   * engine writes its fixes HERE, not into location_points: 10 such sessions
+   * put 4,928 fixes of another car under the Silverback Corolla's board, and
+   * every phone and the export showed them (E44). route_holds is one row per
+   * session: pending until the board's engine is heard (live) or its own log
+   * shows the engine running across the window ('car': the fixes are copied
+   * into location_points and pushed), or the log covers the window with the
+   * car at rest ('not-car': kept here, never shown, never uploaded - and
+   * judged again whenever that evidence changes). Nothing live ever decides
+   * 'not-car'. LOCAL
+   * ONLY: never synced. Nothing here is deleted by a verdict; the rows are the
+   * record of what was judged and why (src/lib/routeHolds.ts). */
+  `
+  CREATE TABLE IF NOT EXISTS route_holds (
+    id          TEXT PRIMARY KEY,
+    device_id   TEXT NOT NULL,
+    from_s      INTEGER NOT NULL,
+    to_s        INTEGER NOT NULL,
+    verdict     TEXT NOT NULL DEFAULT 'pending',   -- 'pending' | 'car' | 'not-car' (db/index.ts RouteHoldVerdict)
+    reason      TEXT,
+    created_at  INTEGER NOT NULL,
+    closed_at   INTEGER,
+    decided_at  INTEGER,
+    -- the board's evidence a 'not-car' verdict was made on (rows + clock annotations over the window):
+    -- when it changes, the hold is judged again (lib/routeHolds.ts). NULL until judged from the log.
+    evidence_key TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_route_holds_device ON route_holds(device_id, verdict);
+  CREATE TABLE IF NOT EXISTS route_held_fixes (
+    hold_id     TEXT NOT NULL,
+    device_id   TEXT NOT NULL,
+    epoch_s     INTEGER NOT NULL,
+    lat         REAL NOT NULL,
+    lng         REAL NOT NULL,
+    accuracy_m  REAL,
+    speed_mps   REAL,
+    altitude_m  REAL,
+    PRIMARY KEY (hold_id, epoch_s)
+  );
+  `,
 ];

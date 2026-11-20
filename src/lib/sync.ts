@@ -39,6 +39,7 @@
  */
 
 import { SKIP_NOT_CONFIGURED, SKIP_NO_SESSION } from './cloudSkip';
+import { attributedLocations, resolveRouteHolds } from './routeHolds';
 import * as DB from '../db';
 import { ensureSession, isCloudConfigured, supabase } from './supabase';
 import { isDeviceId, isTransportFailure, isAuthExpiredFailure, isMissingRelation, remoteDeviceIsFresher } from '../domain/transport';
@@ -1178,13 +1179,25 @@ export const calibrationRow = (r: DB.DeviceCalibrationRow, ownerId: string, acc 
  * monitor broken by a convenience feature.
  */
 async function pushLocations(ownerId: string, deviceId: string): Promise<void> {
+  // ⚠️ E45: A ROUTE GOES UP UNDER A BOARD ONLY WITH THAT BOARD'S ENGINE BEHIND IT.
+  // First the routes this phone held for the board's word are decided from its
+  // log (lib/routeHolds): the car's are copied into location_points and the
+  // mark lowered so they go up below. Then the fixes the board's log shows were
+  // NOT the car's (another car leaving its parked spot - 4,928 of them under the
+  // Silverback Corolla, E44) are left out of the push, as every screen leaves
+  // them out; the mark still passes them, so they are not offered again.
+  await resolveRouteHolds(deviceId);
   // A month of driving is ~30,000 fixes, and every one went up on every push
   // (W1-095). The 24 h overlap is for iOS delivering deferred background fixes
   // late, stamped with the time they were taken.
   const mark = await DB.syncWatermark('locations', deviceId);
-  const fixes = await DB.locationsForSync(deviceId, pushSince(mark, LOCATION_PUSH_OVERLAP_S, 0));
+  const since = pushSince(mark, LOCATION_PUSH_OVERLAP_S, 0);
+  const fixes = await DB.locationsForSync(deviceId, since);
   if (!fixes.length) return;
-  await upsertChunked('location_points', fixes.map((p) => locationRow(p, ownerId)), 'owner_id,device_id,epoch_s');
+  const { fixes: theCars } = await attributedLocations(deviceId, since + 1, fixes[fixes.length - 1].epoch_s);
+  if (theCars.length) {
+    await upsertChunked('location_points', theCars.map((p) => locationRow(p, ownerId)), 'owner_id,device_id,epoch_s');
+  }
   await DB.setSyncWatermark('locations', deviceId, fixes.reduce((m, p) => Math.max(m, p.epoch_s), mark));
 }
 
