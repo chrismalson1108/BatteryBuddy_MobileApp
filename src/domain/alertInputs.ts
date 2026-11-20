@@ -29,8 +29,9 @@ import { FROZEN_LOOK_S } from './frozenTemp';
 import { parkedDrawFromRead, type ParkRead, type ParkedDraw, type ParkTempRow } from './parasitic';
 import type { DqAnnotation } from './dataQuality';
 import type { Qualified } from './qualifier';
-import { AGM_ADVISORY, countCeilingPct, type AgmChargingEvidence } from './alerts';
-import { ALTERNATOR_OK } from './chemistry';
+import { AGM_ADVISORY, NEW_BATTERY_REPLACED_WITHIN_S, countCeilingPct, type AgmChargingEvidence } from './alerts';
+import { ALTERNATOR_OK, REST } from './chemistry';
+import { DRIVING_MPS } from './routeSession';
 import { coveringAnnotations } from './dataQuality';
 
 const finite = (x: number | null | undefined): x is number => x != null && Number.isFinite(x);
@@ -273,30 +274,65 @@ export function openTempSensorFault(anns: readonly DqAnnotation[], deviceId: str
  * ------------------------------------------------------------------ */
 
 /**
- * AlertContext.parkQuietS: how long THIS park has been quiet, seconds, from evidence of THIS connection only - the
- * larger of
- *  - the board's own park clock: park_rest_seconds of the newest stored RawState read, when that read shows an
- *    OPEN park (openParkOf: park_open, and read within PARK_READ_FRESH_S of now) and was taken after this
- *    connection came up (`linkUpAtS`, phone clock, as read_at is). A read from an earlier connection may describe
- *    a park a drive this phone never saw has since closed; and
- *  - this phone's own watched quiet, PhoneCount.quietS (0 after every seed, load, disconnect and unobserved gap).
- * null when neither is known. Never the legacy SocState.restedSeconds (see AlertContext.parkQuietS for why).
- * The board's figure is taken as read, not advanced to `nowS`: it is at most one autosync (120 s) old, and the
- * direction that errs is the one that waits.
+ * AlertContext.parkQuietS: how long THIS park has been quiet, seconds, from evidence of THIS connection only.
+ *
+ *  - Only a frame whose own current is under REST.currentThresholdA (0.5 A) gets the settle gate at all (null
+ *    otherwise): the firmware flags ParkedActive (0.5-2 A, a module awake) as AT_REST too.
+ *  - The board's own park clock (park_rest_seconds of the newest stored RawState read: an OPEN park, read within
+ *    PARK_READ_FRESH_S, taken after this connection came up) is trusted ONLY while this phone has seen no non-quiet
+ *    frame since the link came up (`lastBusyAtS` null, or before `linkUpAtS`).
+ *  - Otherwise this phone's own continuous quiet, PhoneCount.quietS.
+ *
+ * ⚠️ WHY NOT max(board, phone) (review R-A4 B1). park_rest_seconds is CUMULATIVE: Resting time in the park, never
+ * reset by a module wake (firmware Soc.h). After 30 cumulative quiet minutes every later wake passed the gate: on
+ * the Corolla's real overnight connection of 2026-11-15 (07:54-14:57Z, 221 passes) that raised CRITICAL
+ * parasitic_drain at 08:55, 09:55, 10:25 and 10:55-11:03Z on -0.8..-1.3 A wakes, board park clock 17,769-24,830 s,
+ * phone quiet 4-22 s. A wake this phone SAW resets what it may trust to its own continuous quiet; a park whose
+ * wakes the phone did not see (it connected mid-park and every frame since has been quiet) keeps the board's count,
+ * and the frame itself must be quiet.
+ *
+ * null when nothing is known. Never the legacy SocState.restedSeconds (see AlertContext.parkQuietS). The board's
+ * figure is taken as read, not advanced to `nowS`: the direction that errs is the one that waits.
  */
 export function pointRuleQuietS(a: {
   read: ParkRead | null; nowS: number; linkUpAtS: number | null; phoneQuietS: number | null | undefined;
+  /** When this phone last received a non-quiet frame from this board on this link (|I| >= 0.5 A, engine, charging). */
+  lastBusyAtS: number | null | undefined;
+  /** The frame being judged, amps; null/absent = no reading, which gets no gate. */
+  amps: number | null | undefined;
 }): number | null {
-  let board: number | null = null;
+  if (!finite(a.amps) || !(Math.abs(a.amps) < REST.currentThresholdA)) return null;
+  const phone = finite(a.phoneQuietS) && a.phoneQuietS >= 0 ? a.phoneQuietS : null;
+  const undisturbed = finite(a.linkUpAtS) && (!finite(a.lastBusyAtS) || a.lastBusyAtS < a.linkUpAtS);
+  if (!undisturbed) return phone;
   const park = openParkOf(a.read, a.nowS);
   if (park && a.read && finite(a.linkUpAtS) && a.read.read_at >= a.linkUpAtS && finite(a.read.park_rest_seconds)
     && a.read.park_rest_seconds >= 0) {
-    board = a.read.park_rest_seconds;
+    return phone == null ? a.read.park_rest_seconds : Math.max(a.read.park_rest_seconds, phone);
   }
-  const phone = finite(a.phoneQuietS) && a.phoneQuietS >= 0 ? a.phoneQuietS : null;
-  if (board == null) return phone;
-  if (phone == null) return board;
-  return Math.max(board, phone);
+  return phone;
+}
+
+/**
+ * E45 (review S1): is the battery installed at `installedAt` a REPLACEMENT - some other battery of the vehicle
+ * removed within NEW_BATTERY_REPLACED_WITHIN_S (7 days) of it, either side? A first setup has no predecessor.
+ */
+export function isReplacementInstall(installedAt: number | null | undefined, others: readonly { removed_at: number | null; id?: string }[], selfId?: string | null): boolean {
+  if (!finite(installedAt)) return false;
+  return others.some((b) => (selfId == null || b.id !== selfId) && finite(b.removed_at)
+    && Math.abs(b.removed_at - installedAt) <= NEW_BATTERY_REPLACED_WITHIN_S);
+}
+
+/** E45 (review S3): a fix at or above this speed (routeSession.DRIVING_MPS) is the car moving. At least this many. */
+export const MOVING_MIN_FIXES = 2;
+
+/**
+ * AlertContext.movingDuringFault: at least MOVING_MIN_FIXES fixes at driving speed (DRIVING_MPS) recorded under
+ * this board between `fromS` (when alternator_fault's condition was first seen) and `toS`. Fixes with no speed say
+ * nothing.
+ */
+export function movingDuring(fixes: readonly { epoch_s: number; speed_mps: number | null }[], fromS: number, toS: number): boolean {
+  return fixes.filter((f) => f.epoch_s >= fromS && f.epoch_s <= toS && finite(f.speed_mps) && f.speed_mps >= DRIVING_MPS).length >= MOVING_MIN_FIXES;
 }
 
 /* ------------------------------------------------------------------ *
@@ -322,29 +358,51 @@ const TWELVE_H_S = 43200 - 60;
 
 /**
  * AlertContext.agmCharging, from what the phone stores for the CURRENT battery over AGM_ADVISORY.windowDays:
- *  - restPcts: the stored `soc` (converted on the battery's own table, AGM here) of every ocv_readings row taken
- *    after 12 h or more parked, inside the window and after the battery was fitted. A row with no soc (a
+ *  - rests: the stored `soc` (converted on the battery's own table, AGM here) of every ocv_readings row taken
+ *    after 12 h or more parked, inside the window and after the battery was fitted, with when. A row with no soc (a
  *    temperature that was not a measurement, D6) is left out, never converted here at an assumed one;
- *  - chargingMaxV: the hourly v_max of every logged hour, inside the window and after the fit, in which the
- *    alternator was regulating (v_max >= ALTERNATOR_OK.min, 13.6 V). The hour's max is at or above its plateau, so
- *    "every max under 14.2 V" is a sufficient test of "every plateau under 14.2 V" and never fires on a spike.
- *    An hour a data-quality annotation excludes for absolute voltage (BENCH) is left out.
+ *  - coolChargingMaxV: the hourly v_max of every logged hour, inside the window and after the fit, in which the
+ *    alternator was regulating (v_max >= ALTERNATOR_OK.min, 13.6 V) and the board's mean temperature over the hour's
+ *    charging rows was AGM_ADVISORY.coolMaxC or cooler (an hour with no temperature is left out). The hour's max is at
+ *    or above its plateau, so "every max under 14.2 V" is a sufficient test of "every plateau under 14.2 V" and never
+ *    fires on a spike. An hour a data-quality annotation excludes for absolute voltage (BENCH) is left out.
  * null when there is nothing to judge.
  */
 export function agmChargingEvidence(a: {
   ocv: readonly { epoch_s: number; soc: number | null; rested_s: number | null }[];
-  rollups: readonly { hour_s: number; v_max: number | null }[];
+  hours: readonly { hour_s: number; v_max: number | null; temp_c: number | null }[];
   nowS: number; installedAt: number | null; annotations?: readonly DqAnnotation[]; deviceId?: string;
 }): AgmChargingEvidence | null {
   const from = Math.max(a.nowS - AGM_ADVISORY.windowDays * 86400, finite(a.installedAt) ? a.installedAt : -Infinity);
-  const restPcts = a.ocv
+  const rests = a.ocv
     .filter((r) => r.epoch_s >= from && r.epoch_s <= a.nowS && finite(r.rested_s) && r.rested_s >= TWELVE_H_S && finite(r.soc))
-    .map((r) => (r.soc as number) * 100);
+    .map((r) => ({ atS: r.epoch_s, pct: (r.soc as number) * 100 }));
   const excluded = (h: number) => a.deviceId != null && a.annotations != null
     && coveringAnnotations(a.annotations, a.deviceId, h, h + 3599, 'voltage_abs').length > 0;
-  const chargingMaxV = a.rollups
-    .filter((r) => r.hour_s >= from && r.hour_s <= a.nowS && finite(r.v_max) && r.v_max >= ALTERNATOR_OK.min && !excluded(r.hour_s))
+  const coolChargingMaxV = a.hours
+    .filter((r) => r.hour_s >= from && r.hour_s <= a.nowS && finite(r.v_max) && r.v_max >= ALTERNATOR_OK.min
+      && finite(r.temp_c) && r.temp_c <= AGM_ADVISORY.coolMaxC && !excluded(r.hour_s))
     .map((r) => r.v_max as number);
-  if (!restPcts.length && !chargingMaxV.length) return null;
-  return { restPcts, chargingMaxV };
+  if (!rests.length && !coolChargingMaxV.length) return null;
+  return { rests, coolChargingMaxV };
+}
+
+/**
+ * The charging hours' cache behind agmChargingEvidence (review S2d): hours that closed more than AGM_RESCAN_S ago are
+ * kept per device and not re-read; only the last AGM_RESCAN_S are re-scanned each pass (a reboot lookback refetches
+ * at most 6 h, so a late row lands inside it).
+ */
+export const AGM_RESCAN_S = 24 * 3600;
+export interface ChargingHour { hour_s: number; v_max: number | null; temp_c: number | null }
+export async function chargingHoursCached(
+  cache: Map<string, { hours: Map<number, ChargingHour>; closedTo: number }>, deviceId: string, fromS: number, nowS: number,
+  read: (fromS: number, toS: number) => Promise<ChargingHour[]>,
+): Promise<ChargingHour[]> {
+  const c = cache.get(deviceId) ?? { hours: new Map<number, ChargingHour>(), closedTo: fromS };
+  const rescanFrom = Math.min(Math.max(c.closedTo, fromS), nowS - AGM_RESCAN_S);
+  for (const [h] of c.hours) if (h >= rescanFrom || h < fromS - 3600) c.hours.delete(h);
+  for (const r of await read(Math.max(fromS, rescanFrom), nowS)) c.hours.set(r.hour_s, r);
+  c.closedTo = Math.floor((nowS - AGM_RESCAN_S) / 3600) * 3600;
+  cache.set(deviceId, c);
+  return [...c.hours.values()].filter((h) => h.hour_s >= fromS - 3600).sort((x, y) => x.hour_s - y.hour_s);
 }

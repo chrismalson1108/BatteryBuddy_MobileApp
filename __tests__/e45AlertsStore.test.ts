@@ -50,37 +50,63 @@ describe('E45 through runAlertPass', () => {
     expect(a?.severity).toBe('critical');
   });
 
-  test('agm_undercharge: the Corolla\'s real 12 h readings and drives, shifted to now, raise the info advisory', async () => {
+  test('parasitic_drain (review B1): a module wake (-0.9 A) after 30 min of quiet gets no settle gate at all', async () => {
     const vid = await pairedAgm();
+    const now = Math.floor(Date.now() / 1000);
+    const E = est();
+    await h.useApp.getState().refreshFleet();
+    const live = E.initialSocState();
+    h.useApp.setState({ activeDeviceId: DEV, liveSoc: { ...live, count: { ...live.count, quietS: 7200 } },
+      telemetry: { uptimeMs: 1, volts: 12.7, amps: -0.9, tempC: 25, soc: null, soh: null, netAh: 0, crankCount: 0, flags: TFlag.AT_REST, receivedAt: now * 1000 } } as any);
+    await h.store.runAlertPass();
+    expect(await openKinds(vid)).not.toContain('parasitic_drain');
+  });
+
+  /** The Corolla's real rests and charging hours shifted to now, plus (synthetic) one more rest a week on. */
+  async function seedAgm(extraRest: boolean) {
     const AG = FX.corolla_agm;
     const now = Math.floor(Date.now() / 1000);
-    const shift = (now - 3600) - AG.now;
-    for (const r of AG.ocv_readings) {
+    const shift = (now - 3 * 86400) - AG.now;
+    const rows = [...AG.ocv_readings];
+    if (extraRest) rows.push({ ...rows[rows.length - 1], epoch_s: rows[rows.length - 1].epoch_s + 2 * 86400, volts: 12.49 });
+    for (const r of rows) {
       await h.DB.recordOcv(DEV, { epochS: r.epoch_s + shift, volts: r.volts, tempC: r.temp_c, soc: r.soc, restedS: r.rested_s, socMethod: r.soc_method }, 0);
     }
-    // One logged row per charging hour at that hour's real maximum (the log holds them; nothing is rolled up yet).
-    await h.DB.insertSamples(DEV, AG.charging_hours.map((x: { hour_s: number; v_max: number }) => ({
-      epochS: x.hour_s + shift + 600, volts: x.v_max, amps: 3, tempC: 30, soc: 70,
+    // One logged row per charging hour at that hour's real maximum and mean board temperature.
+    await h.DB.insertSamples(DEV, AG.charging_hours.map((x: { hour_s: number; v_max: number; temp_c: number | null }) => ({
+      epochS: x.hour_s + shift + 600, volts: x.v_max, amps: 3, tempC: x.temp_c, soc: 70,
     })) as any);
+  }
+
+  test('agm_undercharge: the Corolla\'s real rows (4 rests over 5.2 days) raise nothing yet; a fifth rest a week on raises the info advisory', async () => {
+    const vid = await pairedAgm();
+    await seedAgm(false);
     await h.useApp.getState().refreshFleet();
+    await h.store.runAlertPass();
+    expect(await openKinds(vid)).not.toContain('agm_undercharge');
+    await seedAgm(true);
     await h.store.runAlertPass();
     const a = (await openAlerts(vid)).find((x: any) => x.kind === 'agm_undercharge');
     expect(a?.severity).toBe('info');
-    expect(a?.body).toMatch(/^All 4 readings taken after 12 hours or more parked in the last 30 days put this AGM battery under 80 % charge, and in 29 hours of driving the charging voltage never went above 14\.09 V\./);
+    expect(a?.body).toMatch(/^All 5 readings taken after 12 hours or more parked in the last 30 days put this AGM battery under 80 % charge, and in 9 hours of driving with the monitor at 30 °C or cooler the charging voltage never went above 14\.09 V\./);
     expect(await openKinds(vid)).toEqual(['agm_undercharge']);
   });
 
-  test('agm_undercharge: the same rows on a FLOODED battery raise nothing', async () => {
+  test('agm_undercharge (review S2c): a failed read holds the open advisory instead of resolving it', async () => {
+    const vid = await pairedAgm();
+    await seedAgm(true);
+    await h.useApp.getState().refreshFleet();
+    await h.store.runAlertPass();
+    expect(await openKinds(vid)).toContain('agm_undercharge');
+    const spy = jest.spyOn(h.DB, 'listOcv').mockRejectedValue(new Error('disk I/O error'));
+    await h.store.runAlertPass();
+    expect(await openKinds(vid)).toContain('agm_undercharge');
+    spy.mockRestore();
+  });
+
+  test('agm_undercharge: the same rows (with the fifth rest) on a FLOODED battery raise nothing', async () => {
     const vid = await pairedAgm({ chemistry: 0 });
-    const AG = FX.corolla_agm;
-    const now = Math.floor(Date.now() / 1000);
-    const shift = (now - 3600) - AG.now;
-    for (const r of AG.ocv_readings) {
-      await h.DB.recordOcv(DEV, { epochS: r.epoch_s + shift, volts: r.volts, tempC: r.temp_c, soc: r.soc, restedS: r.rested_s }, 0);
-    }
-    await h.DB.insertSamples(DEV, AG.charging_hours.map((x: { hour_s: number; v_max: number }) => ({
-      epochS: x.hour_s + shift + 600, volts: x.v_max, amps: 3, tempC: 30, soc: 70,
-    })) as any);
+    await seedAgm(true);
     await h.useApp.getState().refreshFleet();
     await h.store.runAlertPass();
     expect(await openKinds(vid)).not.toContain('agm_undercharge');

@@ -15,7 +15,7 @@ const CLOUD_LOG_WINDOW_MS = 15 * 60_000;
 import { create } from 'zustand';
 
 import { CFlag, Chemistry, Command, TFlag, type CrankEvent, type DeviceInfo, type RawEstimatorState, type Telemetry } from '../device/contract';
-import { isChemistry, ocvSocMethod, socFromOcvChecked, SETTLED_REST_S } from '../domain/chemistry';
+import { isChemistry, ocvSocMethod, REST, socFromOcvChecked, SETTLED_REST_S } from '../domain/chemistry';
 import { argU32, ContractError, rinJumpFromFlags } from '../device/codec';
 import { SYNC_FAILED_SCOPE, SYNC_OK_SCOPE, type SyncHealth } from '../domain/syncHealth';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
@@ -45,7 +45,7 @@ import { noteFleetRefreshed } from './refreshClock';
 import { countSeedExclusion } from '../domain/vehicleView';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
 import { AGM_ADVISORY, NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
-import { agmChargingEvidence, boardOnCar, chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, pointRuleQuietS, type ParkRowCache } from '../domain/alertInputs';
+import { agmChargingEvidence, boardOnCar, chargingHoursCached, isReplacementInstall, movingDuring, type ChargingHour, chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, pointRuleQuietS, type ParkRowCache } from '../domain/alertInputs';
 import { armedParkedEpochs, endDrive, forgetDevice, noteParkedLink, sessionDeviceId, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import * as keeper from './linkKeeper';
 import { APP_RESTED_PARKED, APP_YIELDED } from '../domain/problems';
@@ -2304,6 +2304,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     // E45: when THIS connection came up (phone clock, as estimator_state.read_at), for the parasitic point rule's
     // park clock: only a read taken after it describes the park this phone is watching (alertInputs.pointRuleQuietS).
     linkUpAtS.set(info.deviceId, Math.floor(Date.now() / 1000));
+    lastBusyAtS.delete(info.deviceId);
     set({
       transport,
       activeDeviceId: info.deviceId,
@@ -2419,6 +2420,11 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     lastAt = now;
     if (elapsedS > 60) unobservedS += elapsedS - 60;
     noteLiveEngine(info.deviceId, Math.floor(now / 1000), elapsedS, t.flags, t.volts);
+    // E45 (review B1): a non-quiet frame on this link (|I| >= 0.5 A, the engine, charging, or no current reading)
+    // ends the board park clock's say for the parasitic point rule until the next link (alertInputs.pointRuleQuietS).
+    if (t.amps == null || !(Math.abs(t.amps) < REST.currentThresholdA) || (t.flags & (TFlag.ENGINE_RUNNING | TFlag.CHARGING)) !== 0) {
+      lastBusyAtS.set(info.deviceId, Math.floor(now / 1000));
+    }
 
     const entry = get().fleet.find((f) => f.device?.device_id === info.deviceId);
     if (entry) connBattery = entry.battery;
@@ -2821,6 +2827,10 @@ const alertAltLowAmps = new Map<string, AmpsTracker>();
  * transport). The parasitic point rule trusts the board's park clock only from a read taken after it.
  */
 const linkUpAtS = new Map<string, number>();
+/** E45 (review B1): when this phone last received a non-quiet frame from each board on its current link. */
+const lastBusyAtS = new Map<string, number>();
+/** E45 (review S2d): the AGM advisory's closed charging hours, per device (alertInputs.chargingHoursCached). */
+const agmHourCache = new Map<string, { hours: Map<number, ChargingHour>; closedTo: number }>();
 
 /**
  * Evaluate every vehicle against the alert rules and persist what fires.
@@ -2877,6 +2887,8 @@ export async function runAlertPass(): Promise<number> {
     const { inputs: q, holdOpen } = await alertQualifiedInputs(f, now, cranks[0] ?? null, {
       phoneQuietS: liveCount ? liveCount.quietS : null,
       linkUpAtS: live ? linkUpAtS.get(f.device.device_id) ?? null : null,
+      lastBusyAtS: live ? lastBusyAtS.get(f.device.device_id) ?? null : null,
+      amps: live?.amps ?? null,
       cranksOnBattery: cranks.length,
     });
     const base: AlertContext = {
@@ -2908,7 +2920,15 @@ export async function runAlertPass(): Promise<number> {
       alertAltLowAmps.get(f.vehicle.id), observed.includes('alternator_low'), base.telemetry?.amps,
     );
     alertAltLowAmps.set(f.vehicle.id, altLowAmps);
-    const ctx: AlertContext = { ...base, firstSeen, altLowMeanAmps: trackerMeanA(altLowAmps) };
+    // E45 (review S3): alternator_fault is critical only with the car seen moving while its condition held - fixes at
+    // driving speed this phone recorded under this board since the condition was first seen. A failed read: not seen.
+    let movingDuringFault: boolean | null = null;
+    if (firstSeen.alternator_fault != null) {
+      try {
+        movingDuringFault = movingDuring(await DB.listLocations(f.device.device_id, firstSeen.alternator_fault, now), firstSeen.alternator_fault, now);
+      } catch { movingDuringFault = null; }
+    }
+    const ctx: AlertContext = { ...base, firstSeen, altLowMeanAmps: trackerMeanA(altLowAmps), movingDuringFault };
     const candidates = evaluateAlerts(ctx);
     // SOH-10: a held deeper kind supersedes the shallower one (alertPassPlan).
     // ⚠️ AN UNREADABLE OPEN LIST RAISES, IT DOES NOT ABORT (review round 1).
@@ -2978,7 +2998,7 @@ const parkRowCache = new Map<string, ParkRowCache>();
  */
 async function alertQualifiedInputs(
   f: VehicleSummary, now: number, newest: CrankEvent | null,
-  link: { phoneQuietS: number | null; linkUpAtS: number | null; cranksOnBattery: number },
+  link: { phoneQuietS: number | null; linkUpAtS: number | null; lastBusyAtS: number | null; amps: number | null; cranksOnBattery: number },
 ): Promise<{ inputs: Partial<AlertContext>; holdOpen: AlertKind[] }> {
   const holdOpen: AlertKind[] = [];
   const device = f.device!;
@@ -3006,7 +3026,9 @@ async function alertQualifiedInputs(
   try { read = await DB.latestEstimatorState(id); } catch { read = null; }
   // E45: the parasitic point rule's quiet - the board's park clock from THIS connection, or this phone's watched
   // quiet; never the legacy socState.restedSeconds (AlertContext.parkQuietS).
-  out.parkQuietS = pointRuleQuietS({ read, nowS: now, linkUpAtS: link.linkUpAtS, phoneQuietS: link.phoneQuietS });
+  out.parkQuietS = pointRuleQuietS({
+    read, nowS: now, linkUpAtS: link.linkUpAtS, phoneQuietS: link.phoneQuietS, lastBusyAtS: link.lastBusyAtS, amps: link.amps,
+  });
   if (annsRead) try {
     const win = parkRowWindow(read, now);
     if (read && win) {
@@ -3025,22 +3047,37 @@ async function alertQualifiedInputs(
     }
   } catch { out.parked = null; }
   // E45: the AGM charging advisory's evidence, over the current battery's last AGM_ADVISORY.windowDays. Only for an
-  // AGM; a failed read leaves it absent (an info advisory, nothing held open).
+  // AGM. Review S2c: a failed read HOLDS an open advisory (a missing reading never clears one).
   out.chemistry = f.battery?.chemistry ?? null;
+  out.ratedCca = f.battery?.rated_cca ?? null;
   if (f.battery?.chemistry === Chemistry.AGM) {
     try {
       const since = Math.max(now - AGM_ADVISORY.windowDays * 86400, f.battery.installed_at ?? 0);
-      // Hours older than the 14-day sample retention are in the rollups; the rest only in the raw log.
-      const [ocv, rolled, raw] = await Promise.all([DB.listOcv(id, since, 500), DB.listRollups(id, since), DB.hourlyVoltMax(id, since, now)]);
-      const byHour = new Map<number, number>();
-      for (const r of [...rolled, ...raw]) {
-        if (r.v_max != null && Number.isFinite(r.v_max)) byHour.set(r.hour_s, Math.max(byHour.get(r.hour_s) ?? -Infinity, r.v_max));
-      }
+      // Review S2d: closed hours are cached per device; only the last AGM_RESCAN_S are re-read each pass. Hours older
+      // than the 14-day sample retention come from the rollups (their temp_avg is the whole hour's).
+      const [ocv, hours] = await Promise.all([
+        DB.listOcv(id, since, 500),
+        chargingHoursCached(agmHourCache, id, since, now, async (a, b) => {
+          const [rolled, raw] = await Promise.all([DB.listRollups(id, a), DB.hourlyVoltMax(id, a, b)]);
+          const byHour = new Map<number, { hour_s: number; v_max: number | null; temp_c: number | null }>();
+          for (const r of rolled) if (r.hour_s <= b) byHour.set(r.hour_s, { hour_s: r.hour_s, v_max: r.v_max, temp_c: r.temp_avg });
+          for (const r of raw) {
+            const prev = byHour.get(r.hour_s);
+            byHour.set(r.hour_s, { hour_s: r.hour_s, v_max: Math.max(prev?.v_max ?? -Infinity, r.v_max), temp_c: r.temp_c ?? prev?.temp_c ?? null });
+          }
+          return [...byHour.values()];
+        }),
+      ]);
       out.agmCharging = agmChargingEvidence({
-        ocv, rollups: [...byHour].map(([hour_s, v_max]) => ({ hour_s, v_max })), nowS: now, installedAt: f.battery.installed_at ?? null, annotations: annsRead ? anns : undefined, deviceId: id,
+        ocv, hours, nowS: now, installedAt: f.battery.installed_at ?? null, annotations: annsRead ? anns : undefined, deviceId: id,
       });
-    } catch { out.agmCharging = null; }
+    } catch { out.agmCharging = null; holdOpen.push('agm_undercharge'); }
   }
+  // E45 (review S1): a replacement - another battery of this vehicle removed within 7 days of this one's install.
+  try {
+    const all = f.battery ? await DB.batteryHistory(f.vehicle.id) : [];
+    out.replacedRecently = f.battery ? isReplacementInstall(f.battery.installed_at, all, f.battery.id) : null;
+  } catch { out.replacedRecently = null; }
   // ⚠️ NOT WHILE THE CRANK TABLE IS INCOMPLETE OVER THE WINDOW (C1 review round 3, note). A second start
   // inside it that only the board holds would put its run in this crank's rows, and the D19 sentence would
   // call it a delayed charge. Leaving the rows out drops only that sentence; no_start stays critical.

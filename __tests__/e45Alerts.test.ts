@@ -10,7 +10,10 @@ import {
   AGM_ADVISORY, NEW_BATTERY_DAYS, SUSTAIN_ALTERNATOR_FAULT_S, evaluateAlerts, sustainObservations, updateFirstSeen,
   type AlertContext, type Candidate,
 } from '../src/domain/alerts';
-import { agmChargingEvidence, boardOnCar, openParkOf, pointRuleQuietS, PARK_READ_FRESH_S } from '../src/domain/alertInputs';
+import {
+  AGM_RESCAN_S, MOVING_MIN_FIXES, agmChargingEvidence, boardOnCar, chargingHoursCached, isReplacementInstall, movingDuring, openParkOf,
+  pointRuleQuietS, PARK_READ_FRESH_S, type ChargingHour,
+} from '../src/domain/alertInputs';
 import { MIN_QUIESCENT_S, pointRuleSeverity } from '../src/domain/parasitic';
 import {
   CHARGE_EFFICIENCY, OCV_SOC_METHOD, OCV_TABLE, chargeAcceptance, ocvMvPerPct, ocvSlopeHint, ocvSocMethod,
@@ -64,26 +67,29 @@ describe('E45 #1: the parasitic point rule is gated on the park\'s own quiet, ne
     const t = telem({ volts: 12.785, amps: -0.199, temp_c: 29.4 }, TFlag.AT_REST, at);
     // The OLD gate: the legacy clock (a connect seed's 12 h rest) - the false critical, reproduced.
     expect(pointRuleSeverity({ amps: -0.199, atRest: true, restedSeconds: C.legacy_rested_seconds, zeroed: true })).toBe('critical');
-    // The NEW gate: the board's park clock from this connection (235 s) or this phone's own quiet since the link came
-    // up (37 s at most) - nothing.
-    const parkQuietS = pointRuleQuietS({ read, nowS: at, linkUpAtS: linkUpBefore(at), phoneQuietS: at - linkUpBefore(at) });
+    // The NEW gate: a quiet frame (under 0.5 A); no busy frame on this link yet, so the board's park clock from this
+    // connection (235 s) or this phone's own quiet since the link came up (37 s at most) - nothing.
+    const parkQuietS = pointRuleQuietS({ read, nowS: at, linkUpAtS: linkUpBefore(at), phoneQuietS: at - linkUpBefore(at), lastBusyAtS: null, amps: -0.199 });
     expect(parkQuietS).toBe(235);
     const c = ctx({ vehicleName: 'Silverback Corolla', telemetry: t, socState: legacySoc(C.legacy_rested_seconds), zeroed: true, parkQuietS });
     expect(kindsOf(c)).not.toContain('parasitic_drain');
   });
 
+  /** One replay step: phone quiet and the last busy frame since this link came up, from the logged rows. */
+  const busyOf = (r: Row) => !(Math.abs(r.amps) < 0.5 && r.volts < 13.2);
+
   test('replayed frame by frame over every connection of the park (00:20-00:37Z): the old gate raises, the new one never does', () => {
     let oldRaises = 0;
     let newRaises = 0;
-    let lastBusy = -Infinity;
     for (const r of samples) {
       const t = r.epoch_s;
-      if (!(Math.abs(r.amps) < 0.5 && r.volts < 13.2)) lastBusy = t;
       const flags = r.volts >= 13.2 ? TFlag.ENGINE_RUNNING | TFlag.CHARGING : parkedFlags(r);
       if (!ups.some((u) => u <= t)) continue;
       const up = linkUpBefore(t);
-      const phoneQuietS = t - Math.max(up, lastBusy);
-      const parkQuietS = pointRuleQuietS({ read: readAt(reads, t), nowS: t, linkUpAtS: up, phoneQuietS });
+      const busy = samples.filter((x) => x.epoch_s >= up && x.epoch_s <= t && busyOf(x)).map((x) => x.epoch_s);
+      const lastBusyAtS = busy.length ? Math.max(...busy) : null;
+      const phoneQuietS = t - Math.max(up, lastBusyAtS ?? -Infinity);
+      const parkQuietS = pointRuleQuietS({ read: readAt(reads, t), nowS: t, linkUpAtS: up, phoneQuietS, lastBusyAtS, amps: r.amps });
       const base = { telemetry: telem(r, flags, t), zeroed: true, now: t };
       if (evaluateAlerts(ctx({ ...base, socState: legacySoc(C.legacy_rested_seconds), parkQuietS: C.legacy_rested_seconds })).some((a) => a.kind === 'parasitic_drain')) oldRaises++;
       if (evaluateAlerts(ctx({ ...base, socState: legacySoc(C.legacy_rested_seconds), parkQuietS })).some((a) => a.kind === 'parasitic_drain')) newRaises++;
@@ -96,12 +102,16 @@ describe('E45 #1: the parasitic point rule is gated on the park\'s own quiet, ne
   test('the Camry, 2026-11-18 00:00Z park: -0.2..-0.4 A for 15 min after key-off - the old gate (seed rest 3,900 s) raises, the new one does not', () => {
     const K = FX.camry_park_2026_11_18;
     const kreads: Read[] = K.estimator_reads;
+    const ks: Row[] = K.samples;
     let oldRaises = 0;
     let newRaises = 0;
-    for (const r of K.samples as Row[]) {
+    for (const r of ks) {
       const t = r.epoch_s;
       if (t < K.link_up_at || r.volts >= 13.2) continue;
-      const parkQuietS = pointRuleQuietS({ read: readAt(kreads, t), nowS: t, linkUpAtS: K.link_up_at, phoneQuietS: t - K.link_up_at });
+      const busy = ks.filter((x) => x.epoch_s >= K.link_up_at && x.epoch_s <= t && busyOf(x)).map((x) => x.epoch_s);
+      const lastBusyAtS = busy.length ? Math.max(...busy) : null;
+      const parkQuietS = pointRuleQuietS({ read: readAt(kreads, t), nowS: t, linkUpAtS: K.link_up_at,
+        phoneQuietS: t - Math.max(K.link_up_at, lastBusyAtS ?? -Infinity), lastBusyAtS, amps: r.amps });
       // cfae's real zero is FORCED (the point rule is closed there today); zeroed: true pins the clock gate itself.
       const base = { telemetry: telem(r, parkedFlags(r), t), zeroed: true, now: t, socState: legacySoc(3900) };
       if (pointRuleSeverity({ amps: r.amps, atRest: true, restedSeconds: 3900, zeroed: true })) oldRaises++;
@@ -111,30 +121,77 @@ describe('E45 #1: the parasitic point rule is gated on the park\'s own quiet, ne
     expect(newRaises).toBe(0);
   });
 
-  test('a park the board has counted 30 min quiet in THIS connection still raises; so does 30 min of this phone\'s own quiet', () => {
+  test('review B1: the Corolla\'s real overnight connection (2026-11-15, 221 passes) - module wakes on a long park raise nothing critical', () => {
+    const W = require('./fixtures/e45CorollaWakes_2026-11-15.json');
+    const ws: Row[] = W.samples;
+    const wreads: Read[] = W.estimator_reads;
+    const wups: number[] = W.link_ups;
+    let firstHeadCriticals = 0;
+    let criticals = 0;
+    const raisedOn: number[] = [];
+    for (const rd of wreads) {
+      const t = rd.read_at;
+      const up = Math.max(...wups.filter((u) => u <= t));
+      const upTo = ws.filter((x) => x.epoch_s <= t);
+      const row = upTo[upTo.length - 1];
+      const busy = upTo.filter((x) => x.epoch_s >= up && busyOf(x)).map((x) => x.epoch_s);
+      const lastBusyAtS = busy.length ? Math.max(...busy) : null;
+      const phoneQuietS = t - Math.max(up, lastBusyAtS ?? -Infinity);
+      const flags = row.volts >= 13.2 ? TFlag.ENGINE_RUNNING | TFlag.CHARGING : parkedFlags(row);
+      const base = { telemetry: telem(row, flags, t), zeroed: true, now: t };
+      // The first A4 head's gate: max(board park clock, phone quiet), any frame.
+      const read = { ...rd, park_rest_as: null, park_rest_net: true } as never;
+      const park = openParkOf(read, t);
+      const firstHead = park && rd.read_at >= up ? Math.max(rd.park_rest_seconds, phoneQuietS) : phoneQuietS;
+      if (evaluateAlerts(ctx({ ...base, parkQuietS: firstHead })).some((a) => a.kind === 'parasitic_drain' && a.severity === 'critical')) firstHeadCriticals++;
+      const q = pointRuleQuietS({ read, nowS: t, linkUpAtS: up, phoneQuietS, lastBusyAtS, amps: row.amps });
+      const a = evaluateAlerts(ctx({ ...base, parkQuietS: q })).find((x) => x.kind === 'parasitic_drain');
+      if (a?.severity === 'critical') criticals++;
+      if (a) raisedOn.push(row.amps);
+    }
+    expect(wreads).toHaveLength(221);
+    expect(firstHeadCriticals).toBeGreaterThan(0);
+    expect(criticals).toBe(0);
+    // What remains is the log's 0.1 A quantisation on an undisturbed park (live telemetry reads the real ~20 mA):
+    // never a wake, never over 0.1 A.
+    expect(raisedOn.every((x) => Math.abs(x) <= 0.1)).toBe(true);
+  });
+
+  test('a park the board counted 30 min quiet with this phone seeing every frame quiet still raises; so does 30 min of this phone\'s own quiet', () => {
     const K = FX.camry_park_2026_11_18;
     const last: Read = K.estimator_reads[K.estimator_reads.length - 1];
     const settled = { ...last, read_at: last.read_at + 1200, park_seconds: 1900, park_rest_seconds: 1800 };
     const now = settled.read_at + 60;
     const t = telem({ volts: 12.76, amps: -0.2 }, TFlag.AT_REST, now);
-    const q = pointRuleQuietS({ read: settled, nowS: now, linkUpAtS: K.link_up_at, phoneQuietS: 30 });
+    // The link came up 30 s ago, mid-park, and every frame since has been quiet: the board's count stands.
+    const q = pointRuleQuietS({ read: { ...settled, read_at: now - 10 }, nowS: now, linkUpAtS: now - 30, phoneQuietS: 30, lastBusyAtS: null, amps: -0.2 });
     expect(q).toBe(1800);
     expect(one(ctx({ telemetry: t, zeroed: true, now, parkQuietS: q }), 'parasitic_drain')?.severity).toBe('critical');
-    const phoneOnly = pointRuleQuietS({ read: null, nowS: now, linkUpAtS: null, phoneQuietS: 1800 });
+    const phoneOnly = pointRuleQuietS({ read: null, nowS: now, linkUpAtS: null, phoneQuietS: 1800, lastBusyAtS: null, amps: -0.2 });
     expect(one(ctx({ telemetry: t, zeroed: true, now, parkQuietS: phoneOnly }), 'parasitic_drain')?.severity).toBe('critical');
   });
 
-  test('pointRuleQuietS: only an OPEN, fresh read taken after this link came up; the larger of board and phone', () => {
+  test('pointRuleQuietS: a quiet frame only; the board\'s clock only while this link has seen no busy frame; else the phone\'s quiet', () => {
     const r: Read = { read_at: 1000, park_seconds: 4000, park_rest_seconds: 3600, park_rest_as: -50, park_open: true, park_rest_net: true };
-    expect(pointRuleQuietS({ read: r, nowS: 1100, linkUpAtS: 900, phoneQuietS: 10 })).toBe(3600);
+    const q = (over: Partial<Parameters<typeof pointRuleQuietS>[0]>) =>
+      pointRuleQuietS({ read: r, nowS: 1100, linkUpAtS: 900, phoneQuietS: 10, lastBusyAtS: null, amps: -0.02, ...over });
+    expect(q({})).toBe(3600);
+    // A wake (0.5 A or more) gets no settle gate at all, whatever the clocks say.
+    expect(q({ amps: -0.8 })).toBeNull();
+    expect(q({ amps: 0.5 })).toBeNull();
+    expect(q({ amps: null })).toBeNull();
+    // A busy frame this phone saw on this link: the board's cumulative count no longer speaks; the phone's quiet does.
+    expect(q({ lastBusyAtS: 1050, phoneQuietS: 50 })).toBe(50);
+    // A busy frame before this link came up is not this link's.
+    expect(q({ lastBusyAtS: 800 })).toBe(3600);
     // A read from an earlier connection: a drive this phone never saw may have closed that park.
-    expect(pointRuleQuietS({ read: r, nowS: 1100, linkUpAtS: 1001, phoneQuietS: 10 })).toBe(10);
+    expect(q({ linkUpAtS: 1001 })).toBe(10);
     // No link time, a closed park, a stale read: the board's clock is not used.
-    expect(pointRuleQuietS({ read: r, nowS: 1100, linkUpAtS: null, phoneQuietS: null })).toBeNull();
-    expect(pointRuleQuietS({ read: { ...r, park_open: false }, nowS: 1100, linkUpAtS: 900, phoneQuietS: null })).toBeNull();
+    expect(q({ linkUpAtS: null, phoneQuietS: null })).toBeNull();
+    expect(q({ read: { ...r, park_open: false }, phoneQuietS: null })).toBeNull();
     expect(openParkOf(r, 1000 + PARK_READ_FRESH_S + 1)).toBeNull();
-    expect(pointRuleQuietS({ read: r, nowS: 1000 + PARK_READ_FRESH_S + 1, linkUpAtS: 900, phoneQuietS: 5 })).toBe(5);
-    expect(pointRuleQuietS({ read: r, nowS: 1100, linkUpAtS: 900, phoneQuietS: 5000 })).toBe(5000);
+    expect(q({ nowS: 1000 + PARK_READ_FRESH_S + 1, phoneQuietS: 5 })).toBe(5);
+    expect(q({ phoneQuietS: 5000 })).toBe(5000);
   });
 });
 
@@ -200,7 +257,7 @@ describe('E45 #2: alternator_fault waits SUSTAIN_ALTERNATOR_FAULT_S, past a key-
     expect(replay(SUSTAIN_ALTERNATOR_FAULT_S, frames)).toEqual([]);
   });
 
-  test('a car really running on its battery still raises it: the same frames held 20 min (synthetic extension)', () => {
+  test('a car really running on its battery still raises it: the same frames held 20 min (synthetic extension) - WARN without motion, CRITICAL with', () => {
     const stop = frames.find((f) => f.flags === TFlag.ENGINE_RUNNING)!;
     const held = [
       ...frames.filter((f) => f.t < stop.t),
@@ -210,7 +267,26 @@ describe('E45 #2: alternator_fault waits SUSTAIN_ALTERNATOR_FAULT_S, past a key-
     const raised = replay(SUSTAIN_ALTERNATOR_FAULT_S, held);
     expect(raised.length).toBeGreaterThan(0);
     expect(raised[0] - stop.t).toBe(SUSTAIN_ALTERNATOR_FAULT_S);
-    expect(one(ctx({ telemetry: telem(stop.r, TFlag.ENGINE_RUNNING, raised[0]), now: raised[0], firstSeen: { alternator_fault: stop.t } }), 'alternator_fault')?.severity).toBe('critical');
+    const at = (over: Partial<AlertContext>) => one(ctx({ telemetry: telem(stop.r, TFlag.ENGINE_RUNNING, raised[0]), now: raised[0], firstSeen: { alternator_fault: stop.t }, ...over }), 'alternator_fault')!;
+    // Review S3: the board cannot tell this from a key left on with the engine off (or lights left on after a drive),
+    // which holds RunningNotCharging just as long. Without the car seen moving: a WARN that says so.
+    for (const moving of [undefined, null, false]) {
+      const w = at({ movingDuringFault: moving });
+      expect([w.severity, w.title]).toEqual(['warn', 'Car: battery discharging with the ignition on']);
+      expect(w.body).toMatch(/The engine may be off with the key on, or the alternator is not charging - this monitor cannot tell which\./);
+    }
+    const c = at({ movingDuringFault: true });
+    expect([c.severity, c.title]).toEqual(['critical', 'Car: the alternator is not charging']);
+    expect(c.body).toMatch(/^The car is moving but the battery is not being charged: 12\.70 V and 11 A out of the battery\./);
+  });
+
+  test('movingDuring: at least two fixes at driving speed inside the window; no speed says nothing', () => {
+    const f = (epoch_s: number, speed_mps: number | null) => ({ epoch_s, speed_mps });
+    expect(MOVING_MIN_FIXES).toBe(2);
+    expect(movingDuring([f(100, 9), f(110, 12)], 90, 200)).toBe(true);
+    expect(movingDuring([f(100, 9)], 90, 200)).toBe(false);
+    expect(movingDuring([f(100, 2), f(110, 3), f(120, null)], 90, 200)).toBe(false);
+    expect(movingDuring([f(50, 9), f(60, 12)], 90, 200)).toBe(false);
   });
 });
 
@@ -259,50 +335,87 @@ describe('E45 #4a: the AGM charging advisory (info) on the Corolla\'s real rests
   const AG = FX.corolla_agm;
   const CM = FX.camry_charging;
   const ev = (src: typeof AG, over: Partial<{ installedAt: number | null }> = {}) => agmChargingEvidence({
-    ocv: src.ocv_readings, rollups: src.charging_hours, nowS: src.now, installedAt: over.installedAt ?? src.battery.installed_at,
+    ocv: src.ocv_readings, hours: src.charging_hours, nowS: src.now, installedAt: over.installedAt ?? src.battery.installed_at,
   })!;
+  const pcts = (e: { rests: { pct: number }[] }) => e.rests.map((x) => Math.round(x.pct * 10) / 10);
+  /** A sixth day later: one more rest at the same charge, the evidence a further week of parking would add (synthetic). */
+  const plusWeek = (e: ReturnType<typeof ev>) => ({ ...e, rests: [...e.rests, { atS: Math.max(...e.rests.map((x) => x.atS)) + 2 * 86400, pct: 67 }] });
 
-  test('the evidence: 4 readings after 12 h parked at 66.5-71.5 % (AGM table), 29 charging hours, the highest 14.094 V', () => {
+  test('the evidence: 4 readings after 12 h parked at 66.5-71.5 % (AGM table) over 5.2 days; 9 charging hours at 30 °C or cooler, the highest 14.094 V', () => {
     const e = ev(AG);
-    expect(e.restPcts.map((x) => Math.round(x * 10) / 10)).toEqual([68.5, 71.5, 69.1, 66.5]);
-    expect(e.chargingMaxV).toHaveLength(29);
-    expect(Math.max(...e.chargingMaxV)).toBe(14.094);
+    expect(pcts(e)).toEqual([68.5, 71.5, 69.1, 66.5]);
+    const span = (Math.max(...e.rests.map((x) => x.atS)) - Math.min(...e.rests.map((x) => x.atS))) / 86400;
+    expect(span).toBeCloseTo(5.2, 1);
+    // 29 hours regulating, 20 of them with the board over 30 °C (a hot bay compensates down): only the 9 cool ones count.
+    expect(AG.charging_hours.filter((h: ChargingHour) => (h.v_max ?? 0) >= 13.6)).toHaveLength(29);
+    expect(e.coolChargingMaxV).toHaveLength(9);
+    expect(Math.max(...e.coolChargingMaxV)).toBe(14.094);
   });
 
-  test('raises ONE info advisory on the AGM, in plain words, and nothing else changes', () => {
+  test('review S2a: not yet on the real rows (4 rests over 5.2 days is too thin); with rests spanning 7 days, ONE info advisory in plain words', () => {
     const e = ev(AG);
     const c = ctx({ vehicleName: 'Silverback Corolla', chemistry: Chemistry.AGM, agmCharging: e, now: AG.now });
-    const out = evaluateAlerts(c);
+    expect(evaluateAlerts(c)).toEqual([]);
+    const out = evaluateAlerts({ ...c, agmCharging: plusWeek(e) });
     expect(out.map((a) => [a.kind, a.severity])).toEqual([['agm_undercharge', 'info']]);
     expect(out[0].title).toBe('Silverback Corolla: AGM battery not reaching full charge');
-    expect(out[0].body).toBe('All 4 readings taken after 12 hours or more parked in the last 30 days put this AGM battery under 80 % charge, '
-      + 'and in 29 hours of driving the charging voltage never went above 14.09 V. An AGM battery is normally charged at 14.2 V or more, '
-      + 'so it is probably not reaching full charge: the car\'s charging voltage looks low for an AGM. A full charge on a smart charger '
-      + 'in AGM mode, then a day parked, will tell.');
-    expect(evaluateAlerts({ ...c, chemistry: Chemistry.AGM, agmCharging: null })).toEqual([]);
+    expect(out[0].body).toBe('All 5 readings taken after 12 hours or more parked in the last 30 days put this AGM battery under 80 % charge, '
+      + 'and in 9 hours of driving with the monitor at 30 °C or cooler the charging voltage never went above 14.09 V. An AGM battery is '
+      + 'normally charged at 14.2 V or more at that temperature, so it is probably not reaching full charge: the car\'s charging voltage '
+      + 'looks low for an AGM. A full charge on a smart charger in AGM mode, then a day parked, will tell.');
+    // Five rests in a shorter span also count.
+    const five = { ...e, rests: [...e.rests, { atS: e.rests[0].atS + 3600, pct: 70 }] };
+    expect(kindsOf({ ...c, agmCharging: five })).toEqual(['agm_undercharge']);
+    expect(evaluateAlerts({ ...c, agmCharging: null })).toEqual([]);
   });
 
-  test('never on the flooded Camry; never on an AGM whose car charges at 14.2 V or more (the Camry: 14.273 V since its new battery)', () => {
+  test('never on the flooded Camry; never on an AGM whose car charges at 14.2 V or more when cool (the Camry\'s hours)', () => {
     const camry = ev(CM);
-    expect(Math.max(...camry.chargingMaxV)).toBe(14.273);
-    expect(kindsOf(ctx({ chemistry: Chemistry.Flooded, agmCharging: ev(AG) }))).not.toContain('agm_undercharge');
+    expect(Math.max(...camry.coolChargingMaxV)).toBeGreaterThanOrEqual(14.2);
+    const agm = plusWeek(ev(AG));
+    expect(kindsOf(ctx({ chemistry: Chemistry.Flooded, agmCharging: agm }))).not.toContain('agm_undercharge');
     expect(kindsOf(ctx({ chemistry: CM.battery.chemistry, agmCharging: camry }))).not.toContain('agm_undercharge');
-    expect(kindsOf(ctx({ chemistry: Chemistry.AGM, agmCharging: { restPcts: ev(AG).restPcts, chargingMaxV: camry.chargingMaxV } }))).not.toContain('agm_undercharge');
+    expect(kindsOf(ctx({ chemistry: Chemistry.AGM, agmCharging: { rests: agm.rests, coolChargingMaxV: camry.coolChargingMaxV } }))).not.toContain('agm_undercharge');
     for (const chem of [Chemistry.EFB, Chemistry.Gel, null, undefined]) {
-      expect(kindsOf(ctx({ chemistry: chem, agmCharging: ev(AG) }))).not.toContain('agm_undercharge');
+      expect(kindsOf(ctx({ chemistry: chem, agmCharging: agm }))).not.toContain('agm_undercharge');
     }
   });
 
+  test('review S2b: a hot hour at a low voltage is not evidence (a correct AGM regulator compensates down in a hot bay)', () => {
+    const hours: ChargingHour[] = [0, 1, 2, 3].map((i) => ({ hour_s: AG.now - (i + 1) * 3600, v_max: 13.95, temp_c: 48 }));
+    const e = agmChargingEvidence({ ocv: AG.ocv_readings, hours, nowS: AG.now, installedAt: AG.battery.installed_at })!;
+    expect(e.coolChargingMaxV).toEqual([]);
+    expect(kindsOf(ctx({ chemistry: Chemistry.AGM, agmCharging: { ...plusWeek(e) } }))).toEqual([]);
+    // An hour with no temperature says nothing either.
+    expect(agmChargingEvidence({ ocv: [], hours: [{ hour_s: AG.now - 3600, v_max: 13.9, temp_c: null }], nowS: AG.now, installedAt: null })).toBeNull();
+  });
+
   test('thin evidence, one full rest, or readings from before the battery was fitted: nothing', () => {
-    const e = ev(AG);
-    expect(AGM_ADVISORY).toEqual({ fullPct: 80, chargeV: 14.2, minRests: 3, minChargingHours: 3, windowDays: 30 });
-    expect(kindsOf(ctx({ chemistry: Chemistry.AGM, agmCharging: { ...e, restPcts: e.restPcts.slice(0, 2) } }))).toEqual([]);
-    expect(kindsOf(ctx({ chemistry: Chemistry.AGM, agmCharging: { ...e, chargingMaxV: e.chargingMaxV.slice(0, 2) } }))).toEqual([]);
-    expect(kindsOf(ctx({ chemistry: Chemistry.AGM, agmCharging: { ...e, restPcts: [...e.restPcts, 80] } }))).toEqual([]);
+    const e = plusWeek(ev(AG));
+    expect(AGM_ADVISORY).toEqual({ fullPct: 80, chargeV: 14.2, coolMaxC: 30, minRests: 3, minRestSpanDays: 7, manyRests: 5, minChargingHours: 3, windowDays: 30 });
+    expect(kindsOf(ctx({ chemistry: Chemistry.AGM, agmCharging: { ...e, rests: e.rests.slice(0, 2) } }))).toEqual([]);
+    expect(kindsOf(ctx({ chemistry: Chemistry.AGM, agmCharging: { ...e, coolChargingMaxV: e.coolChargingMaxV.slice(0, 2) } }))).toEqual([]);
+    expect(kindsOf(ctx({ chemistry: Chemistry.AGM, agmCharging: { ...e, rests: [...e.rests, { atS: AG.now, pct: 80 }] } }))).toEqual([]);
     // Fitted after the readings (a battery swap): its own rests only.
     const swapped = ev(AG, { installedAt: 1794943244 });
-    expect(swapped.restPcts).toEqual([]);
+    expect(swapped.rests).toEqual([]);
     expect(kindsOf(ctx({ chemistry: Chemistry.AGM, agmCharging: swapped }))).toEqual([]);
+  });
+
+  test('review S2d: chargingHoursCached reads the whole window once, then only the last AGM_RESCAN_S each pass', async () => {
+    const cache = new Map<string, { hours: Map<number, ChargingHour>; closedTo: number }>();
+    const calls: [number, number][] = [];
+    const read = async (a: number, b: number) => {
+      calls.push([a, b]);
+      return (AG.charging_hours as ChargingHour[]).filter((h) => h.hour_s >= Math.floor(a / 3600) * 3600 && h.hour_s <= b);
+    };
+    const from = AG.now - 30 * 86400;
+    const first = await chargingHoursCached(cache, 'd', from, AG.now, read);
+    const second = await chargingHoursCached(cache, 'd', from, AG.now + 120, read);
+    expect(second).toEqual(first);
+    expect(first).toHaveLength(AG.charging_hours.length);
+    expect(calls[0][0]).toBe(from);
+    expect(calls[1][0]).toBeGreaterThanOrEqual(AG.now + 120 - AGM_RESCAN_S - 3600);
   });
 });
 
@@ -359,18 +472,39 @@ describe('E45 #6: a new battery\'s rated-basis health alert says to check the ra
     expect((N.alert.created_at - N.battery.installed_at) / 3600).toBeCloseTo(27.0, 0);
   });
 
+  /** The Camry's real battery history: the old battery came out 35 s after the new one's install stamp - a replacement. */
+  const replaced = isReplacementInstall(N.battery.installed_at, N.vehicle_batteries, N.battery.id);
+  const newCtx = (over: Partial<AlertContext>) => ctx({ installedAt: N.battery.installed_at, now: N.alert.created_at,
+    replacedRecently: replaced, ratedCca: N.battery.rated_cca, chemistry: N.battery.chemistry, ...over });
+
+  test('isReplacementInstall: a predecessor removed within 7 days of the install, either side; never the battery itself', () => {
+    expect(replaced).toBe(true);
+    expect(isReplacementInstall(N.battery.installed_at, N.vehicle_batteries.filter((b: { id: string }) => b.id === N.battery.id), N.battery.id)).toBe(false);
+    expect(isReplacementInstall(1000, [{ removed_at: 1000 + 7 * 86400 }])).toBe(true);
+    expect(isReplacementInstall(1000, [{ removed_at: 1000 - 7 * 86400 - 1 }])).toBe(false);
+    expect(isReplacementInstall(null, [{ removed_at: 1000 }])).toBe(false);
+    // The Corolla: its only battery, owner-fitted - a first setup.
+    const F = FX.corolla_first_setup.vehicle_batteries;
+    expect(isReplacementInstall(F[0].installed_at, F, F[0].id)).toBe(false);
+  });
+
   test('re-run: still soh_watch, still warn - but "check the CCA rating on the label", never "plan a replacement"', () => {
-    const a = one(ctx({ vehicleName: 'Luke v2.2', soh: sohOf('rated'), installedAt: N.battery.installed_at, now: N.alert.created_at }), 'soh_watch')!;
+    const a = one(newCtx({ vehicleName: 'Luke v2.2', soh: sohOf('rated') }), 'soh_watch')!;
     expect(a.severity).toBe('warn');
     expect(a.title).toBe('Luke v2.2: new battery reads weaker than its rating');
     expect(a.body).toMatch(/^The newest measurement-grade starts, rested or not, put the battery's health below the watch line \(75 %\)/);
-    expect(a.body).toMatch(/This battery was fitted 1 day ago/);
+    expect(a.body).toMatch(/This battery was fitted 1 day ago, replacing the previous one/);
+    // The reference as computed (expectedNewResistance(640, flooded) = 2.268 / 640 ohm), never a restated constant.
+    expect(a.body).toMatch(/the resistance its CCA rating implies \(3\.54 mΩ for the 640 CCA entered\)/);
     expect(a.body).toMatch(/rated reference disagrees with this battery's measurement: check the CCA rating printed on the label/);
     expect(a.body).not.toMatch(/plan a replacement/);
   });
 
   test('keyed off the RAISING figure\'s basis and the fit date: a baseline, an assumed rating, an old battery keep the old words', () => {
-    const at = (soh: SohResult, installedAt: number | null) => one(ctx({ soh, installedAt, now: N.alert.created_at }), 'soh_watch')!;
+    const at = (soh: SohResult, installedAt: number | null, over: Partial<AlertContext> = {}) => one(newCtx({ soh, installedAt, ...over }), 'soh_watch')!;
+    // Review S1: a recent install date with NO predecessor (a first setup: the picker defaults to today) keeps the words.
+    expect(at(sohOf('rated'), N.battery.installed_at, { replacedRecently: false }).body).toMatch(/plan a replacement\.$/);
+    expect(at(sohOf('rated'), N.battery.installed_at, { replacedRecently: null }).body).toMatch(/plan a replacement\.$/);
     expect(at(sohOf('baseline'), N.battery.installed_at).body).toMatch(/plan a replacement\.$/);
     expect(at(sohOf(undefined), N.battery.installed_at).body).toMatch(/plan a replacement\.$/);
     expect(at(sohOf('rated'), N.alert.created_at - (NEW_BATTERY_DAYS + 1) * 86400).body).toMatch(/plan a replacement\.$/);
@@ -382,10 +516,14 @@ describe('E45 #6: a new battery\'s rated-basis health alert says to check the ra
   });
 
   test('soh_replace on a new battery: still critical, no replacement verdict', () => {
-    const r = one(ctx({ soh: sohOf('rated', { legacy: { soh: 0.3, band: 'replace', confidence: 0.6, n: 5, basis: 'rated' } } as Partial<SohResult>), installedAt: N.battery.installed_at, now: N.alert.created_at }), 'soh_replace')!;
+    const r = one(newCtx({ soh: sohOf('rated', { legacy: { soh: 0.3, band: 'replace', confidence: 0.6, n: 5, basis: 'rated' } } as Partial<SohResult>) }), 'soh_replace')!;
     expect(r.severity).toBe('critical');
     expect(r.title).toBe('Car: new battery reads far weaker than its rating');
     expect(r.body).not.toMatch(/stranded|plan a replacement/);
     expect(r.body).toMatch(/If the label matches, have the battery load-tested\.$/);
+    // A first setup on an old weak battery keeps the replacement verdict and the stranded sentence.
+    const first = one(newCtx({ replacedRecently: false, soh: sohOf('rated', { legacy: { soh: 0.3, band: 'replace', confidence: 0.6, n: 5, basis: 'rated' } } as Partial<SohResult>) }), 'soh_replace')!;
+    expect(first.title).toBe('Car: replace the battery');
+    expect(first.body).toMatch(/stranded/);
   });
 });
