@@ -79,6 +79,7 @@ export const DQ_DETECTORS: ReadonlyArray<RegisteredDetector> = [
   { name: 'detectClock', run: detectClock, informs: true, wideSamples: true },
   { name: 'detectInterleave', run: detectInterleave, informs: true },
   { name: 'detectBootBurst', run: detectBootBurst },
+  // E45 (v2): places rows at their true time through the CLOCK_SHIFTED rows detectClock found in this same pass.
   { name: 'detectSpike', run: detectSpike },
   { name: 'detectStuckReported', run: detectStuckReported },
   { name: 'detectAbsent', run: detectAbsent },
