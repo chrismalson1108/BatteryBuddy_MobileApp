@@ -47,7 +47,7 @@ import { qualifiedReading, type ReadingSource } from './ocvQuality';
 import {
   PROJECTION_REFUSAL_TEXT, PROJECTION_SHOW_FORMULA_ON, projectionsForRests, qualifiedProjection, restV12,
 } from './ocvProjection';
-import { buildRests, isPhoneSocMethod, preCrankRestReading, type RestLogRow } from './restReadings';
+import { buildRests, isBoard12hRestedS, isPhoneSocMethod, preCrankRestReading, type RestLogRow } from './restReadings';
 import { frozenRuns, ocvTempValid, type FrozenInterval } from './frozenTemp';
 import { restedStart, timeFaultsOf, type RestClass } from './restClass';
 import { captureRevFor, firmwareTimeline, type CaptureRevSource, type FirmwareSpan } from './firmwareTimeline';
@@ -117,7 +117,9 @@ export interface ExportInput {
   waveforms: Record<string, { seq: number; points: WaveformPoint[] }[]>;
   ocv: Record<string, { epoch_s: number; volts: number; temp_c: number | null;
                         soc: number | null; rested_s: number;
-                        soc_method?: string | null }[]>;
+                        soc_method?: string | null;
+                        /** ocv_readings.firmware (v22): decides what a 12-hour row's rested_s means. */
+                        firmware?: string | null }[]>;
   samples: Record<string, { epoch_s: number; volts: number; amps: number;
                             temp_c: number | null; soc: number | null }[]>;
   rollups: Record<string, { hour_s: number; v_min: number; v_max: number; v_avg: number;
@@ -1349,9 +1351,12 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
           return best;
         })();
         const parkedS = restOf && fin(r.rested_s) ? Math.min(r.rested_s, r.epoch_s - restOf.startS) : null;
+        // E45: from firmware 0.47.0 the board's 12-hour row carries its quiet time (43,140 s and up, with no
+        // upper limit), so it is matched by restReadings.isBoard12hRestedS - +-60 s of 43,200 for older or
+        // unknown firmware, as before.
         const source: ReadingSource = isPhoneSocMethod(r.soc_method) ? 'phone'
           : Math.abs(r.rested_s - 3900) <= 60 ? 'board-65'
-          : Math.abs(r.rested_s - 43200) <= 60 ? 'board-12h' : 'phone';
+          : isBoard12hRestedS(r.rested_s, r.firmware) ? 'board-12h' : 'phone';
         const tValid = ctx.tempValidAt(r.epoch_s, r.temp_c);
         const b = ctx.batteryAt(r.epoch_s);
         const chem = b && CHEMS.includes(b.chemistry) ? b.chemistry as Chemistry : null;
@@ -2166,7 +2171,14 @@ function readme(
     '                    time (bci-v1 = the BCI table from 2026-10-01).',
     '                    legacy-table = written before the column existed, on',
     '                    the superseded curve. Stored SOC is never recomputed.',
-    '  rested_s          seconds the battery had rested when the reading was taken',
+    '  rested_s          seconds the battery had rested when the reading was taken.',
+    '                    The board\'s 12-hour reading from firmware 0.47.0 is QUIET',
+    '                    time: short parked wakes (<= 15 min, <= 0.5 Ah, drawing',
+    '                    current only) are left out, not restarted from, so it is',
+    '                    43200 or a little more, and far more for a second',
+    '                    12-hour reading after a later wake; the time since the',
+    '                    engine stopped is longer. Before 0.47.0 it was one',
+    '                    uninterrupted rest since the last load of 0.5 A or more.',
     '  hour_s n          rollup hour as raw epoch, and the samples it summarises',
     '  a_min a_max a_avg current envelope and mean over the hour',
     '  anchored          estimator: 1 = the board\'s coulomb counter had been',
@@ -2255,7 +2267,8 @@ function readme(
     '                    holds that stop - beyond-12 h, tempco, the table, the gain);',
     '                    rest_clock_s is the clock it used',
     '  source            ocv: board-65 (the board\'s 65-minute result, capped as a',
-    '                    prediction), board-12h, or phone',
+    '                    prediction), board-12h (rested_s within 60 s of 43200,',
+    '                    or 43140 and up from firmware 0.47.0), or phone',
     '  v_abs_unc_mv      ocv: the voltage gain band, mV either way',
     '  ocv_temp_band_mv_lo/hi  ocv: the OCV tempco term, mV (lo = the corrected',
     '                    value may read high)',
