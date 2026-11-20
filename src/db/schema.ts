@@ -903,7 +903,7 @@ export const MIGRATIONS: string[] = [
     device_id   TEXT NOT NULL,
     from_s      INTEGER NOT NULL,
     to_s        INTEGER NOT NULL,
-    verdict     TEXT NOT NULL DEFAULT 'pending' CHECK (verdict IN ('pending', 'car', 'not-car')),
+    verdict     TEXT NOT NULL DEFAULT 'pending',   -- 'pending' | 'car' | 'not-car' (db/index.ts RouteHoldVerdict)
     reason      TEXT,
     created_at  INTEGER NOT NULL,
     closed_at   INTEGER,

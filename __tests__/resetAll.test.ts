@@ -101,7 +101,8 @@ describe('removeDemoData', () => {
         // A distinct `id` per device: app_events (v19) is the first device-keyed
         // table whose primary key is `id`, and the default 'x' made the second
         // device's row REPLACE the first, so the fixture seeded one row, not two.
-        await seedOne(d, t, { device_id: dev, scope: 'samples', id: `${t}-${dev}` });
+        // route_held_fixes (v25, E45) is keyed (hold_id, epoch_s): the same, or the real device's row replaced the sim's.
+        await seedOne(d, t, { device_id: dev, scope: 'samples', id: `${t}-${dev}`, hold_id: `${t}-${dev}` });
       }
     }
     return d;
