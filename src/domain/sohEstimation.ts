@@ -1313,8 +1313,9 @@ export const LEARNED_WINDOW_S = 60 * 86400;
  * E45 (d): the battery row must have been created this close to its installed_at - "recorded when it was fitted".
  * The replace flow defaults installed_at to the moment of recording (commission.tsx), so a swap recorded at the car
  * passes with seconds to spare (1c8f5733cfae's new battery: 35 s); a battery entered later with a back-dated install
- * (every other battery in the mirror on 2026-11-20 is 16 days to 3 years apart) does not, and its first monitored
- * starts are not "new".
+ * (199 days to 5 years apart for 8 of the 11 batteries in the mirror on 2026-11-20) does not, and its first monitored
+ * starts are not "new". The two others recorded at install (the bench board's, 6.4 h; the simulator's, 61 s) replaced
+ * nothing, so the predecessor test refuses them.
  */
 export const LEARNED_RECORDED_WITHIN_S = 7 * 86400;
 /** E45 (d): another crank of the board this close (either side) makes a start a re-crank, out of the set. */
