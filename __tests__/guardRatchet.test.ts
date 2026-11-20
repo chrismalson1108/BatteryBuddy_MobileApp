@@ -403,8 +403,14 @@ const WEAK_WAVE: WaveformPoint[] = Array.from({ length: 40 }, (_, i) => ({ tMs: 
  * be moved off its gate (say, made unzeroed, so the parasitic rule never runs
  * and the boundary probe reads 'missing' only by luck) without a lock change.
  */
-/** A zeroed board, at rest, settled an hour, drawing `a` amps (telemetry amps negative = out of the battery). */
-const parasiticAt = (a: number) => ctx({ zeroed: true, telemetry: telem({ amps: -a }), socState: soc({ soc: 0.8, restedSeconds: 3600 }) });
+/**
+ * A zeroed board, at rest, settled an hour, drawing `a` amps (telemetry amps negative = out of the battery).
+ * OPEN_WORK E45: "settled an hour" is now THIS park's quiet (AlertContext.parkQuietS 3600: the board's park clock
+ * from this connection, or this phone's watched quiet); the legacy socState.restedSeconds, which carried a seed's
+ * 12 h rest into a park five minutes old (the Corolla's false critical, 2026-11-17), settles nothing. The same
+ * thresholds are found (0.15 / 0.085 A); only this context's input changed (probe.inputsDigestE45's map).
+ */
+const parasiticAt = (a: number) => ctx({ zeroed: true, telemetry: telem({ amps: -a }), socState: soc({ soc: 0.8, restedSeconds: 3600 }), parkQuietS: 3600 });
 /** A health of `s` with the band today's thresholds give it (literals, so the probe input does not move with the code). */
 const sohBand = (s: number): SohResult['band'] => (s < 0.65 ? 'replace' : s < 0.8 ? 'watch' : 'good');
 const sohAt = (s: number) => ctx({ soh: soh({ soh: s, band: sohBand(s) }) });
@@ -472,13 +478,23 @@ const RAISE_VECTORS: Record<string, AlertContext> = {
   'crank-weak': ctx({ recentCranks: [crank({})], lastCrankWave: WEAK_WAVE }),
   'alternator-high': ctx({ telemetry: telem({ volts: 15.3, amps: 5, flags: TFlag.ENGINE_RUNNING | TFlag.CHARGING }), firstSeen: { alternator_high: NOW - 120 } }),
   'alternator-low': ctx({ telemetry: telem({ volts: 13.2, amps: 0, tempC: 25, flags: TFlag.ENGINE_RUNNING | TFlag.CHARGING }), firstSeen: { alternator_low: NOW - 1200 }, altLowMeanAmps: 0 }),
-  'alternator-fault': ctx({ telemetry: telem({ volts: 12.5, amps: -10, flags: TFlag.ENGINE_RUNNING }), firstSeen: { alternator_fault: NOW - 120 } }),
+  // OPEN_WORK E45: sustained 360 s (was 120 s): alternator_fault now waits SUSTAIN_ALTERNATOR_FAULT_S (300 s), past a
+  // key-on engine stop and the firmware's 120 s engine hold (the Camry's false critical, 2026-11-09). The 120 s
+  // context is kept as a SILENCE below ('alternator-fault-key-on-stop').
+  'alternator-fault': ctx({ telemetry: telem({ volts: 12.5, amps: -10, flags: TFlag.ENGINE_RUNNING }), firstSeen: { alternator_fault: NOW - 360 } }),
   'sensor-fault': ctx({ telemetry: telem({ amps: 5 }) }),
   'temperature-extreme': ctx({ telemetry: telem({ tempC: 60 }) }),
   'battery-age': ctx({ installedAt: NOW - 6 * 365.25 * 86400 }),
   'device-unstable': ctx({ recentBoots: { n6h: 3, lastResetReason: null } }),
   'device-silent': ctx({ lastSeenAt: NOW - 8 * 86400 }),
   'rin-jump': ctx({ rinJump: true }),
+  // OPEN_WORK E45 (appended, a tightening): the AGM charging advisory (info), on the Corolla's shape - every 12 h rest
+  // under 80 % on the AGM table, every charging hour's top under 14.2 V.
+  'agm-undercharge': ctx({ chemistry: Chemistry.AGM, agmCharging: { restPcts: [64, 70, 77], chargingMaxV: [13.99, 13.9, 14.09] } }),
+  // OPEN_WORK E45 (appended): a NEW battery on the rated basis keeps raising soh_watch / soh_replace at the same
+  // severity; only the wording says to check the rating.
+  'soh-watch-new-battery-rated': ctx({ soh: soh({ soh: 0.674, band: 'watch', basis: 'rated' }), installedAt: NOW - 2 * 86400 }),
+  'soh-replace-new-battery-rated': ctx({ soh: soh({ soh: 0.40, band: 'replace', basis: 'rated' }), installedAt: NOW - 2 * 86400 }),
 };
 
 /** Contexts on which an alert must NOT raise: the "never publish an unguarded number" side. */
@@ -500,6 +516,18 @@ const NEVER_RAISE_VECTORS: Record<string, [AlertContext, AlertKind[]]> = {
   'soc-unrested': [ctx({ socState: soc({ soc: 0.2, restedSeconds: 600 }) }), ['soc_low', 'soc_critical']],
   'soc-unconfident': [ctx({ socState: soc({ soc: 0.2, confidence: 0.3 }) }), ['soc_low', 'soc_critical']],
   'soh-unconfident': [ctx({ soh: soh({ soh: 0.5, band: 'replace', confidence: 0.3 }) }), ['soh_replace', 'soh_watch']],
+  // OPEN_WORK E45 (appended, tightenings). The legacy rest clock alone never settles a park: the Corolla's false
+  // critical (2026-11-17 00:25:26Z) - a connect seed's 12 h rest (43,200 s) on a park the board's own clock put at
+  // 235 s, with ~200 mA flowing five minutes after key-off. With no park clock at all, nothing either.
+  'parasitic-legacy-rest-only': [ctx({ zeroed: true, telemetry: telem({ amps: -0.199 }), socState: soc({ soc: 0.8, restedSeconds: 43200 }), parkQuietS: 235 }), ['parasitic_drain']],
+  'parasitic-no-park-clock': [ctx({ zeroed: true, telemetry: telem({ amps: -0.3 }), socState: soc({ soc: 0.8, restedSeconds: 43200 }) }), ['parasitic_drain']],
+  // A key-on engine stop held 120 s (ENGINE_RUNNING without CHARGING under 13.0 V): not an alternator fault.
+  'alternator-fault-key-on-stop': [ctx({ telemetry: telem({ volts: 12.42, amps: -9.3, flags: TFlag.ENGINE_RUNNING }), firstSeen: { alternator_fault: NOW - 120 } }), ['alternator_fault']],
+  // The AGM advisory: never on a flooded battery, never with one good charging hour, never on thin evidence.
+  'agm-flooded': [ctx({ chemistry: Chemistry.Flooded, agmCharging: { restPcts: [64, 70, 77], chargingMaxV: [13.99, 13.9, 14.09] } }), ['agm_undercharge']],
+  'agm-good-plateau': [ctx({ chemistry: Chemistry.AGM, agmCharging: { restPcts: [64, 70, 77], chargingMaxV: [13.99, 14.45, 14.09] } }), ['agm_undercharge']],
+  'agm-one-full-rest': [ctx({ chemistry: Chemistry.AGM, agmCharging: { restPcts: [64, 85, 77], chargingMaxV: [13.99, 13.9, 14.09] } }), ['agm_undercharge']],
+  'agm-thin-evidence': [ctx({ chemistry: Chemistry.AGM, agmCharging: { restPcts: [64, 70], chargingMaxV: [13.99, 13.9, 14.09] } }), ['agm_undercharge']],
 };
 
 /** Open alerts that must stay open: clearing must not get easier. */
