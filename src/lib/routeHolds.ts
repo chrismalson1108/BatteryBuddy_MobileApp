@@ -94,14 +94,35 @@ export async function liveEligibility(deviceId: string, atS = nowS()): Promise<E
 /* ---- the read-side filter -------------------------------------------------- */
 
 /** What attributeFixes needs about the board besides its log. */
-export interface BoardRouteContext { retiredFromS: number | null; annotations: DqAnnotation[] }
+export interface BoardRouteContext { retiredFromS: number | null; annotations: DqAnnotation[]; crankEpochs: (number | null)[] }
+
+/**
+ * Its stored crank records' epochs (a crank in a window means it cannot be called parked, R-FINAL). A read that
+ * fails returns one unknown-time start, which marks no window: the verdict then rests on the log alone.
+ */
+async function crankEpochsOf(deviceId: string): Promise<(number | null)[]> {
+  try { return (await DB.listCranks(deviceId, 100_000, null)).map((c) => c.epochS ?? null); } catch { return []; }
+}
 
 export async function boardRouteContext(deviceId: string): Promise<BoardRouteContext> {
   let retired: number | null = null;
   let annotations: DqAnnotation[] = [];
   try { const { device, vehicle } = await boardRows(deviceId); retired = retiredFromS(device, vehicle); } catch { /* none */ }
   try { annotations = await DB.listAnnotations(deviceId); } catch { /* none: the log at face value */ }
-  return { retiredFromS: retired, annotations };
+  return { retiredFromS: retired, annotations, crankEpochs: await crankEpochsOf(deviceId) };
+}
+
+/**
+ * The largest live CLOCK_SHIFTED offset: rows stored that far from a window on the board's clock may belong in it
+ * on the true clock (ce4a's 11-10 shift is 4,936 s), so every log read around a window is widened by it.
+ */
+export function maxClockShiftS(anns: readonly DqAnnotation[]): number {
+  let m = 0;
+  for (const a of anns) {
+    const o = a.kind === 'CLOCK_SHIFTED' && a.retracted_at == null ? a.params?.offset_s : null;
+    if (typeof o === 'number' && Number.isFinite(o)) m = Math.max(m, Math.abs(o));
+  }
+  return Math.ceil(m);
 }
 
 /** Fixes this far outside the range asked for are read too, so a session at its edge is judged whole. */
@@ -133,9 +154,11 @@ export async function attributedLocations(
   const inRange = (f: DB.LocationPoint) => f.epoch_s >= fromS && f.epoch_s <= toS;
   try {
     if (!raw.length) return { fixes: [], excluded: [] };
-    const a = raw[0].epoch_s - 3600, b = raw[raw.length - 1].epoch_s + 3600;
+    const ctx = await boardRouteContext(deviceId);
+    const pad = 3600 + maxClockShiftS(ctx.annotations);
+    const a = raw[0].epoch_s - pad, b = raw[raw.length - 1].epoch_s + pad;
     const ev = opts.log ? { log: opts.log, hours: await hoursOver(deviceId, a, b) } : await evidenceOver(deviceId, a, b);
-    const r = attributeFixes(deviceId, raw, ev.log, ev.hours, await boardRouteContext(deviceId));
+    const r = attributeFixes(deviceId, raw, ev.log, ev.hours, ctx);
     return {
       fixes: r.kept.filter(inRange),
       excluded: r.excluded.filter((x) => x.toS >= fromS && x.fromS <= toS),
@@ -195,15 +218,24 @@ function noteDecided(deviceId: string, d: HoldDecision, hint: string | null): vo
 export const ABANDONED_HOLD_S = Math.ceil(HARD_CAP_MS / 1000) + 3600;
 
 /**
+ * How far the board's data-quality detectors have judged its rows (src/lib/dq DQ_MARK_SCOPE; a test pins the two
+ * equal - the dq runner is not imported here, as this module loads in the background location task).
+ */
+export const DQ_MARK_SCOPE_ID = 'dq:detected';
+
+/**
  * What a log verdict over the hold's window rests on: its rows (count, times,
  * volts) and the annotations over it. A 'not-car' made on one key is judged
  * again when the key changes - late rows, a clock-shift annotation.
  */
-async function evidenceKey(deviceId: string, fromS: number, toS: number, anns: readonly DqAnnotation[]): Promise<string> {
+async function evidenceKey(
+  deviceId: string, fromS: number, toS: number, anns: readonly DqAnnotation[], cranks: readonly (number | null)[],
+): Promise<string> {
   const rows = await DB.sampleContentStamp(deviceId, fromS, toS);
   const over = anns.filter((a) => a.from_s <= toS && (a.to_s == null || a.to_s >= fromS))
     .map((a) => `${a.id}/${a.to_s ?? ''}/${a.retracted_at ?? ''}/${a.updated_at}`).sort().join(',');
-  return `${rows}|${over}`;
+  const starts = cranks.filter((t) => t != null && t >= fromS && t <= toS).sort().join(',');
+  return `${rows}|${over}|${starts}`;
 }
 
 /**
@@ -221,15 +253,24 @@ export async function resolveRouteHolds(deviceId: string): Promise<HoldDecision[
   if (!holds.length) return out;
   let anns: DqAnnotation[] = [];
   try { anns = await DB.listAnnotations(deviceId); } catch { /* the log at face value */ }
+  const cranks = await crankEpochsOf(deviceId);
+  const shift = maxClockShiftS(anns);
+  let dqMark = 0;
+  try { dqMark = await DB.syncWatermark(DQ_MARK_SCOPE_ID, deviceId); } catch { dqMark = 0; }
   for (const h of holds) {
     // A session still recording is judged when it ends (or, never closed, once no session could still be running).
     if (h.closed_at == null && h.to_s > nowS() - ABANDONED_HOLD_S) continue;
     try {
       const lo = h.from_s - SESSION_GAP_S, hi = h.to_s + SESSION_GAP_S;
-      const key = await evidenceKey(deviceId, lo, hi, anns);
+      // The key spans every board-clock row a live clock shift could move into the window.
+      const key = await evidenceKey(deviceId, lo - shift, hi + shift, anns, cranks);
       if (h.verdict === 'not-car' && h.evidence_key === key) continue;       // nothing new to judge
-      const ev = await evidenceOver(deviceId, lo - 3600, hi + 3600);
-      const v = verdictOn(prepareEvidence(ev.log, ev.hours, anns, deviceId), h.from_s, h.to_s);
+      const ev = await evidenceOver(deviceId, lo - 3600 - shift, hi + 3600 + shift);
+      let v = verdictOn(prepareEvidence(ev.log, ev.hours, anns, deviceId, cranks), h.from_s, h.to_s);
+      // ⚠️ R-FINAL: A RELEASE IS ONE-WAY (copied, then pushed), so it waits for the data-quality detectors to have
+      // judged the window. On a 0.46.x board a power-loss boot stamps charging rows from a stale clock floor, and
+      // they can land in a held window and look like its engine until detectClock places them.
+      if (v === 'car' && dqMark < hi) v = 'pending';
       const hint = h.reason?.startsWith(LIVE_HINT_PREFIX) ? h.reason.slice(LIVE_HINT_PREFIX.length) : null;
       let d: HoldDecision | null = null;
       if (v === 'car') {

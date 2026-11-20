@@ -54,7 +54,10 @@ let nowSpy: jest.SpyInstance<number, []>;
 beforeEach(() => { nowSpy = jest.spyOn(Date, 'now').mockReturnValue(NOW_S * 1000); });
 afterEach(() => nowSpy.mockRestore());
 
-async function seedCorolla(DB: Repo) {
+async function seedCorolla(DB: Repo, opts: { detectorsRanTo?: number } = {}) {
+  // R-FINAL: a hold is released only once the board's data-quality detectors have judged its window
+  // (src/lib/dq's mark); here they have run up to "now" unless a test says otherwise.
+  await DB.setSyncWatermark('dq:detected', COROLLA, opts.detectorsRanTo ?? NOW_S);
   await DB.createVehicle({ id: VID, name: 'Silverback Corolla' });
   await DB.upsertDevice({ device_id: COROLLA, vehicle_id: VID, transport: 'ble', firmware: '0.46.0' });
   const starts = (fx.starts as any)[COROLLA] as number[];
@@ -111,6 +114,8 @@ describe('a held route, decided by the board\'s own log', () => {
     await DB.insertSamples(COROLLA, logIn(REAL[1] + 199_000, REAL[1] + 201_000));
     await sync.syncToCloud();
     expect(cloud.rows('location_points')).toHaveLength(1);
+    // The first sign-in's sync resets this phone's marks (sync_state is per account); the detectors' mark with them.
+    await DB.setSyncWatermark('dq:detected', COROLLA, NOW_S);
 
     const id = await heldSession(DB, holds, REAL);
     const n = fixesIn(REAL).length;
@@ -149,7 +154,7 @@ describe('R-A1 review: nothing live is final, and a verdict follows its evidence
     expect((await DB.listLocations(COROLLA, REAL[0], REAL[0] + 120)).length).toBe(fixesIn([REAL[0], REAL[0] + 120]).length);
   });
 
-  it('a "not the car\'s" made on stale-clock rows is judged again when a CLOCK_SHIFTED annotation arrives: then the car\'s', async () => {
+  it('stale-clock rows over a real drive: its crank record keeps it pending (never "not the car\'s"); a CLOCK_SHIFTED annotation then makes it the car\'s', async () => {
     const { DB, holds } = load(null);
     await seedCorolla(DB);
     const night = (fx as any).corollaNight_20261119.log as number[][];
@@ -164,8 +169,10 @@ describe('R-A1 review: nothing live is final, and a verdict follows its evidence
     const id = holds.holdIdOf(COROLLA, run.fromS * 1000);
     for (let t = run.fromS; t <= run.toS; t += 30) await DB.recordHeldLocation(id, COROLLA, { epochS: t, lat: 33, lng: -96.6 });
     await DB.closeRouteHold(id, run.toS + 300);
-    expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['not-car']);
-    expect(await holds.resolveRouteHolds(COROLLA)).toEqual([]);              // same evidence: not judged again
+    // R-FINAL: the drive's own start (crank_events, 21:56Z) is in the window, so the stale rows that look parked
+    // there cannot make it "not the car's" - it waits.
+    expect(await holds.resolveRouteHolds(COROLLA)).toEqual([]);
+    expect((await DB.getRouteHold(id))!.verdict).toBe('pending');
     await DB.upsertAnnotation({
       id: `${COROLLA}:CLOCK_SHIFTED:${B - OFF}`, device_id: COROLLA, kind: 'CLOCK_SHIFTED', from_s: B - OFF, to_s: C - OFF - 1,
       source: 'detector', detector: 'detectClock', detector_version: 1, params: { offset_s: OFF }, note: null,
@@ -186,6 +193,62 @@ describe('R-A1 review: nothing live is final, and a verdict follows its evidence
     await DB.insertSamples(COROLLA, [{ epochS: GHOST[0] + 1500, volts: 13.8, amps: 2, tempC: 20, soc: null }]);
     expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['pending']);
     expect((await DB.getRouteHold(id))!.verdict).toBe('pending');
+  });
+});
+
+describe('R-FINAL: a release is one-way, so it waits for the data-quality detectors', () => {
+  it('the routes module and the dq runner name the same mark', () => {
+    const { holds } = load(null);
+    let dq!: typeof import('../src/lib/dq');
+    jest.isolateModules(() => { dq = require('../src/lib/dq'); });
+    expect(holds.DQ_MARK_SCOPE_ID).toBe(dq.DQ_MARK_SCOPE);
+  });
+
+  it('floor-stamped charging rows from a power-loss boot inside a held ghost window: pending until the detectors have run, then not the car\'s', async () => {
+    const { DB, holds } = load(null);
+    await seedCorolla(DB, { detectorsRanTo: GHOST[0] - 3600 });
+    const id = await heldSession(DB, holds, GHOST);
+    await DB.insertSamples(COROLLA, logIn(GHOST[0] - 1800, GHOST[1] + 1800));
+    // A 0.46.x board after a power loss: 4 minutes of charging rows stamped from the stale clock floor, which falls
+    // inside the parked window (the rows are really from a later drive).
+    const FLOOR = GHOST[0] + 1200;
+    const block = Array.from({ length: 25 }, (_, i) => ({ epochS: FLOOR + i * 10 + 5, volts: 14.05, amps: 12, tempC: 20, soc: null }));
+    await DB.insertSamples(COROLLA, block);
+    // On its face the window now holds an engine run - but the detectors have not judged it yet: no release.
+    expect(await holds.resolveRouteHolds(COROLLA)).toEqual([]);
+    expect((await DB.getRouteHold(id))!.verdict).toBe('pending');
+    expect(await DB.listLocations(COROLLA, 0, 2e9)).toEqual([]);
+    // detectClock places the block (an INTERLEAVED span over it: the rows' time is not their own) and the mark passes.
+    await DB.upsertAnnotation({
+      id: `${COROLLA}:INTERLEAVED:${FLOOR}`, device_id: COROLLA, kind: 'INTERLEAVED', from_s: FLOOR, to_s: FLOOR + 250,
+      source: 'detector', detector: 'detectClock', detector_version: 2, params: null, note: null,
+      retracted_at: null, created_at: NOW_S, updated_at: NOW_S,
+    });
+    await DB.setSyncWatermark('dq:detected', COROLLA, NOW_S);
+    // The real rows still bracket it, but the left-out ones mean it cannot be called parked either.
+    expect(await holds.resolveRouteHolds(COROLLA)).toEqual([]);
+    expect((await DB.getRouteHold(id))!.verdict).toBe('pending');
+    expect(await DB.listLocations(COROLLA, 0, 2e9)).toEqual([]);
+  });
+
+  it('log reads around a window are widened by the largest live clock shift (ce4a 11-10: 4,936 s)', () => {
+    const { holds } = load(null);
+    const a = (offset: unknown, retracted: number | null = null) => ({ id: 'x', device_id: COROLLA, kind: 'CLOCK_SHIFTED',
+      from_s: 1, to_s: 2, source: 'detector', detector: 'detectClock', detector_version: 2, params: { offset_s: offset },
+      note: null, retracted_at: retracted, created_at: 1, updated_at: 1 }) as any;
+    expect(holds.maxClockShiftS([a(4936), a(-261), a(9999, 5), a('x')])).toBe(4936);
+    expect(holds.maxClockShiftS([])).toBe(0);
+  });
+
+  it('a real drive held the same way is released as soon as the detectors have covered its window', async () => {
+    const { DB, holds } = load(null);
+    await seedCorolla(DB, { detectorsRanTo: REAL[1] });          // short of to_s + SESSION_GAP_S
+    const id = await heldSession(DB, holds, REAL);
+    await DB.insertSamples(COROLLA, logIn(REAL[0] - 1800, REAL[1] + 1800));
+    expect(await holds.resolveRouteHolds(COROLLA)).toEqual([]);
+    await DB.setSyncWatermark('dq:detected', COROLLA, REAL[1] + 600);
+    expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['car']);
+    expect((await DB.getRouteHold(id))!.verdict).toBe('car');
   });
 });
 
