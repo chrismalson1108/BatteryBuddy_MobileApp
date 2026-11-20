@@ -5970,6 +5970,19 @@
    "looserIs": "any-change",
    "why": "OPEN_WORK E45 (detectInterleave v5, streamTracker rule 5 'LOAD EDGES'). Rule 5 accepts an off-cadence step at a parked load edge (the current crossing PARKED_LOAD_A between two rows below CHARGING_VOLTS at that step or the next) when it is at most ONE_STREAM_LOAD_GAP_MAX_S (the 10 s cadence + the firmware's 10 s edge rate limit + 1 s), and skips the voltage leg on such a step when a load is on one side. Larger exempts more steps; a different threshold moves which steps count. This is a LOOSENING of rule 5 (named in the E45 PR): on every board's full history, whole and in truncated views, it changes only the two v4 rows the E44 verifier found false (cfae 2026-11-17 05:53:04, ce4a 2026-11-14 22:59:41). Residual risk pinned in __tests__/interleaveLoadEdge.test.ts.",
    "addedBy": "E45 A5 (2026-11-20)"
+  },
+  {
+   "id": "clock.floorStamp",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_FLOOR_STAMP",
+   "value": {
+    "FLOOR_BOOT_ROW_REACH_S": 60,
+    "FLOOR_BOOT_ROW_RUN_S": 13,
+    "FLOOR_LIFE_SLACK_S": 2
+   },
+   "looserIs": "any-change",
+   "why": "OPEN_WORK E45 (detectClock v2, rule 3 floor-stamp). How far after a boot its own boot row on the true clock is looked for (a shorter reach misses it and re-times rows on a clock that was right), how far back one boot's rows with no temperature are walked, and the slack on the boot's life that bounds the floor rows. Either direction trades a missed block for right-clock rows re-timed, so any change needs the full-history comparison re-run (__tests__/dqFloorStamp.test.ts and the E45 PR's list of decisions).",
+   "addedBy": "E45 A5 (2026-11-20)"
   }
  ]
 }
