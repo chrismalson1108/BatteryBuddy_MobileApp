@@ -355,8 +355,8 @@ describe('the export\'s ocv_readings source column', () => {
   });
 
   it('the export documents what rested_s means from 0.47.0', () => {
-    const readme = buildExport(sel, input([row(43_200, '0.47.0')])).find((x) => /README/i.test(x.name));
-    if (readme) expect(new TextDecoder().decode(readme.data)).toMatch(/0\.47\.0 is QUIET/);
+    const readme = buildExport(sel, input([row(43_200, '0.47.0')])).find((x) => x.name === 'README.txt')!;
+    expect(new TextDecoder().decode(readme.data)).toMatch(/12-hour reading from firmware 0\.47\.0: QUIET/);
   });
 });
 
