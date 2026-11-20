@@ -18,8 +18,9 @@
  *   - sessionVerdict: a window of fixes is the car's ('car') only when the
  *     board's own log shows the engine running across it - a run the trips
  *     derivation accepts (>= CHARGING_VOLTS sustained for MIN_DRIVE_S); it is
- *     NOT the car's ('not-car') only when the log covers the whole window and
- *     never reaches CHARGING_VOLTS; anything else is 'pending'.
+ *     NOT the car's ('not-car') only when the log brackets the whole window
+ *     with no gap over LOG_COVER_GAP_S and never reaches CHARGING_VOLTS;
+ *     anything else is 'pending'.
  *   - attributeFixes: the read-side filter for fixes already stored (the cloud
  *     holds every ghost uploaded before this build, and a phone still on an
  *     older build keeps adding them): a cluster of fixes whose verdict is
@@ -88,15 +89,22 @@ export function sessionVerdict(
 ): RouteVerdict {
   const lo = fromS - EVIDENCE_MARGIN_S, hi = toS + EVIDENCE_MARGIN_S;
   if (engineRuns(log).some((r) => r.fromS <= hi && r.toS >= lo)) return 'car';
-  const rows = log.filter((r) => r.epoch_s >= lo && r.epoch_s <= hi && Number.isFinite(r.volts));
-  if (rows.length) {
-    if (rows.some((r) => r.volts >= CHARGING_VOLTS)) return 'pending';
-    let prev = fromS;
-    for (const r of rows) {
-      if (r.epoch_s - prev > LOG_COVER_GAP_S) return 'pending';
-      prev = Math.max(prev, r.epoch_s);
+  const finite = log.filter((r) => Number.isFinite(r.volts));
+  if (finite.some((r) => r.epoch_s >= lo && r.epoch_s <= hi)) {
+    // ⚠️ BRACKETED, NOT MERELY TOUCHED: a row at or before the window's start and one at or after its end, and
+    // every gap between them inside LOG_COVER_GAP_S. One row in the window of an hourly log says nothing about
+    // the hour around it.
+    let a = -1, b = -1;
+    for (let i = 0; i < finite.length; i++) {
+      if (finite[i].epoch_s <= lo) a = i;
+      if (b < 0 && finite[i].epoch_s >= hi) b = i;
     }
-    return toS - prev > LOG_COVER_GAP_S ? 'pending' : 'not-car';
+    if (a < 0 || b < 0) return 'pending';
+    for (let i = a; i <= b; i++) {
+      if (finite[i].volts >= CHARGING_VOLTS) return 'pending';
+      if (i > a && finite[i].epoch_s - finite[i - 1].epoch_s > LOG_COVER_GAP_S) return 'pending';
+    }
+    return 'not-car';
   }
   // Pruned: every hour the window touches must be summarised, and never charging.
   const byHour = new Map(hours.map((h) => [h.hour_s, h] as const));

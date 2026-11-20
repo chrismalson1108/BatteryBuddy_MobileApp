@@ -1058,6 +1058,8 @@ export function endDrive(deviceId?: string): Promise<void> {
  * stored deadline it already granted.
  */
 export function noteLinkLost(deviceId?: string): void {
+  // E45: no longer linked, so no longer "beside the parked car" (the GEOFENCE_TASK's left-without-the-car test).
+  if (deviceId) lastParkedFrameMs.delete(deviceId); else lastParkedFrameMs.clear();
   void serial(async () => {
     const s = await load();
     if (!s || otherBoard(s, deviceId)) return;
