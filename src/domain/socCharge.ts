@@ -453,7 +453,9 @@ export function countWindowFromLog(
 function boardInapplicable(b: BoardCountInput): string | null {
   if (!rawStateMeaning(b.firmware).anchorByte) return 'the monitor\'s firmware does not report how its count was anchored (0.34.0 or later does)';
   if (!b.anchored) return 'the monitor\'s count is not anchored';
-  if (b.predatesBattery === true) return 'the monitor\'s count is anchored on a reading from before this battery was installed';
+  // E45: "may be" - the anchor age is an upper bound (and code 63 is "155 h or more, or not known"), so this says only
+  // that it cannot be shown to be newer than the install, never that it is older.
+  if (b.predatesBattery === true) return 'the monitor\'s count may be anchored on a reading from before this battery was installed';
   if (b.anchorKind == null) return 'the monitor did not say how its count was anchored';
   if (!finite(b.soc)) return 'the monitor sent no count';
   return null;

@@ -71,7 +71,11 @@ describe('crankRow', () => {
     // appB:APP-BATT item 6. `?? current?.id` re-attributed every unassigned
     // crank to whichever battery is current at push time, so a replacement
     // inherited the worn battery's history in the mirror.
-    expect(sync.crankRow(crank(1, { batteryId: null }), DEV, OWNER).battery_id).toBeNull();
+    // E45 (review R-A2): none is sent as NO battery_id key, not as NULL, so a crank re-sent after its push mark moved
+    // back cannot wipe an attribution the mirror's copy carries; an insert still takes the column's NULL default.
+    const none = sync.crankRow(crank(1, { batteryId: null }), DEV, OWNER);
+    expect('battery_id' in none).toBe(false);
+    expect(none.battery_id ?? null).toBeNull();
     expect(sync.crankRow(crank(1, { batteryId: 'bat-old' }), DEV, OWNER).battery_id).toBe('bat-old');
   });
 

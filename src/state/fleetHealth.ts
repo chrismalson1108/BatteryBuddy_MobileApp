@@ -35,6 +35,10 @@ import { preliminaryEol, type PreliminaryEol } from '../domain/eolPreliminary';
 import { historyAnchors, preCrankLogAnchors } from '../lib/crankAnchors';
 import { backfillCaptureRevs, markCrankContext, markFrozenAnchors, markFrozenTemps } from '../lib/tempHealth';
 
+/** E45 (d): the end-of-life card's wording while health is on the learned basis. */
+export const EOL_WITHHELD_LEARNED = 'Not enough history on this battery yet: its health is measured against its own first starts '
+  + 'after it was fitted, and where it stands against the replace line needs a longer record of this battery.';
+
 export interface VehicleHealthArgs {
   vehicle: DB.VehicleRow;
   battery: DB.BatteryRow | null;
@@ -58,6 +62,12 @@ export interface VehicleHealth {
    * computeSoh here; carried out so every other figure graded against this battery (the history) can use the same.
    */
   learnedReference: LearnedReference | null;
+  /**
+   * E45 (d), the lead's decision on review R-A2: why the end-of-life card is withheld, or null. A health figure on the
+   * learned basis reads ~100 % by construction, while the card's replace line rides on the rated rule of thumb ("implied
+   * 502 CCA, 83 % of the line" on 1c8f5733cfae's new battery) - two verdicts on two references. Withheld instead.
+   */
+  eolWithheld: string | null;
   /** Read here and handed to vehicleCharge, which used them in the same pass before the split. */
   chem: Chemistry;
   ocv: DB.OcvRow[];
@@ -220,7 +230,7 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
     // first starts (strict attribution: only ITS cranks, from the swap on). Re-cranks are judged against every crank
     // of the board and of the merged boards.
     learned = learnedReference({
-      cranks: marked, chemistry: chem, installedAt: battery.installed_at, createdAt: battery.created_at,
+      cranks: marked, chemistry: chem, installedAt: battery.installed_at,
       replacedAtS: batteryStartS, anchors: crankAnchors,
       deviceCranks: [...deviceCranks, ...(earlier?.cranks ?? []).map((c) => ({ seq: c.seq, epochS: c.epochS }))],
     });
@@ -253,7 +263,7 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
     });
     // ⚠️ ONLY BESIDE A HEADLINE. computeSoh fills resistance even when it refuses one (a single start, an unknown capture),
     // and this card must not give a verdict the health figure above it withheld.
-    eol = soh.band === 'unknown' ? null : preliminaryEol({
+    eol = soh.band === 'unknown' || soh.basis === 'learned' ? null : preliminaryEol({
       rNowOhm: soh.resistance, rRef: battery.baseline_resistance, ratedCca: battery.rated_cca, chemistry: chem, cranks: marked,
       anchors: crankAnchors, boundaries: [...setupBoundaries(await annotationsOf(device.device_id), device.device_id), ...(earlier?.setups ?? [])],
       band: soh.band,
@@ -261,5 +271,9 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
     changeSinceStart = changeSinceMonitoringBegan(marked, chem, crankAnchors);
     try { await backfillCaptureRevs(device.device_id, all, timeline); } catch { /* retried next refresh */ }
   }
-  return { soh, sohProvisional, crankAnchors, wear, eol, changeSinceStart, learnedReference: learned, chem, ocv, nowS };
+  // E45 (d): a figure on the learned basis (headline or provisional) has no end-of-life card yet, and says why.
+  const onLearned = soh?.basis === 'learned' || (learned != null && sohProvisional?.q?.caps.includes('learned-basis') === true);
+  const eolWithheld = onLearned ? EOL_WITHHELD_LEARNED : null;
+  if (onLearned) eol = null;
+  return { soh, sohProvisional, crankAnchors, wear, eol, eolWithheld, changeSinceStart, learnedReference: learned, chem, ocv, nowS };
 }

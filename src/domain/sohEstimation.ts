@@ -30,7 +30,7 @@ import { DQ_POLICY, isDqKind, type DqAnnotation, type DqKind } from './dataQuali
 import { cdrCurveUncertainty, crankRTerms, medianInterval, settlingBoundV, sohTerms, type SohTermArgs } from './bands';
 import { qualify, type Cap, type Qualified, type Term } from './qualifier';
 import { appSegment, isUncheckedSegment } from './firmwareTimeline';
-import { RESTART_R_BIAS, SOC_R_EFFECT } from './provenance';
+import { LEARNED_REF_HIGH_MAX, RESTART_R_BIAS, SOC_R_EFFECT } from './provenance';
 import { ROLLUP_PARKED_N, type RestClass } from './restClass';
 import {
   CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_CUTOFF_V, SOH_REFERENCE_V, cdrTempFactor,
@@ -508,8 +508,8 @@ export interface CrankMarks {
   /** SOH-7, restClass.restedStart. ABSENT = the caller did not classify (deprecated, see computeSoh). */
   restClass?: RestClass;
   /**
-   * E45 (c): true on an 'unknown' restClass that can never become 'rested' (restClass.restUnknownIsFinal: REST_8H
-   * clear, the log alone says rested, the log reaches past the crank). Still not rested - it enters no rested figure -
+   * E45 (c): true on an 'unknown' restClass that can never become 'rested' (restClass.restUnknownIsFinal: the
+   * record's REST_8H bit is clear). Still not rested - it enters no rested figure -
    * but it is DECIDED, so the commissioning baseline's decidedEarliest does not wait on it for ever. Absent = false.
    */
   restFinal?: boolean;
@@ -1310,12 +1310,15 @@ export const LEARNED_MAX_STARTS = 20;
 /** E45 (d): only starts this soon after installed_at are "when new" (store.ts NEW_ENOUGH_S, the commissioning rule). */
 export const LEARNED_WINDOW_S = 60 * 86400;
 /**
- * E45 (d): the battery row must have been created this close to its installed_at - "recorded when it was fitted".
- * The replace flow defaults installed_at to the moment of recording (commission.tsx), so a swap recorded at the car
- * passes with seconds to spare (1c8f5733cfae's new battery: 35 s); a battery entered later with a back-dated install
- * (199 days to 5 years apart for 8 of the 11 batteries in the mirror on 2026-11-20) does not, and its first monitored
- * starts are not "new". The two others recorded at install (the bench board's, 6.4 h; the simulator's, 61 s) replaced
- * nothing, so the predecessor test refuses them.
+ * E45 (d): the swap must have been RECORDED this close to the new battery's installed_at - "recorded when it was
+ * fitted". The moment of recording is the predecessor's removed_at (attributionStart: the phone's clock in
+ * replaceBattery), and the replace flow defaults installed_at to that same moment (commission.tsx), so a swap recorded
+ * at the car passes with seconds to spare (1c8f5733cfae: 35 s); a replacement entered later with a back-dated install
+ * date does not, and its first monitored starts are not "new".
+ *
+ * ⚠️ NOT batteries.created_at (review R-A2, should-fix 3): pre-E45 pulls restamped it with the pulling phone's clock
+ * and every launch pushes every battery row, so the mirror's created_at has flipped between phones (E44 read
+ * 19:00:58Z, 2026-11-20 reads 18:56:02Z). removed_at is written once, by the phone that recorded the swap.
  */
 export const LEARNED_RECORDED_WITHIN_S = 7 * 86400;
 /** E45 (d): another crank of the board this close (either side) makes a start a re-crank, out of the set. */
@@ -1335,7 +1338,7 @@ export interface LearnedReference {
   /** Starts in the set, and their seqs oldest first. */
   n: number;
   seqs: number[];
-  /** How many of them were NOT after 8 h of rest (restarts read RESTART_R_BIAS low: a one-sided term). */
+  /** How many of them were NOT after 8 h of rest (bands.sohTerms' two-sided 'learned-restart-offset' then applies). */
   restarts: number;
   /** The capture segment the set is from (crankSegmentKey); only a headline of the same segment uses it. */
   segment: string;
@@ -1347,9 +1350,13 @@ export interface LearnedReferenceArgs {
   /** The battery's marked cranks (restClass, captureRev, dq marks), any order. */
   cranks: readonly GradedCrank[];
   chemistry: Chemistry;
-  /** The battery row: when it was fitted and when it was recorded. */
+  /** The battery row's installed_at. */
   installedAt: number | null | undefined;
-  createdAt: number | null | undefined;
+  /**
+   * DEPRECATED, IGNORED (review R-A2): batteries.created_at is not stable across phones. "Recorded at install" is
+   * judged on replacedAtS instead. Kept so callers written against the first version still compile.
+   */
+  createdAt?: number | null | undefined;
   /** attributionStart: when the previous battery was recorded removed; null = no predecessor, nothing is learned. */
   replacedAtS: number | null | undefined;
   /** Rested anchors for the SOC gate (the headline's). */
@@ -1366,7 +1373,7 @@ export interface LearnedReferenceArgs {
  *
  * WHO LEARNS (all of): a predecessor battery recorded removed (replacedAtS - the firmware learns only after a swap
  * too: a first commissioning says nothing about the battery being new, and a "new" R measured on a worn battery
- * would publish 100 % for it); the battery row created within LEARNED_RECORDED_WITHIN_S of installed_at.
+ * would publish 100 % for it); that swap recorded within LEARNED_RECORDED_WITHIN_S of the new battery's installed_at.
  *
  * THE SET: the first LEARNED_MIN_STARTS..LEARNED_MAX_STARTS starts at or after max(installed_at, replacedAtS) and
  * within LEARNED_WINDOW_S of installed_at that are measurement-grade (isMeasurementGrade, the headline's gate), not a
@@ -1378,19 +1385,20 @@ export interface LearnedReferenceArgs {
  *
  * THE FIGURE: the median R25 of the set, with its rank interval (the set's scatter). Its uncertainty in the health
  * figure is bands.sohTerms' 'learned-scatter' (that interval) plus, when any start of the set is a restart,
- * 'learned-restart-offset': soaked starts read +4.57 % R over warm restarts at the same temperature (RESTART_R_BIAS,
- * 733a, B2.2), so a reference learned from restarts may sit up to that much LOW and health read low by it. Pure.
+ * 'learned-restart-offset', TWO-SIDED: the reference may sit HIGH by up to LEARNED_REF_HIGH_MAX (8.4 %: E44 on this
+ * very battery - restarts up to +8.4 % over that morning's cold start, and its rested starts #40/#45/#49 2.8-6.8 %
+ * below the 4.716 mOhm learned from restarts), so health may be overstated by that; or LOW by up to RESTART_R_BIAS
+ * (+4.57 %, soaked over warm on 733a, B2.2), so health may be understated by that. Pure.
  *
  * Returns null when the battery does not qualify or has too few starts: the rated basis stays.
  */
 export function learnedReference(a: LearnedReferenceArgs): LearnedReference | null {
   if (!isChemistry(a.chemistry)) return null;
   const inst = a.installedAt;
-  const made = a.createdAt;
   const swap = a.replacedAtS;
   if (inst == null || !Number.isFinite(inst) || inst <= 0) return null;
-  if (made == null || !Number.isFinite(made) || Math.abs(made - inst) > LEARNED_RECORDED_WITHIN_S) return null;
   if (swap == null || !Number.isFinite(swap) || swap <= 0) return null;
+  if (Math.abs(swap - inst) > LEARNED_RECORDED_WITHIN_S) return null;
   const fromS = Math.max(inst, swap);
   const untilS = inst + LEARNED_WINDOW_S;
   const board = (a.deviceCranks ?? a.cranks)
@@ -1814,7 +1822,8 @@ export function computeSoh(input: SohInput): SohResult {
     factors.push({
       label: 'Reference',
       value: `learned from this battery's first ${L.n} starts after it was fitted (${(L.r25Lo * 1000).toFixed(2)}-${(L.r25Hi * 1000).toFixed(2)} mΩ)`
-        + (L.restarts ? `; ${L.restarts} of them within 8 h of a drive, which read up to ${(RESTART_R_BIAS * 100).toFixed(1)} % low` : ''),
+        + (L.restarts ? `; ${L.restarts} of them within 8 h of a drive, which can read up to ${(LEARNED_REF_HIGH_MAX * 100).toFixed(1)} % above or ${(RESTART_R_BIAS * 100).toFixed(1)} % below starts after 8 h of rest` : '')
+        + `. Learned only over the first ${LEARNED_WINDOW_S / 86400} days after fitting, and it assumes the battery was new then`,
       impact: 0,
       state: 'context',
     });

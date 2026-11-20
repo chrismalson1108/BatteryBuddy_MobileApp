@@ -30,7 +30,7 @@ import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import { PHONE_LIVE_SOC_METHOD, capacityFor, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, pickSocSeed, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ChangeSinceStart, type LearnedReference, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
 import type { WearTrend } from '../domain/wearTrend';
-import { batteryChargeFromS, type ShownRest } from '../domain/shownCharge';
+import { batteryChargeFromS, socStateForBattery, type ShownRest } from '../domain/shownCharge';
 import type { PreliminaryEol } from '../domain/eolPreliminary';
 import { gapShowsActivity, type ChargeInputs } from '../domain/socCharge';
 import { pointRuleZeroed } from '../domain/zeroState';
@@ -114,6 +114,8 @@ export interface VehicleSummary {
   changeSinceStart?: ChangeSinceStart | null;
   /** E45 (d): the battery's learned new-battery reference (fleetHealth), so the history grades against it too. */
   learnedReference?: LearnedReference | null;
+  /** E45 (d): why the end-of-life card is withheld (fleetHealth EOL_WITHHELD_LEARNED), or absent. */
+  eolWithheld?: string | null;
   /**
    * E45 (b): when the current battery's charge readings begin (shownCharge.batteryChargeFromS), for a replaced
    * battery; absent for a vehicle's first. fleetCharge already left older inputs out of this summary; the screens'
@@ -2179,6 +2181,14 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     dropCheck();
     const seedBattery = vehicleId ? await DB.currentBattery(vehicleId) : null;
     const seedChem = (seedBattery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+    // ⚠️ E45 (b): NO SEED FROM BEFORE THE CURRENT BATTERY. The board republishes the removed battery's rest as its
+    // lastOcv until it re-anchors (1c8f5733cfae: the 11-15 17:12Z 12.509 V rest, four days after the swap), and the
+    // stored rows and the persisted count can be older still. A replaced battery's seeds start at
+    // shownCharge.batteryChargeFromS; a vehicle's first battery has no boundary.
+    const seedFromS = seedBattery && vehicleId
+      ? batteryChargeFromS(seedBattery.installed_at, await DB.attributionStart(seedBattery.id, vehicleId).catch(() => null)) : null;
+    const ownBatteryAt = (t: number | null | undefined) => seedFromS == null || (t != null && Number.isFinite(t) && t >= seedFromS);
+    const persistedOwn = socStateForBattery(persistedCapped, seedFromS);
 
     /* ---- a live seed from the board's own estimator, read right now ----- *
      * ⚠️ TRIED BEFORE THE LOCAL-DB FALLBACK, NOT INSTEAD OF persisted. The
@@ -2200,7 +2210,8 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     try {
       const raw = await transport.readRawState();
       if (raw) {
-        liveSeed = seedSocFromLiveEstimator(raw, seedChem, Math.floor(Date.now() / 1000), await liveSeedTemp(info.deviceId, raw));
+        liveSeed = ownBatteryAt(raw.lastOcvEpoch)
+          ? seedSocFromLiveEstimator(raw, seedChem, Math.floor(Date.now() / 1000), await liveSeedTemp(info.deviceId, raw)) : null;
         liveRaw = raw;
       }
     } catch { /* an unreadable live frame just leaves the local/DB seed as the answer */ }
@@ -2232,7 +2243,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
         // one, because the newest row overall can be the too-early one while
         // an adequately-rested one from the same rest sits right behind it.
         const ocv = await DB.listOcv(info.deviceId, 0, 10);
-        const settled = ocv.find((r) => (r.rested_s ?? 0) >= SETTLED_REST_S) ?? null;
+        const settled = ocv.find((r) => (r.rested_s ?? 0) >= SETTLED_REST_S && ownBatteryAt(r.epoch_s)) ?? null;
         // ⚠️ THE SAME GUARDED SEED AS refreshFleet (W1-071). This site seeded
         // from a row of ANY age with secondsSinceAnchor reset to 0, so a fresh
         // phone could show a weeks-old voltage as "Confirmed - Measured at
@@ -2243,9 +2254,9 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
       } catch { /* an unreadable anchor just leaves the gauge honest at '—' */ }
     }
     dropCheck();
-    const picked = pickSocSeed(persistedCapped, liveSeed, fallbackSeed);
+    const picked = pickSocSeed(persistedOwn, liveSeed, fallbackSeed);
     // The count rides with the freshest anchored count among the candidates (B3.2).
-    let count = freshestCount(persistedCapped, liveSeed, fallbackSeed);
+    let count = freshestCount(persistedOwn, liveSeed, fallbackSeed);
     // ⚠️ B5.5 (review round 6): A COUNT SEEDED FROM A REST A DATA-QUALITY WINDOW EXCLUDES ANCHORS NOTHING
     // (countSeedExclusion, fleetCharge's rule), whichever candidate it came from; recheckCountSeed judges it again
     // after the first sync. Unreadable annotations here: none (as fleetCharge reads them); the recheck fails closed.
@@ -2258,8 +2269,8 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     seedRecheck.delete(info.deviceId);
     countSeedRecheck.delete(info.deviceId);
     countGapRecheck.delete(info.deviceId);
-    const fromPersisted = !!persistedCapped?.count?.anchored && persistedCapped.count.anchorEpochS === count.anchorEpochS
-      && persistedCapped.count.anchorKind === count.anchorKind;
+    const fromPersisted = !!persistedOwn?.count?.anchored && persistedOwn.count.anchorEpochS === count.anchorEpochS
+      && persistedOwn.count.anchorKind === count.anchorKind;
     if (count.anchored) {
       // A persisted count's gap runs from its save - or from an older gap a dropped connect never got to
       // check (socPersist markGapUnverified); a seed's from its reading. The start is persisted until the
@@ -2754,6 +2765,7 @@ async function refreshFleetOnce(): Promise<void> {
       let eol: PreliminaryEol | null = null;
       let legacySeed: SocState | null = null;
       let learnedRef: LearnedReference | null = null;
+      let eolWithheld: string | null = null;
       let chargeFromS: number | null = null;
 
       if (device) {
@@ -2762,6 +2774,7 @@ async function refreshFleetOnce(): Promise<void> {
         const health = await vehicleHealth({ vehicle, battery, device });
         ({ soh, sohProvisional, crankAnchors, wear, eol, changeSinceStart } = health);
         learnedRef = health.learnedReference;
+        eolWithheld = health.eolWithheld;
         let seed: SocState | null | undefined;
         // E45 (b): a replaced battery's charge starts at its install (shownCharge.batteryChargeFromS).
         chargeFromS = battery ? batteryChargeFromS(battery.installed_at, await DB.attributionStart(battery.id, vehicle.id).catch(() => null)) : null;
@@ -2801,7 +2814,7 @@ async function refreshFleetOnce(): Promise<void> {
         } catch { /* a caption, never worth failing the fleet over */ }
       }
 
-      summaries.push({ ...(eol ? { eol } : {}), ...(earlierBoards.length ? { earlierBoards } : {}), ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS, zeroed: moved.device.zeroed ?? null } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, ...(learnedRef ? { learnedReference: learnedRef } : {}), ...(chargeFromS != null ? { chargeFromS } : {}), socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
+      summaries.push({ ...(eol ? { eol } : {}), ...(earlierBoards.length ? { earlierBoards } : {}), ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS, zeroed: moved.device.zeroed ?? null } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, ...(learnedRef ? { learnedReference: learnedRef } : {}), ...(eolWithheld ? { eolWithheld } : {}), ...(chargeFromS != null ? { chargeFromS } : {}), socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
     }
 
     sortFleet(summaries);

@@ -24,7 +24,7 @@ import {
   CHEM_TABLE_V, REST_CAP_H, SETTLING_HORIZON_H, SETTLING_OWN_FACTOR,
   COLD_CURVE, COUNTER_SKILL_DEMONSTRATED, CRANK_R_SIGMA, CURRENT_GAIN, EMA_LAG_V, HEALTH_TEMP_CURVE_FRACTION,
   MEDIAN_INTERVAL, OCV_TEMPCO_BOX, OFFSET_ADC_TYPICAL_K_OUTSIDE_FIT, OFFSET_BOX, OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C,
-  OFFSET_UV, RESTART_R_BIAS, SELF_CURRENT_A,
+  LEARNED_REF_HIGH_MAX, OFFSET_UV, RESTART_R_BIAS, SELF_CURRENT_A,
   SETTLING_KNOTS, SETTLING_MIN_H, SETTLING_RATE_MV_PER_H, SETTLING_UNKNOWN_STOP_MV, SOH_BOX, V_GAIN,
   inOffsetFit, type ProvenanceId,
 } from './provenance';
@@ -620,8 +620,11 @@ export function sohTerms(x: SohTermArgs): Band {
   }
   if (x.basis === 'learned') {
     // E45 (d): R_ref is this battery's own first starts. Its rank interval is the set's scatter: R_ref x (1 + f)
-    // moves R25 / R_ref by 1 / (1 + f). Restarts in the set read up to RESTART_R_BIAS low (733a, B2.2), so the true
-    // rested-equivalent reference may be that much HIGHER: one-sided, health may be that much higher.
+    // moves R25 / R_ref by 1 / (1 + f). With restarts in the set the reference can be wrong either way against the
+    // battery's rested starts (provenance 'learned-restart-offset'): HIGH by up to LEARNED_REF_HIGH_MAX (E44 on the new
+    // Camry battery: restarts up to +8.4 % over that morning's cold start; its rested starts 2.8-6.8 % below the
+    // learned reference), so health may be overstated by that - the alert-suppressing side; LOW by up to
+    // RESTART_R_BIAS (733a), so health may be understated by that.
     const L = x.learned;
     const ok = L != null && finite(L.r25) && L.r25 > 0 && finite(L.r25Lo) && finite(L.r25Hi) && L.r25Lo > 0 && L.r25Hi >= L.r25Lo;
     const fLo = ok ? Math.max(0, 1 - L!.r25Lo / L!.r25) : Infinity;
@@ -630,8 +633,8 @@ export function sohTerms(x: SohTermArgs): Band {
       Number.isFinite(fLo) && fLo < 1 ? Math.max(0, v - scaled(1 / (1 - fLo))) * 100 : Infinity,
       Number.isFinite(fHi) ? Math.max(0, scaled(1 / (1 + fHi)) - v) * 100 : Infinity));
     if (!ok || (L!.restarts > 0)) {
-      terms.push(term('learned-restart-offset', 'Learned partly from starts within 8 h of a drive (soaked starts read +4.6 % R)',
-        0, Math.max(0, scaled(1 / (1 + RESTART_R_BIAS)) - v) * 100));
+      terms.push(term('learned-restart-offset', 'Learned partly from starts within 8 h of a drive (they read up to 8.4 % above or 4.6 % below rested starts)',
+        Math.max(0, v - scaled(1 + LEARNED_REF_HIGH_MAX)) * 100, Math.max(0, scaled(1 / (1 + RESTART_R_BIAS)) - v) * 100));
     }
     caps.push('learned-basis');
   }

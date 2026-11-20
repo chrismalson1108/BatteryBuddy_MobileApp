@@ -187,29 +187,22 @@ export function restedStart(
 }
 
 /**
- * E45 (c): is an 'unknown' rest class FINAL - one that can never become 'rested'? True only when the record's own
- * REST_8H bit is CLEAR (a stamped record, rest8hFromFlags false) while the log alone says 'rested', and the log on the
- * phone reaches PAST the crank (`newestLogS` > t), so the window W was complete when it was judged.
+ * E45 (c): is a rest class FINAL as not-rested - can it never become 'rested'? True exactly when the record's own
+ * REST_8H bit is CLEAR on a stamped record (rest8hFromFlags false).
  *
- * WHY THAT IS FINAL. restedStart returns 'rested' only from a SET bit, or from a log verdict with no bit; a clear bit
- * forbids it outright. No later row, crank record or annotation can set the bit, so the crank can only ever read
- * 'unknown' or (with engine evidence that arrives later) 'restart' - not rested either way. The commissioning baseline
- * takes rested starts only, so such a crank can never displace "the earliest five", and decidedEarliest need not wait
- * for it. 1c8f5733cfae #49 (2026-11-20 14:39:31Z: bit clear, 18.4 h under 5 A in the log) stopped every later crank of
- * the new battery from ever being decided.
+ * WHY THAT IS FINAL. restedStart returns 'rested' only from a SET bit, or from a log verdict when the record has no
+ * bit; a clear bit forbids it outright, whatever the log says. Nothing later changes the bit: rows, crank records and
+ * annotations (A5's INTERLEAVED and CLOCK_SHIFTED included) move only the log's verdict. So such a crank can only ever
+ * read 'unknown' or 'restart' - never rested - and the commissioning baseline, which takes rested starts only, need not
+ * wait for it. 1c8f5733cfae #49 (2026-11-20 14:39:31Z: bit clear, 18.4 h under 5 A in the log) stopped every later
+ * crank of the new battery from ever being decided. (The first version also asked for the log to say rested and to
+ * reach past the crank; review R-A2: narrower than its own reasoning.)
  *
- * NOT the mirror case (bit SET, log 'restart'): a time-excluding annotation written later (INTERLEAVED) turns that log
- * 'unknown', and restedStart then returns 'rested' - it can still resolve, so it is left undecided. Pure.
+ * NOT the mirror case (bit SET, log 'restart'): a time-excluding annotation written later turns that log 'unknown',
+ * and restedStart then returns 'rested' - it can still resolve, so it is left undecided. Pure.
  */
-export function restUnknownIsFinal(
-  c: { seq: number; epochS: number | null; flags: number }, rows: readonly RestLogRow[], ctx: RestClassContext = {},
-  newestLogS: number | null = null,
-): boolean {
-  const t = c.epochS;
-  if (t == null || !Number.isFinite(t) || t <= 0) return false;
-  if (newestLogS == null || !Number.isFinite(newestLogS) || newestLogS <= t) return false;
-  if (rest8hFromFlags(c.flags) !== false) return false;
-  return restFromLog(c, rows, ctx) === 'rested';
+export function restUnknownIsFinal(c: { flags: number | null | undefined }): boolean {
+  return rest8hFromFlags(c.flags) === false;
 }
 
 /** First index whose epoch_s is >= t (lower) or > t (upper), in rows sorted ascending by epoch_s. */

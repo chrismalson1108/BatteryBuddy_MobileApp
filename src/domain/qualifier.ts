@@ -272,7 +272,7 @@ export const CAP_TEXT: Readonly<Record<Cap, { reason: string; remedy: string }>>
     remedy: 'Starts with nothing switched on before the key is turned.',
   },
   'learned-basis': {
-    reason: "measured against this battery's own first starts after it was fitted, not a baseline after 8 h of rest",
+    reason: "measured against this battery's own first starts after it was fitted (its first 60 days, taken as new), not a baseline after 8 h of rest",
     remedy: 'Five starts after 8 h of rest at 21 °C or warmer within 60 days of fitting record a baseline.',
   },
 };

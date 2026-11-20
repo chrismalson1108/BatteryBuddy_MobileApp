@@ -107,8 +107,11 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
   curve's terms (B5.4 review round 2). That puts the mΩ row past the Rough bar at every temperature and the health
   ratio past it except at low health; past the bar a row is shown untiered and "not used".
   E45 (d): a replaced battery's learned reference (the median R25 of its first 5-20 warm starts) carries that set's own
-  rank interval (`learned-scatter`) and, when the set holds restarts, the same soaked-over-warm offset applied to the
-  reference (`learned-restart-offset`); it is capped Estimated (`learned-basis`) and, off 733a, Rough by this box.
+  rank interval (`learned-scatter`) and, when the set holds restarts, a two-sided restart term on the reference
+  (`learned-restart-offset`): up to 8.4 % high (E44 on the new Camry battery: restarts +1.8..+8.4 % over that morning's
+  cold start; its rested starts 2.8-6.8 % below the learned reference; n = 3 mornings, confounded with this curve below
+  25 °C) and up to 4.57 % low (the soaked-over-warm offset above). It is capped Estimated (`learned-basis`) and, off
+  733a, Rough by this box.
 - **Pinned by:** `__tests__/backtest/derivations.backtest.test.ts`, `__tests__/backtest/cranks.backtest.test.ts`, `__tests__/validationLedger.test.ts`
 - **Validated box:** crank board temperature 21-67 °C, 640 CCA / 50 Ah flooded, 733a. Below 21 °C the cold-curve
   term (an assumption, factor 0.5) applies and the figure is Rough.
@@ -661,7 +664,7 @@ B4.8 perturbation range: ambient temperature -20 to 45 °C (the board reaches ab
 | `projection-method-error` | data-fit | 0.0087 | V RMS | 10 | `ocv.projectionRms` | `OCV_BOX` | (i) |
 | `restart-r-bias` | data-fit | 0.0457 | fraction of R (soaked over warm, minus 1) | 42 | `crank.soakedVsWarm` | `SOH_BOX` | (b) |
 | `learned-scatter` | literature | {"alphaPerSide":0.025,"minN":3} | rank interval of the learned R_ref | - | - | `SOH_BOX` | (b) |
-| `learned-restart-offset` | design | 0.0457 | fraction of R_ref (one-sided) | - | - | `SOH_BOX` | (b) |
+| `learned-restart-offset` | design | {"lo":0.084,"hi":0.0457} | fraction of R_ref (two-sided: reference high by up to lo, low by up to hi) | - | - | `SOH_BOX` | (b) |
 | `arrhenius-scatter` | data-fit | 0.137 | fraction (1 sigma) | 68 | `crank.cvPlanAdmitted` | `SOH_BOX` | (b) |
 | `cdr-method-error` | data-fit | 0.131 | V (one-sided, reads high) | 3 | `ocv.cdrMethodErrorMax` | `OCV_BOX` | (i) |
 | `fit-method-error` | data-fit | ocvQuality.FIT_METHOD_ERROR_MV | mV by hours of data (one-sided, reads high) | 10 | `ocv.fitMethodErrorMax` | `OCV_BOX` | (i) (s) |

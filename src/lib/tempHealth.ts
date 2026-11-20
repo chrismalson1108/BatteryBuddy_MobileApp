@@ -386,11 +386,6 @@ export async function markCrankContext(
   let memoKey: string | null = null;
   let fpBase: string | null = null;
   let preRolled: DB.RollupRow[] | null = null;
-  // E45 (c): the newest log row on the phone, so an 'unknown' whose log already reaches past it can be called final.
-  let newestLogS: number | null = null;
-  try {
-    newestLogS = dated.length ? (await DB.latestSample(deviceId, 0))?.epoch_s ?? null : null;
-  } catch { newestLogS = null; }
   try {
     preRolled = dated.length ? (await DB.listRollups(deviceId, from)).filter((h) => h.hour_s <= to) : [];
     memoKey = `${deviceId}|${JSON.stringify(cranks)}`;
@@ -400,7 +395,6 @@ export async function markCrankContext(
       opts.deviceCranks ? opts.deviceCranks.map((c) => `${c.seq}:${c.epochS}`).join(',') : 'self',
       dated.length ? await DB.sampleSpanFingerprint(deviceId, from, to) : '-',
       JSON.stringify(preRolled),
-      String(newestLogS),
     ].join('|');
   } catch { memoKey = null; fpBase = null; preRolled = null; }
   const hit = memoKey != null ? contextMemo.get(memoKey) : undefined;
@@ -491,7 +485,7 @@ export async function markCrankContext(
     // but never kept for the headline to reuse.
     if (verdict !== 'unknown' && opts.deviceCranks && restVerdicts.get(key) !== verdict) { restVerdicts.set(key, verdict); cacheGen++; }
     // E45 (c): an 'unknown' that can never become rested is marked final (decided, still not rested).
-    if (verdict === 'unknown' && restUnknownIsFinal(c, restRows, { cranks: others, hours, timeFaults }, newestLogS)) {
+    if (verdict === 'unknown' && restUnknownIsFinal(c)) {
       return done(c, { ...out, restClass: verdict, restFinal: true });
     }
     return done(c, { ...out, restClass: verdict });

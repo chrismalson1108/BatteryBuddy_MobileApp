@@ -8,7 +8,7 @@ import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { liveEngineWatch } from '../../state/liveEngine';
 import { loadRestInputs, restOcvRows } from '../../state/restInputs';
-import { chargeFigureArgs, shownRests } from '../../domain/shownCharge';
+import { chargeFigureArgs, shownRests, socStateForBattery } from '../../domain/shownCharge';
 import { phoneCountQualified, snapshotZeroed, snapshotZeroForced, voltsCalibratedAt, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
 import { historyAnchors } from '../../lib/crankAnchors';
 import { markCrankContext, markFrozenAnchors, markFrozenTemps, markStartGaps, tempInvalidAtFor } from '../../lib/tempHealth';
@@ -640,7 +640,9 @@ export default function VehicleScreen() {
   }
 
   const { vehicle, battery, soh, device } = summary;
-  const socState = isLive ? liveSoc : summary.socState;
+  // E45 (b): a count anchored before the current battery was installed is never this screen's (the gauge, the methods
+  // panel's phone row) - live or from the summary.
+  const socState = socStateForBattery(isLive ? liveSoc : summary.socState, summary.chargeFromS ?? null);
   // ⚠️ displaySoh, NOT soh.soh. computeSoh returns `soh: NaN` alongside
   // `band: 'unknown'` for insufficient data, so the raw value is never shown.
   // B4.1 (SOH-8, TEM-6(2)): the headline is its Qualified figure, and the
@@ -1514,6 +1516,13 @@ export default function VehicleScreen() {
               </Card>
             ) : null}
           </>
+        ) : summary.eolWithheld ? (
+          <>
+            {/* E45 (d): health on the learned basis has no end-of-life card yet; the row says why. */}
+            <SectionRow testID="vehicle-eol-toggle" title="End of life" summary="Not enough history yet"
+              open={isOpen('eol')} onToggle={() => toggleSection('eol')} />
+            {isOpen('eol') ? <Card><Caption>{summary.eolWithheld}</Caption></Card> : null}
+          </>
         ) : null}
 
         {/* ---------------- technical details ---------------- *
@@ -1729,7 +1738,7 @@ export default function VehicleScreen() {
                   <>
                     <Divider />
                     {/* E45 (d): the reference is this battery's own first starts, and the caption says so. */}
-                    <Caption>{`Measured against this battery's own first ${soh.learned.n} starts after it was fitted, not a rested baseline - Estimated at best until 5 starts after 8 h of rest at 21 °C or warmer record one.`}</Caption>
+                    <Caption>{`Measured against this battery's own first ${soh.learned.n} starts after it was fitted (learned only over its first 60 days, and assuming it was new then), not a rested baseline - Estimated at best until 5 starts after 8 h of rest at 21 °C or warmer record one.`}</Caption>
                   </>
                 ) : null}
               </Card>

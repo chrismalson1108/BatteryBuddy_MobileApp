@@ -71,3 +71,82 @@ test('a replacement learned while connected reaches the board on the next device
   await settle();
   expect(fake.calls.writeConfig).toHaveLength(1);
 });
+
+/* ------------------------------------------------------------------ E45 (b) the connect seed, (d) the real health path */
+
+const toCrank = (c: any) => ({
+  seq: c.seq, uptimeMs: c.uptime_ms, epochS: c.epoch_s, vRest: c.v_rest, vMin: c.v_min, iPeak: c.i_peak,
+  durationMs: c.duration_ms, rInt: c.r_int, ccaEst: c.cca_est, tempC: c.temp_c, sampleCount: c.sample_count, flags: c.flags,
+  bucketMs: c.bucket_ms, prePoints: c.pre_points ?? 0, vMax: c.v_max, iMax: c.i_max, iAtVmin: c.i_at_vmin,
+  tVminMs: c.t_vmin_ms, tIpeakMs: c.t_ipeak_ms, tRecoverMs: c.t_recover_ms, tCatchMs: c.t_catch_ms,
+});
+
+describe('the connect seed never takes the removed battery\'s rest (review R-A2 should-fix 1)', () => {
+  // The board republishes its last rest as lastOcv until it re-anchors: on 1c8f5733cfae the OLD battery's 11-15
+  // 17:12Z 12.509 V 12-hour rest, four days after the swap. A seed is taken only within 12 h of its reading
+  // (MAX_OCV_SEED_AGE_S), so the swap here is moved to 2 h after that rest and the connect to 3 h after it - the
+  // reading, its temperature and the quiet log are the real ones' shape.
+  const REST = 1794762742;
+  const SWAP = REST + 2 * 3600;
+  const AT = REST + 3 * 3600;
+  const oldRest = { anchored: true, lastOcvVolts: 12.5094633102417, lastOcvTempC: 8.4375, lastOcvEpoch: REST, lastOcvRestedS: 43200,
+    reboots: 230, stateSavedAt: REST };
+  let nowSpy: jest.SpyInstance<number, []>;
+  beforeEach(() => { nowSpy = jest.spyOn(Date, 'now').mockReturnValue(AT * 1000); });
+  afterEach(() => nowSpy.mockRestore());
+  async function quietLog(dev: string) {
+    const rows = [];
+    for (let t = REST - 25 * 3600, i = 0; t <= AT - 60; t += 60, i++) {
+      rows.push({ epochS: t, volts: 12.51, amps: -0.03, tempC: 8.4375 + (i % 2) * 0.0625, soc: null });
+    }
+    await h.DB.insertSamples(dev, rows);
+  }
+
+  test('control, the old battery still fitted: the board\'s rest seeds the live state', async () => {
+    const { vid, fake } = await camry([{ ...OLD, removed_at: null }]);
+    await quietLog(fake.info.deviceId);
+    fake.rawState = { ...fake.rawState!, ...oldRest } as never;
+    await h.useApp.getState().connectTo(BLE, vid);
+    await settle();
+    expect(h.useApp.getState().liveSoc?.anchored).toBe(true);
+  });
+
+  test('after the swap: the same republished rest seeds nothing, and the count stays unanchored', async () => {
+    const { vid, fake } = await camry([{ ...OLD, removed_at: SWAP }, { ...NEW, installed_at: SWAP - 35, created_at: SWAP }]);
+    await quietLog(fake.info.deviceId);
+    fake.rawState = { ...fake.rawState!, ...oldRest } as never;
+    await h.useApp.getState().connectTo(BLE, vid);
+    await settle();
+    const live = h.useApp.getState().liveSoc;
+    expect(live?.anchored ?? false).toBe(false);
+    expect(live?.count?.anchored ?? false).toBe(false);
+  });
+});
+
+describe('the real health path on the new battery (fleetHealth through src/db)', () => {
+  test('learned reference, a provisional figure on it, and the end-of-life card withheld with its reason', async () => {
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1795190000 * 1000);
+    try {
+      const { vid, fake } = await camry([OLD, NEW]);
+      const dev = fake.info.deviceId;
+      await h.DB.upsertDevice({ device_id: dev, vehicle_id: vid, transport: 'ble', firmware: '0.46.0' });
+      await h.DB.insertSamples(dev, (FX.samples as number[][]).map(([epochS, volts, amps, tempC]) => ({ epochS, volts, amps, tempC, soc: null })));
+      for (const id of [OLD.id, NEW.id]) {
+        await h.DB.insertCranks(dev, id, FX.cranks.filter((c: any) => c.battery_id === id).map(toCrank) as never);
+      }
+      for (const c of FX.cranks) await h.DB.setCaptureRev(dev, c.seq, c.capture_rev, 'record');
+      expect((await h.DB.reattributeCranksByTime(vid)).map((m: { seq: number }) => m.seq).sort()).toEqual([36, 37]);
+      const FH = require('../src/state/fleetHealth') as typeof import('../src/state/fleetHealth');
+      const vehicle = (await h.DB.getVehicle(vid))!;
+      const battery = (await h.DB.currentBattery(vid))!;
+      const device = (await h.DB.listDevices()).find((d: { device_id: string }) => d.device_id === dev)!;
+      const r = await FH.vehicleHealth({ vehicle, battery, device });
+      expect(battery.id).toBe(NEW.id);
+      expect(r.learnedReference?.seqs).toEqual([38, 39, 41, 42, 43, 46, 48]);
+      expect(r.sohProvisional?.q?.caps).toEqual(expect.arrayContaining(['learned-basis']));
+      expect(r.soh?.legacy.band).toBe('good');
+      expect(r.eol).toBeNull();
+      expect(r.eolWithheld).toBe(FH.EOL_WITHHELD_LEARNED);
+    } finally { nowSpy.mockRestore(); }
+  });
+});

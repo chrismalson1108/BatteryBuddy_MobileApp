@@ -870,6 +870,24 @@ export function coveringBattery(
 }
 
 /**
+ * E45 (a): should a re-key whose battery_id differs from the mirror's be re-sent? Only when this phone's id is the one
+ * time attribution gives (coveringBattery: exactly one battery of the vehicle covers the start). Two phones that
+ * disagree can then never both push: the one whose id the battery intervals back sends, the other does not (and its
+ * own reattributeCranksByTime corrects it); an ambiguous start (no or several covering batteries) is sent by nobody.
+ * A NULL local id is never sent over the mirror's. Pure.
+ */
+export function rekeyBatteryStale(local: string | null, mirror: string | null, covering: string | null): boolean {
+  return local != null && local !== mirror && covering === local;
+}
+
+/** E45 (a): the batteries of the vehicle this device is on (none when it is on no vehicle), for coveringBattery. */
+export async function batteriesOfDevice(deviceId: string): Promise<Pick<BatteryRow, 'id' | 'installed_at' | 'removed_at'>[]> {
+  return (await db()).getAllAsync<Pick<BatteryRow, 'id' | 'installed_at' | 'removed_at'>>(
+    `SELECT b.id, b.installed_at, b.removed_at FROM batteries b
+      JOIN devices d ON d.vehicle_id = b.vehicle_id WHERE d.device_id = ?`, [deviceId]);
+}
+
+/**
  * E45 (a): correct a crank whose battery_id CONTRADICTS the time it was taken - re-stamped with coveringBattery
  * when exactly one battery of the same vehicle covers its epoch and that is not the one it carries.
  *

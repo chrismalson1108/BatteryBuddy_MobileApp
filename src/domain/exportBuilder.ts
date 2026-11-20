@@ -91,8 +91,6 @@ export interface ExportInput {
                rated_ah: number | null; group_size: string | null; brand: string | null;
                installed_at: number | null; baseline_resistance: number | null;
                removed_at?: number | null;
-               /** E45 (d): when the row was recorded (learnedReference asks whether it was recorded when fitted). */
-               created_at?: number | null;
                /** v22 (B1.3): where the CCA rating came from, and its standard. Absent = not recorded. */
                rated_cca_source?: string | null; rating_standard?: string | null }[];
   /**
@@ -1217,7 +1215,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         // E45 (d): the learned new-battery reference, as fleetHealth takes it (every crank of the battery, re-cranks
         // against every crank of the board).
         const learned = learnedReference({
-          cranks: desc, chemistry: b.chemistry as Chemistry, installedAt: b.installed_at, createdAt: b.created_at ?? null,
+          cranks: desc, chemistry: b.chemistry as Chemistry, installedAt: b.installed_at,
           replacedAtS: attributionStartOf(d, b), anchors: anchors.get(b.id) ?? [],
           deviceCranks: grades.map((x) => ({ seq: x.marked.seq, epochS: x.marked.epochS })),
         });

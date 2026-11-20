@@ -968,7 +968,6 @@ const E45_REMOVED = 1794855362;
 const E45_ARGS = { installedAt: 1794855327, createdAt: 1794855362, replacedAtS: E45_REMOVED, ratedCca: 640, readDelayS: 600 } as const;
 function e45Marked(): GradedCrank[] {
   const rows = (E45_SWAP.samples as number[][]).map(([epoch_s, volts, amps]) => ({ epoch_s, volts, amps })).sort((a, b) => a.epoch_s - b.epoch_s);
-  const newest = rows[rows.length - 1].epoch_s;
   const board = (E45_SWAP.cranks as any[]).map((c) => ({ seq: c.seq, epochS: c.epoch_s }));
   return (E45_SWAP.cranks as any[]).filter((c) => c.epoch_s >= E45_REMOVED).map((c) => {
     const k = crank({
@@ -979,7 +978,7 @@ function e45Marked(): GradedCrank[] {
     });
     const w = restLogRows(rows, k.epochS);
     const restClass = restedStart(k, w, { cranks: board });
-    const restFinal = restClass === 'unknown' && restUnknownIsFinal(k, w, { cranks: board }, newest);
+    const restFinal = restClass === 'unknown' && restUnknownIsFinal(k);
     return { ...k, restClass, captureRev: c.capture_rev, dqKinds: [], ...(restFinal ? { restFinal } : {}) } as GradedCrank;
   });
 }

@@ -33,7 +33,7 @@ import {
 import { boardCountFromEstimator } from '../src/domain/socCharge';
 import { chargeFigure, seedSocFromOcv } from '../src/domain/socEstimation';
 import { configWriteBack, newestBatteryRecord, sameRatingAsOutgoing, SAME_RATING_TEXT } from '../src/domain/configWriteBack';
-import { coveringBattery } from '../src/db';
+import { coveringBattery, rekeyBatteryStale } from '../src/db';
 import { fakeConfig } from '../test-utils/fakeTransport';
 import { evaluateAlerts, type AlertContext } from '../src/domain/alerts';
 import { sohTerms } from '../src/domain/bands';
@@ -61,7 +61,6 @@ function toCrank(c: any): CrankEvent {
   };
 }
 const BOARD = FX.cranks.map((c: any) => ({ seq: c.seq, epochS: c.epoch_s }));
-const NEWEST_LOG_S = Math.max(...ROWS.map((r) => r.epoch_s));
 
 /**
  * The new battery's starts (#36-#49 by time), marked as markCrankContext marks them: the rest class from the record's
@@ -72,7 +71,7 @@ function newBatteryMarked(): GradedCrank[] {
     const k = toCrank(c);
     const rows = restLogRows([...ROWS].sort((a, b) => a.epoch_s - b.epoch_s), k.epochS);
     const restClass = restedStart(k, rows, { cranks: BOARD });
-    const restFinal = restClass === 'unknown' && restUnknownIsFinal(k, rows, { cranks: BOARD }, NEWEST_LOG_S);
+    const restFinal = restClass === 'unknown' && restUnknownIsFinal(k);
     return { ...k, restClass, captureRev: c.capture_rev, dqKinds: [], ...(restFinal ? { restFinal } : {}) } as GradedCrank;
   });
 }
@@ -144,6 +143,36 @@ describe('(a) a crank belongs to the battery fitted when it was taken', () => {
     expect(await DB.reattributeCranksByTime(VEH)).toEqual([]);
   });
 
+  test('a removal is sticky: a mirror row whose removed_at came back NULL does not reopen the old battery here', async () => {
+    const OWNER = 'd77728b9-a80a-4036-9af0-b9ae5c0d0034';
+    const cloud = new FakeSupabase({ userId: OWNER, clock: () => Date.now() });
+    // The mirror as a phone holding a pre-E45 copy (removed_at NULL, a newer stamp) would leave it.
+    cloud.seed('vehicles', [{ id: VEH, owner_id: OWNER, name: 'Luke v2.2', archived_at: null, deleted_at: null, merged_into: null, created_at: 1793300884, updated_at: 1793300884 }]);
+    cloud.seed('batteries', [{ ...bat(OLD), removed_at: null, updated_at: 1794900000 }, bat(NEW)]
+      .map((b) => ({ ...b, owner_id: OWNER, baseline_resistance: null, baseline_source: null, notes: null })));
+    const { sync, DB } = load(cloud);
+    await DB.createVehicle({ id: VEH, name: 'Luke v2.2' } as never);
+    for (const b of [bat(OLD), bat(NEW)]) await DB.createBattery({ ...b, vehicle_id: VEH } as never);
+    cloud.fail('batteries', 'upsert', 'refused', 5);              // so the pull, not this phone's push, decides
+    await sync.syncToCloud().catch(() => undefined);
+    expect((await DB.batteryById(OLD))!.removed_at).toBe(REMOVED);
+    expect(await DB.attributionStart(NEW, VEH)).toBe(REMOVED);
+  });
+
+  test('a corrected re-key goes up only from the phone whose id the battery intervals back: no ping-pong', () => {
+    const covering = coveringBattery(crankRow(36).epoch_s, [bat(OLD), bat(NEW)]);
+    expect(covering).toBe(NEW);
+    expect(rekeyBatteryStale(NEW, OLD, covering)).toBe(true);     // the corrected phone sends
+    expect(rekeyBatteryStale(OLD, NEW, covering)).toBe(false);    // the stale phone does not send it back
+    expect(rekeyBatteryStale(NEW, NEW, covering)).toBe(false);
+    expect(rekeyBatteryStale(null, NEW, covering)).toBe(false);   // never a NULL over the mirror's id
+    // An ambiguous start (35 s both cover): nobody sends.
+    const amb = coveringBattery(INSTALLED + 10, [bat(OLD), bat(NEW)]);
+    expect(amb).toBeNull();
+    expect(rekeyBatteryStale(NEW, OLD, amb)).toBe(false);
+    expect(rekeyBatteryStale(OLD, NEW, amb)).toBe(false);
+  });
+
   test('W1-075 the other way, another vehicle\'s battery, and NULL: an old start stamped NEW goes back; the rest are not touched', async () => {
     const { DB } = load(new FakeSupabase({ userId: 'o' }));
     const vid = await DB.createVehicle({ id: VEH, name: 'Camry' } as never);
@@ -172,15 +201,16 @@ describe('(c) #49 is a final unknown and no longer blocks the baseline', () => {
   const k49 = toCrank(crankRow(49));
   const sorted = [...ROWS].sort((a, b) => a.epoch_s - b.epoch_s);
   const rows = restLogRows(sorted, k49.epochS);
-  test('the real record and log: bit clear, the log alone says rested, so restedStart is unknown - and it is final', () => {
+  test('the real record and log: bit clear, the log alone says rested, so restedStart is unknown - and the clear bit makes it final', () => {
     expect(rest8hFromFlags(k49.flags)).toBe(false);
     expect(restFromLog(k49, rows, { cranks: BOARD })).toBe('rested');
     expect(restedStart(k49, rows, { cranks: BOARD })).toBe('unknown');
-    expect(restUnknownIsFinal(k49, rows, { cranks: BOARD }, NEWEST_LOG_S)).toBe(true);
-    // Not final while the log on the phone stops at the crank (its window may still be filling).
-    expect(restUnknownIsFinal(k49, rows, { cranks: BOARD }, k49.epochS)).toBe(false);
-    // A set bit is never final here (a later INTERLEAVED annotation can still make it rested).
-    expect(restUnknownIsFinal({ ...k49, flags: k49.flags | 0x80 }, rows, { cranks: BOARD }, NEWEST_LOG_S)).toBe(false);
+    expect(restUnknownIsFinal(k49)).toBe(true);
+    // Final whatever the log says: a clear bit can never give 'rested' (restedStart), and no annotation moves the bit.
+    expect(restedStart(k49, [], { cranks: BOARD })).not.toBe('rested');
+    // A set bit is never final (a later INTERLEAVED annotation can still make it rested); no bit (pre-0.34) neither.
+    expect(restUnknownIsFinal({ ...k49, flags: k49.flags | 0x80 })).toBe(false);
+    expect(restUnknownIsFinal({ flags: 0 })).toBe(false);
   });
   test('markCrankContext marks it final from the phone\'s own log (the real rows through src/db)', async () => {
     let DB!: typeof import('../src/db');
@@ -257,11 +287,13 @@ describe('(d) the new battery learns its own reference from its first starts', (
     expect(['estimated', 'rough', 'withheld']).toContain(q.tier);
     const scatter = q.terms.find((t) => t.id === 'learned-scatter')!;
     expect(scatter.lo + scatter.hi).toBeGreaterThan(0);
-    // One-sided, upward; at a figure clamped to 100 % there is no room above, so it is 0 here (the mid-range case is
-    // below).
+    // TWO-SIDED (review R-A2 B1): this battery's own rested starts #40/#45/#49 read 6.8/2.8/4.4 % BELOW the
+    // restart-learned reference, so the figure may be overstated - the low side is 8.4 points at 100 % (E44's +8.4 %).
+    // Above, a figure clamped to 100 % has no room, so the high side is 0 here (the mid-range case is below).
     const offset = q.terms.find((t) => t.id === 'learned-restart-offset')!;
-    expect(offset.lo).toBe(0);
+    expect(offset.lo).toBeCloseTo(8.4, 1);
     expect(offset.hi).toBeGreaterThanOrEqual(0);
+    expect(q.lo!).toBeLessThanOrEqual(100 - 8.4);
     const ctx = (r: ReturnType<typeof computeSoh>): AlertContext => ({
       vehicleName: 'Luke v2.2', telemetry: null, socState: null, soh: r, recentCranks: [], installedAt: INSTALLED, lastSeenAt: null, now: 1795190600,
     });
@@ -273,21 +305,24 @@ describe('(d) the new battery learns its own reference from its first starts', (
     const replaced = (b: BatRow) => BATS.filter((o) => o.vehicle_id === b.vehicle_id && o.id !== b.id && o.removed_at != null)
       .reduce<number | null>((m, o) => (m == null || o.removed_at! > m ? o.removed_at! : m), null);
     const qualifies = BATS.filter((b) => learnedReference({
-      cranks: marked, chemistry: Chemistry.Flooded, installedAt: b.installed_at, createdAt: b.created_at, replacedAtS: replaced(b), deviceCranks: BOARD,
+      cranks: marked, chemistry: Chemistry.Flooded, installedAt: b.installed_at, replacedAtS: replaced(b), deviceCranks: BOARD,
     }) != null).map((b) => b.id);
     expect(qualifies).toEqual([NEW]);
     // The old battery (and 733a's, and every battery installed in 2023): no reference, so computeSoh's input is the
     // pre-E45 input and its figure identical.
-    expect(learn({ installedAt: bat(OLD).installed_at, createdAt: bat(OLD).created_at, replacedAtS: null })).toBeNull();
-    // Recorded long after it was fitted, or never replacing anything: no reference.
-    expect(learn({ createdAt: INSTALLED + 8 * 86400 })).toBeNull();
+    expect(learn({ installedAt: bat(OLD).installed_at, replacedAtS: null })).toBeNull();
+    // The swap recorded more than 7 days from the install date (a back-dated replacement), or never replacing
+    // anything: no reference. created_at is not read (it is not stable across phones: review R-A2).
+    expect(learn({ replacedAtS: INSTALLED + 8 * 86400 })).toBeNull();
+    expect(learn({ installedAt: REMOVED - 8 * 86400 })).toBeNull();
+    expect(learn({ createdAt: INSTALLED + 400 * 86400 })).toEqual(L);
     expect(learn({ replacedAtS: null })).toBeNull();
     // A capture segment other than the figure's: the rated basis stays.
     const s = computeSoh({ ...input({ ...L, segment: 'B' }) });
     expect(s.subsets.all.q?.caps ?? []).not.toContain('learned-basis');
   });
 
-  test('the reference terms on a mid-range figure: the set\'s scatter both ways, the restart offset upward only', () => {
+  test('the reference terms on a mid-range figure: the set\'s scatter both ways, the restart offset both ways', () => {
     const t = sohTerms({ precisionLo: 0.78, precisionHi: 0.82, value: 0.8, basis: 'learned', rho: 1.2,
       learned: { r25: L.r25, r25Lo: L.r25Lo, r25Hi: L.r25Hi, restarts: L.restarts }, ratedCcaSource: 'user', chem: Chemistry.Flooded,
       crankTemps: [30, 31, 32], ratedCca: 640, ratedAh: 50, deviceId: DEV, segment: L.segment });
@@ -295,8 +330,9 @@ describe('(d) the new battery learns its own reference from its first starts', (
     const offset = t.terms.find((x) => x.id === 'learned-restart-offset')!;
     expect(scatter.lo).toBeGreaterThan(0);
     expect(scatter.hi).toBeGreaterThan(0);
-    expect(offset.lo).toBe(0);
-    // R_ref may be 4.57 % higher: at rho 1.2 health moves up by 1.2 x (1 - 1/1.0457) = 5.2 points.
+    // R_ref may be 8.4 % too HIGH: at rho 1.2 health moves down by 1.2 x 0.084 = 10.1 points (E44, this battery).
+    expect(offset.lo).toBeCloseTo(100 * 1.2 * 0.084, 1);
+    // R_ref may be 4.57 % too LOW: at rho 1.2 health moves up by 1.2 x (1 - 1/1.0457) = 5.2 points (733a).
     expect(offset.hi).toBeCloseTo(100 * 1.2 * (1 - 1 / 1.0457), 1);
     expect(t.caps).toContain('learned-basis');
     expect(t.caps).not.toContain('rated-basis');
