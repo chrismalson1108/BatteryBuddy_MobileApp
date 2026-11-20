@@ -10,7 +10,7 @@ import type { CrankEvent, LogSample, WaveformPoint, RawEstimatorState, DeviceCon
 import { Chemistry, measuredRInt } from '../device/contract';
 import type { SocState } from '../domain/estimation';
 import { shouldRecordOcv } from '../domain/estimation';
-import type { BoardOcv, BoardRead } from '../domain/restReadings';
+import { readRuns, type BoardOcv, type BoardRead, type BoardReadRow } from '../domain/restReadings';
 import { CONNECTION_PRAGMAS, MIGRATIONS } from './schema';
 import { PLAUSIBLE_EPOCH_FLOOR, MIN_PLAUSIBLE_VOLTS, hourFloor } from '../domain/plausibility';
 import { DQ_SOURCES, annotationProblem, expectedAnnotationId, type DqAnnotation } from '../domain/dataQuality';
@@ -2540,12 +2540,15 @@ export async function listBoardOcv(deviceId: string): Promise<BoardOcv[]> {
  * (domain/restReadings.ts fateOf).
  */
 export async function listBoardOcvReads(deviceId: string): Promise<BoardRead[]> {
-  return (await db()).getAllAsync<BoardRead>(
-    `SELECT reboots, COALESCE(last_ocv_epoch, 0) AS ocv_epoch,
-            MIN(read_at) AS first_read, MAX(read_at) AS last_read, MAX(firmware) AS firmware
+  // E45 (review R-RC A-1): RUNS of consecutive reads, not one group per (reboots, ocv_epoch) - from firmware 0.47.0
+  // an uptime can go back to holding no reading (a withdrawal), and one group of every empty read would span the
+  // whole uptime. restReadings.readRuns collapses them and picks the run's firmware by version, not by string.
+  const rows = await (await db()).getAllAsync<BoardReadRow>(
+    `SELECT reboots, COALESCE(last_ocv_epoch, 0) AS ocv_epoch, read_at, firmware
        FROM estimator_state
       WHERE device_id = ?
-      GROUP BY reboots, COALESCE(last_ocv_epoch, 0)`, [deviceId]);
+      ORDER BY read_at`, [deviceId]);
+  return readRuns(rows);
 }
 
 /** Everything not yet mirrored, for the cloud push. */
