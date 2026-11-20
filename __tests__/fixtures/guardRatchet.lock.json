@@ -6042,6 +6042,7 @@
     "socProducer:synthetic-12h-12.10V-25C:b0345f7bb920d427",
     "socProducer:synthetic-12h-12.20V-25C:1b19cc5886def650",
     "socProducer:synthetic-4h-12.20V-25C:c87f592d33dfa38c",
+    "sohLearnedE45:__real__:c33730691302f4dc",
     "sohProducer:__real__:b24f140cb3ea1fcc",
     "sohProducer:baseline-n4-4.7mOhm:ad20d910783bbd2c",
     "sohProducer:baseline-n4-6.4mOhm:496b437e95115254",
@@ -6231,8 +6232,8 @@
    "looserIs": "any-change",
    "why": "E45 (d): the soh_watch/soh_replace raises on 1c8f5733cfae's new battery with the learned reference, as of each of its starts on the real rows. Pinned exactly: any change - a raise lost or gained - must come back through the lock with its evidence. Re-pinned after review R-A2 and the A4 trial merge: the probe now reads the board's live annotations as the shipped path does (INTERLEAVED 11-16 18:24:10Z makes #38/#39 'unknown'), so the learned basis takes over at #48, not #43.",
    "addedBy": "E45"
-   },
-   {
+  },
+  {
    "id": "alerts.alternatorFaultSustainS",
    "module": "src/domain/alerts",
    "export": "SUSTAIN_ALTERNATOR_FAULT_S",
