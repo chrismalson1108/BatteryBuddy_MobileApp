@@ -31,8 +31,12 @@ async function parkedDraining(snaps: Record<string, any>[]): Promise<string> {
   const est = require('../src/domain/estimation');
   await h.DB.saveSocState(DEV, { ...est.initialSocState(), anchored: true, soc: 0.8, restedSeconds: 7200, secondsSinceAnchor: 7200 });
   await h.useApp.getState().refreshFleet();
+  // E45: "settled" is this phone's own watched quiet (PhoneCount.quietS, 2 h here) - the parasitic point rule no
+  // longer reads the legacy restedSeconds saved above (AlertContext.parkQuietS).
+  const live = est.initialSocState();
   h.useApp.setState({
     activeDeviceId: DEV,
+    liveSoc: { ...live, count: { ...live.count, quietS: 7200 } },
     telemetry: { uptimeMs: 7_200_000, volts: 12.61, amps: -0.2, tempC: 20, soc: null, soh: null, netAh: -0.2, crankCount: 0, flags: TFlag.AT_REST, receivedAt: now * 1000 },
   } as any);
   return vid;

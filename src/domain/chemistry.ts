@@ -62,6 +62,50 @@ export const OCV_TABLE: Record<Chemistry, readonly number[]> = {
 };
 
 /**
+ * E45: the `soc_method` an ocv_readings row carries when its `soc` was converted with this chemistry's
+ * OCV_TABLE row (store.ts writes the board's resting reading with it).
+ *
+ * ⚠️ 'bci-v1' NAMES THE FLOODED BCI TABLE ONLY. Until E45 every board-copy row was labelled 'bci-v1' whatever the
+ * chemistry, so an AGM row (the Corolla's, 1c8f5733ce4a) said "the flooded BCI table" about a percentage converted
+ * on the AGM row. Rows already written keep the label they were written with: soc_method is PROVENANCE (what the
+ * writing code said at the time), and a stored soc is never recomputed. Readers classify a row by
+ * restReadings.isPhoneSocMethod alone ('phone...' = a phone row, anything else = the board's copy), so a new label
+ * changes no reading's source. The export documents all four (exportBuilder.ts README).
+ */
+export const OCV_SOC_METHOD: Record<Chemistry, string> = {
+  [Chemistry.Flooded]: 'bci-v1',
+  [Chemistry.AGM]: 'agm-v1',
+  [Chemistry.EFB]: 'efb-v1',
+  [Chemistry.Gel]: 'gel-v1',
+};
+
+/** OCV_SOC_METHOD for a chemistry byte; throws RangeError outside the wire enum, as every table lookup here does. */
+export function ocvSocMethod(chem: Chemistry): string {
+  if (!isChemistry(chem)) throw new RangeError(`unknown battery chemistry ${String(chem)}`);
+  return OCV_SOC_METHOD[chem];
+}
+
+/**
+ * The OCV table's mean slope, millivolts per 1 % of charge, 0 % to 100 % at 25 °C: Flooded 7.6, AGM 10.5,
+ * EFB 7.6, Gel 10.8 (the research doc's MV_PER_PCT, mapped by name). A mean: the flooded segments run 6.8-8.4.
+ */
+export function ocvMvPerPct(chem: Chemistry): number {
+  const t = tableFor(chem);
+  return ((t[t.length - 1] - t[0]) * 1000) / 100;
+}
+
+/**
+ * E45: the vehicle screen's "how far apart is 1 % in volts" hint, per chemistry. It said "the flooded curve runs
+ * about 8 mV per 1% charge" for every battery, which is a quarter too small on the AGM table (10.5 mV). null (no
+ * chemistry, or one outside the wire enum): no figure is quoted.
+ */
+export function ocvSlopeHint(chem: Chemistry | null | undefined): string {
+  if (chem == null || !isChemistry(chem)) return 'how many mV make 1% charge depends on the battery\'s chemistry, which is not known here';
+  const name = chem === Chemistry.Flooded ? 'flooded' : chem === Chemistry.AGM ? 'AGM' : chem === Chemistry.EFB ? 'EFB' : 'gel';
+  return `the ${name} curve runs about ${ocvMvPerPct(chem).toFixed(1)} mV per 1% charge`;
+}
+
+/**
  * OCV temperature coefficient, V/C for the whole 12 V block. K_OCV_12V in the
  * research doc (:322, :424): +0.217 mV/C/cell, small and POSITIVE.
  *
@@ -188,7 +232,15 @@ export function socFromOcvCdrLine(volts: number): number {
  */
 export const CHARGE_EFFICIENCY: Record<Chemistry, number> = {
   [Chemistry.Flooded]: 0.85,
-  [Chemistry.AGM]: 0.95,
+  // ⚠️ E45: 0.80, WAS 0.95 - NO MORE OPTIMISTIC THAN THE BOARD'S OWN SEED. The board seeds charge acceptance by
+  // temperature band for EVERY chemistry (firmware src/Soc.h Gains::chg: 0.70 at -10 °C or below, 0.80 to 10 °C,
+  // 0.90 to 32 °C, 0.88 above), so 0.95 credited an AGM's charging 5-15 % more than the board does. And on the one
+  // AGM there is (the Corolla, 1c8f5733ce4a; E44) even the board's count, charging in its 0.88-0.90 bands, ran 3-4
+  // points ABOVE each following 12 h rest. 0.80 is at or under the board's seed in every band above -10 °C (no car
+  // board has read below 8 °C; the board's 0.70 band is colder than anything seen). Lower is the safe direction:
+  // a counter that credits too little charge reads LOW. Flooded 0.85 is unchanged (it is above the board's 0.80
+  // band below 10 °C too; left for Chris). Revisit after the AGM's smart-charger full charge (E44 ranked item 4).
+  [Chemistry.AGM]: 0.80,
   [Chemistry.EFB]: 0.90,
   [Chemistry.Gel]: 0.92,
 };

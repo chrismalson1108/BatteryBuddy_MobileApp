@@ -298,9 +298,16 @@ export const HEALTH_TEMP_CURVE_FRACTION = 0.024;
 /**
  * Below 21 °C (the coldest valid crank was 21.25 °C) the CDR curve is
  * unchecked: per-crank width u = factor x (cdrTempFactor(T)/cdrTempFactor(21) - 1).
- * The 0.5 is an ASSUMPTION (C11).
+ *
+ * ⚠️ 1.0 FROM OPEN_WORK E45 (was 0.5, an ASSUMPTION, C11) - A TIGHTENING. The first winter data (E44, R vs T):
+ * below 25 °C the CDR curve over-corrects against BOARD temperature (fitted -0.14..-0.18 %/°C on three batteries
+ * against the curve's -0.74 %/°C at 15 °C), and the new Camry battery's first cold-soak start (#40, board 10.9 °C)
+ * sat 7-8 % from its warm figures, where 0.5 gave u = 3.9 % at 10.9 °C (4.26 % at 10 °C). 1.0 gives 7.8 % at
+ * 10.9 °C and 8.5 % at 10 °C: the observed spread, not more. Still an assumption (one battery's first cold
+ * mornings, board not battery temperature, every cold point a soak): it is widened to what was seen, and the curve
+ * itself is NOT refitted to board temperature (E44 HOLD).
  */
-export const COLD_CURVE = { checkedMinC: 21, factor: 0.5 } as const;
+export const COLD_CURVE = { checkedMinC: 21, factor: 1.0 } as const;
 /**
  * D53 (B3.3): the state-of-charge effect on a crank resistance read below the
  * 70 % gate, an ASSUMPTION: R(s) = R x (1 + g x max(0, knee - s)), g up to
@@ -540,7 +547,7 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'cold-curve': {
     value: COLD_CURVE, unit: 'fraction', kind: 'assumption',
-    citation: 'C11: below 21 °C (coldest valid crank 21.25 °C) the CDR curve is unchecked. u = 0.5 x (cdrTempFactor(T)/cdrTempFactor(21) - 1); the 0.5 is an assumption.',
+    citation: 'C11: below 21 °C (coldest valid crank 21.25 °C) the CDR curve is unchecked. u = factor x (cdrTempFactor(T)/cdrTempFactor(21) - 1). OPEN_WORK E44/E45: factor 1.0 (was 0.5): on the first winter data the new Camry battery\'s cold-soak start #40 (board 10.9 °C) sat 0.07-0.08 of R25 from its warm figures, against u = 0.039 at factor 0.5 and 0.078 at 1.0 (E44 R vs T: below 25 °C the CDR curve over-corrects against board temperature, fitted -0.14..-0.18 %/°C vs -0.74 %/°C). Still an assumption: one battery, board not battery temperature, every cold point a soak.',
     remedy: 'Cranks below 21 °C with a battery-case probe.', date: DATE,
   },
   'catalog-rating': {

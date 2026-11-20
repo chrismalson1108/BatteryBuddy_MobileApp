@@ -1685,6 +1685,22 @@ export async function listHourlySoc(deviceId: string, sinceEpoch: number): Promi
   );
 }
 
+/**
+ * E45 (the AGM charging advisory, alertInputs.agmChargingEvidence): the highest logged voltage of each hour in
+ * [fromS, toS], from the RAW samples. sample_rollups only holds hours older than rollupAndPrune's 14-day retention,
+ * so recent drives exist only here. The same plausibility floor as the rollup (MIN_PLAUSIBLE_VOLTS).
+ */
+export async function hourlyVoltMax(deviceId: string, fromS: number, toS: number): Promise<{ hour_s: number; v_max: number; temp_c: number | null }[]> {
+  // temp_c: the board's mean temperature over the hour's CHARGING rows (13.2 V or more), the temperature the
+  // regulator was compensating for (review S2b); null when none of them carried one.
+  return (await db()).getAllAsync<{ hour_s: number; v_max: number; temp_c: number | null }>(
+    `SELECT (epoch_s/3600)*3600 AS hour_s, MAX(volts) AS v_max,
+            AVG(CASE WHEN volts >= 13.2 THEN temp_c END) AS temp_c FROM samples
+      WHERE device_id = ? AND epoch_s >= ? AND epoch_s <= ? AND volts >= ?
+      GROUP BY (epoch_s/3600) ORDER BY hour_s`,
+    [deviceId, fromS, toS, MIN_PLAUSIBLE_VOLTS]);
+}
+
 export async function listRollups(deviceId: string, sinceEpoch: number): Promise<RollupRow[]> {
   // ⚠️ hour_s >= PLAUSIBLE_EPOCH_FLOOR AS WELL AS THE CALLER'S BOUND. A
   // pre-time-sync sample became a rollup at hour_s = 0, and because the
@@ -2018,7 +2034,7 @@ export interface OcvRow {
   soc: number | null;
   rested_s: number;
   /**
-   * Which OCV -> SoC curve produced `soc` ('bci-v1' from 2026-10-01). A stored
+   * Which OCV -> SoC curve produced `soc` ('bci-v1' = flooded from 2026-10-01; 'agm-v1' etc. per chemistry from E45). A stored
    * soc is what the app told the user at the time and is never recomputed, so
    * without this every row written before the curve changed is ambiguous.
    * NULL = written before the column existed, i.e. the superseded line. LOCAL

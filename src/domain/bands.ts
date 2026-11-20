@@ -492,7 +492,8 @@ export function counterTerms(x: CounterArgs): Band {
 
 /**
  * The per-crank cold-curve width (SOH-6, C11): 0 at 21 °C or warmer, else
- * 0.5 x (cdrTempFactor(T) / cdrTempFactor(21) - 1). The 0.5 is an assumption.
+ * COLD_CURVE.factor x (cdrTempFactor(T) / cdrTempFactor(21) - 1). The factor (1.0 from OPEN_WORK E45, was 0.5)
+ * is an assumption sized to the E44 winter data.
  * A non-finite temperature has no curve to read: Infinity.
  */
 export function cdrCurveUncertainty(tC: number): number {
