@@ -284,6 +284,15 @@ describe('the datafix SQL carries exactly what the detectors decide (scripts/dat
     expect(runs).toHaveLength(38);
     expect(sql).toContain("'1c8f5733ce4a:CLOCK_SHIFTED:1794352514'");
   });
+  test('the expected counts are derived from the list (removing ids a phone already wrote needs no other edit)', () => {
+    const code = sql.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n');
+    // No count guard compares against a literal larger than 1; the narrowed and inserted counts come from the list.
+    expect(code.match(/<>\s*(\d+)/g)!.map((m) => Number(m.replace(/\D/g, ''))).filter((x) => x > 1)).toEqual([]);
+    expect(code).toContain('into n_narrow, n_insert from jsonb_to_recordset(runs)');
+    expect(code).toContain('if n <> n_narrow then');
+    expect(code).toContain('if n <> n_insert then');
+    expect(code).not.toMatch(/jsonb_array_length\(runs\)\s*<>/);
+  });
   test('no file creates, drops, deletes or truncates anything (the owner\'s standing rule)', () => {
     for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.sql'))) {
       const code = fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter((l) => !l.trim().startsWith('--')).join('\n')

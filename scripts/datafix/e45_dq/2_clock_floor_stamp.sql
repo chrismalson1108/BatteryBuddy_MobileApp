@@ -23,7 +23,9 @@
 --    No temporary table and no DDL: the runs are one jsonb literal read with jsonb_to_recordset.
 --    RUN PROMPTLY after the release: a phone that judges these windows first (the 11-16 / 11-17 ones are inside
 --    14 days) writes the same ids, and the "new ids" precondition then RAISEs - diff the existing ids against the list
---    and remove those from it, then run again.
+--    and remove those entries from the jsonb list, then run again. Nothing else needs editing: every expected count
+--    (runs, narrowed, inserted) is derived from the list. Each listed id must still match exactly (no existing row
+--    under it, except the cfae 11-05 v1 row it narrows, which must be live and as described while it is listed).
 --    The values below are detectClock v2's output on the production rows (__tests__/fixtures/dqFloorStamp_2026-11-20.json);
 --    __tests__/dqFloorStamp.test.ts fails if they drift from it. Owner: the owner of the v1 / existing rows.
 -- The runs (id, board-clock interval in the stamps):
@@ -74,6 +76,8 @@
 do $$
 declare
   n int;
+  n_narrow int;   -- 1 if the cfae 11-05 v1 id is in the list (narrowed in place), else 0
+  n_insert int;   -- every other listed run
   now_s bigint := extract(epoch from now())::bigint;
   runs jsonb := '[
       {"id": "1c8f5733ce6a:CLOCK_SHIFTED:1794940329", "device_id": "1c8f5733ce6a", "from_s": 1794940329, "to_s": 1794940329, "offset_s": 1692, "uncertainty_s": 10, "boot_s": 1794942020, "settime_s": 1794942048, "gap_s": 1702, "cadence_s": 10, "rows_": 1},
@@ -116,20 +120,35 @@ declare
       {"id": "1c8f5733cfae:CLOCK_SHIFTED:1793915951", "device_id": "1c8f5733cfae", "from_s": 1793915951, "to_s": 1793915961, "offset_s": 923, "uncertainty_s": 10, "boot_s": 1793916822, "settime_s": 1793916894, "gap_s": 933, "cadence_s": 10, "rows_": 2}
   ]'::jsonb;
 begin
-  if jsonb_array_length(runs) <> 38 then raise exception 'E45 clock: expected 38 rule-3 runs in the list, found %', jsonb_array_length(runs); end if;
+  -- The expected counts come from the list itself, so removing ids a phone already wrote needs no other edit.
+  -- Every listed run must be well formed: a deterministic id for its own board and first row, a closed interval.
+  select count(*) into n from jsonb_to_recordset(runs) as f(id text, device_id text, from_s bigint, to_s bigint, offset_s int, uncertainty_s int, boot_s bigint, settime_s bigint, gap_s int, cadence_s int, rows_ int)
+   where f.id is distinct from (f.device_id || ':CLOCK_SHIFTED:' || f.from_s::text)
+      or f.device_id not in ('1c8f5733ce6a', '1c8f5733ce4a', '1c8f5733cfae')
+      or f.to_s is null or f.to_s < f.from_s or f.offset_s is null or f.offset_s <= 30;
+  if n <> 0 then raise exception 'E45 clock: % malformed runs in the list', n; end if;
+  select count(*) into n from (select f.id from jsonb_to_recordset(runs) as f(id text, device_id text, from_s bigint, to_s bigint, offset_s int, uncertainty_s int, boot_s bigint, settime_s bigint, gap_s int, cadence_s int, rows_ int) group by f.id having count(*) > 1) dup;
+  if n <> 0 then raise exception 'E45 clock: % ids listed twice', n; end if;
+  select count(*) filter (where f.id = '1c8f5733cfae:CLOCK_SHIFTED:1793907285'),
+         count(*) filter (where f.id <> '1c8f5733cfae:CLOCK_SHIFTED:1793907285')
+    into n_narrow, n_insert from jsonb_to_recordset(runs) as f(id text, device_id text, from_s bigint, to_s bigint, offset_s int, uncertainty_s int, boot_s bigint, settime_s bigint, gap_s int, cadence_s int, rows_ int);
 
-  -- Preconditions: both v1 rows live and as described.
+  -- Preconditions: the ce4a v1 row live and as described; the cfae 11-05 v1 row too, when its id is listed.
   select count(*) into n from public.data_annotations
    where retracted_at is null and source = 'detector' and detector = 'detectClock' and detector_version = 1
-     and ((id = '1c8f5733ce4a:CLOCK_SHIFTED:1794352514' and from_s = 1794352514 and to_s = 1794353244
-           and (params->>'offset_s')::int = 4936)
-       or (id = '1c8f5733cfae:CLOCK_SHIFTED:1793907285' and from_s = 1793907285 and to_s = 1793907426
-           and (params->>'offset_s')::int = 710));
-  if n <> 2 then raise exception 'E45 clock: expected the 2 live v1 rows, found %', n; end if;
+     and id = '1c8f5733ce4a:CLOCK_SHIFTED:1794352514' and from_s = 1794352514 and to_s = 1794353244
+     and (params->>'offset_s')::int = 4936;
+  if n <> 1 then raise exception 'E45 clock: expected the live ce4a v1 row, found %', n; end if;
+  select count(*) into n from public.data_annotations
+   where retracted_at is null and source = 'detector' and detector = 'detectClock' and detector_version = 1
+     and id = '1c8f5733cfae:CLOCK_SHIFTED:1793907285' and from_s = 1793907285 and to_s = 1793907426
+     and (params->>'offset_s')::int = 710;
+  if n <> n_narrow then raise exception 'E45 clock: expected % live cfae 11-05 v1 rows, found %', n_narrow, n; end if;
   -- No other CLOCK_SHIFTED row of these boards overlaps a run (live or retracted, any source).
   select count(*) into n from public.data_annotations d join jsonb_to_recordset(runs) as f(id text, device_id text, from_s bigint, to_s bigint, offset_s int, uncertainty_s int, boot_s bigint, settime_s bigint, gap_s int, cadence_s int, rows_ int)
     on d.device_id = f.device_id and d.kind = 'CLOCK_SHIFTED' and d.from_s <= f.to_s and coalesce(d.to_s, 9223372036854775807) >= f.from_s
-   where d.id not in ('1c8f5733ce4a:CLOCK_SHIFTED:1794352514', '1c8f5733cfae:CLOCK_SHIFTED:1793907285');
+   where d.id <> '1c8f5733ce4a:CLOCK_SHIFTED:1794352514'
+     and not (d.id = '1c8f5733cfae:CLOCK_SHIFTED:1793907285' and n_narrow = 1);
   if n <> 0 then raise exception 'E45 clock: % other CLOCK_SHIFTED rows overlap the runs', n; end if;
   -- None of the new ids exists yet (the cfae 11-05 19:34:45 id is the narrowed row, b).
   select count(*) into n from public.data_annotations d join jsonb_to_recordset(runs) as f(id text, device_id text, from_s bigint, to_s bigint, offset_s int, uncertainty_s int, boot_s bigint, settime_s bigint, gap_s int, cadence_s int, rows_ int) on d.id = f.id
@@ -154,9 +173,9 @@ begin
     from jsonb_to_recordset(runs) as f(id text, device_id text, from_s bigint, to_s bigint, offset_s int, uncertainty_s int, boot_s bigint, settime_s bigint, gap_s int, cadence_s int, rows_ int)
    where d.id = f.id and d.id = '1c8f5733cfae:CLOCK_SHIFTED:1793907285' and d.retracted_at is null;
   get diagnostics n = row_count;
-  if n <> 1 then raise exception 'E45 clock: narrowed % cfae rows, expected 1', n; end if;
+  if n <> n_narrow then raise exception 'E45 clock: narrowed % cfae rows, expected %', n, n_narrow; end if;
 
-  -- c. Insert the other 37 runs, each under its board's owner.
+  -- c. Insert every other listed run (37 as prepared), each under its board's owner.
   insert into public.data_annotations
     (owner_id, id, device_id, kind, from_s, to_s, source, detector, detector_version, params, note, retracted_at,
      created_at, updated_at)
@@ -170,5 +189,5 @@ begin
            where device_id in ('1c8f5733ce6a', '1c8f5733ce4a', '1c8f5733cfae')) o on o.device_id = f.device_id
    where f.id <> '1c8f5733cfae:CLOCK_SHIFTED:1793907285';
   get diagnostics n = row_count;
-  if n <> 37 then raise exception 'E45 clock: inserted % rows, expected 37 (one owner per board)', n; end if;
+  if n <> n_insert then raise exception 'E45 clock: inserted % rows, expected % (one owner per board)', n, n_insert; end if;
 end $$;
