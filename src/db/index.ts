@@ -2369,10 +2369,14 @@ export async function listEstimatorState(
  * so both survive the grouping.
  */
 export async function listBoardOcv(deviceId: string): Promise<BoardOcv[]> {
+  // E45: `firmware` is the one recorded at the reading's FIRST read - SQLite takes a bare column from the row
+  // MIN() picked when the query has exactly one MIN/MAX aggregate. It decides what a 12-hour reading's
+  // rested_s means (restReadings.quietClockReading: quiet time from 0.47.0).
   return (await db()).getAllAsync<BoardOcv>(
     `SELECT last_ocv_epoch AS epoch_s, ocv_method AS method, last_ocv_volts AS volts,
             last_ocv_temp_c AS temp_c, COALESCE(last_ocv_rested_s, 0) AS rested_s,
-            ocv_v0 AS v0, ocv_v1 AS v1, ocv_v2 AS v2, ocv_extrapolated AS extrapolated
+            ocv_v0 AS v0, ocv_v1 AS v1, ocv_v2 AS v2, ocv_extrapolated AS extrapolated,
+            MIN(read_at) AS first_read, firmware
        FROM estimator_state
       WHERE device_id = ? AND last_ocv_epoch > 0 AND last_ocv_volts IS NOT NULL
       GROUP BY last_ocv_epoch, ocv_method
@@ -2387,7 +2391,7 @@ export async function listBoardOcv(deviceId: string): Promise<BoardOcv[]> {
 export async function listBoardOcvReads(deviceId: string): Promise<BoardRead[]> {
   return (await db()).getAllAsync<BoardRead>(
     `SELECT reboots, COALESCE(last_ocv_epoch, 0) AS ocv_epoch,
-            MIN(read_at) AS first_read, MAX(read_at) AS last_read
+            MIN(read_at) AS first_read, MAX(read_at) AS last_read, MAX(firmware) AS firmware
        FROM estimator_state
       WHERE device_id = ?
       GROUP BY reboots, COALESCE(last_ocv_epoch, 0)`, [deviceId]);
