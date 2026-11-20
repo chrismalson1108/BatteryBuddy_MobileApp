@@ -17,8 +17,14 @@ export function configWriteBack(
   cfg: DeviceConfig,
   battery: CommissionedBattery | null,
   boardDateKnown = true,
+  opts: { newest?: boolean } = {},
 ): DeviceConfig | null {
   if (!battery?.rated_cca) return null;
+  // ⚠️ E45 (e): ONLY THE VEHICLE'S NEWEST BATTERY RECORD IS WRITTEN (newestBatteryRecord). A phone holding a battery
+  // row recorded after the one it calls current - a replacement whose retirement of this one has not reached it, an
+  // edit racing a pull - does not know which battery is on the car, and a wrong date makes firmware 0.31.1+ clear the
+  // right battery's Rin baseline. Absent: not judged (the pre-E45 behaviour).
+  if (opts.newest === false) return null;
   // ⚠️ A PHONE THAT HAS NOT SEEN THE BOARD'S BATTERY WRITES NOTHING. This runs
   // on connect, BEFORE that sync's cloud pull, so a second phone that has not
   // yet pulled a replacement recorded on the first would write the OLD
@@ -53,6 +59,23 @@ export function configWriteBack(
 }
 
 /**
+ * E45 (e): is `battery` the newest battery RECORD of its vehicle - no other battery of the vehicle was created after
+ * it? By created_at (the moment a phone recorded it), not installed_at: a replacement may be recorded with an earlier
+ * picked date than the battery it replaced, and it is still the one on the car (configWriteBack's "the phone knows
+ * better" case). Since E45 a pulled battery keeps the created_at of the phone that recorded it (db createBattery), so
+ * this compares the recording moments on every phone. Pure.
+ */
+export function newestBatteryRecord(
+  battery: { id: string; created_at: number | null | undefined } | null,
+  history: readonly { id: string; created_at: number | null | undefined }[],
+): boolean {
+  if (!battery) return false;
+  const mine = battery.created_at;
+  if (mine == null || !Number.isFinite(mine)) return !history.some((b) => b.id !== battery.id);
+  return !history.some((b) => b.id !== battery.id && b.created_at != null && Number.isFinite(b.created_at) && b.created_at > mine);
+}
+
+/**
  * The install date a commission save records and sends to the board.
  *
  * ⚠️ FIRMWARE 0.31.1 READS A CHANGED DATE AS A BATTERY SWAP: it clears the
@@ -82,3 +105,22 @@ export function commissionInstalledAt(
   if (outgoing != null && outgoing > 0 && t === outgoing) t += 1;
   return t;
 }
+
+/**
+ * E45 (f): does a replacement typed on the form carry EXACTLY the outgoing battery's rating - CCA, Ah and group all
+ * equal, and the CCA typed as the user's own figure ('user', not read off the label)? Then it is likely copied from the
+ * old entry rather than read off the new battery: 1c8f5733cfae's new battery (2026-11-16) was entered 640 CCA / 50 Ah /
+ * group 35 / 'user', byte-identical to the battery it replaced, and on the rated basis read 67.4 % the next day (E44).
+ * The replace flow says so beside the field and does not block the save. Pure.
+ */
+export function sameRatingAsOutgoing(
+  next: { rated_cca: number | null; rated_ah: number | null; group_size: string | null; rated_cca_source: string | null },
+  outgoing: { rated_cca: number | null; rated_ah: number | null; group_size: string | null } | null | undefined,
+): boolean {
+  if (!outgoing || next.rated_cca_source !== 'user') return false;
+  if (next.rated_cca == null || next.rated_cca !== outgoing.rated_cca) return false;
+  return next.rated_ah === outgoing.rated_ah && (next.group_size ?? null) === (outgoing.group_size ?? null);
+}
+
+/** E45 (f): the replace flow's wording for sameRatingAsOutgoing. */
+export const SAME_RATING_TEXT = "Same rating as the battery you're replacing - check the new label";

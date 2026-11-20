@@ -576,6 +576,8 @@ export default function VehicleScreen() {
   const hbCcaSource = hb?.rated_cca_source ?? null;
   const hbGroup = hb?.group_size ?? null;
   const hbStandard = hb?.rating_standard ?? null;
+  // E45 (d): the learned new-battery reference the headline used (fleetHealth), so a history point is the headline's figure.
+  const hbLearned = summary?.learnedReference ?? null;
   // ⚠️ THE SAME SohInput FIELDS AS fleetHealth's computeSoh (B4.2 hand-off): the rating's source, its group's
   // CCA range, the capacity, the device and the rating standard - and B4.4's legacyAssumedRatedCca (the alert
   // input only; it moves no point or band). Without them a history point would not be the headline's figure.
@@ -584,11 +586,11 @@ export default function VehicleScreen() {
     const group = hbGroup ? findGroup(hbGroup) : null;
     return sohHistory({
       cranks: historyCranks, ratedCca: hbCca, chemistry: hbChem,
-      baselineResistance: hbBaseline, installedAt: hbInstalled, restedOcv: pooledAnchorRows,
+      baselineResistance: hbBaseline, learnedReference: hbLearned, installedAt: hbInstalled, restedOcv: pooledAnchorRows,
       ratedCcaSource: hbCcaSource, groupRange: group ? { ccaMin: group.ccaMin, ccaMax: group.ccaMax } : null,
       ratedAh: hbAh, deviceId, ratingStandard: hbStandard, legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA,
     });
-  }, [hbId, hbCca, hbChem, hbBaseline, hbInstalled, historyCranks, pooledAnchorRows, hbCcaSource, hbGroup, hbAh, deviceId, hbStandard]);
+  }, [hbId, hbCca, hbChem, hbBaseline, hbLearned, hbInstalled, historyCranks, pooledAnchorRows, hbCcaSource, hbGroup, hbAh, deviceId, hbStandard]);
   // The stretches where starts were refused because the temperature was not a measurement (caption marks them).
   const sohGaps = useMemo(() => sohTempGaps(historyCranks, hbChem, pooledAnchorRows), [historyCranks, hbChem, pooledAnchorRows]);
   // ⚠️ ONE ZERO FLAG FOR EVERY CURRENT FIGURE ON THIS SCREEN (B4.1 review round 3): the charge inputs, then
@@ -1722,6 +1724,12 @@ export default function VehicleScreen() {
                     {/* ⚠️ THE REFERENCE IS A TEXTBOOK CONSTANT, AND THE CAPTION SAYS SO
                         (W2-139). Its plausible spread is a term of the range above, when one is shown. */}
                     <Caption>{ratedBasisCaption(battery?.rated_cca, false)}</Caption>
+                  </>
+                ) : soh.basis === 'learned' && soh.learned ? (
+                  <>
+                    <Divider />
+                    {/* E45 (d): the reference is this battery's own first starts, and the caption says so. */}
+                    <Caption>{`Measured against this battery's own first ${soh.learned.n} starts after it was fitted, not a rested baseline - Estimated at best until 5 starts after 8 h of rest at 21 °C or warmer record one.`}</Caption>
                   </>
                 ) : null}
               </Card>

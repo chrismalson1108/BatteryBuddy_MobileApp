@@ -19,6 +19,7 @@ import { isChemistry, socFromOcvChecked, SETTLED_REST_S } from '../domain/chemis
 import { argU32, ContractError, rinJumpFromFlags } from '../device/codec';
 import { SYNC_FAILED_SCOPE, SYNC_OK_SCOPE, type SyncHealth } from '../domain/syncHealth';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
+import type { DeviceConfig } from '../device/contract';
 // Aliased: this module already has its own AppState (the store's shape).
 import { AppState as RNAppState } from 'react-native';
 import * as Network from 'expo-network';
@@ -27,9 +28,9 @@ import { isTransportFailure, syncToCloud, type SyncResult } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { PHONE_LIVE_SOC_METHOD, capacityFor, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, pickSocSeed, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ChangeSinceStart, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
+import { PHONE_LIVE_SOC_METHOD, capacityFor, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, pickSocSeed, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ChangeSinceStart, type LearnedReference, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
 import type { WearTrend } from '../domain/wearTrend';
-import type { ShownRest } from '../domain/shownCharge';
+import { batteryChargeFromS, type ShownRest } from '../domain/shownCharge';
 import type { PreliminaryEol } from '../domain/eolPreliminary';
 import { gapShowsActivity, type ChargeInputs } from '../domain/socCharge';
 import { pointRuleZeroed } from '../domain/zeroState';
@@ -53,7 +54,7 @@ import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, sh
 import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
 import { lastResetSummary } from '../domain/crashReport';
 import { isUnpopulatedRawState } from '../domain/rawState';
-import { configWriteBack } from '../domain/configWriteBack';
+import { configWriteBack, newestBatteryRecord } from '../domain/configWriteBack';
 import { DEVICE_WAVEFORM_RING, wantedWaveformKeys } from '../domain/waveformRetry';
 import { recoveryMessage } from '../domain/recoverStarts';
 import { BulkRefusedError } from '../device/bulkAssembler';
@@ -111,6 +112,14 @@ export interface VehicleSummary {
   /** SOH-11 / SOH-9 (fleetHealth, B4.1): the wear trend and the change since monitoring began, for the vehicle screen. */
   wear?: WearTrend | null;
   changeSinceStart?: ChangeSinceStart | null;
+  /** E45 (d): the battery's learned new-battery reference (fleetHealth), so the history grades against it too. */
+  learnedReference?: LearnedReference | null;
+  /**
+   * E45 (b): when the current battery's charge readings begin (shownCharge.batteryChargeFromS), for a replaced
+   * battery; absent for a vehicle's first. fleetCharge already left older inputs out of this summary; the screens'
+   * chargeFigureArgs leaves them out of the live frame too.
+   */
+  chargeFromS?: number | null;
   /** When this board's last sync succeeded and last failed (domain/syncHealth.ts). */
   syncHealth?: SyncHealth | null;
   /**
@@ -432,6 +441,11 @@ async function refreshChargeGate(deviceId: string): Promise<void> {
  * guard, volts calibrated for an anchor), from the Config read at connect.
  */
 const liveCal = new Map<string, { shuntMicroOhm: number | null; voltsCalibrated: boolean }>();
+/**
+ * E45 (e): the install date each connected board last reported (or was sent) this session, so the device sync re-runs
+ * the battery write-back only when the phone's current battery no longer matches it - one Config read, only then.
+ */
+const boardInstalledAt = new Map<string, number | null>();
 
 
 /**
@@ -1433,6 +1447,11 @@ export const useApp = create<AppState>((set, get) => ({
         activeDeviceId, battery ? { id: battery.id, startEpoch } : null, cranks);
       const nCranks = placed.inserted.length;
       reportPlacement(activeDeviceId, placed, 'sync');
+      // E45 (a): a stored crank whose battery_id contradicts the time it was taken goes to the battery fitted then
+      // (db reattributeCranksByTime) - before the baseline below reads this battery's cranks.
+      if (vehicleId) {
+        try { await DB.reattributeCranksByTime(vehicleId); } catch { /* a failed correction must never fail the sync */ }
+      }
       // Only once the listed cranks are STORED is the table complete again.
       if (!crankListError) await markCrankListComplete(activeDeviceId, listAskedS);
       // A board that restarted its numbering: its listed seqs, not the phone's, are what it has.
@@ -1807,6 +1826,19 @@ export const useApp = create<AppState>((set, get) => ({
       // A failed crank list is not fresh: the catch below stamps SYNC_FAILED.
       if (!crankListError) {
         await DB.setSyncWatermark(SYNC_OK_SCOPE, activeDeviceId, Math.floor(Date.now() / 1000)).catch(() => {});
+      }
+      // ⚠️ E45 (e): A REPLACEMENT THIS PHONE LEARNED SINCE IT CONNECTED (the cloud pull) REACHES THE BOARD NOW. The
+      // connect-time write-back ran before that pull, against the battery this phone knew then; until the next
+      // connection the board kept the removed battery's install date (and firmware 0.31.1+ its Rin baseline). Only
+      // when the current battery's date differs from the one the board last reported this session; the same guards
+      // (writeBackBattery). Best effort: a failed write is tried on the next pass or connection.
+      if (vehicleId && boardInstalledAt.has(activeDeviceId)) {
+        try {
+          const cur = await DB.currentBattery(vehicleId);
+          if (cur?.installed_at != null && cur.installed_at !== boardInstalledAt.get(activeDeviceId)) {
+            await writeBackBattery(transport, activeDeviceId, vehicleId);
+          }
+        } catch { /* retried on the next pass */ }
       }
       // ⚠️ BOTH refreshFleet CALLS ARE LOAD-BEARING. runAlertPass iterates
       // state.fleet, so the first refresh is what hands it this sync's cranks,
@@ -2383,17 +2415,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     // Its own try: a provenance row must never cost the CCA write-back below.
     try { await DB.recordDeviceCalibration(info.deviceId, cfg); }
     catch { /* the live zeroed bit above is what the verdicts read */ }
-    const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
-    // Rating, capacity and (firmware 0.31.1+) the install date - see configWriteBack.
-    // Is the board's date one this phone knows (this vehicle's batteries, or
-    // ones this monitor was on)? If not, and it is later than ours, this phone
-    // is behind - see configWriteBack. A failed lookup falls back to "known":
-    // the write-back as it was, rather than none at all.
-    const boardDateKnown = cfg.installedAt && vehicleId
-      ? await DB.isKnownInstallDate(cfg.installedAt, vehicleId, info.deviceId).catch(() => true)
-      : true;
-    const next = configWriteBack(cfg, battery, boardDateKnown);
-    if (next) await transport.writeConfig(next);
+    await writeBackBattery(transport, info.deviceId, vehicleId, cfg);
   } catch { /* the board still works; its own estimates just stay quiet */ }
 
   let lastAt = Date.now();
@@ -2731,14 +2753,19 @@ async function refreshFleetOnce(): Promise<void> {
       let changeSinceStart: ChangeSinceStart | null = null;
       let eol: PreliminaryEol | null = null;
       let legacySeed: SocState | null = null;
+      let learnedRef: LearnedReference | null = null;
+      let chargeFromS: number | null = null;
 
       if (device) {
         // The health block, then the charge-and-seed block, in the order they
         // always ran (fleetHealth.ts, fleetCharge.ts; B0.2 SEAMS).
         const health = await vehicleHealth({ vehicle, battery, device });
         ({ soh, sohProvisional, crankAnchors, wear, eol, changeSinceStart } = health);
+        learnedRef = health.learnedReference;
         let seed: SocState | null | undefined;
-        ({ socState, lastRest, lastSample, chargeInputs, legacySeed: seed } = await vehicleCharge({ device, chem: health.chem, ocv: health.ocv, nowS: health.nowS }));
+        // E45 (b): a replaced battery's charge starts at its install (shownCharge.batteryChargeFromS).
+        chargeFromS = battery ? batteryChargeFromS(battery.installed_at, await DB.attributionStart(battery.id, vehicle.id).catch(() => null)) : null;
+        ({ socState, lastRest, lastSample, chargeInputs, legacySeed: seed } = await vehicleCharge({ device, chem: health.chem, ocv: health.ocv, nowS: health.nowS, fromS: chargeFromS }));
         legacySeed = seed ?? null;
         let gate: { valid: boolean; sinceS: number | null } | undefined;
         try {
@@ -2760,7 +2787,9 @@ async function refreshFleetOnce(): Promise<void> {
       } else if (moved) {
         // Health as it stood when the board left: its window closes at this battery's last start, or a board gone for
         // 45 days would read as no figure at all. No charge: a car with no board on it has no current reading.
-        ({ soh, sohProvisional, crankAnchors, wear, changeSinceStart } = await vehicleHealth({ vehicle, battery, device: moved.device, atS: moved.lastCrankS }));
+        const h = await vehicleHealth({ vehicle, battery, device: moved.device, atS: moved.lastCrankS });
+        ({ soh, sohProvisional, crankAnchors, wear, changeSinceStart } = h);
+        learnedRef = h.learnedReference;
       }
 
       let syncHealth: SyncHealth | null = null;
@@ -2772,7 +2801,7 @@ async function refreshFleetOnce(): Promise<void> {
         } catch { /* a caption, never worth failing the fleet over */ }
       }
 
-      summaries.push({ ...(eol ? { eol } : {}), ...(earlierBoards.length ? { earlierBoards } : {}), ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS, zeroed: moved.device.zeroed ?? null } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
+      summaries.push({ ...(eol ? { eol } : {}), ...(earlierBoards.length ? { earlierBoards } : {}), ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS, zeroed: moved.device.zeroed ?? null } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, ...(learnedRef ? { learnedReference: learnedRef } : {}), ...(chargeFromS != null ? { chargeFromS } : {}), socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
     }
 
     sortFleet(summaries);
@@ -2945,6 +2974,38 @@ export async function runAlertPass(): Promise<number> {
  * over the cached span is unchanged, so a pass always sees exactly what a full read would return.
  */
 const parkRowCache = new Map<string, ParkRowCache>();
+
+/**
+ * The Config write that tells the board which battery it is on - rating, capacity and (firmware 0.31.1+) the install
+ * date - or nothing when the board already agrees (configWriteBack). Moved out of connectInner so the device sync can
+ * run it too (E45 (e)): a replacement recorded on another phone reaches this one by the cloud pull, and the board
+ * then learns the new install date on this connection's next sync instead of the next connection. `cfg` is a Config
+ * just read (connect), else it is read here. Returns true when it wrote.
+ *
+ * Is the board's date one this phone knows (this vehicle's batteries, or ones this monitor was on)? If not, and it
+ * is later than ours, this phone is behind - see configWriteBack. A failed lookup falls back to "known": the
+ * write-back as it was, rather than none at all. E45: and only the vehicle's newest battery record is written
+ * (newestBatteryRecord); a failed history read writes nothing.
+ */
+async function writeBackBattery(
+  transport: Transport, deviceId: string, vehicleId: string | null, cfgIn?: DeviceConfig,
+): Promise<boolean> {
+  const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
+  if (!battery?.rated_cca) return false;
+  const cfg = cfgIn ?? await transport.readConfig();
+  const boardDateKnown = cfg.installedAt && vehicleId
+    ? await DB.isKnownInstallDate(cfg.installedAt, vehicleId, deviceId).catch(() => true)
+    : true;
+  const newest = vehicleId
+    ? await DB.batteryHistory(vehicleId).then((h) => newestBatteryRecord(battery, h), () => false)
+    : false;
+  const next = configWriteBack(cfg, battery, boardDateKnown, { newest });
+  boardInstalledAt.set(deviceId, cfg.installedAt ?? null);
+  if (!next) return false;
+  await transport.writeConfig(next);
+  boardInstalledAt.set(deviceId, next.installedAt ?? null);
+  return true;
+}
 
 /**
  * The B4.4 alert inputs for one vehicle (amendment C6: part of the alert-context block):
