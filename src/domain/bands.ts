@@ -24,7 +24,7 @@ import {
   CHEM_TABLE_V, REST_CAP_H, SETTLING_HORIZON_H, SETTLING_OWN_FACTOR,
   COLD_CURVE, COUNTER_SKILL_DEMONSTRATED, CRANK_R_SIGMA, CURRENT_GAIN, EMA_LAG_V, HEALTH_TEMP_CURVE_FRACTION,
   MEDIAN_INTERVAL, OCV_TEMPCO_BOX, OFFSET_ADC_TYPICAL_K_OUTSIDE_FIT, OFFSET_BOX, OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C,
-  OFFSET_UV, SELF_CURRENT_A,
+  OFFSET_UV, RESTART_R_BIAS, SELF_CURRENT_A,
   SETTLING_KNOTS, SETTLING_MIN_H, SETTLING_RATE_MV_PER_H, SETTLING_UNKNOWN_STOP_MV, SOH_BOX, V_GAIN,
   inOffsetFit, type ProvenanceId,
 } from './provenance';
@@ -550,7 +550,10 @@ export interface SohTermArgs {
   precisionHi: number;
   /** The health point value, fraction 0..1. */
   value: number;
-  basis: 'rated' | 'baseline';
+  /** E45 (d): 'learned' is the battery's own first starts (sohEstimation.learnedReference); `learned` then required. */
+  basis: 'rated' | 'baseline' | 'learned';
+  /** E45 (d): the learned reference's median R25, its rank interval and how many of its starts were restarts. */
+  learned?: { r25: number; r25Lo: number; r25Hi: number; restarts: number } | null;
   ratedCcaSource: 'label' | 'user' | 'catalog-midpoint' | 'barcode-title' | 'none' | null;
   /** The catalogue group's CCA range, when the rating is a catalogue midpoint. */
   groupRange?: { ccaMin: number; ccaMax: number } | null;
@@ -614,6 +617,23 @@ export function sohTerms(x: SohTermArgs): Band {
       Math.max(0, v - scaled(CCA_DERATE / CCA_DERATE_PLAUSIBLE.lo)) * 100,
       Math.max(0, scaled(CCA_DERATE / CCA_DERATE_PLAUSIBLE.hi) - v) * 100));
     caps.push('rated-basis');
+  }
+  if (x.basis === 'learned') {
+    // E45 (d): R_ref is this battery's own first starts. Its rank interval is the set's scatter: R_ref x (1 + f)
+    // moves R25 / R_ref by 1 / (1 + f). Restarts in the set read up to RESTART_R_BIAS low (733a, B2.2), so the true
+    // rested-equivalent reference may be that much HIGHER: one-sided, health may be that much higher.
+    const L = x.learned;
+    const ok = L != null && finite(L.r25) && L.r25 > 0 && finite(L.r25Lo) && finite(L.r25Hi) && L.r25Lo > 0 && L.r25Hi >= L.r25Lo;
+    const fLo = ok ? Math.max(0, 1 - L!.r25Lo / L!.r25) : Infinity;
+    const fHi = ok ? Math.max(0, L!.r25Hi / L!.r25 - 1) : Infinity;
+    terms.push(term('learned-scatter', "Spread of this battery's first starts (the learned new-battery resistance)",
+      Number.isFinite(fLo) && fLo < 1 ? Math.max(0, v - scaled(1 / (1 - fLo))) * 100 : Infinity,
+      Number.isFinite(fHi) ? Math.max(0, scaled(1 / (1 + fHi)) - v) * 100 : Infinity));
+    if (!ok || (L!.restarts > 0)) {
+      terms.push(term('learned-restart-offset', 'Learned partly from starts within 8 h of a drive (soaked starts read +4.6 % R)',
+        0, Math.max(0, scaled(1 / (1 + RESTART_R_BIAS)) - v) * 100));
+    }
+    caps.push('learned-basis');
   }
   const tc = rTerm(HEALTH_TEMP_CURVE_FRACTION);
   terms.push(term('temp-curve', 'CDR temperature curve', tc.lo * 100, tc.hi * 100));

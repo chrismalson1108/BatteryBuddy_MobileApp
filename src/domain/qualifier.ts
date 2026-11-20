@@ -58,6 +58,7 @@ export const CAPS = [
   'unzeroed-current', 'projection', 'no-skill-vs-baseline', 'rated-basis', 'unverified-shunt', 'rest-under-12h',
   'outside-validated-domain', 'temperature-invalid', 'single-observation', 'board-65-prediction', 'capacity-from-cca',
   'fault-in-window', 'settling-under-65min', 'no-rating', 'unwatched-time', 'few-starts', 'loaded-start',
+  'learned-basis',
 ] as const;
 export type Cap = typeof CAPS[number];
 
@@ -189,6 +190,9 @@ export const CAP_CEILING: Readonly<Record<Cap, Tier>> = {
   // start whose only flaw was a steady load before the starter. The evidence for it covers 5-8 A pre-loads (733a); the
   // Corolla's are 10-19 A. Never Good or Confirmed.
   'loaded-start': 'estimated',
+  // E45 (d): health against a reference learned from the battery's own first starts (sohEstimation.learnedReference),
+  // which may include restarts and is not a rested commissioning baseline. Never Good or Confirmed.
+  'learned-basis': 'estimated',
 };
 
 /**
@@ -266,6 +270,10 @@ export const CAP_TEXT: Readonly<Record<Cap, { reason: string; remedy: string }>>
   'loaded-start': {
     reason: 'includes a start made with a load already flowing, measured from the change in current',
     remedy: 'Starts with nothing switched on before the key is turned.',
+  },
+  'learned-basis': {
+    reason: "measured against this battery's own first starts after it was fitted, not a baseline after 8 h of rest",
+    remedy: 'Five starts after 8 h of rest at 21 °C or warmer within 60 days of fitting record a baseline.',
   },
 };
 

@@ -507,6 +507,12 @@ export const CFLAG_SAMPLES_LOST = 0x40;
 export interface CrankMarks {
   /** SOH-7, restClass.restedStart. ABSENT = the caller did not classify (deprecated, see computeSoh). */
   restClass?: RestClass;
+  /**
+   * E45 (c): true on an 'unknown' restClass that can never become 'rested' (restClass.restUnknownIsFinal: REST_8H
+   * clear, the log alone says rested, the log reaches past the crank). Still not rested - it enters no rested figure -
+   * but it is DECIDED, so the commissioning baseline's decidedEarliest does not wait on it for ever. Absent = false.
+   */
+  restFinal?: boolean;
   /** Plan 4.3 capture revision (firmwareTimeline.captureRevFor). null = ambiguity window; absent = not determined. */
   captureRev?: number | null;
   /** TEM-1: kinds of the live annotations covering the crank (lib/tempHealth.ts markCrankContext). */
@@ -1293,6 +1299,131 @@ export function baselineFromCranks(
   return norm[Math.floor(norm.length / 2)];
 }
 
+/* ------------------------------------------------------------------ *
+ * E45 (d): the learned new-battery reference (the app's rintrend::rNewOf)
+ * ------------------------------------------------------------------ */
+
+/** E45 (d): a learned reference needs at least this many starts (SOH-9's five, as the commissioning baseline). */
+export const LEARNED_MIN_STARTS = 5;
+/** E45 (d): and reads at most the first this many - firmware rintrend::kNewReadings, where the board freezes rNew. */
+export const LEARNED_MAX_STARTS = 20;
+/** E45 (d): only starts this soon after installed_at are "when new" (store.ts NEW_ENOUGH_S, the commissioning rule). */
+export const LEARNED_WINDOW_S = 60 * 86400;
+/**
+ * E45 (d): the battery row must have been created this close to its installed_at - "recorded when it was fitted".
+ * The replace flow defaults installed_at to the moment of recording (commission.tsx), so a swap recorded at the car
+ * passes with seconds to spare (1c8f5733cfae's new battery: 35 s); a battery entered later with a back-dated install
+ * (every other battery in the mirror on 2026-11-20 is 16 days to 3 years apart) does not, and its first monitored
+ * starts are not "new".
+ */
+export const LEARNED_RECORDED_WITHIN_S = 7 * 86400;
+/** E45 (d): another crank of the board this close (either side) makes a start a re-crank, out of the set. */
+export const LEARNED_RECRANK_S = 120;
+
+/**
+ * E45 (d): what a newly fitted battery measured over its first starts - the reference health divides by when there
+ * is no rested commissioning baseline yet. It ranks BELOW that baseline and ABOVE the rated rule of thumb.
+ */
+export interface LearnedReference {
+  /** Median CDR R25 of the learning set, ohms. */
+  r25: number;
+  /** The rank interval of that median (bands.medianInterval, cold-curve widths): the set's own scatter. */
+  r25Lo: number;
+  r25Hi: number;
+  coverage: number;
+  /** Starts in the set, and their seqs oldest first. */
+  n: number;
+  seqs: number[];
+  /** How many of them were NOT after 8 h of rest (restarts read RESTART_R_BIAS low: a one-sided term). */
+  restarts: number;
+  /** The capture segment the set is from (crankSegmentKey); only a headline of the same segment uses it. */
+  segment: string;
+  fromS: number;
+  toS: number;
+}
+
+export interface LearnedReferenceArgs {
+  /** The battery's marked cranks (restClass, captureRev, dq marks), any order. */
+  cranks: readonly GradedCrank[];
+  chemistry: Chemistry;
+  /** The battery row: when it was fitted and when it was recorded. */
+  installedAt: number | null | undefined;
+  createdAt: number | null | undefined;
+  /** attributionStart: when the previous battery was recorded removed; null = no predecessor, nothing is learned. */
+  replacedAtS: number | null | undefined;
+  /** Rested anchors for the SOC gate (the headline's). */
+  anchors?: readonly RestedAnchor[];
+  /** Every crank of the board, any battery, for the re-crank test. Absent: `cranks`. */
+  deviceCranks?: readonly { seq: number; epochS: number | null }[];
+}
+
+/**
+ * E45 (d), OPEN_WORK E8 (b): the app counterpart of firmware rintrend::rNewOf - a battery recorded as a REPLACEMENT
+ * at the time it was fitted learns its own new-battery resistance from its first starts, instead of being held to
+ * the 2.268/CCA rule of thumb (1c8f5733cfae's new battery: 67.4 % on the rule of thumb, soh_watch raised the day after
+ * it was fitted; 100 % would need about 483 CCA against the 640 entered).
+ *
+ * WHO LEARNS (all of): a predecessor battery recorded removed (replacedAtS - the firmware learns only after a swap
+ * too: a first commissioning says nothing about the battery being new, and a "new" R measured on a worn battery
+ * would publish 100 % for it); the battery row created within LEARNED_RECORDED_WITHIN_S of installed_at.
+ *
+ * THE SET: the first LEARNED_MIN_STARTS..LEARNED_MAX_STARTS starts at or after max(installed_at, replacedAtS) and
+ * within LEARNED_WINDOW_S of installed_at that are measurement-grade (isMeasurementGrade, the headline's gate), not a
+ * loaded start, at CDR_CHECKED_MIN_C-CDR_CHECKED_MAX_C (21-60 °C) board temperature, 'rested' or 'restart' (never
+ * 'unknown'), with no other crank of the board within LEARNED_RECRANK_S, all of the earliest known capture segment.
+ * Restarts are admitted because a battery fitted in winter may not give five warm rested starts for weeks (the
+ * commissioning baseline needs them and could not form here: E44); that is why the reference carries the restart
+ * offset below and why its basis is capped Estimated ('learned-basis').
+ *
+ * THE FIGURE: the median R25 of the set, with its rank interval (the set's scatter). Its uncertainty in the health
+ * figure is bands.sohTerms' 'learned-scatter' (that interval) plus, when any start of the set is a restart,
+ * 'learned-restart-offset': soaked starts read +4.57 % R over warm restarts at the same temperature (RESTART_R_BIAS,
+ * 733a, B2.2), so a reference learned from restarts may sit up to that much LOW and health read low by it. Pure.
+ *
+ * Returns null when the battery does not qualify or has too few starts: the rated basis stays.
+ */
+export function learnedReference(a: LearnedReferenceArgs): LearnedReference | null {
+  if (!isChemistry(a.chemistry)) return null;
+  const inst = a.installedAt;
+  const made = a.createdAt;
+  const swap = a.replacedAtS;
+  if (inst == null || !Number.isFinite(inst) || inst <= 0) return null;
+  if (made == null || !Number.isFinite(made) || Math.abs(made - inst) > LEARNED_RECORDED_WITHIN_S) return null;
+  if (swap == null || !Number.isFinite(swap) || swap <= 0) return null;
+  const fromS = Math.max(inst, swap);
+  const untilS = inst + LEARNED_WINDOW_S;
+  const board = (a.deviceCranks ?? a.cranks)
+    .filter((k) => k.epochS != null && Number.isFinite(k.epochS) && k.epochS > 0)
+    .map((k) => ({ seq: k.seq, t: k.epochS as number }));
+  const recrank = (c: GradedCrank) => board.some((k) => k.seq !== c.seq && Math.abs(k.t - (c.epochS as number)) <= LEARNED_RECRANK_S);
+  const anchors = a.anchors ?? [];
+  const eligible = a.cranks
+    .filter((c) => c.epochS != null && Number.isFinite(c.epochS) && c.epochS >= fromS && c.epochS < untilS)
+    .filter((c) => c.restClass === 'rested' || c.restClass === 'restart')
+    .filter((c) => c.tempC != null && Number.isFinite(c.tempC) && c.tempC >= CDR_CHECKED_MIN_C && c.tempC <= CDR_CHECKED_MAX_C)
+    .filter((c) => isMeasurementGrade(c, a.chemistry, restedAnchorBefore(anchors, c.epochS)))
+    .filter((c) => !loadedStart(c))
+    .filter((c) => !recrank(c))
+    .filter((c) => { const seg = crankSegmentKey(c); return seg !== '*' && seg !== 'null'; })
+    .filter((c) => r25Of(c) != null)
+    .sort((x, y) => ((x.epochS as number) - (y.epochS as number)) || (x.seq - y.seq));
+  if (!eligible.length) return null;
+  const segment = crankSegmentKey(eligible[0]);
+  const set = eligible.filter((c) => crankSegmentKey(c) === segment).slice(0, LEARNED_MAX_STARTS);
+  if (set.length < LEARNED_MIN_STARTS) return null;
+  const r25s = set.map((c) => r25Of(c)!);
+  const iv = medianInterval(r25s, set.map((c) => cdrCurveUncertainty(c.tempC!)));
+  if (!iv) return null;
+  const sorted = [...r25s].sort((x, y) => x - y);
+  const r25 = sorted[Math.floor(sorted.length / 2)];
+  if (!(r25 > 0)) return null;
+  return {
+    r25, r25Lo: iv.lo, r25Hi: iv.hi, coverage: iv.coverage, n: set.length, seqs: set.map((c) => c.seq),
+    restarts: set.filter((c) => c.restClass !== 'rested').length, segment,
+    fromS: set[0].epochS as number, toS: set[set.length - 1].epochS as number,
+  };
+}
+
 /**
  * SOH-9 "Change since monitoring began": the median R25 of the newest 10
  * rested starts (never a loaded start: E34, PR #118 review 118-3) over that of the first 10, in the newest capture segment,
@@ -1334,6 +1465,11 @@ export interface SohInput {
   chemistry: Chemistry;
   /** Resistance measured at commissioning, if the battery was new then. */
   baselineResistance?: number | null;
+  /**
+   * E45 (d): the battery's learned new-battery reference (learnedReference), used when there is no
+   * baselineResistance and the headline is of the same capture segment; ranks above the rated rule of thumb.
+   */
+  learnedReference?: LearnedReference | null;
   installedAt?: number | null; // epoch seconds
   now?: number;                // epoch seconds
   /** R3: rested-voltage anchors (ocv_readings and the pre-crank log readings), for the SOC gate. */
@@ -1385,8 +1521,10 @@ export interface SohResult {
   resistance: number | null;
   /** What that resistance implies in CCA terms. */
   estimatedCca: number | null;
-  /** Which reference the ratio was taken against. */
-  basis: 'baseline' | 'rated' | 'insufficient-data';
+  /** Which reference the ratio was taken against. 'learned': this battery's first starts (E45 (d)). */
+  basis: 'baseline' | 'learned' | 'rated' | 'insufficient-data';
+  /** E45 (d): the learned reference the figure was taken against (basis 'learned'); absent otherwise. */
+  learned?: LearnedReference | null;
   /** On the precision interval (bandFromInterval). 'threshold' straddles the replace line (D12). */
   band: SohBand;
   /**
@@ -1455,10 +1593,24 @@ export interface SohResult {
   monthsRemaining: number | null;
 }
 
-/** The reference R_ref: the baseline, else the rating's rule-of-thumb resistance, else null (D16). */
-function referenceFor(input: Pick<SohInput, 'baselineResistance' | 'ratedCca' | 'chemistry'>): { ref: number; basis: 'baseline' | 'rated' } | null {
+type RefInfo = { ref: number; basis: 'baseline' | 'learned' | 'rated'; learned?: LearnedReference };
+
+/**
+ * The reference R_ref: the baseline, else (E45 (d)) the battery's learned reference when it is of the figure's own
+ * capture segment, else the rating's rule-of-thumb resistance, else null (D16).
+ *
+ * ⚠️ THE LEARNED REFERENCE ONLY AGAINST STARTS OF ITS OWN SEGMENT. A capture change steps R by +2.9..5 % (733a
+ * #14-18); compared across one it would read that step as wear or as recovery. `segment` is the figure's.
+ */
+function referenceFor(
+  input: Pick<SohInput, 'baselineResistance' | 'ratedCca' | 'chemistry' | 'learnedReference'>, segment: string | null = null,
+): RefInfo | null {
   if (input.baselineResistance != null && Number.isFinite(input.baselineResistance) && input.baselineResistance > 0) {
     return { ref: input.baselineResistance, basis: 'baseline' };
+  }
+  const L = input.learnedReference;
+  if (L && Number.isFinite(L.r25) && L.r25 > 0 && segment != null && L.segment === segment) {
+    return { ref: L.r25, basis: 'learned', learned: L };
   }
   if (input.ratedCca != null && Number.isFinite(input.ratedCca) && input.ratedCca > 0) {
     return { ref: expectedNewResistance(input.ratedCca, input.chemistry), basis: 'rated' };
@@ -1466,8 +1618,15 @@ function referenceFor(input: Pick<SohInput, 'baselineResistance' | 'ratedCca' | 
   return null;
 }
 
+/** sohTerms' reference arguments for a RefInfo: the basis, and the learned set's interval and restarts. */
+function refTermArgs(r: RefInfo): Pick<SohTermArgs, 'basis' | 'learned'> {
+  return r.basis === 'learned' && r.learned
+    ? { basis: 'learned', learned: { r25: r.learned.r25, r25Lo: r.learned.r25Lo, r25Hi: r.learned.r25Hi, restarts: r.learned.restarts } }
+    : { basis: r.basis === 'learned' ? 'rated' : r.basis };
+}
+
 /** Today's confidence heuristic (kept: the alert pass gates on it at 0.4, D51). */
-function confidenceOf(r25s: readonly number[], med: number, basis: 'baseline' | 'rated'): number {
+function confidenceOf(r25s: readonly number[], med: number, basis: 'baseline' | 'learned' | 'rated'): number {
   const sorted = [...r25s].sort((a, b) => a - b);
   const spread = sorted.length > 2 ? (sorted[sorted.length - 1] - sorted[0]) / med : 1;
   let confidence = Math.min(1, sorted.length / 8) * (1 - Math.min(0.6, spread));
@@ -1508,7 +1667,10 @@ export function computeSoh(input: SohInput): SohResult {
   // ⚠️ THE CHEMISTRY IS PASSED EXPLICITLY (never a point-free filter).
   const anchors = input.restedOcv ?? [];
   const usable = cranks.filter((c) => isMeasurementGrade(c, chemistry, restedAnchorBefore(anchors, c.epochS)));
-  const refInfo = referenceFor(input);
+  // C17: one capture segment - the newest measurement-grade crank's. An
+  // ambiguity-window crank pools only with others of its kind.
+  const segment = usable.length ? crankSegmentKey(usable[0]) : null;
+  const refInfo = referenceFor(input, segment);
   const ref = refInfo?.ref ?? null;
 
   // D51 for B4.4: today's rule - the newest HEADLINE_CRANK_WINDOW records of
@@ -1533,9 +1695,6 @@ export function computeSoh(input: SohInput): SohResult {
     }
     : { soh: null, band: 'unknown', confidence: 0, n: legacySet.n };
 
-  // C17: one capture segment - the newest measurement-grade crank's. An
-  // ambiguity-window crank pools only with others of its kind.
-  const segment = usable.length ? crankSegmentKey(usable[0]) : null;
   const inSeg = usable.filter((c) => crankSegmentKey(c) === segment);
   // Before the early returns: the first starts after a flash show a figure with no band.
   if (isUncheckedSegment(segment)) {
@@ -1554,7 +1713,7 @@ export function computeSoh(input: SohInput): SohResult {
     const members = sub.seqs.map((sq) => inSeg.find((c) => c.seq === sq));
     const rho = sub.r25 != null ? sub.r25 / refInfo.ref : undefined;
     const t = sohTerms({
-      precisionLo: sub.precisionLo, precisionHi: sub.precisionHi, value: sub.soh, basis: refInfo.basis, rho,
+      precisionLo: sub.precisionLo, precisionHi: sub.precisionHi, value: sub.soh, ...refTermArgs(refInfo), rho,
       ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
       crankTemps: members.map((c) => c?.tempC ?? null), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null, segment,
     });
@@ -1646,9 +1805,19 @@ export function computeSoh(input: SohInput): SohResult {
   const soh = headline.soh!;
   factors.push({
     label: 'Internal resistance',
-    value: `${(resistance25 * 1000).toFixed(1)} mΩ vs ${(ref! * 1000).toFixed(1)} mΩ ${basis === 'baseline' ? 'when new' : 'expected'}`,
+    value: `${(resistance25 * 1000).toFixed(1)} mΩ vs ${(ref! * 1000).toFixed(1)} mΩ ${basis === 'baseline' ? 'when new' : basis === 'learned' ? 'over its first starts' : 'expected'}`,
     impact: soh - 1,
   });
+  if (basis === 'learned' && refInfo.learned) {
+    const L = refInfo.learned;
+    factors.push({
+      label: 'Reference',
+      value: `learned from this battery's first ${L.n} starts after it was fitted (${(L.r25Lo * 1000).toFixed(2)}-${(L.r25Hi * 1000).toFixed(2)} mΩ)`
+        + (L.restarts ? `; ${L.restarts} of them within 8 h of a drive, which read up to ${(RESTART_R_BIAS * 100).toFixed(1)} % low` : ''),
+      impact: 0,
+      state: 'context',
+    });
+  }
   factors.push({
     label: 'Starts used',
     value: headlineSet === 'rested' ? `Overnight starts (8 h or more): ${setNote(headline)}`
@@ -1701,7 +1870,7 @@ export function computeSoh(input: SohInput): SohResult {
   const confidence = confidenceOf(r25s, resistance25, basis);
   const rho = resistance25 / ref!;
   const terms = sohTerms({
-    precisionLo: headline.precisionLo!, precisionHi: headline.precisionHi!, value: soh, basis, rho,
+    precisionLo: headline.precisionLo!, precisionHi: headline.precisionHi!, value: soh, ...refTermArgs(refInfo), rho,
     ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
     crankTemps: recent.map((c) => c.tempC), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null, segment,
   });
@@ -1710,7 +1879,7 @@ export function computeSoh(input: SohInput): SohResult {
   const q = qualify('health_pct', soh * 100, hTerms, withLoadedCap(terms.caps, recent));
 
   return {
-    soh, sohByArrhenius, confidence, resistance: resistance25, estimatedCca, basis, band: headline.band,
+    soh, sohByArrhenius, confidence, resistance: resistance25, estimatedCca, basis, ...(refInfo.learned ? { learned: refInfo.learned } : {}), band: headline.band,
     headlineSet, caption, precisionLo: headline.precisionLo, precisionHi: headline.precisionHi, coverage: headline.coverage,
     asOfEpochS: headline.asOfEpochS, segment, q, subsets, legacy, factors,
     cranksSeen: cranks.length, cranksUsable: usable.length, monthsRemaining: null,
@@ -1807,12 +1976,14 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
   if (soh && soh.band !== 'unknown') return null;          // the real figure is shown
   const { cranks, chemistry } = input;
   if (!isChemistry(chemistry)) return null;
-  const refInfo = referenceFor(input);
-  if (!refInfo) return null;                               // D16: no rating, no figure
-  const ref = refInfo.ref;
   const anchors = input.restedOcv ?? [];
   const graded = cranks.map((c) => ({ c, refusal: measurementRefusal(c, chemistry, restedAnchorBefore(anchors, c.epochS)) }));
   const usable = graded.filter((g) => !g.refusal).map((g) => g.c);
+  // E45 (d): the learned reference only for a figure of its own segment (referenceFor) - the headline's, else the
+  // newest measurement-grade start's, as computeSoh picks it.
+  const refInfo = referenceFor(input, soh?.segment ?? (usable.length ? crankSegmentKey(usable[0]) : null));
+  if (!refInfo) return null;                               // D16: no rating, no figure
+  const ref = refInfo.ref;
   const classified = cranks.some((c) => c.restClass !== undefined);
   const fig = (s: SohSubset, reason: string, source: ProvisionalSoh['source'], showInterval: boolean): ProvisionalSoh | null => {
     if (s.r25 == null || s.soh == null) return null;
@@ -1841,7 +2012,7 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
       const used = s0.seqs.map((q) => members.find((c) => c.seq === q)?.tempC ?? null);
       const rho0 = s0.r25! / ref;
       const t0 = sohTerms({
-        precisionLo: f0.soh, precisionHi: f0.soh, value: f0.soh, basis: refInfo.basis, rho: rho0,
+        precisionLo: f0.soh, precisionHi: f0.soh, value: f0.soh, ...refTermArgs(refInfo), rho: rho0,
         ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
         crankTemps: used, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
       });
@@ -1867,7 +2038,7 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
       const usedR = rested.seqs.map((q) => restedMembers.find((c) => c.seq === q)?.tempC ?? null);
       const rhoR = rested.r25! / ref;
       const tr = sohTerms({
-        precisionLo: fr.soh, precisionHi: fr.soh, value: fr.soh, basis: refInfo.basis, rho: rhoR,
+        precisionLo: fr.soh, precisionHi: fr.soh, value: fr.soh, ...refTermArgs(refInfo), rho: rhoR,
         ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
         crankTemps: usedR, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null, segment: seg,
       });
@@ -1891,7 +2062,7 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
         const used = restarts.seqs.map((q) => restartCranks.find((c) => c.seq === q)?.tempC ?? null);
         const rhoF = restarts.r25! / ref;
         const t = sohTerms({
-          precisionLo: restarts.precisionLo ?? f.soh, precisionHi: restarts.precisionHi ?? f.soh, value: f.soh, basis: refInfo.basis, rho: rhoF,
+          precisionLo: restarts.precisionLo ?? f.soh, precisionHi: restarts.precisionHi ?? f.soh, value: f.soh, ...refTermArgs(refInfo), rho: rhoF,
           ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
           crankTemps: used, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null, segment: seg,
         });
@@ -1956,7 +2127,7 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
     reason = 'the battery had not rested before these starts - not a health measurement';
   }
   const ref0 = sohTerms({
-    precisionLo: s.soh, precisionHi: s.soh, value: s.soh, basis: refInfo.basis, rho: rhoS,
+    precisionLo: s.soh, precisionHi: s.soh, value: s.soh, ...refTermArgs(refInfo), rho: rhoS,
     ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
     crankTemps: sameSeg.map((g) => g.c.tempC), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
   });

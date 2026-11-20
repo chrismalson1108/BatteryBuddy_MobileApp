@@ -380,6 +380,8 @@ export const PROVENANCE_IDS = [
   'soh-precision', 'derate', 'temp-curve', 'cold-curve', 'catalog-rating',
   'r-repeat', 'r25-condition', 'eol-trend', 'projection-method-error',
   'soc-r-effect', 'restart-r-bias',
+  // E45 (d): the learned new-battery reference's own terms (sohEstimation.learnedReference, bands.sohTerms).
+  'learned-scatter', 'learned-restart-offset',
   // B5.4 review round 2: the rejected Arrhenius curve's own scatter (methodsSoh's comparison rows only).
   'arrhenius-scatter',
   // B3.1: the comparison rows' method errors (ocvQuality.ts).
@@ -562,6 +564,17 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
     citation: 'Soaked (6 h+ since the engine ran) against warm (< 1 h) starts on 733a: +4.57 % mean raw R, 16 vs 26 scorable cranks with no plan 4.2 time fault (B2.2; the plan\'s +4.8 % sits between the looser +4.72 and +4.86). In-sample, one battery. A health figure read from restarts reads high by up to v - clamp(2 - (2 - v) x 1.0457) on the linear scale (v x (1 - 1/1.0457) under the D3 ratio): one-sided, on the low side (B3.3 review round 2).',
     n: 42, fixture: `${DATASET} crank_events.json`, metric: 'crank.soakedVsWarm', validated: SOH_BOX,
     remedy: 'Let the car sit 8 h or more before the start that is read.', date: DATE,
+  },
+  'learned-scatter': {
+    value: MEDIAN_INTERVAL, unit: 'rank interval of the learned R_ref', kind: 'literature',
+    citation: 'E45 (d): a battery recorded as a replacement when it was fitted divides by the median R25 of its first 5-20 measurement-grade, non-loaded, 21-60 °C starts (rested or restart, no re-crank within 120 s, one capture segment: sohEstimation.learnedReference, the app counterpart of firmware rintrend::rNewOf). The reference\'s own uncertainty is the distribution-free rank interval of that median (as soh-precision; n = 5 gives min..max, 93.75 %), carried into health as R25 / R_ref x 1/(1 + f). Per battery, from its own starts.',
+    validated: SOH_BOX, remedy: 'Five or more starts after 8 h of rest at 21 °C or warmer give a commissioning baseline, which replaces it.', date: '2026-11-20',
+  },
+  'learned-restart-offset': {
+    value: RESTART_R_BIAS, unit: 'fraction of R_ref (one-sided)', kind: 'design',
+    citation: 'E45 (d): when the learned reference holds any start within 8 h of a drive, it may read low by the soaked-over-warm offset restart-r-bias (+4.57 % mean raw R, 733a, B2.2, metric crank.soakedVsWarm), so the rested-equivalent reference may be up to 4.57 % higher and health that much higher: one-sided, on the high side. The same measured constant applied to the reference instead of the figure; in-sample, one battery (733a), not re-measured on the new battery.',
+    validated: SOH_BOX,
+    remedy: 'Five or more starts after 8 h of rest at 21 °C or warmer give a commissioning baseline, which replaces it.', date: '2026-11-20',
   },
   'eol-trend': {
     value: EOL_RATIO, unit: 'hi/lo ratio', kind: 'design',
