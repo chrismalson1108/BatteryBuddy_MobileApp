@@ -233,9 +233,11 @@ describe('R-A1 review regressions', () => {
     detector: 'test', detector_version: 1, params, note: null, retracted_at: null, created_at: NOW, updated_at: NOW,
   });
 
-  it('a real drive on the stale clock reads, at face value, as a parked car (the limit without an annotation)', () => {
+  it('a real drive on the stale clock reads, at face value, as a parked car (the limit without an annotation) - unless its crank record is in the window', () => {
     expect(sessionVerdict(RUN.fromS, RUN.toS, night)).toBe('car');
     expect(sessionVerdict(RUN.fromS, RUN.toS, stale)).toBe('not-car');
+    // R-FINAL: with the board's own crank records (the 21:56Z start is stored) it is pending instead.
+    expect(sessionVerdict(RUN.fromS, RUN.toS, stale, [], [], COROLLA, (fx.starts as any)[COROLLA])).toBe('pending');
   });
 
   it('with the stale rows under a CLOCK_SHIFTED annotation: re-timed onto the true clock, the drive is the car\'s again', () => {
@@ -257,8 +259,32 @@ describe('R-A1 review regressions', () => {
     expect(sessionVerdict(a, b, log)).toBe('not-car');
     const usb = log.map((r) => (r.epoch_s >= a - 1800 && r.epoch_s <= b + 1800 ? { ...r, volts: 0 } : r));
     expect(sessionVerdict(a, b, usb)).toBe('pending');
+    // R-FINAL CHANGED THIS PIN: it was "the 60 s cadence still brackets it with real rows -> not-car". A row the
+    // evidence had to leave out means the window cannot be called parked, nor handed to the rollups instead.
     const someZero = log.map((r, i) => (r.epoch_s >= a && r.epoch_s <= b && i % 3 === 0 ? { ...r, volts: 0.004 } : r));
-    expect(sessionVerdict(a, b, someZero)).toBe('not-car');      // the 60 s cadence still brackets it with real rows
+    expect(sessionVerdict(a, b, someZero)).toBe('pending');
+    // ...and every raw row dropped is not an invitation to read the rollups (which never saw the annotations).
+    const hours: HourRow[] = [];
+    for (let h = Math.floor((a - 120) / 3600) * 3600; h <= b + 120; h += 3600) hours.push({ hour_s: h, v_max: 12.6, n: 60 });
+    expect(sessionVerdict(a, b, [], hours)).toBe('not-car');
+    expect(sessionVerdict(a, b, usb, hours)).toBe('pending');
+  });
+
+  it('R-FINAL: a dead alternator (12.x V, the battery feeding a running car at ~20 A) is never "not the car\'s"', () => {
+    const [a, b] = ghostWindows[8];
+    const log = logOf(COROLLA);
+    const dead = log.map((r) => (r.epoch_s >= a && r.epoch_s <= b ? { ...r, volts: 12.3, amps: -20 } : r));
+    expect(sessionVerdict(a, b, dead)).toBe('pending');
+    // The 11 ghosts draw <= 0.9 A: still not the car's on the verdict alone.
+    for (const [x, y] of ghostWindows) {
+      expect(sessionVerdict(x, y, log, [], timeAnns(COROLLA), COROLLA, (fx.starts as any)[COROLLA])).toBe('not-car');
+    }
+  });
+
+  it('R-FINAL: a crank record inside the window and it cannot be called parked', () => {
+    const [a, b] = ghostWindows[8];
+    expect(sessionVerdict(a, b, logOf(COROLLA), [], [], COROLLA, [a + 600])).toBe('pending');
+    expect(sessionVerdict(a, b, logOf(COROLLA), [], [], COROLLA, [a - 3600, b + 3600])).toBe('not-car');
   });
 
   it('with the boards\' real clock annotations (CLOCK_SHIFTED, INTERLEAVED) the verdicts are unchanged', () => {

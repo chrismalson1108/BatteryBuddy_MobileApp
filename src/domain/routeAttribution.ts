@@ -19,8 +19,9 @@
  *     board's own log shows the engine running across it - a run the trips
  *     derivation accepts (>= CHARGING_VOLTS sustained for MIN_DRIVE_S); it is
  *     NOT the car's ('not-car') only when the log brackets the whole window
- *     with no gap over LOG_COVER_GAP_S and never reaches CHARGING_VOLTS;
- *     anything else is 'pending'.
+ *     with no gap over LOG_COVER_GAP_S, never reaches CHARGING_VOLTS, never
+ *     draws PARKED_MAX_AMPS, holds no crank record and no row the evidence had
+ *     to leave out; anything else is 'pending'.
  *   - attributeFixes: the read-side filter for fixes already stored (the cloud
  *     holds every ghost uploaded before this build, and a phone still on an
  *     older build keeps adding them): a cluster of fixes whose verdict is
@@ -97,28 +98,43 @@ export function engineRuns(log: readonly LogRow[]): { fromS: number; toS: number
 export interface Evidence {
   /** Valid rows, on the true clock, ascending. */
   rows: readonly LogRow[];
+  /** Board epochs of the rows left out (implausible volts, or a time the annotations cannot correct), ascending. */
+  dropped: readonly number[];
+  /** The board's stored crank records' epochs, ascending. */
+  cranks: readonly number[];
   runs: readonly { fromS: number; toS: number }[];
   hours: ReadonlyMap<number, HourRow>;
 }
 
+/**
+ * Above this, a parked car is not drawing: its parked draw is tens of mA, a
+ * module wake ~1 A (E44), while a car driving on a dead alternator draws ~20 A
+ * from its battery at 12.x V - which a voltage-only rule called parked (R-FINAL).
+ */
+export const PARKED_MAX_AMPS = 5;
+
 export function prepareEvidence(
   log: readonly LogRow[], hours: readonly HourRow[] = [],
-  annotations: readonly DqAnnotation[] = [], deviceId = '',
+  annotations: readonly DqAnnotation[] = [], deviceId = '', crankEpochs: readonly (number | null)[] = [],
 ): Evidence {
   const anns = annotations.filter((a) => a.retracted_at == null && (!deviceId || a.device_id === deviceId));
   const dev = deviceId || anns[0]?.device_id || '';
   const rows: LogRow[] = [];
+  const dropped: number[] = [];
   const timeBad = anns.length ? exclusionIndex(anns, dev, 'time') : null;
   for (const r of log) {
-    if (!Number.isFinite(r.volts) || !Number.isFinite(r.epoch_s) || r.volts < MIN_EVIDENCE_VOLTS) continue;
+    if (!Number.isFinite(r.epoch_s)) continue;
+    if (!Number.isFinite(r.volts) || r.volts < MIN_EVIDENCE_VOLTS) { dropped.push(r.epoch_s); continue; }
     if (timeBad && timeBad(r.epoch_s, r.epoch_s)) {
       const t = trueEpoch(anns, dev, r.epoch_s);
-      if (t === r.epoch_s) continue;                     // no correction known: a hole
+      if (t === r.epoch_s) { dropped.push(r.epoch_s); continue; }   // no correction known: a hole
       rows.push({ ...r, epoch_s: t });
     } else rows.push(r);
   }
   rows.sort((a, b) => a.epoch_s - b.epoch_s);
-  return { rows, runs: engineRuns(rows), hours: new Map(hours.map((h) => [h.hour_s, h] as const)) };
+  dropped.sort((a, b) => a - b);
+  const cranks = crankEpochs.filter((t): t is number => t != null && Number.isFinite(t)).sort((a, b) => a - b);
+  return { rows, dropped, cranks, runs: engineRuns(rows), hours: new Map(hours.map((h) => [h.hour_s, h] as const)) };
 }
 
 /** The first index whose epoch_s is >= t. */
@@ -126,6 +142,13 @@ function lowerBound(rows: readonly LogRow[], t: number): number {
   let lo = 0, hi = rows.length;
   while (lo < hi) { const m = (lo + hi) >> 1; if (rows[m].epoch_s < t) lo = m + 1; else hi = m; }
   return lo;
+}
+
+/** Any of the sorted epochs inside [lo, hi]? */
+function anyIn(xs: readonly number[], lo: number, hi: number): boolean {
+  let a = 0, b = xs.length;
+  while (a < b) { const m = (a + b) >> 1; if (xs[m] < lo) a = m + 1; else b = m; }
+  return a < xs.length && xs[a] <= hi;
 }
 
 /**
@@ -141,6 +164,10 @@ function lowerBound(rows: readonly LogRow[], t: number): number {
 export function verdictOn(ev: Evidence, fromS: number, toS: number): RouteVerdict {
   const lo = fromS - EVIDENCE_MARGIN_S, hi = toS + EVIDENCE_MARGIN_S;
   if (ev.runs.some((r) => r.fromS <= hi && r.toS >= lo)) return 'car';
+  // ⚠️ R-FINAL: a crank record in the window, or a row the evidence had to leave out (implausible volts, a time
+  // the annotations cannot correct), and the window cannot be called parked - nor may the rollups, which never
+  // saw the annotations, be asked instead.
+  if (anyIn(ev.cranks, lo, hi) || anyIn(ev.dropped, lo, hi)) return 'pending';
   const rows = ev.rows;
   const first = lowerBound(rows, lo);
   if (first < rows.length && rows[first].epoch_s <= hi) {
@@ -152,6 +179,8 @@ export function verdictOn(ev: Evidence, fromS: number, toS: number): RouteVerdic
     if (a < 0 || b >= rows.length) return 'pending';
     for (let i = a; i <= b; i++) {
       if (rows[i].volts >= CHARGING_VOLTS) return 'pending';
+      // A dead alternator: 12.x V, but the battery feeding a running car (R-FINAL). Parked draws far less.
+      if (!Number.isFinite(rows[i].amps) || Math.abs(rows[i].amps) >= PARKED_MAX_AMPS) return 'pending';
       if (i > a && rows[i].epoch_s - rows[i - 1].epoch_s > LOG_COVER_GAP_S) return 'pending';
     }
     return 'not-car';
@@ -168,9 +197,9 @@ export function verdictOn(ev: Evidence, fromS: number, toS: number): RouteVerdic
 /** verdictOn for one window: prepares the evidence itself. Callers judging many windows prepare once. */
 export function sessionVerdict(
   fromS: number, toS: number, log: readonly LogRow[], hours: readonly HourRow[] = [],
-  annotations: readonly DqAnnotation[] = [], deviceId = '',
+  annotations: readonly DqAnnotation[] = [], deviceId = '', crankEpochs: readonly (number | null)[] = [],
 ): RouteVerdict {
-  return verdictOn(prepareEvidence(log, hours, annotations, deviceId), fromS, toS);
+  return verdictOn(prepareEvidence(log, hours, annotations, deviceId, crankEpochs), fromS, toS);
 }
 
 /* ---- the fixes ------------------------------------------------------------- */
@@ -246,14 +275,14 @@ export interface Attribution<F extends FixRow> {
  */
 export function attributeFixes<F extends FixRow>(
   deviceId: string, fixes: readonly F[], log: readonly LogRow[], hours: readonly HourRow[] = [],
-  board: { retiredFromS?: number | null; annotations?: readonly DqAnnotation[] } = {},
+  board: { retiredFromS?: number | null; annotations?: readonly DqAnnotation[]; crankEpochs?: readonly (number | null)[] } = {},
 ): Attribution<F> {
   const kept: F[] = [];
   const excluded: Attribution<F>['excluded'] = [];
   const drop = (why: ExcludedWhy, fs: readonly F[]) => {
     if (fs.length) excluded.push({ why, fromS: fs[0].epoch_s, toS: fs[fs.length - 1].epoch_s, fixes: fs.length });
   };
-  const ev = prepareEvidence(log, hours, board.annotations ?? [], deviceId);
+  const ev = prepareEvidence(log, hours, board.annotations ?? [], deviceId, board.crankEpochs ?? []);
   const retired = board.retiredFromS != null && Number.isFinite(board.retiredFromS) ? board.retiredFromS : null;
   for (const cluster of clusterFixes(fixes)) {
     const v = verdictOn(ev, cluster[0].epoch_s, cluster[cluster.length - 1].epoch_s);
