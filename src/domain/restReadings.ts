@@ -6,10 +6,10 @@
  * ⚠️ THE BOARD MEASURES AT 65 MINUTES, AND THE VOLTAGE KEEPS MOVING.
  * The voltage sat 79-165 mV above its 12-hour value at 4 hours on every long
  * rest of 733a. That car wakes at about +0.5, +5.0, +7.0 and +9.5 h after
- * key-off; before firmware 0.47.0 each wake of 0.5 A or more restarted the
- * board's rest clock, so its 12-hour readings arrived 17-22 h after the engine
- * stopped (6 in 21 days). The board's log has the rest of the curve, so the
- * later readings come from there.
+ * key-off; each wake of 0.5 A or more restarts the board's rest clock, so its
+ * 12-hour readings arrived 17-22 h after the engine stopped (6 in 21 days).
+ * (That is firmware before 0.47.0; see the next paragraph.) The board's log
+ * has the rest of the curve, so the later readings come from there.
  *
  * ⚠️ FROM FIRMWARE 0.47.0 A 12-HOUR READING'S rested_s IS QUIET TIME, NOT A
  * REST START (E45, firmware ocvw::RestClock). A short parked wake (engine off,
