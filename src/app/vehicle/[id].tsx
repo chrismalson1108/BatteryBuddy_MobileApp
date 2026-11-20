@@ -18,7 +18,7 @@ import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { exclusionIndex, type DqAnnotation } from '../../domain/dataQuality';
 import { isWeakCrank } from '../../domain/crankQuality';
 import { chargeFigure, displaySoh, headlineWindow, internalResistance, notAStart, partlyRecorded, PARTLY_RECORDED_TEXT, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
-import { ALTERNATOR_OK, isChemistry } from '../../domain/chemistry';
+import { ALTERNATOR_OK, isChemistry, ocvSlopeHint } from '../../domain/chemistry';
 import { alternatorLowFloorV } from '../../domain/alerts';
 import { parkedDraw, type ParkedDraw, type ParkTempRow } from '../../domain/parasitic';
 import { currentOffsetBandA, type OffsetCal } from '../../domain/bands';
@@ -1950,7 +1950,7 @@ export default function VehicleScreen() {
                 plain
                 title="Open-circuit voltage"
                 methods={ocvMethods(restCurve, { ongoing: restCurveOngoing, voltsCalibrated: restVoltsCal, chem: chemOk ? chem : null })}
-                hint={`Each predicts the voltage 12 hours after ${ocvHorizonText(restStop?.stopObserved === true)} - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest${restCurveOngoing ? ' so far' : ', where its log ends'}. Compare each only with the measured row in its own space; the flooded curve runs about 8 mV per 1% charge. Tap a row for what each assumes.`}
+                hint={`Each predicts the voltage 12 hours after ${ocvHorizonText(restStop?.stopObserved === true)} - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest${restCurveOngoing ? ' so far' : ', where its log ends'}. Compare each only with the measured row in its own space; ${ocvSlopeHint(chemOk ? chem : null)}. Tap a row for what each assumes.`}
               />
             ) : null}
 
