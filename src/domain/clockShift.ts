@@ -109,10 +109,16 @@
  *     [B - 2, B + FLOOR_BOOT_ROW_REACH_S]: the clock carried through), when the boot row continues the stream
  *     before it (one cadence, same voltage: a sensor reading nothing, not a boot), and when three floor rows or more
  *     have no temperature at all;
+ *   - refused too when the boot row is a dropout inside a continuous stream: on cadence after the row before it
+ *     and before the row after it, and continuous with both under the tracker's rules (E45 review construction on
+ *     real ce4a 2026-11-19 drive rows, dqFloorStamp.test.ts);
  *   - the floor rows: every row from the boot row to boot row + (S - B) + FLOOR_LIFE_SLACK_S goes to the floor
  *     stream or to the right-clock stream it was written over (seeded by the last row before the boot row with a
  *     temperature), whichever it continues more cheaply under the tracker's own rules (1.5 C; 30 mV between quiet
- *     rows; cost = cadence error + dV / 5 mV + dT / 0.1 C). A row neither can take refuses the decision;
+ *     rows; cost = cadence error + dV / 5 mV + dT / 0.1 C). A row neither can take refuses the decision. When no
+ *     right-clock row seeds G (none with a temperature in the TRACKER_ACTIVE_S before the boot row), every floor
+ *     step must sit on a firmware cadence (+/- 3 s), the boot's run of temperature-less rows excepted, or nothing is
+ *     decided (E45 review: cfae 2026-10-29 17:05:48 took two rows of the previous boot);
  *   - the floor stream reaches the sync: (S - B) minus its span is at most one parked cadence (+ 3 s, + the 'up'
  *     proxy's lag) - the board logs until the SetTime;
  *   - X: when the first row after the sync comes within c + 5 s of it, X = (first - last floor row) - c, and it must
@@ -120,7 +126,10 @@
  *     logged after the boot), uncertainty the width of that range. The first row after the sync, if it comes within
  *     a parked cadence, must continue the floor stream's temperature (1.5 C).
  * OUTPUT: one shift per RUN of consecutive floor rows (board order), each starting at its first row's own stamp -
- * so no right-clock row is ever inside a CLOCK_SHIFTED interval, and trueEpoch moves only floor rows. detectClock
+ * so no row the classification gives to the right-clock stream is inside a CLOCK_SHIFTED interval, and trueEpoch
+ * moves only the rows it calls floor rows. The classification is greedy and can be wrong: a right-clock row that
+ * continues the floor stream more cheaply than its own is moved with it (the two guards above narrow this; it is
+ * not excluded). detectClock
  * writes them without snapS (runs 10 s apart would otherwise merge over the rows between them).
  * WHAT IT CANNOT SEE: a board whose first row has a temperature (before 0.34.0); a boot the phone never observed (no
  * 'up' with an uptime); a floor run longer than the observed boot's life (a power-on boot the phone missed, then a
@@ -128,7 +137,9 @@
  * the cloud dropped because they shared a second with a right-clock row (samples key on (device_id, epoch_s)).
  * On every board's full history (to 2026-11-20) it decides the four E44 blocks (ce6a 11-17 x2, ce4a 11-10, cfae
  * 11-10 x2, cfae 11-16) and older bench / install blocks on 733a, ce6a and cfae (10-26..11-05), each inspected on the
- * raw rows (the PR lists them). In-sample: the rule was written from these windows.
+ * raw rows (the PR lists them). In-sample: the rule was written from these windows. A phone usually has no row
+ * right after the sync when it judges, so it takes X from the boot (B - t0): 1-20 s less precise than the gap, within
+ * the stated uncertainty.
  *
  * ⚠️ AN 'up' ROW IS A TIME SYNC. Before B4.6 nothing recorded SetTime, but
  * store.ts sends it on every connect BEFORE it reads STATUS and writes 'up', and
@@ -493,6 +504,14 @@ export function floorStampRule(
   const prev = t0i > 0 ? rows[t0i - 1] : null;
   if (prev && t0 - prev.epoch_s <= TRACKER_ACTIVE_S && sameSupply(prev, rows[t0i])
     && Math.min(...TRACKER_CADENCES_S.map((k) => Math.abs(t0 - prev.epoch_s - k))) <= TRACKER_CADENCE_TOL_S) return [];
+  // ...nor a row without a temperature embedded in a continuous stream: one cadence after the row before it and one
+  // before the row after it, continuous under the tracker's rules across it (E45 review: a sensor dropout during a
+  // drive, 1c8f5733ce4a 2026-11-19 15:19:31, picked as the boot row of a later reset, re-timed 7 right-clock rows).
+  const next = t0i + 1 < rows.length ? rows[t0i + 1] : null;
+  const onCad = (a: TrackRow, b: TrackRow) => Math.min(...TRACKER_CADENCES_S.map((k) => Math.abs(b.epoch_s - a.epoch_s - k)))
+    <= TRACKER_CADENCE_TOL_S;
+  if (prev && next && onCad(prev, rows[t0i]) && onCad(rows[t0i], next) && followCost(prev, rows[t0i]) < Infinity
+    && followCost(rows[t0i], next) < Infinity && followCost(prev, next) < Infinity) return [];
   // Every row from the boot row to the end of the boot's life on the floor clock is the floor stream (St) or the
   // right-clock stream it was written over (G): each goes to the one it continues, more cheaply. A row neither can
   // take is a row the evidence cannot place, and nothing is decided.
@@ -504,6 +523,7 @@ export function floorStampRule(
   // is another boot's row, not the stream that was written over: 1c8f5733cfae 2026-10-29 17:24:17).
   let g: TrackRow | null = null;
   for (let k = t0i - 1; k >= 0 && t0 - rows[k].epoch_s <= TRACKER_ACTIVE_S; k--) if (!isNullTemp(rows[k])) { g = rows[k]; break; }
+  const gSeeded = g != null;
   for (let k = t0i; k < rows.length && rows[k].epoch_s <= end; k++) {
     const r = rows[k];
     idx.push(k);
@@ -511,6 +531,12 @@ export function floorStampRule(
     const cs = followCost(st, r);
     const cg = g && r.epoch_s - g.epoch_s <= TRACKER_ACTIVE_S ? followCost(g, r) : Infinity;
     if (cs === Infinity && cg === Infinity) return [];
+    // With no right-clock stream to compare against (nothing with a temperature in the TRACKER_ACTIVE_S before the
+    // boot row), every row defaults to the floor stream: then each floor step must sit on a firmware cadence, the
+    // boot's own run of rows without a temperature excepted (E45 review: 1c8f5733cfae 2026-10-29 17:05:48-17:06:01,
+    // back-to-back power cycles, took 26.71 / 26.96 C rows of the previous boot's right-clock stream).
+    if (!gSeeded && !(isNullTemp(r) && r.epoch_s - t0 <= FLOOR_BOOT_ROW_RUN_S)
+      && Math.min(...TRACKER_CADENCES_S.map((c) => Math.abs(r.epoch_s - st.epoch_s - c))) > TRACKER_CADENCE_TOL_S) return [];
     if (cs <= cg) { isSt.push(true); st = r; } else { isSt.push(false); g = r; }
   }
   const stRows = idx.filter((_, n) => isSt[n]).map((k) => rows[k]);

@@ -266,16 +266,64 @@ describe('cfae 2026-11-05 (bench, under BENCH): v1 over-reached there too', () =
 });
 
 describe('the datafix SQL carries exactly what the detectors decide (scripts/datafix/e45_dq)', () => {
-  const sql = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'datafix', 'e45_dq', '2_clock_floor_stamp.sql'), 'utf8');
-  test('every rule-3 row of the five windows is in it with its interval and offset; the ce4a v1 row is retracted', () => {
-    expect(FX.windows).toHaveLength(5);
-    for (const w of FX.windows) {
-      for (const c of detectClock(input(w, noClock(w)))) {
-        const id = annotationId(w.device_id, 'CLOCK_SHIFTED', c.from_s);
-        expect(sql).toContain(`('${id}', '${w.device_id}', ${c.from_s}, ${c.to_s}, ${c.params!.offset_s}, ${c.params!.uncertainty_s}`);
-      }
-    }
+  const dir = path.join(__dirname, '..', 'scripts', 'datafix', 'e45_dq');
+  const sql = fs.readFileSync(path.join(dir, '2_clock_floor_stamp.sql'), 'utf8');
+  /** The runs list in file 2: one jsonb literal read with jsonb_to_recordset. */
+  const runs = JSON.parse(sql.slice(sql.indexOf("runs jsonb := '") + "runs jsonb := '".length, sql.indexOf("]'::jsonb") + 1)) as
+    { id: string; device_id: string; from_s: number; to_s: number; offset_s: number; uncertainty_s: number; boot_s: number;
+      settime_s: number; gap_s: number | null; cadence_s: number; rows_: number }[];
+  test('the list is exactly every rule-3 run of the six windows, field by field; the ce4a v1 row is retracted', () => {
+    expect(FX.windows).toHaveLength(6);
+    const want = FX.windows.flatMap((w) => detectClock(input(w, noClock(w))).map((c) => {
+      const p = c.params as Record<string, number | null>;
+      return { id: annotationId(w.device_id, 'CLOCK_SHIFTED', c.from_s), device_id: w.device_id, from_s: c.from_s, to_s: c.to_s,
+        offset_s: p.offset_s, uncertainty_s: p.uncertainty_s, boot_s: p.boot_s, settime_s: p.settime_s, gap_s: p.gap_s ?? null,
+        cadence_s: p.cadence_s, rows_: p.rows };
+    }));
+    expect(runs).toEqual(want);
+    expect(runs).toHaveLength(38);
     expect(sql).toContain("'1c8f5733ce4a:CLOCK_SHIFTED:1794352514'");
+  });
+  test('no file creates, drops, deletes or truncates anything (the owner\'s standing rule)', () => {
+    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.sql'))) {
+      const code = fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter((l) => !l.trim().startsWith('--')).join('\n')
+        .replace(/'(?:[^']|'')*'/g, "''");   // statements only: not comments, not string literals
+      expect({ f, hit: /\b(drop|delete|truncate|create)\b/i.exec(code)?.[0] ?? null }).toEqual({ f, hit: null });
+    }
+  });
+});
+
+describe('E45 review constructions on real rows: the two guards added after review', () => {
+  type Part = { samples: Row[]; link_events: [number, string, number | null, number | null][] };
+  const REV = (JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'dqFloorStamp_2026-11-20.json'), 'utf8')) as {
+    review: { cfae_1029: Part; ce4a_1119: Part } }).review;
+  const rowsOf = (p: Part) => p.samples.map(([epoch_s, volts, amps, temp_c]) => ({ epoch_s, volts, amps, temp_c }));
+  const upsOf = (p: Part) => p.link_events.filter((l) => l[1] === 'up').map(([epoch_s, , , uptime_ms]) => ({ epoch_s, uptime_ms }));
+
+  test('cfae 2026-10-29 17:13:58 boot, back-to-back power cycles: with no right-clock row to seed G, a floor step off the cadence refuses (v2 before the guard took 17:05:51 / 17:06:01, the previous boot\'s 26.7-27.0 C rows, at X = 488 s)', () => {
+    const rows = rowsOf(REV.cfae_1029);
+    const ups = upsOf(REV.cfae_1029);
+    const syncs = ups.map((u) => ({ epoch_s: u.epoch_s, source: 'up' as const }));
+    // Nothing with a temperature in the 130 s before the boot row (17:05:48): G cannot be seeded.
+    expect(rows.filter((r) => r.epoch_s < Z('2026-10-29T17:05:48') && r.epoch_s >= Z('2026-10-29T17:05:48') - 130 && r.temp_c != null)).toEqual([]);
+    expect(detectClockShift(rows, ups, syncs).filter((x) => x.rule === 'floor-stamp')).toEqual([]);
+  });
+
+  test('ce4a 2026-11-19 drive: a genuine sensor dropout (15:19:31, no temperature, on cadence and continuous) is not a later reset\'s boot row', () => {
+    // Real rows around crank #23 (15:19:24Z) and the real link events; a CONSTRUCTED reset at 15:21:00 that restores
+    // the floor to the 15:17:57 sync, its one floor row at 15:17:59 (no temperature), the phone back 60 s later. v2
+    // before the guard took 15:19:31 as the boot row and shifted 7 genuine drive rows by +80 s.
+    const real = rowsOf(REV.ce4a_1119);
+    const B = Z('2026-11-19T15:21:00'); const S = B + 60;
+    const floorRow = { epoch_s: Z('2026-11-19T15:17:59'), volts: 13.80, amps: 5, temp_c: null };
+    const xs = [...real.filter((r) => r.epoch_s < B), floorRow, ...real.filter((r) => r.epoch_s > S)].sort((a, b) => a.epoch_s - b.epoch_s);
+    expect(xs.find((r) => r.epoch_s === Z('2026-11-19T15:19:31'))!.temp_c).toBeNull();
+    const ups = [...upsOf(REV.ce4a_1119).filter((u) => u.epoch_s < B), { epoch_s: S, uptime_ms: 60_000 }];
+    const syncs = ups.map((u) => ({ epoch_s: u.epoch_s, source: 'up' as const }));
+    const out = detectClockShift(xs, ups, syncs).filter((x) => x.rule === 'floor-stamp');
+    // No interval covers a genuine drive row (at most the constructed floor row itself).
+    for (const s2 of out) expect([s2.fromS, s2.toS]).toEqual([floorRow.epoch_s, floorRow.epoch_s]);
+    expect(out.every((s2) => !(s2.fromS <= Z('2026-11-19T15:19:31') && Z('2026-11-19T15:19:31') <= s2.toS))).toBe(true);
   });
 });
 

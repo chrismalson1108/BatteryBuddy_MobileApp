@@ -171,6 +171,22 @@ describe('rule 5 v5 load edges (synthetic rows, the rule as written)', () => {
     rows[4] = { ...rows[4], temp_c: null };
     expect(oneStreamOverlap(rows, 0, 1e9)).toBe(false);
   });
+  test('KNOWN LIMITATION, pinned (E45 review): a loaded floor-stamped stream 8 s behind a quiet right-clock stream, 0.05 C apart, is not decided - its boot row lies outside the overlap', () => {
+    // Right-clock stream: every 10 s, -0.2 A (quiet). Floor stream: a boot row with no temperature 8 s after a
+    // right-clock row, then 40 rows every 10 s at -1.0 A (a parked load), 0.05 C warmer. Every merged step crosses
+    // 0.5 A and is 2 or 8 s. Rule 5 v4 decided it (41 rows dropped, measured with the v4 tracker); v5 drops none.
+    const rows: TrackRow[] = [];
+    for (let k = 0; k <= 60; k++) rows.push(r(k * 10, 12.600, -0.2, 20 + k * 0.002));
+    rows.push(r(108, 12.55, -1.0, null));
+    for (let k = 1; k <= 40; k++) rows.push(r(108 + k * 10, 12.55, -1.0, 20.05 + k * 0.002));
+    rows.sort((a, b) => a.epoch_s - b.epoch_s);
+    expect(trackInterleave(rows).dropped.size).toBe(0);
+    // The boot row is NOT in the overlap step 2 weighs: 8 s after a right-clock row and with no temperature, step 1
+    // joins it to the right-clock stream; the floor rows' own stream(s) begin after it, and so does any overlap.
+    const tr = trackInterleave(rows);
+    const at = (t: number) => tr.streamOf[rows.findIndex((x) => x.epoch_s === t)];
+    expect(at(108)).toBe(at(100));
+  });
   test('RESIDUAL RISK, pinned: a second stream within 0.13 C whose off-cadence steps all sit at a 0.5 A crossing and are at most 21 s is read as one stream', () => {
     // Main stream every 10 s at -0.3 A; a second stream 4 s behind it at -0.6 A, same temperature, 5 mV apart.
     const rows: TrackRow[] = [];

@@ -150,10 +150,16 @@
  * (6 h with 2 h before, 1 h with 1 h before, 10 min with 4 h before), only those two windows change; the real
  * overlaps (cfae 11-20 14:40:17 and 11-09 16:29:53, a SetTime stepping the clock back while charging) are decided
  * as before. The E40 handover's 25 s gap is longer than ONE_STREAM_LOAD_GAP_MAX_S and stays rule 6's.
- * RESIDUAL RISK (added to rule 5's). A second stream that is within 0.13 C of the first row by row, whose steps off
- * the cadence all sit next to a crossing of 0.5 A and are at most 21 s, is read as one stream. A floor-stamped
- * stream starts with a boot row that has no temperature, which fails the measured-temperature leg wherever the
- * overlap includes it. (Tests: __tests__/interleaveLoadEdge.test.ts.)
+ * RESIDUAL RISK (added to rule 5's; E45 review). A second stream that is within 0.13 C of the first row by row,
+ * whose steps off the cadence all sit next to a crossing of 0.5 A and are at most 21 s, is read as one stream and
+ * nothing in it is dropped. The likely real case is a floor-stamped stream drawing a parked load (>= 0.5 A) written
+ * over a quiet right-clock stream (< 0.5 A) at nearly the same temperature: every merged step then crosses the
+ * threshold. Its boot row (no temperature) fails the measured-temperature leg ONLY when the overlap includes it,
+ * and step 2's overlap starts where both streams have rows - the boot row is outside it whenever it lands 7-8 s
+ * after a right-clock row (synthetic: a -1.0 A floor stream 8 s behind a -0.2 A stream, 0.05 C apart, 40 rows:
+ * v4 drops 41 rows, v5 none; pinned as a known limitation in interleaveLoadEdge.test.ts). Rule 3 (clockShift)
+ * still annotates such a block as CLOCK_SHIFTED when the phone saw the boot; INTERLEAVED does not. Exposure:
+ * 1.7-2.9 % of parked steps on the live boards are load-edge steps (E45 review).
  *
  * ⚠️ A HANDOVER IS NOT A SECOND STREAM (rule 6; OPEN_WORK.md E40). Step 1 lets a
  * row join a stream one PARKED cadence (60 s +/- 3 s) after that stream's last
