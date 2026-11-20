@@ -21,6 +21,7 @@ import {
   Chemistry,
   RAW_STATE_LEGACY,
   SIZE,
+  StatusFlag,
   TFlag,
   WifiState,
   type CrankEvent,
@@ -390,6 +391,12 @@ export function decodeStatus(bytes: Uint8Array): DeviceStatus {
   let ssid = '';
   for (let i = 0; i < ssidLen; i++) ssid += String.fromCharCode(bytes[4 + i]);
   const ip = dv.getUint32(24, true);
+  // ⚠️ BYTES 4-23 ARE THE SSID WHEN ssidLen > 0, AND THE 0.47 EXTENSION ONLY
+  // WHEN IT IS 0 AND BYTE 4 SAYS SO (firmware BleWire.h packStatus). Each
+  // group is read only under its own bit: absent is null, never 0.
+  const f = ssidLen === 0 ? dv.getUint8(4) : 0;
+  const ext = (f & StatusFlag.EXT_PRESENT) !== 0;
+  const has = (bit: number) => ext && (f & bit) !== 0;
   return {
     wifi: dv.getUint8(1) as WifiState,
     rssi: dv.getInt8(2) === 0 ? null : dv.getInt8(2),
@@ -399,6 +406,12 @@ export function decodeStatus(bytes: Uint8Array): DeviceStatus {
     lastErrorCode: dv.getUint16(28, true),
     uptimeMs: dv.getUint32(30, true),
     freeHeap: dv.getUint32(34, true),
+    tempTrimC: has(StatusFlag.TEMP_TRIM) ? dv.getInt8(5) / 10 : null,
+    largestFreeBlock: has(StatusFlag.HEAP) ? dv.getUint32(8, true) : null,
+    minFreeHeap: has(StatusFlag.HEAP) ? dv.getUint32(12, true) : null,
+    preSyncRestamped: has(StatusFlag.PRESYNC) ? dv.getUint16(16, true) : null,
+    preSyncDropped: has(StatusFlag.PRESYNC) ? dv.getUint16(18, true) : null,
+    preSyncHolding: has(StatusFlag.PRESYNC) ? (f & StatusFlag.PRESYNC_HOLDING) !== 0 : null,
   };
 }
 
@@ -423,6 +436,27 @@ export function encodeStatus(s: DeviceStatus, version = CONTRACT_VERSION): Uint8
   dv.setUint16(28, s.lastErrorCode, true);
   dv.setUint32(30, s.uptimeMs >>> 0, true);
   dv.setUint32(34, s.freeHeap, true);
+  // The 0.47 extension, only where the SSID is not (and only what is known),
+  // so the firmware's statusExt047 goldens round-trip byte for byte.
+  if (!ssid.length) {
+    let f = 0;
+    if (s.tempTrimC != null) {
+      f |= StatusFlag.TEMP_TRIM;
+      dv.setInt8(5, Math.max(-127, Math.min(127, Math.round(s.tempTrimC * 10))));
+    }
+    if (s.largestFreeBlock != null || s.minFreeHeap != null) {
+      f |= StatusFlag.HEAP;
+      dv.setUint32(8, (s.largestFreeBlock ?? 0) >>> 0, true);
+      dv.setUint32(12, (s.minFreeHeap ?? 0) >>> 0, true);
+    }
+    if (s.preSyncRestamped != null || s.preSyncDropped != null || s.preSyncHolding != null) {
+      f |= StatusFlag.PRESYNC;
+      if (s.preSyncHolding) f |= StatusFlag.PRESYNC_HOLDING;
+      dv.setUint16(16, Math.min(0xffff, s.preSyncRestamped ?? 0), true);
+      dv.setUint16(18, Math.min(0xffff, s.preSyncDropped ?? 0), true);
+    }
+    if (f) dv.setUint8(4, f | StatusFlag.EXT_PRESENT);
+  }
   return seal(b);
 }
 

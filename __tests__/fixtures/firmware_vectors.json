@@ -79,7 +79,7 @@
         "11": "NotifyTelemetry",
         "12": "NotifyStatus",
         "13": "NotifyBulk",
-        "14": "NotifyOta", "15": "NotifyWifi", "16": "WifiRead", "17": "NotifyConsole"
+        "14": "NotifyOta", "15": "NotifyWifi", "16": "WifiRead", "17": "NotifyConsole", "18": "StatusRead"
       },
       "samplerPhaseNames": {
         "0": "Top",
@@ -232,6 +232,40 @@
         "resetReason": "ESP_RST_TASK_WDT = 6"
       },
       "hex": "0200000000000000000000000000000000000000000000000000000006000c300000905f01009c2b"
+    },
+    "statusExt047": {
+      "_comment": "Firmware 0.47.0 (OPEN_WORK E45 F2): Status bytes 4-23 under ssidLen 0. Emitted by the firmware's packStatus (test/wire_vectors.cpp kStatusExt047), copied verbatim.",
+      "fields": {
+        "wifi": 0,
+        "ssid": null,
+        "lastErrorCode": 1,
+        "uptimeMs": 86400000,
+        "freeHeap": 14848,
+        "flagsByte4": "0x87 = EXT_PRESENT | TEMP_TRIM | HEAP | PRESYNC",
+        "tempTrimC": -7.1,
+        "largestFreeBlock": 10228,
+        "minFreeHeap": 5900,
+        "preSyncRestamped": 3,
+        "preSyncDropped": 0,
+        "preSyncHolding": false
+      },
+      "hex": "0200000087b90000f42700000c1700000300000000000000000000000100005c2605003a000035f2"
+    },
+    "statusExt047Holding": {
+      "_comment": "As statusExt047 with a zero trim, rows held for the first SetTime, and a dropped count past 0xFFFF that saturates (kStatusExt047Holding).",
+      "fields": {
+        "lastErrorCode": 1,
+        "uptimeMs": 41000,
+        "freeHeap": 55588,
+        "flagsByte4": "0x8f = EXT_PRESENT | TEMP_TRIM | HEAP | PRESYNC | PRESYNC_HOLDING",
+        "tempTrimC": 0,
+        "largestFreeBlock": 45044,
+        "minFreeHeap": 52000,
+        "preSyncRestamped": 0,
+        "preSyncDropped": 65535,
+        "preSyncHolding": true
+      },
+      "hex": "020000008f000000f4af000020cb00000000ffff0000000000000000010028a0000024d90000faa2"
     },
     "telemetrySentinels": {
       "fields": {
