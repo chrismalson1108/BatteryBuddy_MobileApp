@@ -108,7 +108,7 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
   ratio past it except at low health; past the bar a row is shown untiered and "not used".
 - **Pinned by:** `__tests__/backtest/derivations.backtest.test.ts`, `__tests__/backtest/cranks.backtest.test.ts`, `__tests__/validationLedger.test.ts`
 - **Validated box:** crank board temperature 21-67 °C, 640 CCA / 50 Ah flooded, 733a. Below 21 °C the cold-curve
-  term (an assumption, factor 0.5) applies and the figure is Rough.
+  term (an assumption, factor 1.0 from OPEN_WORK E45, was 0.5) applies and the figure is Rough.
 - **Needs:** 20 or more cold starts below 10 °C, and 30 or more soaked starts spanning 0-20 °C.
 - **Widen when:** the residual CV on those starts is 2.8 % or less. `SOH_BOX.tempC` then widens to the coldest
   admitted crank in them. The crank-resistance sigmas, the curve fraction and the restart bias are global: a refit
@@ -680,7 +680,7 @@ B4.8 perturbation range: ambient temperature -20 to 45 °C (the board reaches ab
 | `capacity-cold` | assumption | 0.5 | fraction of (1 - capacityFactor) | Winter data with a battery-case probe. | (n) |
 | `unobserved-gap` | assumption | 0.15 | A (one-sided, x hours unobserved) | Keep the phone connected while parked, or flash firmware 0.34.0+ so the board's own count (which never stops) is the headline. | (o) |
 | `derate` | assumption | {"lo":0.35,"hi":0.5,"point":0.42} | CCA derate | Record a baseline resistance on a new battery, or test one battery of known CCA. | (f) (x) |
-| `cold-curve` | assumption | {"checkedMinC":21,"factor":0.5} | fraction | Cranks below 21 °C with a battery-case probe. | (b) |
+| `cold-curve` | assumption | {"checkedMinC":21,"factor":1} | fraction | Cranks below 21 °C with a battery-case probe. | (b) |
 | `soc-r-effect` | assumption | {"gainMax":0.45,"kneeSoc":0.8} | R gain per unit of charge below the knee | Charge the battery fully and re-test after 8 h of rest. | (p) |
 
 #### Fixtures against the minimum content (10 or more primary rests reaching 12 h, 20 or more admitted cranks, 3 or more parks of 36 h or more after the zero, the board temperature span recorded, a reliable clock)

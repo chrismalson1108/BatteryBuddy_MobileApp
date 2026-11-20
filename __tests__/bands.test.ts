@@ -400,8 +400,11 @@ describe('health, cranks, end of life', () => {
   test('cold-curve width: 0 at 21 °C and warmer, rising as it gets colder', () => {
     expect(cdrCurveUncertainty(21)).toBe(0);
     expect(cdrCurveUncertainty(40)).toBe(0);
-    expect(cdrCurveUncertainty(10)).toBeCloseTo(0.5 * (cdrTempFactor(10) / cdrTempFactor(21) - 1), 12);
-    expect(cdrCurveUncertainty(10)).toBeCloseTo(0.04264, 4);
+    // OPEN_WORK E45: COLD_CURVE.factor 0.5 -> 1.0, a tightening (E44: 7-8 % seen at the new Camry battery's 10.9 °C
+    // start #40, against 3.9 % at 0.5). The width doubles: 0.04264 -> 0.08527 at 10 °C.
+    expect(cdrCurveUncertainty(10)).toBeCloseTo(1.0 * (cdrTempFactor(10) / cdrTempFactor(21) - 1), 12);
+    expect(cdrCurveUncertainty(10)).toBeCloseTo(0.08527, 4);
+    expect(cdrCurveUncertainty(10.9)).toBeCloseTo(0.0783, 4);
     let prev = 0;
     for (let t = 21; t >= -30; t -= 1) {
       const u = cdrCurveUncertainty(t);

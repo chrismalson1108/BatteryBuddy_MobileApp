@@ -2630,9 +2630,9 @@
    "id": "bands.coldCurveFactor",
    "module": "src/domain/provenance",
    "export": "COLD_CURVE.factor",
-   "value": 0.5,
+   "value": 1.0,
    "looserIs": "lower",
-   "why": "Cold-curve width factor 0.5 (an assumption, C11). Lower narrows cold-crank intervals.",
+   "why": "Cold-curve width factor (an assumption, C11). Lower narrows cold-crank intervals. OPEN_WORK E45: tightened 0.5 -> 1.0 (E44: the new Camry battery's cold-soak start #40 at board 10.9 C sat 7-8 % from its warm figures, against u = 3.9 % at 0.5 and 7.8 % at 1.0).",
    "addedBy": "B1.5"
   },
   {

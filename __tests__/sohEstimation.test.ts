@@ -1549,9 +1549,10 @@ describe('SOH-6: the cold-curve width below the checked 21 °C (bands.cdrCurveUn
   it('0 at 21 °C and warmer; the formula\'s own values at 10 and 0.1 °C (the plan\'s 0.0428 / 0.0806 were rounded off the formula, B1.5)', () => {
     expect(cdrCurveUncertainty(21)).toBe(0);
     expect(cdrCurveUncertainty(45)).toBe(0);
-    expect(cdrCurveUncertainty(10)).toBeCloseTo(0.5 * (cdrTempFactor(10) / cdrTempFactor(21) - 1), 12);
-    expect(cdrCurveUncertainty(10)).toBeCloseTo(0.0426, 4);
-    expect(cdrCurveUncertainty(0.1)).toBeCloseTo(0.0810, 4);
+    // OPEN_WORK E45: factor 1.0 (was 0.5; 0.0426 / 0.0810), a tightening sized to E44's 7-8 % at #40 (10.9 °C).
+    expect(cdrCurveUncertainty(10)).toBeCloseTo(1.0 * (cdrTempFactor(10) / cdrTempFactor(21) - 1), 12);
+    expect(cdrCurveUncertainty(10)).toBeCloseTo(0.0853, 4);
+    expect(cdrCurveUncertainty(0.1)).toBeCloseTo(0.1620, 4);
     expect(cdrCurveUncertainty(NaN)).toBe(Infinity);
   });
 });
