@@ -1846,7 +1846,9 @@ export async function removeDemoData(): Promise<number> {
                      // v22. The simulator's own rows only (keyed to its device_id
                      // above): a demo board's annotations describe no measurement.
                      // Real annotations are retracted, never deleted.
-                     'data_annotations', 'temp_references']) {
+                     'data_annotations', 'temp_references',
+                     // v25 (E45): a demo board's held routes.
+                     'route_holds', 'route_held_fixes']) {
       await d.runAsync(`DELETE FROM ${t} WHERE device_id = ?`, [s.device_id]);
     }
     await d.runAsync('DELETE FROM devices WHERE device_id = ?', [s.device_id]);
@@ -1882,6 +1884,7 @@ export async function resetAll(): Promise<void> {
     DELETE FROM estimator_state; DELETE FROM location_points; DELETE FROM link_events;
     DELETE FROM device_calibration; DELETE FROM app_events;
     DELETE FROM data_annotations; DELETE FROM temp_references; DELETE FROM fleet_cache;
+    DELETE FROM route_holds; DELETE FROM route_held_fixes;
     DELETE FROM batteries; DELETE FROM devices; DELETE FROM vehicles;`);
 }
 
@@ -2651,6 +2654,93 @@ export async function linkEventsForSync(deviceId: string, sinceEpoch = 0, limit 
   return (await db()).getAllAsync(
     `SELECT device_id, ${LINK_COLS} FROM link_events
       WHERE device_id = ? AND epoch_s > ? AND ${LINK_ONLY} ORDER BY epoch_s ASC LIMIT ?`, [deviceId, sinceEpoch, limit]);
+}
+
+/* ------------------------ held routes (v25, E45) ------------------------ */
+
+export type RouteHoldVerdict = 'pending' | 'car' | 'not-car';
+
+export interface RouteHoldRow {
+  id: string; device_id: string; from_s: number; to_s: number; verdict: RouteHoldVerdict;
+  reason: string | null; created_at: number; closed_at: number | null; decided_at: number | null;
+  /** How many fixes it holds (counted, not stored). */
+  fixes: number;
+}
+
+/**
+ * A fix of a session that has not heard its board's engine (E45): held aside
+ * under its session's hold, which grows to cover it. INSERT OR REPLACE on
+ * (hold_id, epoch_s), as recordLocation, for the same reason.
+ */
+export async function recordHeldLocation(
+  holdId: string, deviceId: string,
+  p: { epochS: number; lat: number; lng: number;
+       accuracyM?: number | null; speedMps?: number | null; altitudeM?: number | null },
+): Promise<void> {
+  const d = await db();
+  await d.runAsync(
+    `INSERT OR REPLACE INTO route_held_fixes
+       (hold_id,device_id,epoch_s,lat,lng,accuracy_m,speed_mps,altitude_m)
+     VALUES (?,?,?,?,?,?,?,?)`,
+    [holdId, deviceId, p.epochS, p.lat, p.lng, p.accuracyM ?? null, p.speedMps ?? null, p.altitudeM ?? null]);
+  await d.runAsync(
+    `INSERT INTO route_holds (id,device_id,from_s,to_s,verdict,created_at) VALUES (?,?,?,?,'pending',?)
+     ON CONFLICT(id) DO UPDATE SET from_s = MIN(route_holds.from_s, excluded.from_s),
+                                   to_s = MAX(route_holds.to_s, excluded.to_s)`,
+    [holdId, deviceId, p.epochS, p.epochS, nowS()]);
+}
+
+const HOLD_COLS = `h.id, h.device_id, h.from_s, h.to_s, h.verdict, h.reason, h.created_at, h.closed_at, h.decided_at,
+  (SELECT COUNT(*) FROM route_held_fixes f WHERE f.hold_id = h.id) AS fixes`;
+
+export async function getRouteHold(id: string): Promise<RouteHoldRow | null> {
+  return (await db()).getFirstAsync<RouteHoldRow>(`SELECT ${HOLD_COLS} FROM route_holds h WHERE h.id = ?`, [id]);
+}
+
+/** A board's holds, oldest first; with `verdict`, only those. */
+export async function listRouteHolds(deviceId: string, verdict?: RouteHoldVerdict): Promise<RouteHoldRow[]> {
+  return (await db()).getAllAsync<RouteHoldRow>(
+    `SELECT ${HOLD_COLS} FROM route_holds h WHERE h.device_id = ? AND (? IS NULL OR h.verdict = ?) ORDER BY h.from_s ASC`,
+    [deviceId, verdict ?? null, verdict ?? null]);
+}
+
+/** The session behind a hold has ended (its first end is kept). No hold, no-op. */
+export async function closeRouteHold(id: string, at = nowS()): Promise<void> {
+  await (await db()).runAsync('UPDATE route_holds SET closed_at = COALESCE(closed_at, ?) WHERE id = ?', [at, id]);
+}
+
+/**
+ * Not the car's, for good: the fixes stay where they are and are never shown
+ * or pushed. A hold already decided is left as it is.
+ */
+export async function rejectRouteHold(id: string, reason: string, at = nowS()): Promise<boolean> {
+  const res = await (await db()).runAsync(
+    `UPDATE route_holds SET verdict = 'not-car', reason = ?, decided_at = ?, closed_at = COALESCE(closed_at, ?)
+      WHERE id = ? AND verdict = 'pending'`, [reason, at, at, id]);
+  return res.changes > 0;
+}
+
+/**
+ * The car's: its held fixes become the board's route (INSERT OR IGNORE, so a
+ * fix already stored for that second - another phone's - stands). Returns how
+ * many were copied and the earliest one, for the push watermark; null when the
+ * hold was not pending.
+ */
+export async function releaseRouteHold(id: string, reason: string, at = nowS()):
+    Promise<{ copied: number; fromS: number } | null> {
+  const d = await db();
+  let out: { copied: number; fromS: number } | null = null;
+  await inTransaction(async () => {
+    const h = await d.getFirstAsync<{ from_s: number; verdict: string }>(
+      'SELECT from_s, verdict FROM route_holds WHERE id = ?', [id]);
+    if (!h || h.verdict !== 'pending') return;
+    const res = await d.runAsync(
+      `INSERT OR IGNORE INTO location_points (device_id,epoch_s,lat,lng,accuracy_m,speed_mps,altitude_m)
+       SELECT device_id,epoch_s,lat,lng,accuracy_m,speed_mps,altitude_m FROM route_held_fixes WHERE hold_id = ?`, [id]);
+    await d.runAsync(`UPDATE route_holds SET verdict = 'car', reason = ?, decided_at = ? WHERE id = ?`, [reason, at, id]);
+    out = { copied: res.changes, fromS: h.from_s };
+  });
+  return out;
 }
 
 export async function locationsForSync(deviceId: string, sinceEpoch = 0): Promise<LocationPoint[]> {

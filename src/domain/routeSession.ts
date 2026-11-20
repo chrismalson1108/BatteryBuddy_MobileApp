@@ -27,7 +27,18 @@
  *
  * A parked spot becomes a geofence (the next drive's PROBATION trigger) only
  * when this session knew it was THIS car: the board was heard while driving,
- * or the session itself began at this car's geofence and drove.
+ * with its engine running.
+ *
+ * ⚠️ E45: A ROUTE IS THE CAR'S ONLY WITH THE CAR'S ENGINE BEHIND IT. A
+ * probation session confirmed by speed alone was written under the board as
+ * it went (build 46: "a bus, a taxi or a friend's car" - kept). It was another
+ * car: 10 sessions, 4,928 fixes stored and uploaded under the Silverback
+ * Corolla while its board logged the car at rest (E44). Until the board's
+ * engine signal is heard (`engineHeard`), a session's fixes are HELD - written
+ * aside, not under the board (record actions with `held`) - and its stop
+ * carries a verdict for them: 'car' (engine heard), 'not-car' (the board was
+ * heard saying parked while the phone drove: left without the car), or
+ * 'pending' (the board's own log decides once it syncs, lib/routeHolds.ts).
  */
 
 export interface FixIn {
@@ -57,6 +68,12 @@ export interface RouteSession {
   linkedDrivingFixes: number;
   /** Began at this car's geofence. */
   fromGeofence: boolean;
+  /**
+   * The board's engine signal has been heard in this session (E45). Absent on a
+   * session stored by an older build: then an engine session has, a probation
+   * one has not (hasEngineEvidence).
+   */
+  engineHeard?: boolean;
   lastFix: FixIn | null;
   /** Wall-clock ms of the last fix at driving speed. */
   lastDriveAtMs: number | null;
@@ -97,14 +114,41 @@ export const CONFIRM_FIXES = 2;
 export const PARK_SLACK_MS = 10 * 60_000;
 export const DRIVING_AT_LOSS_MS = STATIONARY_STOP_MS;   // stop-and-go traffic is still a drive (second review)
 
+/**
+ * What becomes of a session's HELD fixes when it stops (E45): 'car' - the
+ * engine was heard, they are the car's; 'not-car' - they are not; 'pending' -
+ * the board's own log decides when it syncs.
+ */
+export type HoldVerdict = 'car' | 'not-car' | 'pending';
+
 export type Action =
-  | { kind: 'record'; fixes: FixIn[] }
-  | { kind: 'stop'; park: Spot | null; arm: boolean };
+  /** `held`: written aside until the car's engine is heard (E45), not under the board. */
+  | { kind: 'record'; fixes: FixIn[]; held: boolean }
+  /** The engine was heard: everything this session held is the car's. */
+  | { kind: 'release' }
+  | { kind: 'stop'; park: Spot | null; arm: boolean; verdict: HoldVerdict; leftWithoutCar?: boolean };
+
+/** Did this session hear the board's engine? (An older build's stored session: by its mode.) */
+export function hasEngineEvidence(s: RouteSession): boolean {
+  return s.engineHeard ?? s.mode === 'engine';
+}
+
+/** The verdict a stop gives this session's held fixes when nothing more is known. */
+const verdictOf = (s: RouteSession): HoldVerdict => (hasEngineEvidence(s) ? 'car' : 'pending');
+
+/**
+ * The phone is moving at driving speed NOW: a driving fix this recently, with
+ * the session past CONFIRM_FIXES of them (one fast fix is a GPS jump).
+ */
+export const DRIVING_NOW_MS = 30_000;
+export function drivingNow(s: RouteSession, nowMs: number): boolean {
+  return s.drivingFixes >= CONFIRM_FIXES && s.lastDriveAtMs != null && nowMs - s.lastDriveAtMs <= DRIVING_NOW_MS;
+}
 
 export function startEngineSession(deviceId: string, nowMs: number): RouteSession {
   return {
     deviceId, mode: 'engine', startedAtMs: nowMs, confirmed: true, linked: true, linkLostAtMs: null,
-    drivenWhileLinked: false, fromGeofence: false, lastFix: null, lastDriveAtMs: null,
+    drivenWhileLinked: false, fromGeofence: false, engineHeard: true, lastFix: null, lastDriveAtMs: null,
     stopCandidate: null, buffer: [], drivingFixes: 0, linkedDrivingFixes: 0,
   };
 }
@@ -112,7 +156,7 @@ export function startEngineSession(deviceId: string, nowMs: number): RouteSessio
 export function startProbationSession(deviceId: string, nowMs: number): RouteSession {
   return {
     deviceId, mode: 'probation', startedAtMs: nowMs, confirmed: false, linked: false, linkLostAtMs: nowMs,
-    drivenWhileLinked: false, fromGeofence: true, lastFix: null, lastDriveAtMs: null,
+    drivenWhileLinked: false, fromGeofence: true, engineHeard: false, lastFix: null, lastDriveAtMs: null,
     stopCandidate: null, buffer: [], drivingFixes: 0, linkedDrivingFixes: 0,
   };
 }
@@ -154,15 +198,17 @@ const spotOf = (f: FixIn): Spot => ({ epochS: f.epochS, lat: f.lat, lng: f.lng }
 /**
  * Should this session's parked spot become the next drive's geofence?
  *
- * ⚠️ ONLY WHEN THE BOARD WAS HEARD WHILE DRIVING. A probation session confirmed
- * by speed alone may be a bus, a taxi or a friend's car leaving the same spot;
- * re-arming from it moved the geofence to wherever the PHONE went, so it
- * followed the phone for ever (build 46 review). Such a drive's route is still
- * kept - it is only drawn inside a drive the board recorded - but the car's
- * parked spot stays where the board last confirmed it.
+ * ⚠️ ONLY WHEN THE BOARD WAS HEARD WHILE DRIVING, WITH ITS ENGINE RUNNING. A
+ * probation session confirmed by speed alone may be a bus, a taxi or a
+ * friend's car leaving the same spot; re-arming from it moved the geofence to
+ * wherever the PHONE went, so it followed the phone for ever (build 46
+ * review). E45: and its route is no longer kept under the board on speed
+ * alone - its fixes are held until the engine is heard or the board's log
+ * shows it ran (see the header). A link heard while driving with the engine
+ * NOT running is a phone passing its parked car, not a drive of it.
  */
 export function armable(s: RouteSession): boolean {
-  return s.drivenWhileLinked;
+  return s.drivenWhileLinked && hasEngineEvidence(s);
 }
 
 /** A fix arrived. */
@@ -184,36 +230,56 @@ export function onFix(s0: RouteSession, fix: FixIn, nowMs: number): { s: RouteSe
   s.lastFix = fix;
 
   const actions: Action[] = [];
+  const held = !hasEngineEvidence(s);
   if (!s.confirmed) {
     s.buffer.push(fix);
     if (s.buffer.length > BUFFER_MAX) s.buffer.shift();
     if (s.drivingFixes >= CONFIRM_FIXES) {
       s.confirmed = true;
-      actions.push({ kind: 'record', fixes: s.buffer });
+      actions.push({ kind: 'record', fixes: s.buffer, held });
       s.buffer = [];
     }
   } else {
-    actions.push({ kind: 'record', fixes: [fix] });
+    actions.push({ kind: 'record', fixes: [fix], held });
   }
   return { s, actions };
 }
 
-/** The board's engine signal says it is running: this IS the car. */
+/**
+ * The board's engine signal says it is running: this IS the car. Whatever the
+ * session held so far is released to the board (E45: the phone heard the board
+ * 73-264 s into a real drive on Luke's Camry, E42 - the start of that route is
+ * the car's).
+ */
 export function onEngineRunning(s0: RouteSession, nowMs: number): { s: RouteSession; actions: Action[] } {
-  const s: RouteSession = { ...s0, linked: true, linkLostAtMs: null, buffer: [] };
+  const s: RouteSession = { ...s0, linked: true, linkLostAtMs: null, buffer: [], engineHeard: true };
   const actions: Action[] = [];
+  if (!hasEngineEvidence(s0)) actions.push({ kind: 'release' });
   if (!s0.confirmed) {
     s.confirmed = true;
-    if (s0.buffer.length) actions.push({ kind: 'record', fixes: s0.buffer });
+    if (s0.buffer.length) actions.push({ kind: 'record', fixes: s0.buffer, held: false });
   }
   if (s.lastDriveAtMs != null && nowMs - s.lastDriveAtMs < STATIONARY_STOP_MS) s.drivenWhileLinked = true;
   return { s, actions };
 }
 
-/** The board's engine signal says it stopped: parked where the phone is. */
-export function onEngineOff(s: RouteSession): { s: null; actions: Action[] } {
+/**
+ * The board's engine signal says it is not running: parked where the phone is.
+ *
+ * ⚠️ E45: UNLESS THE PHONE IS DRIVING AND THE ENGINE WAS NEVER HEARD. The board
+ * within BLE range saying "not running" while the phone moves at driving
+ * speed is the phone going past the parked car in another one - Chris's case,
+ * had the link still been up. Left without the car: the session ends, nothing
+ * is parked or armed, and what it held is not the car's. A session that heard
+ * the engine is an ordinary engine-off (a crank sets ENGINE_RUNNING at once,
+ * so a real drive cannot pull away under a "not running" board unheard).
+ */
+export function onEngineOff(s: RouteSession, nowMs: number): { s: null; actions: Action[] } {
+  if (!hasEngineEvidence(s) && drivingNow(s, nowMs)) {
+    return { s: null, actions: [{ kind: 'stop', park: null, arm: false, verdict: 'not-car', leftWithoutCar: true }] };
+  }
   const park = s.confirmed && s.lastFix ? spotOf(s.lastFix) : null;
-  return { s: null, actions: [{ kind: 'stop', park, arm: park != null && armable(s) }] };
+  return { s: null, actions: [{ kind: 'stop', park, arm: park != null && armable(s), verdict: verdictOf(s) }] };
 }
 
 /**
@@ -226,7 +292,7 @@ export function onLinkLost(s: RouteSession, nowMs: number): { s: RouteSession | 
   const midDrive = s.lastDriveAtMs != null && nowMs - s.lastDriveAtMs <= DRIVING_AT_LOSS_MS;
   if (!midDrive) {
     const park = s.confirmed && s.lastDriveAtMs != null ? (s.stopCandidate ?? (s.lastFix ? spotOf(s.lastFix) : null)) : null;
-    return { s: null, actions: [{ kind: 'stop', park, arm: park != null && armable(s) }] };
+    return { s: null, actions: [{ kind: 'stop', park, arm: park != null && armable(s), verdict: verdictOf(s) }] };
   }
   return { s: { ...s, linked: false, linkLostAtMs: nowMs }, actions: [] };
 }
@@ -239,7 +305,7 @@ export function onLinkUp(s: RouteSession): RouteSession {
 export function onTick(s: RouteSession, nowMs: number): { s: RouteSession | null; actions: Action[] } {
   // A walk away from the parked car: never reached driving speed in time.
   if (!s.confirmed && nowMs - s.startedAtMs >= PROBATION_MS) {
-    return { s: null, actions: [{ kind: 'stop', park: null, arm: false }] };
+    return { s: null, actions: [{ kind: 'stop', park: null, arm: false, verdict: verdictOf(s) }] };
   }
   // While the board is heard, its engine signal decides; nothing to do here.
   if (s.linked) return { s, actions: [] };
@@ -252,11 +318,11 @@ export function onTick(s: RouteSession, nowMs: number): { s: RouteSession | null
     // along the road, not where it parked.
     const promptly = quietFor <= STATIONARY_STOP_MS + PARK_SLACK_MS;
     const park = s.stopCandidate ?? (promptly && s.lastDriveAtMs != null && s.lastFix ? spotOf(s.lastFix) : null);
-    return { s: null, actions: [{ kind: 'stop', park, arm: park != null && armable(s) }] };
+    return { s: null, actions: [{ kind: 'stop', park, arm: park != null && armable(s), verdict: verdictOf(s) }] };
   }
   if (lostFor >= HARD_CAP_MS) {
     const park = s.confirmed ? s.stopCandidate : null;
-    return { s: null, actions: [{ kind: 'stop', park, arm: park != null && armable(s) }] };
+    return { s: null, actions: [{ kind: 'stop', park, arm: park != null && armable(s), verdict: verdictOf(s) }] };
   }
   return { s, actions: [] };
 }

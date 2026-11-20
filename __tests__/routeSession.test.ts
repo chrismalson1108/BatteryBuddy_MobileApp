@@ -36,7 +36,7 @@ test('engine session: records from the first fix; engine off parks at the last f
     (s) => onFix(s, fix(10, 12, 120), T + 10_000),
     (s) => onFix(s, fix(20, 13, 130), T + 20_000),
     (s) => onFix(s, fix(30, 0, 5), T + 30_000),
-    (s) => onEngineOff(s),
+    (s) => onEngineOff(s, T + 40_000),
   ]);
   expect(s).toBeNull();
   expect(recorded(actions)).toHaveLength(4);
@@ -93,7 +93,8 @@ test('the bench board: the link drops with the phone not driving - over now, not
     (s) => onLinkLost(s, T + 120_000),                             // Chris walks away from the desk
   ]);
   expect(r.s).toBeNull();
-  expect(stops(r.actions)[0]).toEqual({ kind: 'stop', park: null, arm: false });
+  // E45: an engine session's verdict is 'car' (nothing of it was held).
+  expect(stops(r.actions)[0]).toEqual({ kind: 'stop', park: null, arm: false, verdict: 'car' });
 });
 
 test('probation: walking away from the parked car records nothing and stops after the window', () => {
@@ -105,7 +106,9 @@ test('probation: walking away from the parked car records nothing and stops afte
   ]);
   expect(r.s).toBeNull();
   expect(recorded(r.actions)).toHaveLength(0);                     // the walk is never written
-  expect(stops(r.actions)[0]).toEqual({ kind: 'stop', park: null, arm: false });
+  // E45: a stop also says what becomes of what the session held. A walk held nothing; 'pending' is the verdict of
+  // any session that never heard the engine.
+  expect(stops(r.actions)[0]).toEqual({ kind: 'stop', park: null, arm: false, verdict: 'pending' });
 });
 
 test('probation: one fast fix is not enough (a GPS jump); two confirm, and the held-back start of the drive is kept', () => {
@@ -136,7 +139,11 @@ test('probation confirmed by the board\'s engine signal flushes what was held ba
   expect(recorded(r.actions)).toHaveLength(2);
 });
 
-test('probation that drives WITHOUT the board heard: route kept, parked spot noted, but the geofence does NOT move (a bus or a friend\'s car)', () => {
+// ⚠️ E45 CHANGED THIS PIN DELIBERATELY. It was "route kept": a probation session confirmed by speed alone wrote its
+// fixes under the board, and the Silverback Corolla got 4,928 fixes of another car that way (E44). The route is now
+// HELD (record actions with held: true - written aside, not under the board) and the stop leaves its verdict
+// 'pending' for the board's own log (lib/routeHolds). The geofence still does not move.
+test('probation that drives WITHOUT the board heard: route HELD for the board\'s word, parked spot noted, the geofence does NOT move', () => {
   const r = run(startProbationSession('L', T), [
     (s) => onFix(s, fix(0, 8), T),
     (s) => onFix(s, fix(10, 9, 90), T + 10_000),
@@ -146,6 +153,8 @@ test('probation that drives WITHOUT the board heard: route kept, parked spot not
   ]);
   const st = stops(r.actions)[0];
   expect(recorded(r.actions).length).toBeGreaterThan(0);
+  expect(r.actions.filter((a) => a.kind === 'record').every((a) => a.kind === 'record' && a.held)).toBe(true);
+  expect(st.verdict).toBe('pending');
   expect(st.park!.epochS).toBe(Math.floor(T / 1000) + 650);
   expect(st.arm).toBe(false);
 });
@@ -156,7 +165,7 @@ test('probation that the board confirms, then drives: armed for the next drive',
     (s) => onEngineRunning(s, T + 5_000),                      // BLE reached the board in the car
     (s) => onFix(s, fix(10, 9, 90), T + 10_000),
     (s) => onFix(s, fix(20, 11, 110), T + 20_000),
-    (s) => onEngineOff(s),
+    (s) => onEngineOff(s, T + 30_000),
   ]);
   expect(stops(r.actions)[0].arm).toBe(true);
 });
@@ -205,7 +214,7 @@ test('a walk of Wi-Fi fixes never confirms probation', () => {
     s = onFix(s!, { ...fix(i * 10, -1, 60), accuracyM: 65 }, T + i * 10_000).s;
   }
   expect(s!.confirmed).toBe(false);
-  expect(onTick(s!, T + PROBATION_MS).actions[0]).toEqual({ kind: 'stop', park: null, arm: false });
+  expect(onTick(s!, T + PROBATION_MS).actions[0]).toEqual({ kind: 'stop', park: null, arm: false, verdict: 'pending' });
 });
 
 test('while the board is heard, a tick never ends the session - its engine signal decides', () => {
@@ -220,7 +229,7 @@ test('a stop noticed hours late (the app was dead) parks nowhere; one noticed on
     (s) => onLinkLost(s, T + 20_000),
   ]).s!;
   const late = onTick(base, T + 10_000 + 2 * 3600_000);
-  expect(late.actions[0]).toEqual({ kind: 'stop', park: null, arm: false });
+  expect(late.actions[0]).toEqual({ kind: 'stop', park: null, arm: false, verdict: 'car' });
   const onTime = onTick(base, T + 10_000 + STATIONARY_STOP_MS + 60_000);
   expect((onTime.actions[0] as any).park).not.toBeNull();
 });

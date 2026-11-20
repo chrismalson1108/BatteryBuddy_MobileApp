@@ -67,6 +67,15 @@ describe('the real failure, replayed with the real tracker', () => {
     const A = HOME;
     const B = offset(HOME, 3000);
 
+    // E45: the board is a CAR by the fleet's own rows - on an active vehicle, with an engine start stored. A board on
+    // no vehicle, or one that has never started an engine, is a bench board and gets no geofence at all.
+    const vid = await h.DB.createVehicle({ name: 'Silverback Corolla' });
+    await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble' });
+    await h.DB.insertCranks(FAKE_DEVICE_ID, null, [{
+      seq: 1, uptimeMs: 1, epochS: Math.floor(Date.now() / 1000) - 86400, vRest: 12.5, vMin: 9.5, iPeak: -600, durationMs: 900,
+      rInt: 0.006, ccaEst: 500, tempC: 20, sampleCount: 4000, bucketMs: 0.256, vMax: 12.6, iMax: 1, iAtVmin: -600,
+      tVminMs: 0, tIpeakMs: 0, tRecoverMs: 500, tCatchMs: null, prePoints: 900, flags: 0,
+    }]);
     // The car's last RECORDED drive ended at A and armed its geofence there.
     // Since then it has been driven - by a phone that was not recording - to B.
     await storage.setItem('trip.parked', JSON.stringify({ [FAKE_DEVICE_ID]: { epochS: 1, lat: A.lat, lng: A.lng, armed: true } }));
