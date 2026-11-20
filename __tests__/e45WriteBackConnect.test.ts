@@ -131,6 +131,10 @@ describe('the real health path on the new battery (fleetHealth through src/db)',
       const dev = fake.info.deviceId;
       await h.DB.upsertDevice({ device_id: dev, vehicle_id: vid, transport: 'ble', firmware: '0.46.0' });
       await h.DB.insertSamples(dev, (FX.samples as number[][]).map(([epochS, volts, amps, tempC]) => ({ epochS, volts, amps, tempC, soc: null })));
+      // The board's live annotations, as the cloud pull brings them: INTERLEAVED 11-16 18:24:10Z covers the 8 h before
+      // #38/#39, so they are 'unknown' and stay out of the learning set (the A4 reviewer's full-path replay).
+      const n = await h.DB.insertPulledAnnotations(FX.annotations.map((a: any) => ({ ...a, device_id: dev, id: a.id.replace('1c8f5733cfae', dev) })));
+      expect(n).toBe(FX.annotations.length);
       for (const id of [OLD.id, NEW.id]) {
         await h.DB.insertCranks(dev, id, FX.cranks.filter((c: any) => c.battery_id === id).map(toCrank) as never);
       }
@@ -142,7 +146,7 @@ describe('the real health path on the new battery (fleetHealth through src/db)',
       const device = (await h.DB.listDevices()).find((d: { device_id: string }) => d.device_id === dev)!;
       const r = await FH.vehicleHealth({ vehicle, battery, device });
       expect(battery.id).toBe(NEW.id);
-      expect(r.learnedReference?.seqs).toEqual([38, 39, 41, 42, 43, 46, 48]);
+      expect(r.learnedReference?.seqs).toEqual([41, 42, 43, 46, 48]);
       expect(r.sohProvisional?.q?.caps).toEqual(expect.arrayContaining(['learned-basis']));
       expect(r.soh?.legacy.band).toBe('good');
       expect(r.eol).toBeNull();

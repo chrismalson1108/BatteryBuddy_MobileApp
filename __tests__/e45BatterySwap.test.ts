@@ -25,7 +25,7 @@ import { rest8hFromFlags } from '../src/device/codec';
 import {
   computeSoh, crankSegmentKey, learnedReference, LEARNED_MIN_STARTS, type GradedCrank, type LearnedReference,
 } from '../src/domain/estimation';
-import { restFromLog, restLogRows, restedStart, restUnknownIsFinal, type RestLogRow } from '../src/domain/restClass';
+import { restFromLog, restLogRows, restedStart, restUnknownIsFinal, timeFaultsOf, type RestLogRow } from '../src/domain/restClass';
 import { decidedEarliest } from '../src/state/commissioningBaseline';
 import {
   batteryChargeFromS, boardForBattery, chargeFigureArgs, restForBattery, socStateForBattery, type ShownRest,
@@ -61,6 +61,11 @@ function toCrank(c: any): CrankEvent {
   };
 }
 const BOARD = FX.cranks.map((c: any) => ({ seq: c.seq, epochS: c.epoch_s }));
+/**
+ * The board's live time-excluding annotations, as markCrankContext reads them (restClass.timeFaultsOf). INTERLEAVED
+ * 2026-11-16 18:24:10Z lies in the 8 h before #38 and #39, so the shipped path classes them 'unknown', not 'restart'.
+ */
+const FAULTS = timeFaultsOf(FX.annotations, DEV);
 
 /**
  * The new battery's starts (#36-#49 by time), marked as markCrankContext marks them: the rest class from the record's
@@ -70,7 +75,7 @@ function newBatteryMarked(): GradedCrank[] {
   return FX.cranks.filter((c: any) => c.epoch_s >= REMOVED).map((c: any) => {
     const k = toCrank(c);
     const rows = restLogRows([...ROWS].sort((a, b) => a.epoch_s - b.epoch_s), k.epochS);
-    const restClass = restedStart(k, rows, { cranks: BOARD });
+    const restClass = restedStart(k, rows, { cranks: BOARD, timeFaults: FAULTS });
     const restFinal = restClass === 'unknown' && restUnknownIsFinal(k);
     return { ...k, restClass, captureRev: c.capture_rev, dqKinds: [], ...(restFinal ? { restFinal } : {}) } as GradedCrank;
   });
@@ -203,8 +208,8 @@ describe('(c) #49 is a final unknown and no longer blocks the baseline', () => {
   const rows = restLogRows(sorted, k49.epochS);
   test('the real record and log: bit clear, the log alone says rested, so restedStart is unknown - and the clear bit makes it final', () => {
     expect(rest8hFromFlags(k49.flags)).toBe(false);
-    expect(restFromLog(k49, rows, { cranks: BOARD })).toBe('rested');
-    expect(restedStart(k49, rows, { cranks: BOARD })).toBe('unknown');
+    expect(restFromLog(k49, rows, { cranks: BOARD, timeFaults: FAULTS })).toBe('rested');
+    expect(restedStart(k49, rows, { cranks: BOARD, timeFaults: FAULTS })).toBe('unknown');
     expect(restUnknownIsFinal(k49)).toBe(true);
     // Final whatever the log says: a clear bit can never give 'rested' (restedStart), and no annotation moves the bit.
     expect(restedStart(k49, [], { cranks: BOARD })).not.toBe('rested');
@@ -257,15 +262,18 @@ describe('(d) the new battery learns its own reference from its first starts', (
 
   test('the learning set: warm, measurement-grade, non-loaded restarts and rested starts, no re-crank, one segment', () => {
     expect(L).not.toBeNull();
-    // #36/#37 are a re-crank pair 11 s apart; #40/#45/#47/#49 are below 21 C; #44 is REST_UNCERTAIN (a loaded start
-    // or refused); the rest are the warm restarts of the new battery's first four days.
-    expect(L.seqs).toEqual([38, 39, 41, 42, 43, 46, 48]);
+    // #36/#37 are a re-crank pair 11 s apart; #38/#39 are 'unknown' (INTERLEAVED 11-16 18:24:10Z, a stale-clock row,
+    // lies in their 8 h window, so the log cannot say what ran when); #40/#45/#47/#49 are below 21 C; #44 is a loaded
+    // start. The rest are warm restarts: the set fills its fifth start at #48 (11-19 19:48Z).
+    expect(L.seqs).toEqual([41, 42, 43, 46, 48]);
     expect(L.n).toBeGreaterThanOrEqual(LEARNED_MIN_STARTS);
     expect(L.restarts).toBe(L.n);                                   // every one a restart: the offset term applies
     expect(L.segment).toBe(crankSegmentKey({ captureRev: 4 }));
-    // Median R25 about 4.7 mOhm (the audit's 4.698 is the median of all 12 measurable starts, cold ones included).
-    expect(L.r25).toBeGreaterThan(0.00455);
-    expect(L.r25).toBeLessThan(0.00475);
+    // Median R25 4.756 mOhm over the five (4.669-4.879: the rank interval at n = 5 is min..max, 93.75 %). The audit's
+    // 4.698 is the median of all 12 measurable starts, cold ones included.
+    expect(L.r25 * 1000).toBeCloseTo(4.756, 3);
+    expect([L.r25Lo * 1000, L.r25Hi * 1000].map((x) => Math.round(x * 1000) / 1000)).toEqual([4.669, 4.879]);
+    expect(L.coverage).toBeCloseTo(0.9375, 4);
     expect(L.r25Lo).toBeLessThanOrEqual(L.r25);
     expect(L.r25Hi).toBeGreaterThanOrEqual(L.r25);
   });
@@ -287,8 +295,8 @@ describe('(d) the new battery learns its own reference from its first starts', (
     expect(['estimated', 'rough', 'withheld']).toContain(q.tier);
     const scatter = q.terms.find((t) => t.id === 'learned-scatter')!;
     expect(scatter.lo + scatter.hi).toBeGreaterThan(0);
-    // TWO-SIDED (review R-A2 B1): this battery's own rested starts #40/#45/#49 read 6.8/2.8/4.4 % BELOW the
-    // restart-learned reference, so the figure may be overstated - the low side is 8.4 points at 100 % (E44's +8.4 %).
+    // TWO-SIDED (review R-A2 B1): this battery's own rested starts #40/#45/#49 read 7.6/3.6/5.2 % BELOW the
+    // restart-learned 4.756 mOhm, so the figure may be overstated - the low side is 8.4 points at 100 % (E44's +8.4 %).
     // Above, a figure clamped to 100 % has no room, so the high side is 0 here (the mid-range case is below).
     const offset = q.terms.find((t) => t.id === 'learned-restart-offset')!;
     expect(offset.lo).toBeCloseTo(8.4, 1);

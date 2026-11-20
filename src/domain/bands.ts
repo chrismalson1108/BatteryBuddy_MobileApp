@@ -622,7 +622,7 @@ export function sohTerms(x: SohTermArgs): Band {
     // E45 (d): R_ref is this battery's own first starts. Its rank interval is the set's scatter: R_ref x (1 + f)
     // moves R25 / R_ref by 1 / (1 + f). With restarts in the set the reference can be wrong either way against the
     // battery's rested starts (provenance 'learned-restart-offset'): HIGH by up to LEARNED_REF_HIGH_MAX (E44 on the new
-    // Camry battery: restarts up to +8.4 % over that morning's cold start; its rested starts 2.8-6.8 % below the
+    // Camry battery: restarts up to +8.4 % over that morning's cold start; its rested starts 3.6-7.6 % below the
     // learned reference), so health may be overstated by that - the alert-suppressing side; LOW by up to
     // RESTART_R_BIAS (733a), so health may be understated by that.
     const L = x.learned;

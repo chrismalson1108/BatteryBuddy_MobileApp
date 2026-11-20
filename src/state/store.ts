@@ -2172,15 +2172,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     });
     dropCheck();
 
-    // The persisted count is freshened (B3.2, C5; countGapRecheck re-judges it).
-    const persistedRow = await loadPersistedSocState(info.deviceId);
-    const connectS = Math.floor(Date.now() / 1000);
-    const persisted = freshenLoadedSocState(persistedRow.state, connectS, persistedRow.savedAtS);
-    // "Temperature unavailable since" survives a reconnect (SOC_TEMP_INVALID_SCOPE).
-    const persistedCapped = await withTempValidity(info.deviceId, persisted);
-    dropCheck();
     const seedBattery = vehicleId ? await DB.currentBattery(vehicleId) : null;
-    const seedChem = (seedBattery?.chemistry ?? Chemistry.Flooded) as Chemistry;
     // ⚠️ E45 (b): NO SEED FROM BEFORE THE CURRENT BATTERY. The board republishes the removed battery's rest as its
     // lastOcv until it re-anchors (1c8f5733cfae: the 11-15 17:12Z 12.509 V rest, four days after the swap), and the
     // stored rows and the persisted count can be older still. A replaced battery's seeds start at
@@ -2188,7 +2180,14 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     const seedFromS = seedBattery && vehicleId
       ? batteryChargeFromS(seedBattery.installed_at, await DB.attributionStart(seedBattery.id, vehicleId).catch(() => null)) : null;
     const ownBatteryAt = (t: number | null | undefined) => seedFromS == null || (t != null && Number.isFinite(t) && t >= seedFromS);
-    const persistedOwn = socStateForBattery(persistedCapped, seedFromS);
+    // The persisted count is freshened (B3.2, C5; countGapRecheck re-judges it).
+    const persistedRow = await loadPersistedSocState(info.deviceId);
+    const connectS = Math.floor(Date.now() / 1000);
+    const persisted = freshenLoadedSocState(persistedRow.state, connectS, persistedRow.savedAtS);
+    // "Temperature unavailable since" survives a reconnect (SOC_TEMP_INVALID_SCOPE).
+    const persistedCapped = await withTempValidity(info.deviceId, persisted);
+    dropCheck();
+    const seedChem = (seedBattery?.chemistry ?? Chemistry.Flooded) as Chemistry;
 
     /* ---- a live seed from the board's own estimator, read right now ----- *
      * ⚠️ TRIED BEFORE THE LOCAL-DB FALLBACK, NOT INSTEAD OF persisted. The
@@ -2254,6 +2253,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
       } catch { /* an unreadable anchor just leaves the gauge honest at '—' */ }
     }
     dropCheck();
+    const persistedOwn = socStateForBattery(persistedCapped, seedFromS);   // E45 (b): not a count from before this battery
     const picked = pickSocSeed(persistedOwn, liveSeed, fallbackSeed);
     // The count rides with the freshest anchored count among the candidates (B3.2).
     let count = freshestCount(persistedOwn, liveSeed, fallbackSeed);

@@ -139,7 +139,7 @@ import {
 import { frozenRunAround, type TempRow } from '../src/domain/frozenTemp';
 import { APP_R_SEGMENT } from '../src/domain/firmwareTimeline';
 import { crankSegmentKey, learnedReference, loadedStart, provisionalSoh, withStartGaps, type GradedCrank } from '../src/domain/sohEstimation';
-import { restedStart, restLogRows, restUnknownIsFinal } from '../src/domain/restClass';
+import { restedStart, restLogRows, restUnknownIsFinal, timeFaultsOf } from '../src/domain/restClass';
 import { eolMethods } from '../src/domain/methodsSoh';
 import { wearCard } from '../src/domain/vehicleView';
 import type { WearTrend } from '../src/domain/wearTrend';
@@ -957,7 +957,8 @@ function sohProducerRaises(): string[] {
 /**
  * E45 (d), REAL (in-sample regression pin, NOT evidence): the new battery of 1c8f5733cfae (fixtures/e45Swap_*, its
  * starts #36-#49 by time), judged as of each of its starts as fleetHealth would then - the starts so far, marked
- * (rest class from the record, the other crank records and the real log; final unknowns; capture revision 4), the
+ * (rest class from the record, the other crank records, the real log and the board's live time-excluding
+ * annotations - INTERLEAVED 11-16 18:24:10Z makes #38/#39 'unknown'; final unknowns; capture revision 4), the
  * battery row's rating (640 CCA, 'user'), its learned reference from the starts so far, read ten minutes later.
  * learned = false is the rated basis, what the app did before E45: from #42 (11-17 21:56Z) it raised soh_watch, as it
  * did in the field (11-17 21:57Z). The lock records that the learned basis no longer does, citing the evidence
@@ -977,7 +978,7 @@ function e45Marked(): GradedCrank[] {
       tRecoverMs: c.t_recover_ms, tCatchMs: c.t_catch_ms,
     });
     const w = restLogRows(rows, k.epochS);
-    const restClass = restedStart(k, w, { cranks: board });
+    const restClass = restedStart(k, w, { cranks: board, timeFaults: timeFaultsOf(E45_SWAP.annotations as never, '1c8f5733cfae') });
     const restFinal = restClass === 'unknown' && restUnknownIsFinal(k);
     return { ...k, restClass, captureRev: c.capture_rev, dqKinds: [], ...(restFinal ? { restFinal } : {}) } as GradedCrank;
   });
@@ -1259,7 +1260,7 @@ function probeInputsDigest(): string[] {
   for (const [id, s] of Object.entries(SOH_PRODUCER_SYNTHETIC)) out.push(`sohProducer:${id}:${digest(sohSyntheticInput(s))}`);
   out.push(`sohProducer:__real__:${digest(SOH_REAL_ARGS)}`);
   // E45 (d): the real swap rows and the battery arguments the learned-basis probe reads.
-  out.push(`sohLearnedE45:__real__:${digest({ args: E45_ARGS, cranks: E45_SWAP.cranks, samples: E45_SWAP.samples })}`);
+  out.push(`sohLearnedE45:__real__:${digest({ args: E45_ARGS, cranks: E45_SWAP.cranks, samples: E45_SWAP.samples, annotations: E45_SWAP.annotations })}`);
   out.push(`uncheckedSegment:__input__:${digest(UNCHECKED_SEGMENT_INPUT)}`);
   out.push(`healthUsable:__args__:${digest(SOH_USABLE_ARGS)}`);
   for (const [id, b] of Object.entries(BOUNDARY_BASES)) out.push(`boundary:${id}:${digest(b)}`);

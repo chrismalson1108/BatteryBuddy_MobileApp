@@ -1386,8 +1386,8 @@ export interface LearnedReferenceArgs {
  * THE FIGURE: the median R25 of the set, with its rank interval (the set's scatter). Its uncertainty in the health
  * figure is bands.sohTerms' 'learned-scatter' (that interval) plus, when any start of the set is a restart,
  * 'learned-restart-offset', TWO-SIDED: the reference may sit HIGH by up to LEARNED_REF_HIGH_MAX (8.4 %: E44 on this
- * very battery - restarts up to +8.4 % over that morning's cold start, and its rested starts #40/#45/#49 2.8-6.8 %
- * below the 4.716 mOhm learned from restarts), so health may be overstated by that; or LOW by up to RESTART_R_BIAS
+ * very battery - restarts up to +8.4 % over that morning's cold start, and its rested starts #40/#45/#49 3.6-7.6 %
+ * below the 4.756 mOhm learned from restarts), so health may be overstated by that; or LOW by up to RESTART_R_BIAS
  * (+4.57 %, soaked over warm on 733a, B2.2), so health may be understated by that. Pure.
  *
  * Returns null when the battery does not qualify or has too few starts: the rated basis stays.

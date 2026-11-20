@@ -109,7 +109,7 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
   E45 (d): a replaced battery's learned reference (the median R25 of its first 5-20 warm starts) carries that set's own
   rank interval (`learned-scatter`) and, when the set holds restarts, a two-sided restart term on the reference
   (`learned-restart-offset`): up to 8.4 % high (E44 on the new Camry battery: restarts +1.8..+8.4 % over that morning's
-  cold start; its rested starts 2.8-6.8 % below the learned reference; n = 3 mornings, confounded with this curve below
+  cold start; its rested starts 3.6-7.6 % below the learned reference; n = 3 mornings, confounded with this curve below
   25 °C) and up to 4.57 % low (the soaked-over-warm offset above). It is capped Estimated (`learned-basis`) and, off
   733a, Rough by this box.
 - **Pinned by:** `__tests__/backtest/derivations.backtest.test.ts`, `__tests__/backtest/cranks.backtest.test.ts`, `__tests__/validationLedger.test.ts`
