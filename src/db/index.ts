@@ -721,10 +721,25 @@ export async function adoptOrphanCranks(
   return res.changes;
 }
 
+/**
+ * ⚠️ created_at / updated_at ARE TAKEN FROM THE ROW WHEN IT CARRIES THEM (E45). The cloud pull creates a battery
+ * another phone recorded, and this stamped created_at with THIS phone's clock at pull time; the battery push then
+ * sent that back (sync.ts sends created_at), so the mirror's created_at became "when a second phone first saw it"
+ * (1c8f5733cfae's new battery, 2026-11-16: about five minutes after the swap). learnedReference reads created_at
+ * against installed_at to decide whether a battery was recorded when it was fitted, so a restamp is no longer
+ * harmless. A locally created battery (no created_at given) is stamped now, as before.
+ *
+ * ⚠️ AND removed_at. It was written NULL whatever the row said, so a RETIRED battery pulled onto a second phone came
+ * back as fitted - and, with created_at/updated_at stamped now, the pull's last-write-wins never corrected it: two
+ * "current" batteries, an attribution boundary (attributionStart) of null, and time attribution (E45 (a)) seeing both
+ * batteries cover every start since the swap. New batteries pass none and stay NULL.
+ */
 export async function createBattery(b: Partial<BatteryRow> & { vehicle_id: Id }): Promise<Id> {
   checkBatteryEnums(b);
   const id = b.id ?? newId();
   const t = nowS();
+  const createdAt = b.created_at != null && Number.isFinite(b.created_at) ? b.created_at : t;
+  const updatedAt = b.updated_at != null && Number.isFinite(b.updated_at) ? b.updated_at : t;
   await (await db()).runAsync(
     `INSERT INTO batteries (id,vehicle_id,device_id,chemistry,rated_cca,rated_ah,reserve_capacity_min,
       group_size,brand,part_number,barcode_raw,date_code,manufactured_at,installed_at,removed_at,
@@ -733,8 +748,8 @@ export async function createBattery(b: Partial<BatteryRow> & { vehicle_id: Id })
     [id, b.vehicle_id, b.device_id ?? null, b.chemistry ?? Chemistry.Flooded,
      b.rated_cca ?? null, b.rated_ah ?? null, b.reserve_capacity_min ?? null,
      b.group_size ?? null, b.brand ?? null, b.part_number ?? null, b.barcode_raw ?? null,
-     b.date_code ?? null, b.manufactured_at ?? null, b.installed_at ?? t, null,
-     b.baseline_resistance ?? null, b.baseline_source ?? null, b.notes ?? null, t, t,
+     b.date_code ?? null, b.manufactured_at ?? null, b.installed_at ?? t, b.removed_at ?? null,
+     b.baseline_resistance ?? null, b.baseline_source ?? null, b.notes ?? null, createdAt, updatedAt,
      b.rated_cca_source ?? null, b.rating_standard ?? null]
   );
   return id;
@@ -832,6 +847,78 @@ export function attributeCrank(
 ): Id | null {
   if (startEpoch == null) return batteryId;
   return epochS != null && epochS >= startEpoch ? batteryId : null;
+}
+
+/**
+ * E45 (a): the battery a crank at `epochS` belongs to BY TIME - the one battery of the vehicle whose
+ * [installed_at, removed_at) covers it (removed_at NULL = still fitted) - or null when none or more than one does.
+ * Pure.
+ *
+ * ⚠️ EXACTLY ONE, OR NOTHING. installed_at is a user-picked date that can sit before the moment the previous battery
+ * was recorded removed ("fitted on Tuesday", recorded Thursday), so two batteries can cover the same instant; that
+ * crank is not evidence of either and is left where it is. An untimed crank (null, 0 - the wire's "no clock") is
+ * covered by nothing.
+ */
+export function coveringBattery(
+  epochS: number | null | undefined,
+  batteries: readonly Pick<BatteryRow, 'id' | 'installed_at' | 'removed_at'>[],
+): Id | null {
+  if (epochS == null || !Number.isFinite(epochS) || epochS <= 0) return null;
+  const hits = batteries.filter((b) => b.installed_at != null && Number.isFinite(b.installed_at)
+    && b.installed_at <= epochS && (b.removed_at == null || epochS < b.removed_at));
+  return hits.length === 1 ? hits[0].id : null;
+}
+
+/**
+ * E45 (a): correct a crank whose battery_id CONTRADICTS the time it was taken - re-stamped with coveringBattery
+ * when exactly one battery of the same vehicle covers its epoch and that is not the one it carries.
+ *
+ * ⚠️ WHY A WRITTEN battery_id IS NOT FINAL. Every other write here is NULL-only (adoptOrphanCranks, replaceBattery,
+ * insertCranks' attributeCrank), and the pull keeps the mirror's id, so a crank stamped by a phone that did not know
+ * of a swap kept the old battery for good: 1c8f5733cfae #36/#37 (2026-11-16 18:56:33Z/18:56:44Z) were made on the new
+ * battery (installed 18:55:27Z, the old one removed 18:56:02Z) and carry the old one's id, stored by a pass that
+ * did not know of the swap. W1-075 still holds: a start captured before the swap is covered by the OLD battery's
+ * interval, whenever it is downloaded, so it stays (or goes back) there.
+ *
+ * Only within one vehicle: a crank carrying another vehicle's battery (a board moved between cars) is not touched,
+ * and a NULL battery_id is adoptOrphanCranks' business. The crank push mark is moved back to the lowest changed
+ * seq, as setCaptureRev does, so the normal push re-sends the corrected rows (re-keys: pushRekeyedCranks compares
+ * battery_id). Returns the corrected rows.
+ */
+export async function reattributeCranksByTime(
+  vehicleId: Id,
+): Promise<Array<{ deviceId: string; seq: number; from: Id; to: Id }>> {
+  const d = await db();
+  const bats = await d.getAllAsync<Pick<BatteryRow, 'id' | 'installed_at' | 'removed_at'>>(
+    'SELECT id, installed_at, removed_at FROM batteries WHERE vehicle_id = ?', [vehicleId]);
+  if (bats.length < 2) return [];
+  // Candidates: the cranks of this vehicle's batteries that their OWN battery's interval does not cover.
+  const rows = await d.getAllAsync<{ device_id: string; seq: number; epoch_s: number; battery_id: Id }>(
+    `SELECT c.device_id, c.seq, c.epoch_s, c.battery_id FROM crank_events c JOIN batteries b ON b.id = c.battery_id
+      WHERE b.vehicle_id = ? AND c.epoch_s > 0
+        AND (b.installed_at IS NULL OR c.epoch_s < b.installed_at OR (b.removed_at IS NOT NULL AND c.epoch_s >= b.removed_at))`,
+    [vehicleId]);
+  const out: Array<{ deviceId: string; seq: number; from: Id; to: Id }> = [];
+  for (const r of rows) {
+    const to = coveringBattery(r.epoch_s, bats);
+    if (to != null && to !== r.battery_id) out.push({ deviceId: r.device_id, seq: r.seq, from: r.battery_id, to });
+  }
+  if (!out.length) return out;
+  await inTransaction(async () => {
+    for (const x of out) {
+      await d.runAsync('UPDATE crank_events SET battery_id = ? WHERE device_id = ? AND seq = ? AND battery_id = ?',
+        [x.to, x.deviceId, x.seq, x.from]);
+    }
+    const lowest = new Map<string, number>();
+    for (const x of out) if (x.seq >= 0) lowest.set(x.deviceId, Math.min(lowest.get(x.deviceId) ?? Infinity, x.seq));
+    for (const [dev, seq] of lowest) {
+      await d.runAsync(
+        `UPDATE sync_state SET watermark = ?, updated_at = ?
+          WHERE scope = 'cranks' AND device_id = ? AND watermark > ?`,
+        [Math.max(0, seq - 1), nowS(), dev, Math.max(0, seq - 1)]);
+    }
+  });
+  return out;
 }
 
 /* ----------------------------- crank events ---------------------------- */

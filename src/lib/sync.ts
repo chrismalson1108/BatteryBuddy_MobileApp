@@ -463,6 +463,9 @@ async function pullEverything(
       installed_at: b.installed_at, removed_at: b.removed_at,
       baseline_resistance: b.baseline_resistance, baseline_source: b.baseline_source,
       notes: b.notes,
+      // E45: the row's own stamps. createBattery stamped created_at with THIS phone's clock, and the battery push
+      // sent it back, so the mirror's created_at became "when a second phone first pulled it".
+      created_at: b.created_at, updated_at: b.updated_at,
       ...batteryRatingFields(b),
     });
   }
@@ -672,6 +675,13 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled'], acc = 
     for (const c of remoteC) saw(c.epoch_s);
     const seen = newestSyncedAt(remoteC);
     if (seen != null) await DB.setSyncWatermark('pull:crank_events', id, Math.max(crankMark, seen));
+  }
+  // E45 (a): a crank whose battery_id contradicts the time it was taken (a phone that did not know of a swap stamped
+  // it) is put on the battery that was fitted then - on EVERY pull, not only one that brought cranks: the rows that
+  // need it (1c8f5733cfae #36/#37) are usually already on the phone, and the battery row that decides it may be what
+  // this pull just brought. The push re-sends what changed.
+  if (d.vehicle_id) {
+    try { await DB.reattributeCranksByTime(d.vehicle_id); } catch { /* retried on the next pull */ }
   }
 
   // ⚠️ WAVEFORMS: THE seq LIST FIRST, BODIES ONLY FOR WHAT IS MISSING. The
@@ -1225,11 +1235,13 @@ async function pushRekeyedCranks(
 ): Promise<{ sent: number; inMirror: Set<number> }> {
   const local = await DB.listRekeyedCranksForSync(deviceId);
   if (!local.length) return { sent: 0, inMirror: new Set() };
-  const remote = new Map<number, number | null>((await selectPaged((from, to) => sb
-    .from('crank_events').select(acc ? 'seq,capture_rev' : 'seq').eq('device_id', deviceId).lt('seq', 0)
-    .order('seq', { ascending: true }).range(from, to))).map((r: any) => [Number(r.seq), r.capture_rev ?? null]));
+  // E45 (a): battery_id too, so a re-key reattributeCranksByTime corrected goes up (re-keys are below the seq mark).
+  const remote = new Map<number, { rev: number | null; battery: string | null }>((await selectPaged((from, to) => sb
+    .from('crank_events').select(acc ? 'seq,capture_rev,battery_id' : 'seq,battery_id').eq('device_id', deviceId).lt('seq', 0)
+    .order('seq', { ascending: true }).range(from, to))).map((r: any) => [Number(r.seq), { rev: r.capture_rev ?? null, battery: r.battery_id ?? null }]));
   const stale = local.filter((c) => !remote.has(c.seq)
-    || (acc && c.captureRev != null && remote.get(c.seq) !== c.captureRev));
+    || (acc && c.captureRev != null && remote.get(c.seq)!.rev !== c.captureRev)
+    || (c.batteryId != null && remote.get(c.seq)!.battery !== c.batteryId));
   const sent = stale.length
     ? await upsertChunked('crank_events', stale.map((c) => crankRow(c, deviceId, ownerId, acc)), 'owner_id,device_id,seq')
     : 0;
