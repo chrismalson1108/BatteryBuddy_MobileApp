@@ -591,7 +591,9 @@ describe('TEM-5 / D52 / C14: parasitic_drain from the parked band OR today\'s po
     const rows = Array.from({ length: 601 }, (_, i) => ({ epoch_s: fromS + i * 60, temp_c: T + [0, 0.0625, 0, -0.0625][i % 4], volts: 12.6 }));
     return parkedDraw({ parkRestAs: -drawA * 36000, parkRestSeconds: 36000, parkRestIsNet: net, cal: zeroedAt30, park: { fromS, toS: NOW }, parkTempRows: rows, annotations: [], ratedAh: 50 });
   };
-  const point = (amps: number, T: number) => ({ telemetry: telem({ amps, tempC: T }), zeroed: true, socState: legacySoc({ restedSeconds: 3600 }) });
+  // E45: "settled" is the park's own quiet (parkQuietS), no longer the legacy socState.restedSeconds (kept at 3600 so
+  // the grid is otherwise unchanged).
+  const point = (amps: number, T: number) => ({ telemetry: telem({ amps, tempC: T }), zeroed: true, socState: legacySoc({ restedSeconds: 3600 }), parkQuietS: 3600 });
   /** Batch-1 head's rule, verbatim (alerts.ts @ 349b78c): zeroed, at rest, settled, not a sensor fault, |amps|. */
   const batch1 = (amps: number): 'critical' | 'warn' | null => {
     const drainA = Math.abs(amps);
@@ -721,10 +723,18 @@ describe('TEM-2: temp_sensor_fault while a temperature-sensor annotation is open
 });
 
 describe('TEM-6(4), SOH-13 and D19 wording', () => {
-  test('temperature_extreme: engine-bay air at the monitor; trip 55, clear 48 unchanged', () => {
-    const a = one(ctx({ vehicleName: 'Falcon', telemetry: telem({ tempC: 58.7 }) }), 'temperature_extreme')!;
-    expect([a.severity, a.title, a.body]).toEqual(['warn', 'Falcon: engine bay hot at the monitor',
-      '59 °C at the monitor in the engine bay. This is air temperature, not the battery\'s; heat soak after a drive is normal. Sustained heat shortens battery life.']);
+  // E45: re-worded deliberately - the reading is the BOARD's own temperature (it self-heats +6..+7 °C over air, E44),
+  // not "air temperature", and an engine bay is named only for a board known to be on a car (ctx.onCar).
+  test('temperature_extreme: the board\'s own temperature; engine bay only on a car; trip 55, clear 48 unchanged', () => {
+    const a = one(ctx({ vehicleName: 'Falcon', telemetry: telem({ tempC: 58.7 }), onCar: true }), 'temperature_extreme')!;
+    expect([a.severity, a.title, a.body]).toEqual(['warn', 'Falcon: monitor board running hot',
+      'The monitor\'s board reads 59 °C. This is the board\'s own temperature - it runs several degrees warmer than the air around it - not the battery\'s. In an engine bay, heat soak after a drive is normal. Sustained heat shortens battery life.']);
+    for (const onCar of [false, null, undefined]) {
+      const b = one(ctx({ vehicleName: 'Bat test', telemetry: telem({ tempC: 58.7 }), onCar }), 'temperature_extreme')!;
+      expect([b.severity, b.title, b.body]).toEqual(['warn', 'Bat test: monitor board running hot',
+        'The monitor\'s board reads 59 °C. This is the board\'s own temperature - it runs several degrees warmer than the air around it - not the battery\'s. Sustained heat shortens a battery\'s life.']);
+      expect(b.body).not.toMatch(/engine bay|air temperature/i);
+    }
     expect(kinds(ctx({ telemetry: telem({ tempC: 55 }) }))).not.toContain('temperature_extreme');
     expect(shouldClear('temperature_extreme', ctx({ telemetry: telem({ tempC: 48 }) }))).toBe(false);
     expect(shouldClear('temperature_extreme', ctx({ telemetry: telem({ tempC: 47.9 }) }))).toBe(true);

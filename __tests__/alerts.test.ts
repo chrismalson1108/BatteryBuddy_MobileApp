@@ -10,7 +10,7 @@ import { MIGRATIONS } from '../src/db/schema';
 import { SQL_LIST_OPEN } from '../src/db/alertSql';
 import {
   evaluateAlerts, kindsToKeepOpen, updateFirstSeen, sustainObservations,
-  SUSTAIN_ALTERNATOR_LOW_S, ALTERNATOR_LOW_NOT_CHARGING_A, alternatorLowFloorV, type AlertContext,
+  SUSTAIN_ALTERNATOR_LOW_S, SUSTAIN_ALTERNATOR_FAULT_S, ALTERNATOR_LOW_NOT_CHARGING_A, alternatorLowFloorV, type AlertContext,
 } from '../src/domain/alerts';
 import type { SocState } from '../src/domain/estimation';
 import {
@@ -65,7 +65,8 @@ describe('current-sensor plausibility', () => {
     // requires a board whose current channel has been zeroed - the ±200 mA
     // unzeroed offset is larger than every parasitic threshold - so this case
     // is only "genuine" on a zeroed board. The unzeroed case is pinned below.
-    const k = kinds(telem(-0.6), undefined, { zeroed: true });
+    // E45: and a park quiet for 30 min by this connection's evidence (parkQuietS), not the legacy rest clock.
+    const k = kinds(telem(-0.6), undefined, { zeroed: true, parkQuietS: 3600 });
     expect(k).toContain('parasitic_drain');
     expect(k).not.toContain('sensor_fault');
   });
@@ -129,10 +130,24 @@ describe('the alert list predicate', () => {
  * calibration gate now.
  */
 describe('parasitic_drain is gated on a zeroed board and 30 minutes of rest', () => {
-  const restedFor = (s: number): SocState => ({ ...rested(), restedSeconds: s });
-  const drain = (zeroed: boolean | null | undefined, restS: number, amps = -0.2) =>
-    evaluateAlerts(ctx(telem(amps), restedFor(restS), { zeroed }))
+  // ⚠️ E45: THE 30 MINUTES ARE THIS PARK'S (AlertContext.parkQuietS: the board's park clock from this connection,
+  // or this phone's watched quiet). They were socState.restedSeconds, which carried a seed's 12 h rest into a park
+  // five minutes old (the Corolla, 2026-11-17 00:25:26Z, a false critical open ~45 h). The legacy clock now says
+  // nothing either way: it is held at 6 h here.
+  const drain = (zeroed: boolean | null | undefined, restS: number | null, amps = -0.2) =>
+    evaluateAlerts(ctx(telem(amps), rested(), { zeroed, parkQuietS: restS }))
       .filter((a) => a.kind === 'parasitic_drain');
+
+  it('E45: the legacy rest clock alone never settles a park', () => {
+    const legacy = (s: number): SocState => ({ ...rested(), restedSeconds: s });
+    for (const q of [undefined, null, 235]) {
+      expect(evaluateAlerts(ctx(telem(-0.2), legacy(43200), { zeroed: true, parkQuietS: q }))
+        .filter((a) => a.kind === 'parasitic_drain')).toEqual([]);
+    }
+    // ... and a short legacy clock does not hold back a park the board says is settled.
+    expect(evaluateAlerts(ctx(telem(-0.2), legacy(0), { zeroed: true, parkQuietS: 1800 }))
+      .filter((a) => a.kind === 'parasitic_drain').map((a) => a.severity)).toEqual(['critical']);
+  });
 
   it('an unzeroed board says nothing, however long it has rested', () => {
     // Before: critical. 200 mA IS the channel's worst-case offset.
@@ -380,14 +395,17 @@ describe('R4: the 13.6 V floor is temperature-compensated above 25 C', () => {
  * boards a dead alternator at 12.3 V read as AT_REST, which made a 35 A
  * ignition load look like a broken current sensor.
  */
-describe('alternator_fault: running, not charging, below 13.0 V for 60 s', () => {
+// E45: five minutes (SUSTAIN_ALTERNATOR_FAULT_S), was 60 s - a key-on engine stop reads the same for as long as the
+// key stays on (the Camry, 2026-11-09 ~00:55Z, a false critical). Pinned deliberately at the new sustain.
+describe('alternator_fault: running, not charging, below 13.0 V for SUSTAIN_ALTERNATOR_FAULT_S (5 min)', () => {
   const NOW = 1_800_000_000;
   const dead = telem(-35, { volts: 12.3, flags: 0x01 });          // ENGINE_RUNNING only
   const at = (t: Telemetry, firstSeen: AlertContext['firstSeen'], over: Partial<AlertContext> = {}) =>
     evaluateAlerts(ctx(t, rested(), { now: NOW, firstSeen, ...over }));
 
   it('raises a critical alternator_fault, and NOT sensor_fault', () => {
-    const out = at(dead, { alternator_fault: NOW - 61, alternator_low: NOW - 61 });
+    expect(SUSTAIN_ALTERNATOR_FAULT_S).toBe(300);
+    const out = at(dead, { alternator_fault: NOW - 301, alternator_low: NOW - 301 });
     const k = out.map((a) => a.kind);
     expect(k).toContain('alternator_fault');
     expect(out.find((a) => a.kind === 'alternator_fault')!.severity).toBe('critical');
@@ -396,10 +414,13 @@ describe('alternator_fault: running, not charging, below 13.0 V for 60 s', () =>
     expect(k).not.toContain('alternator_low');
   });
 
-  it('is observed at once but needs 60 s', () => {
+  it('is observed at once but needs 5 min (60 s and the firmware\'s 120 s hold are not enough)', () => {
     expect(sustainObservations(ctx(dead))).toContain('alternator_fault');
     expect(at(dead, {}).map((a) => a.kind)).not.toContain('alternator_fault');
-    expect(at(dead, { alternator_fault: NOW - 59 }).map((a) => a.kind)).not.toContain('alternator_fault');
+    for (const held of [59, 61, 120, 180, 299]) {
+      expect(at(dead, { alternator_fault: NOW - held }).map((a) => a.kind)).not.toContain('alternator_fault');
+    }
+    expect(at(dead, { alternator_fault: NOW - 300 }).map((a) => a.kind)).toContain('alternator_fault');
   });
 
   it('is unreachable on 0.22-0.27, where CHARGING always accompanies ENGINE_RUNNING', () => {

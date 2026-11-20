@@ -1,0 +1,2117 @@
+{
+ "_note": "OPEN_WORK E45 (A4), real production rows pulled with bb-read on 2026-11-20, trimmed to the windows E44 names. samples: board clock (epoch_s, volts, amps quantised to 0.1 A, temp_c). estimator reads and link events: phone clock. Alert rows as raised. Frozen as fixtures; nothing here is synthetic.",
+ "corolla_park_2026_11_17": {
+  "device_id": "1c8f5733ce4a",
+  "vehicle": "Silverback Corolla",
+  "battery": {
+   "chemistry": 1,
+   "rated_cca": 680,
+   "rated_ah": 50,
+   "installed_at": 1762016400
+  },
+  "zero": "2026-11-10 23:05Z at 27 C (543 counts), a real (not forced) zero",
+  "alert": {
+   "device_id": "1c8f5733ce4a",
+   "kind": "parasitic_drain",
+   "severity": "critical",
+   "title": "Silverback Corolla: something is draining the battery",
+   "body": "199 mA with everything off. Normal is under 50 mA. At this rate the battery flattens in days.",
+   "created_at": 1794875126,
+   "resolved_at": 1795038010
+  },
+  "legacy_rested_seconds": 43200,
+  "legacy_note": "the phone's legacy socState.restedSeconds at the alert: seeded on connect from the board's lastOcvRestedS (43,200 on every read below) and never aged",
+  "link_events": [
+   {
+    "epoch_s": 1794874806,
+    "event": "up"
+   },
+   {
+    "epoch_s": 1794874844,
+    "event": "down"
+   },
+   {
+    "epoch_s": 1794874848,
+    "event": "up"
+   },
+   {
+    "epoch_s": 1794875081,
+    "event": "down"
+   },
+   {
+    "epoch_s": 1794875089,
+    "event": "up"
+   },
+   {
+    "epoch_s": 1794875681,
+    "event": "down"
+   },
+   {
+    "epoch_s": 1794875688,
+    "event": "up"
+   },
+   {
+    "epoch_s": 1794875717,
+    "event": "down"
+   },
+   {
+    "epoch_s": 1794875795,
+    "event": "up"
+   },
+   {
+    "epoch_s": 1794875810,
+    "event": "down"
+   }
+  ],
+  "estimator_reads": [
+   {
+    "read_at": 1794874828,
+    "park_seconds": 33719,
+    "park_rest_seconds": 32741,
+    "park_rest_as": -614.831237792969,
+    "park_open": false,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 43200,
+    "anchored": true,
+    "flags": 7
+   },
+   {
+    "read_at": 1794874868,
+    "park_seconds": 25,
+    "park_rest_seconds": 2,
+    "park_rest_as": -1.24563193321228,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 43200,
+    "anchored": true,
+    "flags": 7
+   },
+   {
+    "read_at": 1794874980,
+    "park_seconds": 137,
+    "park_rest_seconds": 104,
+    "park_rest_as": -29.8672981262207,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 43200,
+    "anchored": true,
+    "flags": 7
+   },
+   {
+    "read_at": 1794875112,
+    "park_seconds": 268,
+    "park_rest_seconds": 235,
+    "park_rest_as": -55.1569786071777,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 43200,
+    "anchored": true,
+    "flags": 7
+   },
+   {
+    "read_at": 1794875221,
+    "park_seconds": 378,
+    "park_rest_seconds": 345,
+    "park_rest_as": -76.4913711547852,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 43200,
+    "anchored": true,
+    "flags": 7
+   },
+   {
+    "read_at": 1794875341,
+    "park_seconds": 498,
+    "park_rest_seconds": 465,
+    "park_rest_as": -99.741813659668,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 43200,
+    "anchored": true,
+    "flags": 7
+   },
+   {
+    "read_at": 1794875461,
+    "park_seconds": 618,
+    "park_rest_seconds": 585,
+    "park_rest_as": -116.465637207031,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 43200,
+    "anchored": true,
+    "flags": 7
+   },
+   {
+    "read_at": 1794875582,
+    "park_seconds": 738,
+    "park_rest_seconds": 705,
+    "park_rest_as": -125.393653869629,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 43200,
+    "anchored": true,
+    "flags": 7
+   },
+   {
+    "read_at": 1794875701,
+    "park_seconds": 858,
+    "park_rest_seconds": 824,
+    "park_rest_as": -133.799835205078,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 43200,
+    "anchored": true,
+    "flags": 7
+   },
+   {
+    "read_at": 1794875808,
+    "park_seconds": 965,
+    "park_rest_seconds": 932,
+    "park_rest_as": -141.404876708984,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 43200,
+    "anchored": true,
+    "flags": 7
+   }
+  ],
+  "samples": [
+   {
+    "epoch_s": 1794874785,
+    "volts": 13.98,
+    "amps": 15.7,
+    "temp_c": 21
+   },
+   {
+    "epoch_s": 1794874795,
+    "volts": 13.981,
+    "amps": 4,
+    "temp_c": 21.06
+   },
+   {
+    "epoch_s": 1794874808,
+    "volts": 12.942,
+    "amps": -14.8,
+    "temp_c": 21.13
+   },
+   {
+    "epoch_s": 1794874818,
+    "volts": 12.63,
+    "amps": -10.1,
+    "temp_c": 21.31
+   },
+   {
+    "epoch_s": 1794874828,
+    "volts": 12.522,
+    "amps": -9.4,
+    "temp_c": 21.5
+   },
+   {
+    "epoch_s": 1794874838,
+    "volts": 12.502,
+    "amps": -8.5,
+    "temp_c": 21.69
+   },
+   {
+    "epoch_s": 1794874851,
+    "volts": 12.678,
+    "amps": -0.6,
+    "temp_c": 22
+   },
+   {
+    "epoch_s": 1794874866,
+    "volts": 12.733,
+    "amps": -0.5,
+    "temp_c": 22.25
+   },
+   {
+    "epoch_s": 1794874877,
+    "volts": 12.749,
+    "amps": -0.4,
+    "temp_c": 22.56
+   },
+   {
+    "epoch_s": 1794874887,
+    "volts": 12.757,
+    "amps": -0.5,
+    "temp_c": 22.75
+   },
+   {
+    "epoch_s": 1794874897,
+    "volts": 12.762,
+    "amps": -0.5,
+    "temp_c": 23.06
+   },
+   {
+    "epoch_s": 1794874907,
+    "volts": 12.764,
+    "amps": -0.3,
+    "temp_c": 23.25
+   },
+   {
+    "epoch_s": 1794874917,
+    "volts": 12.775,
+    "amps": -0.1,
+    "temp_c": 23.5
+   },
+   {
+    "epoch_s": 1794874927,
+    "volts": 12.781,
+    "amps": -0.3,
+    "temp_c": 23.81
+   },
+   {
+    "epoch_s": 1794874937,
+    "volts": 12.786,
+    "amps": -0.3,
+    "temp_c": 24.06
+   },
+   {
+    "epoch_s": 1794874947,
+    "volts": 12.787,
+    "amps": -0.1,
+    "temp_c": 24.31
+   },
+   {
+    "epoch_s": 1794874957,
+    "volts": 12.79,
+    "amps": -0.1,
+    "temp_c": 24.56
+   },
+   {
+    "epoch_s": 1794874967,
+    "volts": 12.791,
+    "amps": -0.1,
+    "temp_c": 24.88
+   },
+   {
+    "epoch_s": 1794874977,
+    "volts": 12.792,
+    "amps": -0.2,
+    "temp_c": 25.13
+   },
+   {
+    "epoch_s": 1794874987,
+    "volts": 12.79,
+    "amps": -0.2,
+    "temp_c": 25.44
+   },
+   {
+    "epoch_s": 1794874997,
+    "volts": 12.792,
+    "amps": -0.2,
+    "temp_c": 25.75
+   },
+   {
+    "epoch_s": 1794875007,
+    "volts": 12.792,
+    "amps": -0.2,
+    "temp_c": 26.06
+   },
+   {
+    "epoch_s": 1794875017,
+    "volts": 12.792,
+    "amps": -0.2,
+    "temp_c": 26.38
+   },
+   {
+    "epoch_s": 1794875027,
+    "volts": 12.792,
+    "amps": -0.2,
+    "temp_c": 26.63
+   },
+   {
+    "epoch_s": 1794875037,
+    "volts": 12.791,
+    "amps": -0.2,
+    "temp_c": 26.88
+   },
+   {
+    "epoch_s": 1794875047,
+    "volts": 12.789,
+    "amps": -0.2,
+    "temp_c": 27.19
+   },
+   {
+    "epoch_s": 1794875057,
+    "volts": 12.79,
+    "amps": -0.2,
+    "temp_c": 27.5
+   },
+   {
+    "epoch_s": 1794875067,
+    "volts": 12.789,
+    "amps": -0.2,
+    "temp_c": 27.75
+   },
+   {
+    "epoch_s": 1794875077,
+    "volts": 12.789,
+    "amps": -0.1,
+    "temp_c": 28.13
+   },
+   {
+    "epoch_s": 1794875087,
+    "volts": 12.788,
+    "amps": -0.2,
+    "temp_c": 28.38
+   },
+   {
+    "epoch_s": 1794875098,
+    "volts": 12.787,
+    "amps": -0.2,
+    "temp_c": 28.63
+   },
+   {
+    "epoch_s": 1794875108,
+    "volts": 12.786,
+    "amps": -0.2,
+    "temp_c": 29
+   },
+   {
+    "epoch_s": 1794875118,
+    "volts": 12.785,
+    "amps": -0.3,
+    "temp_c": 29.38
+   },
+   {
+    "epoch_s": 1794875128,
+    "volts": 12.784,
+    "amps": -0.2,
+    "temp_c": 29.63
+   },
+   {
+    "epoch_s": 1794875138,
+    "volts": 12.782,
+    "amps": -0.2,
+    "temp_c": 29.88
+   },
+   {
+    "epoch_s": 1794875148,
+    "volts": 12.783,
+    "amps": -0.2,
+    "temp_c": 30.19
+   },
+   {
+    "epoch_s": 1794875158,
+    "volts": 12.782,
+    "amps": -0.2,
+    "temp_c": 30.38
+   },
+   {
+    "epoch_s": 1794875168,
+    "volts": 12.78,
+    "amps": -0.2,
+    "temp_c": 30.69
+   },
+   {
+    "epoch_s": 1794875178,
+    "volts": 12.781,
+    "amps": -0.3,
+    "temp_c": 30.88
+   },
+   {
+    "epoch_s": 1794875189,
+    "volts": 12.78,
+    "amps": -0.3,
+    "temp_c": 31.13
+   },
+   {
+    "epoch_s": 1794875199,
+    "volts": 12.779,
+    "amps": -0.2,
+    "temp_c": 31.38
+   },
+   {
+    "epoch_s": 1794875209,
+    "volts": 12.778,
+    "amps": -0.2,
+    "temp_c": 31.63
+   },
+   {
+    "epoch_s": 1794875219,
+    "volts": 12.778,
+    "amps": -0.2,
+    "temp_c": 31.81
+   },
+   {
+    "epoch_s": 1794875229,
+    "volts": 12.777,
+    "amps": -0.2,
+    "temp_c": 32.06
+   },
+   {
+    "epoch_s": 1794875239,
+    "volts": 12.776,
+    "amps": -0.2,
+    "temp_c": 32.25
+   },
+   {
+    "epoch_s": 1794875249,
+    "volts": 12.775,
+    "amps": -0.3,
+    "temp_c": 32.5
+   },
+   {
+    "epoch_s": 1794875259,
+    "volts": 12.774,
+    "amps": -0.2,
+    "temp_c": 32.69
+   },
+   {
+    "epoch_s": 1794875269,
+    "volts": 12.774,
+    "amps": -0.3,
+    "temp_c": 32.94
+   },
+   {
+    "epoch_s": 1794875279,
+    "volts": 12.771,
+    "amps": -0.2,
+    "temp_c": 33.06
+   },
+   {
+    "epoch_s": 1794875289,
+    "volts": 12.772,
+    "amps": -0.2,
+    "temp_c": 33.31
+   },
+   {
+    "epoch_s": 1794875299,
+    "volts": 12.772,
+    "amps": -0.3,
+    "temp_c": 33.5
+   },
+   {
+    "epoch_s": 1794875309,
+    "volts": 12.771,
+    "amps": -0.2,
+    "temp_c": 33.63
+   },
+   {
+    "epoch_s": 1794875319,
+    "volts": 12.77,
+    "amps": -0.2,
+    "temp_c": 33.88
+   },
+   {
+    "epoch_s": 1794875329,
+    "volts": 12.77,
+    "amps": -0.2,
+    "temp_c": 34.06
+   },
+   {
+    "epoch_s": 1794875339,
+    "volts": 12.769,
+    "amps": -0.3,
+    "temp_c": 34.25
+   },
+   {
+    "epoch_s": 1794875349,
+    "volts": 12.766,
+    "amps": -0.1,
+    "temp_c": 34.44
+   },
+   {
+    "epoch_s": 1794875359,
+    "volts": 12.767,
+    "amps": -0.2,
+    "temp_c": 34.63
+   },
+   {
+    "epoch_s": 1794875369,
+    "volts": 12.767,
+    "amps": -0.2,
+    "temp_c": 34.75
+   },
+   {
+    "epoch_s": 1794875379,
+    "volts": 12.766,
+    "amps": -0.2,
+    "temp_c": 34.88
+   },
+   {
+    "epoch_s": 1794875389,
+    "volts": 12.765,
+    "amps": -0.2,
+    "temp_c": 35.13
+   },
+   {
+    "epoch_s": 1794875399,
+    "volts": 12.762,
+    "amps": -0.2,
+    "temp_c": 35.25
+   },
+   {
+    "epoch_s": 1794875409,
+    "volts": 12.769,
+    "amps": -0.1,
+    "temp_c": 35.38
+   },
+   {
+    "epoch_s": 1794875419,
+    "volts": 12.772,
+    "amps": -0.1,
+    "temp_c": 35.56
+   },
+   {
+    "epoch_s": 1794875429,
+    "volts": 12.774,
+    "amps": -0.1,
+    "temp_c": 35.69
+   },
+   {
+    "epoch_s": 1794875439,
+    "volts": 12.775,
+    "amps": -0.1,
+    "temp_c": 35.81
+   },
+   {
+    "epoch_s": 1794875449,
+    "volts": 12.776,
+    "amps": -0.1,
+    "temp_c": 36
+   },
+   {
+    "epoch_s": 1794875460,
+    "volts": 12.775,
+    "amps": -0.1,
+    "temp_c": 36.13
+   },
+   {
+    "epoch_s": 1794875470,
+    "volts": 12.778,
+    "amps": -0.2,
+    "temp_c": 36.31
+   },
+   {
+    "epoch_s": 1794875480,
+    "volts": 12.778,
+    "amps": -0.1,
+    "temp_c": 36.44
+   },
+   {
+    "epoch_s": 1794875490,
+    "volts": 12.778,
+    "amps": 0,
+    "temp_c": 36.56
+   },
+   {
+    "epoch_s": 1794875500,
+    "volts": 12.779,
+    "amps": -0.1,
+    "temp_c": 36.69
+   },
+   {
+    "epoch_s": 1794875510,
+    "volts": 12.779,
+    "amps": -0.1,
+    "temp_c": 36.81
+   },
+   {
+    "epoch_s": 1794875520,
+    "volts": 12.779,
+    "amps": 0,
+    "temp_c": 36.94
+   },
+   {
+    "epoch_s": 1794875530,
+    "volts": 12.777,
+    "amps": -0.1,
+    "temp_c": 37
+   },
+   {
+    "epoch_s": 1794875540,
+    "volts": 12.779,
+    "amps": -0.1,
+    "temp_c": 37.19
+   },
+   {
+    "epoch_s": 1794875550,
+    "volts": 12.779,
+    "amps": -0.1,
+    "temp_c": 37.25
+   },
+   {
+    "epoch_s": 1794875560,
+    "volts": 12.779,
+    "amps": 0,
+    "temp_c": 37.38
+   },
+   {
+    "epoch_s": 1794875570,
+    "volts": 12.778,
+    "amps": 0,
+    "temp_c": 37.5
+   },
+   {
+    "epoch_s": 1794875580,
+    "volts": 12.778,
+    "amps": -0.1,
+    "temp_c": 37.63
+   },
+   {
+    "epoch_s": 1794875590,
+    "volts": 12.778,
+    "amps": -0.1,
+    "temp_c": 37.69
+   },
+   {
+    "epoch_s": 1794875600,
+    "volts": 12.778,
+    "amps": -0.1,
+    "temp_c": 37.81
+   },
+   {
+    "epoch_s": 1794875610,
+    "volts": 12.777,
+    "amps": 0,
+    "temp_c": 37.88
+   },
+   {
+    "epoch_s": 1794875620,
+    "volts": 12.777,
+    "amps": -0.1,
+    "temp_c": 38
+   },
+   {
+    "epoch_s": 1794875630,
+    "volts": 12.777,
+    "amps": -0.2,
+    "temp_c": 38.06
+   },
+   {
+    "epoch_s": 1794875640,
+    "volts": 12.777,
+    "amps": -0.2,
+    "temp_c": 38.19
+   },
+   {
+    "epoch_s": 1794875650,
+    "volts": 12.775,
+    "amps": -0.2,
+    "temp_c": 38.31
+   },
+   {
+    "epoch_s": 1794875660,
+    "volts": 12.776,
+    "amps": 0,
+    "temp_c": 38.31
+   },
+   {
+    "epoch_s": 1794875670,
+    "volts": 12.776,
+    "amps": -0.2,
+    "temp_c": 38.44
+   },
+   {
+    "epoch_s": 1794875680,
+    "volts": 12.776,
+    "amps": -0.1,
+    "temp_c": 38.5
+   },
+   {
+    "epoch_s": 1794875690,
+    "volts": 12.774,
+    "amps": -0.1,
+    "temp_c": 38.63
+   },
+   {
+    "epoch_s": 1794875700,
+    "volts": 12.775,
+    "amps": 0,
+    "temp_c": 38.69
+   },
+   {
+    "epoch_s": 1794875710,
+    "volts": 12.775,
+    "amps": 0,
+    "temp_c": 38.75
+   },
+   {
+    "epoch_s": 1794875720,
+    "volts": 12.775,
+    "amps": 0,
+    "temp_c": 38.88
+   },
+   {
+    "epoch_s": 1794875730,
+    "volts": 12.775,
+    "amps": -0.1,
+    "temp_c": 38.88
+   },
+   {
+    "epoch_s": 1794875740,
+    "volts": 12.774,
+    "amps": -0.1,
+    "temp_c": 38.94
+   },
+   {
+    "epoch_s": 1794875750,
+    "volts": 12.774,
+    "amps": -0.1,
+    "temp_c": 38.94
+   },
+   {
+    "epoch_s": 1794875760,
+    "volts": 12.774,
+    "amps": 0,
+    "temp_c": 39
+   },
+   {
+    "epoch_s": 1794875770,
+    "volts": 12.774,
+    "amps": 0,
+    "temp_c": 38.94
+   },
+   {
+    "epoch_s": 1794875780,
+    "volts": 12.773,
+    "amps": 0,
+    "temp_c": 39
+   },
+   {
+    "epoch_s": 1794875790,
+    "volts": 12.773,
+    "amps": -0.1,
+    "temp_c": 39
+   },
+   {
+    "epoch_s": 1794875803,
+    "volts": 12.772,
+    "amps": -0.2,
+    "temp_c": 39.13
+   },
+   {
+    "epoch_s": 1794875813,
+    "volts": 12.772,
+    "amps": -0.1,
+    "temp_c": 39.19
+   }
+  ]
+ },
+ "camry_park_2026_11_18": {
+  "device_id": "1c8f5733cfae",
+  "vehicle": "Luke v2.2 (Camry)",
+  "battery": {
+   "chemistry": 0,
+   "rated_cca": 640,
+   "rated_ah": 50,
+   "installed_at": 1794855327
+  },
+  "zero": "2026-11-08 18:36Z, FORCED (zero_forced): the point rule is closed on this board today (zeroState.pointRuleZeroed); the tests pass zeroed true to pin the clock gate for a future strict zero",
+  "link_up_at": 1794960480,
+  "estimator_reads": [
+   {
+    "read_at": 1794959934,
+    "park_seconds": 5168,
+    "park_rest_seconds": 5081,
+    "park_rest_as": -463.61181640625,
+    "park_open": false,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 3900
+   },
+   {
+    "read_at": 1794960057,
+    "park_seconds": 30,
+    "park_rest_seconds": 4,
+    "park_rest_as": -2.66936683654785,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 3900
+   },
+   {
+    "read_at": 1794960175,
+    "park_seconds": 148,
+    "park_rest_seconds": 90,
+    "park_rest_as": -32.6654777526855,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 3900
+   },
+   {
+    "read_at": 1794960295,
+    "park_seconds": 267,
+    "park_rest_seconds": 210,
+    "park_rest_as": -68.7723846435547,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 3900
+   },
+   {
+    "read_at": 1794960417,
+    "park_seconds": 390,
+    "park_rest_seconds": 332,
+    "park_rest_as": -106.093307495117,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 3900
+   },
+   {
+    "read_at": 1794960512,
+    "park_seconds": 485,
+    "park_rest_seconds": 427,
+    "park_rest_as": -135.141311645508,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 3900
+   },
+   {
+    "read_at": 1794960632,
+    "park_seconds": 605,
+    "park_rest_seconds": 547,
+    "park_rest_as": -170.831161499023,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 3900
+   },
+   {
+    "read_at": 1794960752,
+    "park_seconds": 725,
+    "park_rest_seconds": 667,
+    "park_rest_as": -191.529525756836,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 3900
+   },
+   {
+    "read_at": 1794960872,
+    "park_seconds": 845,
+    "park_rest_seconds": 787,
+    "park_rest_as": -212.139877319336,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 3900
+   },
+   {
+    "read_at": 1794960992,
+    "park_seconds": 965,
+    "park_rest_seconds": 907,
+    "park_rest_as": -233.236236572266,
+    "park_open": true,
+    "park_rest_net": true,
+    "last_ocv_rested_s": 3900
+   }
+  ],
+  "samples": [
+   {
+    "epoch_s": 1794959950,
+    "volts": 13.895,
+    "amps": 3.3,
+    "temp_c": 26.56
+   },
+   {
+    "epoch_s": 1794959960,
+    "volts": 13.891,
+    "amps": -0.4,
+    "temp_c": 26.69
+   },
+   {
+    "epoch_s": 1794959970,
+    "volts": 13.897,
+    "amps": 2.2,
+    "temp_c": 26.81
+   },
+   {
+    "epoch_s": 1794959981,
+    "volts": 13.801,
+    "amps": -1.7,
+    "temp_c": 26.69
+   },
+   {
+    "epoch_s": 1794959991,
+    "volts": 13.854,
+    "amps": 1.6,
+    "temp_c": 26.94
+   },
+   {
+    "epoch_s": 1794960001,
+    "volts": 13.823,
+    "amps": 2.1,
+    "temp_c": 27.06
+   },
+   {
+    "epoch_s": 1794960011,
+    "volts": 13.81,
+    "amps": 4.1,
+    "temp_c": 27.13
+   },
+   {
+    "epoch_s": 1794960021,
+    "volts": 12.969,
+    "amps": -14.5,
+    "temp_c": 27.31
+   },
+   {
+    "epoch_s": 1794960031,
+    "volts": 12.892,
+    "amps": -1.3,
+    "temp_c": 27.44
+   },
+   {
+    "epoch_s": 1794960042,
+    "volts": 12.896,
+    "amps": -0.5,
+    "temp_c": 27.63
+   },
+   {
+    "epoch_s": 1794960055,
+    "volts": 12.892,
+    "amps": -0.6,
+    "temp_c": 27.81
+   },
+   {
+    "epoch_s": 1794960065,
+    "volts": 12.886,
+    "amps": -0.5,
+    "temp_c": 28
+   },
+   {
+    "epoch_s": 1794960076,
+    "volts": 12.877,
+    "amps": -0.6,
+    "temp_c": 28.19
+   },
+   {
+    "epoch_s": 1794960086,
+    "volts": 12.871,
+    "amps": -0.5,
+    "temp_c": 28.38
+   },
+   {
+    "epoch_s": 1794960096,
+    "volts": 12.864,
+    "amps": -0.6,
+    "temp_c": 28.5
+   },
+   {
+    "epoch_s": 1794960106,
+    "volts": 12.864,
+    "amps": -0.3,
+    "temp_c": 28.75
+   },
+   {
+    "epoch_s": 1794960116,
+    "volts": 12.86,
+    "amps": -0.3,
+    "temp_c": 28.94
+   },
+   {
+    "epoch_s": 1794960126,
+    "volts": 12.855,
+    "amps": -0.3,
+    "temp_c": 29.19
+   },
+   {
+    "epoch_s": 1794960136,
+    "volts": 12.854,
+    "amps": -0.2,
+    "temp_c": 29.38
+   },
+   {
+    "epoch_s": 1794960146,
+    "volts": 12.828,
+    "amps": -0.3,
+    "temp_c": 29.63
+   },
+   {
+    "epoch_s": 1794960156,
+    "volts": 12.84,
+    "amps": -0.3,
+    "temp_c": 29.81
+   },
+   {
+    "epoch_s": 1794960167,
+    "volts": 12.842,
+    "amps": -0.3,
+    "temp_c": 30.06
+   },
+   {
+    "epoch_s": 1794960177,
+    "volts": 12.839,
+    "amps": -0.2,
+    "temp_c": 30.31
+   },
+   {
+    "epoch_s": 1794960187,
+    "volts": 12.841,
+    "amps": -0.3,
+    "temp_c": 30.63
+   },
+   {
+    "epoch_s": 1794960197,
+    "volts": 12.831,
+    "amps": -0.3,
+    "temp_c": 30.88
+   },
+   {
+    "epoch_s": 1794960207,
+    "volts": 12.837,
+    "amps": -0.2,
+    "temp_c": 31.13
+   },
+   {
+    "epoch_s": 1794960217,
+    "volts": 12.835,
+    "amps": -0.4,
+    "temp_c": 31.38
+   },
+   {
+    "epoch_s": 1794960227,
+    "volts": 12.834,
+    "amps": -0.3,
+    "temp_c": 31.56
+   },
+   {
+    "epoch_s": 1794960237,
+    "volts": 12.832,
+    "amps": -0.3,
+    "temp_c": 31.88
+   },
+   {
+    "epoch_s": 1794960247,
+    "volts": 12.829,
+    "amps": -0.2,
+    "temp_c": 32.13
+   },
+   {
+    "epoch_s": 1794960257,
+    "volts": 12.827,
+    "amps": -0.4,
+    "temp_c": 32.25
+   },
+   {
+    "epoch_s": 1794960267,
+    "volts": 12.824,
+    "amps": -0.3,
+    "temp_c": 32.56
+   },
+   {
+    "epoch_s": 1794960277,
+    "volts": 12.822,
+    "amps": -0.4,
+    "temp_c": 32.81
+   },
+   {
+    "epoch_s": 1794960287,
+    "volts": 12.82,
+    "amps": -0.2,
+    "temp_c": 33
+   },
+   {
+    "epoch_s": 1794960297,
+    "volts": 12.817,
+    "amps": -0.3,
+    "temp_c": 33.31
+   },
+   {
+    "epoch_s": 1794960307,
+    "volts": 12.816,
+    "amps": -0.3,
+    "temp_c": 33.63
+   },
+   {
+    "epoch_s": 1794960317,
+    "volts": 12.813,
+    "amps": -0.3,
+    "temp_c": 33.81
+   },
+   {
+    "epoch_s": 1794960327,
+    "volts": 12.813,
+    "amps": -0.3,
+    "temp_c": 34
+   },
+   {
+    "epoch_s": 1794960337,
+    "volts": 12.811,
+    "amps": -0.3,
+    "temp_c": 34.25
+   },
+   {
+    "epoch_s": 1794960347,
+    "volts": 12.806,
+    "amps": -0.3,
+    "temp_c": 34.44
+   },
+   {
+    "epoch_s": 1794960357,
+    "volts": 12.807,
+    "amps": -0.4,
+    "temp_c": 34.69
+   },
+   {
+    "epoch_s": 1794960367,
+    "volts": 12.806,
+    "amps": -0.3,
+    "temp_c": 34.94
+   },
+   {
+    "epoch_s": 1794960377,
+    "volts": 12.804,
+    "amps": -0.3,
+    "temp_c": 35.13
+   },
+   {
+    "epoch_s": 1794960387,
+    "volts": 12.803,
+    "amps": -0.3,
+    "temp_c": 35.31
+   },
+   {
+    "epoch_s": 1794960397,
+    "volts": 12.801,
+    "amps": -0.3,
+    "temp_c": 35.5
+   },
+   {
+    "epoch_s": 1794960408,
+    "volts": 12.799,
+    "amps": -0.3,
+    "temp_c": 35.69
+   },
+   {
+    "epoch_s": 1794960418,
+    "volts": 12.798,
+    "amps": -0.4,
+    "temp_c": 35.94
+   },
+   {
+    "epoch_s": 1794960428,
+    "volts": 12.797,
+    "amps": -0.4,
+    "temp_c": 36.13
+   },
+   {
+    "epoch_s": 1794960438,
+    "volts": 12.795,
+    "amps": -0.4,
+    "temp_c": 36.38
+   },
+   {
+    "epoch_s": 1794960448,
+    "volts": 12.794,
+    "amps": -0.3,
+    "temp_c": 36.5
+   },
+   {
+    "epoch_s": 1794960458,
+    "volts": 12.793,
+    "amps": -0.3,
+    "temp_c": 36.69
+   },
+   {
+    "epoch_s": 1794960468,
+    "volts": 12.791,
+    "amps": -0.3,
+    "temp_c": 36.88
+   },
+   {
+    "epoch_s": 1794960478,
+    "volts": 12.787,
+    "amps": -0.2,
+    "temp_c": 37
+   },
+   {
+    "epoch_s": 1794960487,
+    "volts": 12.789,
+    "amps": -0.3,
+    "temp_c": 37.19
+   },
+   {
+    "epoch_s": 1794960497,
+    "volts": 12.788,
+    "amps": -0.3,
+    "temp_c": 37.31
+   },
+   {
+    "epoch_s": 1794960507,
+    "volts": 12.784,
+    "amps": -0.3,
+    "temp_c": 37.56
+   },
+   {
+    "epoch_s": 1794960517,
+    "volts": 12.785,
+    "amps": -0.3,
+    "temp_c": 37.69
+   },
+   {
+    "epoch_s": 1794960527,
+    "volts": 12.783,
+    "amps": -0.4,
+    "temp_c": 37.88
+   },
+   {
+    "epoch_s": 1794960537,
+    "volts": 12.782,
+    "amps": -0.3,
+    "temp_c": 38
+   },
+   {
+    "epoch_s": 1794960547,
+    "volts": 12.781,
+    "amps": -0.2,
+    "temp_c": 38.19
+   },
+   {
+    "epoch_s": 1794960553,
+    "volts": 12.775,
+    "amps": -0.3,
+    "temp_c": 38.25
+   },
+   {
+    "epoch_s": 1794960563,
+    "volts": 12.779,
+    "amps": -0.3,
+    "temp_c": 38.38
+   },
+   {
+    "epoch_s": 1794960573,
+    "volts": 12.778,
+    "amps": -0.3,
+    "temp_c": 38.5
+   },
+   {
+    "epoch_s": 1794960583,
+    "volts": 12.772,
+    "amps": -0.4,
+    "temp_c": 38.69
+   },
+   {
+    "epoch_s": 1794960593,
+    "volts": 12.776,
+    "amps": -0.2,
+    "temp_c": 38.81
+   },
+   {
+    "epoch_s": 1794960603,
+    "volts": 12.775,
+    "amps": -0.3,
+    "temp_c": 38.94
+   },
+   {
+    "epoch_s": 1794960613,
+    "volts": 12.774,
+    "amps": -0.4,
+    "temp_c": 39.06
+   },
+   {
+    "epoch_s": 1794960623,
+    "volts": 12.769,
+    "amps": -0.1,
+    "temp_c": 39.19
+   },
+   {
+    "epoch_s": 1794960633,
+    "volts": 12.779,
+    "amps": -0.1,
+    "temp_c": 39.31
+   },
+   {
+    "epoch_s": 1794960643,
+    "volts": 12.78,
+    "amps": -0.2,
+    "temp_c": 39.5
+   },
+   {
+    "epoch_s": 1794960653,
+    "volts": 12.776,
+    "amps": -0.1,
+    "temp_c": 39.63
+   },
+   {
+    "epoch_s": 1794960663,
+    "volts": 12.781,
+    "amps": -0.1,
+    "temp_c": 39.75
+   },
+   {
+    "epoch_s": 1794960673,
+    "volts": 12.782,
+    "amps": -0.2,
+    "temp_c": 39.81
+   },
+   {
+    "epoch_s": 1794960683,
+    "volts": 12.782,
+    "amps": -0.1,
+    "temp_c": 39.94
+   },
+   {
+    "epoch_s": 1794960693,
+    "volts": 12.782,
+    "amps": -0.2,
+    "temp_c": 40.06
+   },
+   {
+    "epoch_s": 1794960703,
+    "volts": 12.782,
+    "amps": -0.3,
+    "temp_c": 40.19
+   },
+   {
+    "epoch_s": 1794960713,
+    "volts": 12.783,
+    "amps": -0.1,
+    "temp_c": 40.31
+   },
+   {
+    "epoch_s": 1794960723,
+    "volts": 12.782,
+    "amps": -0.1,
+    "temp_c": 40.38
+   },
+   {
+    "epoch_s": 1794960733,
+    "volts": 12.782,
+    "amps": -0.1,
+    "temp_c": 40.44
+   },
+   {
+    "epoch_s": 1794960744,
+    "volts": 12.782,
+    "amps": -0.3,
+    "temp_c": 40.5
+   },
+   {
+    "epoch_s": 1794960754,
+    "volts": 12.781,
+    "amps": -0.2,
+    "temp_c": 40.69
+   },
+   {
+    "epoch_s": 1794960764,
+    "volts": 12.781,
+    "amps": -0.2,
+    "temp_c": 40.81
+   },
+   {
+    "epoch_s": 1794960774,
+    "volts": 12.78,
+    "amps": -0.2,
+    "temp_c": 40.88
+   },
+   {
+    "epoch_s": 1794960784,
+    "volts": 12.779,
+    "amps": -0.2,
+    "temp_c": 41
+   },
+   {
+    "epoch_s": 1794960794,
+    "volts": 12.779,
+    "amps": -0.2,
+    "temp_c": 41.06
+   },
+   {
+    "epoch_s": 1794960804,
+    "volts": 12.769,
+    "amps": -0.2,
+    "temp_c": 41.19
+   },
+   {
+    "epoch_s": 1794960814,
+    "volts": 12.77,
+    "amps": -0.2,
+    "temp_c": 41.25
+   },
+   {
+    "epoch_s": 1794960824,
+    "volts": 12.777,
+    "amps": -0.2,
+    "temp_c": 41.31
+   },
+   {
+    "epoch_s": 1794960834,
+    "volts": 12.777,
+    "amps": -0.1,
+    "temp_c": 41.44
+   },
+   {
+    "epoch_s": 1794960844,
+    "volts": 12.777,
+    "amps": -0.1,
+    "temp_c": 41.5
+   },
+   {
+    "epoch_s": 1794960854,
+    "volts": 12.776,
+    "amps": -0.2,
+    "temp_c": 41.56
+   },
+   {
+    "epoch_s": 1794960864,
+    "volts": 12.776,
+    "amps": -0.2,
+    "temp_c": 41.63
+   },
+   {
+    "epoch_s": 1794960874,
+    "volts": 12.775,
+    "amps": -0.2,
+    "temp_c": 41.75
+   },
+   {
+    "epoch_s": 1794960884,
+    "volts": 12.775,
+    "amps": -0.2,
+    "temp_c": 41.88
+   },
+   {
+    "epoch_s": 1794960894,
+    "volts": 12.774,
+    "amps": -0.2,
+    "temp_c": 41.94
+   },
+   {
+    "epoch_s": 1794960904,
+    "volts": 12.774,
+    "amps": -0.1,
+    "temp_c": 41.94
+   },
+   {
+    "epoch_s": 1794960914,
+    "volts": 12.767,
+    "amps": -0.1,
+    "temp_c": 42
+   },
+   {
+    "epoch_s": 1794960924,
+    "volts": 12.766,
+    "amps": -0.1,
+    "temp_c": 42.06
+   },
+   {
+    "epoch_s": 1794960934,
+    "volts": 12.773,
+    "amps": -0.1,
+    "temp_c": 42.13
+   },
+   {
+    "epoch_s": 1794960944,
+    "volts": 12.765,
+    "amps": -0.1,
+    "temp_c": 42.25
+   },
+   {
+    "epoch_s": 1794960954,
+    "volts": 12.765,
+    "amps": -0.1,
+    "temp_c": 42.25
+   },
+   {
+    "epoch_s": 1794960964,
+    "volts": 12.765,
+    "amps": -0.1,
+    "temp_c": 42.38
+   },
+   {
+    "epoch_s": 1794960974,
+    "volts": 12.771,
+    "amps": -0.2,
+    "temp_c": 42.38
+   },
+   {
+    "epoch_s": 1794960985,
+    "volts": 12.771,
+    "amps": -0.2,
+    "temp_c": 42.44
+   },
+   {
+    "epoch_s": 1794960995,
+    "volts": 12.77,
+    "amps": 0,
+    "temp_c": 42.5
+   },
+   {
+    "epoch_s": 1794961005,
+    "volts": 12.763,
+    "amps": -0.3,
+    "temp_c": 42.63
+   }
+  ]
+ },
+ "camry_alternator_2026_11_09": {
+  "device_id": "1c8f5733cfae",
+  "alert": {
+   "device_id": "1c8f5733cfae",
+   "kind": "alternator_fault",
+   "severity": "critical",
+   "title": "Luke v2.2: the alternator is not charging",
+   "body": "The engine is running but the battery is not being charged: 12.42 V and 9 A out of the battery. The car is running on the battery alone and will stall when it runs flat. Have the charging system checked before the next drive.",
+   "created_at": 1794185754,
+   "resolved_at": 1794187478
+  },
+  "note": "board clock runs 31-55 s fast between syncs (E44). Crank ~00:54:00, charging 00:54:18-00:55:08, engine stop with key on 00:55:18-00:56:08 (-8.5..-17.4 A, 12.33-12.70 V), key off from 00:56:20.",
+  "samples": [
+   {
+    "epoch_s": 1794185633,
+    "volts": 12.824,
+    "amps": -0.1,
+    "temp_c": 41.75
+   },
+   {
+    "epoch_s": 1794185637,
+    "volts": 12.811,
+    "amps": -1.1,
+    "temp_c": 41.75
+   },
+   {
+    "epoch_s": 1794185648,
+    "volts": 12.62,
+    "amps": -7.8,
+    "temp_c": 41.69
+   },
+   {
+    "epoch_s": 1794185658,
+    "volts": 13.505,
+    "amps": 4.8,
+    "temp_c": 41.31
+   },
+   {
+    "epoch_s": 1794185668,
+    "volts": 13.687,
+    "amps": 4.7,
+    "temp_c": 40.75
+   },
+   {
+    "epoch_s": 1794185678,
+    "volts": 13.818,
+    "amps": 6.2,
+    "temp_c": 39.81
+   },
+   {
+    "epoch_s": 1794185688,
+    "volts": 13.837,
+    "amps": 9.1,
+    "temp_c": 38.5
+   },
+   {
+    "epoch_s": 1794185698,
+    "volts": 13.9,
+    "amps": 6.3,
+    "temp_c": 37.44
+   },
+   {
+    "epoch_s": 1794185708,
+    "volts": 13.861,
+    "amps": 0.8,
+    "temp_c": 36.19
+   },
+   {
+    "epoch_s": 1794185718,
+    "volts": 13.174,
+    "amps": -14.4,
+    "temp_c": 35.5
+   },
+   {
+    "epoch_s": 1794185727,
+    "volts": 12.702,
+    "amps": -10.5,
+    "temp_c": 35.56
+   },
+   {
+    "epoch_s": 1794185738,
+    "volts": 12.407,
+    "amps": -17.4,
+    "temp_c": 35.94
+   },
+   {
+    "epoch_s": 1794185748,
+    "volts": 12.419,
+    "amps": -9.3,
+    "temp_c": 36.25
+   },
+   {
+    "epoch_s": 1794185758,
+    "volts": 12.42,
+    "amps": -8.5,
+    "temp_c": 36.44
+   },
+   {
+    "epoch_s": 1794185768,
+    "volts": 12.334,
+    "amps": -17.3,
+    "temp_c": 36.75
+   },
+   {
+    "epoch_s": 1794185780,
+    "volts": 12.647,
+    "amps": -0.5,
+    "temp_c": 36.94
+   },
+   {
+    "epoch_s": 1794185790,
+    "volts": 12.68,
+    "amps": -0.6,
+    "temp_c": 37.13
+   },
+   {
+    "epoch_s": 1794185800,
+    "volts": 12.697,
+    "amps": -0.6,
+    "temp_c": 37.31
+   },
+   {
+    "epoch_s": 1794185810,
+    "volts": 12.707,
+    "amps": -0.6,
+    "temp_c": 37.5
+   },
+   {
+    "epoch_s": 1794185820,
+    "volts": 12.714,
+    "amps": -0.5,
+    "temp_c": 37.63
+   },
+   {
+    "epoch_s": 1794185831,
+    "volts": 12.721,
+    "amps": -0.5,
+    "temp_c": 37.75
+   }
+  ]
+ },
+ "temperature_alerts": [
+  {
+   "device_id": "1c8f5733ce4a",
+   "kind": "temperature_extreme",
+   "severity": "warn",
+   "title": "Silverback Corolla: engine bay hot at the monitor",
+   "body": "55 \u00b0C at the monitor in the engine bay. This is air temperature, not the battery's; heat soak after a drive is normal. Sustained heat shortens battery life.",
+   "created_at": 1795126742,
+   "resolved_at": 1795196028
+  },
+  {
+   "device_id": "1c8f5733ce6a",
+   "kind": "temperature_extreme",
+   "severity": "warn",
+   "title": "Bat test: engine bay hot at the monitor",
+   "body": "58 \u00b0C at the monitor in the engine bay. This is air temperature, not the battery's; heat soak after a drive is normal. Sustained heat shortens battery life.",
+   "created_at": 1794945082,
+   "resolved_at": null
+  }
+ ],
+ "bench_board": {
+  "device_id": "1c8f5733ce6a",
+  "vehicle": "Bat test",
+  "crank_events_in_cloud": 0,
+  "note": "chamber runs 2026-11-17 ~18:00-20:22Z; no crank on its placeholder battery"
+ },
+ "corolla_agm": {
+  "device_id": "1c8f5733ce4a",
+  "battery": {
+   "chemistry": 1,
+   "rated_cca": 680,
+   "rated_ah": 50,
+   "installed_at": 1762016400
+  },
+  "now": 1795219200,
+  "ocv_readings": [
+   {
+    "epoch_s": 1794492210,
+    "volts": 12.5264568328857,
+    "temp_c": 30.1875,
+    "soc": 0.685441031319754,
+    "rested_s": 43200,
+    "soc_method": "bci-v1"
+   },
+   {
+    "epoch_s": 1794588009,
+    "volts": 12.5563516616821,
+    "temp_c": 29.6875,
+    "soc": 0.71453134445917,
+    "rested_s": 43200,
+    "soc_method": "bci-v1"
+   },
+   {
+    "epoch_s": 1794675929,
+    "volts": 12.5301942825317,
+    "temp_c": 28.375,
+    "soc": 0.691244554792132,
+    "rested_s": 43200,
+    "soc_method": "bci-v1"
+   },
+   {
+    "epoch_s": 1794943243,
+    "volts": 12.4990997314453,
+    "temp_c": 25.5,
+    "soc": 0.665190220424107,
+    "rested_s": 43200,
+    "soc_method": "bci-v1"
+   }
+  ],
+  "charging_hours": [
+   {
+    "hour_s": 1794358800,
+    "v_max": 13.955
+   },
+   {
+    "hour_s": 1794420000,
+    "v_max": 13.954
+   },
+   {
+    "hour_s": 1794423600,
+    "v_max": 13.969
+   },
+   {
+    "hour_s": 1794499200,
+    "v_max": 14.016
+   },
+   {
+    "hour_s": 1794502800,
+    "v_max": 13.966
+   },
+   {
+    "hour_s": 1794506400,
+    "v_max": 13.922
+   },
+   {
+    "hour_s": 1794510000,
+    "v_max": 13.925
+   },
+   {
+    "hour_s": 1794600000,
+    "v_max": 14.049
+   },
+   {
+    "hour_s": 1794603600,
+    "v_max": 14.017
+   },
+   {
+    "hour_s": 1794607200,
+    "v_max": 13.952
+   },
+   {
+    "hour_s": 1794697200,
+    "v_max": 14.052
+   },
+   {
+    "hour_s": 1794700800,
+    "v_max": 14.01
+   },
+   {
+    "hour_s": 1794708000,
+    "v_max": 13.897
+   },
+   {
+    "hour_s": 1794711600,
+    "v_max": 14.063
+   },
+   {
+    "hour_s": 1794772800,
+    "v_max": 14.043
+   },
+   {
+    "hour_s": 1794776400,
+    "v_max": 14.094
+   },
+   {
+    "hour_s": 1794837600,
+    "v_max": 14.078
+   },
+   {
+    "hour_s": 1794873600,
+    "v_max": 14.042
+   },
+   {
+    "hour_s": 1795035600,
+    "v_max": 14.038
+   },
+   {
+    "hour_s": 1795039200,
+    "v_max": 14.026
+   },
+   {
+    "hour_s": 1795096800,
+    "v_max": 14.068
+   },
+   {
+    "hour_s": 1795100400,
+    "v_max": 14.027
+   },
+   {
+    "hour_s": 1795107600,
+    "v_max": 13.958
+   },
+   {
+    "hour_s": 1795111200,
+    "v_max": 13.953
+   },
+   {
+    "hour_s": 1795118400,
+    "v_max": 13.911
+   },
+   {
+    "hour_s": 1795122000,
+    "v_max": 13.953
+   },
+   {
+    "hour_s": 1795125600,
+    "v_max": 13.92
+   },
+   {
+    "hour_s": 1795136400,
+    "v_max": 13.869
+   },
+   {
+    "hour_s": 1795140000,
+    "v_max": 13.877
+   }
+  ],
+  "charging_hours_note": "hourly MAX(volts) over samples with volts >= 13.6 V since 2026-11-08 (bb-read), as DB.hourlyVoltMax / the rollups give it"
+ },
+ "camry_charging": {
+  "device_id": "1c8f5733cfae",
+  "battery": {
+   "chemistry": 0,
+   "rated_cca": 640,
+   "rated_ah": 50,
+   "installed_at": 1794855327
+  },
+  "now": 1795219200,
+  "ocv_readings": [
+   {
+    "epoch_s": 1794762742,
+    "volts": 12.5094633102417,
+    "temp_c": 8.4375,
+    "soc": 0.851243200302125,
+    "rested_s": 43200,
+    "soc_method": "bci-v1"
+   }
+  ],
+  "charging_hours": [
+   {
+    "hour_s": 1794240000,
+    "v_max": 14.225
+   },
+   {
+    "hour_s": 1794258000,
+    "v_max": 14.122
+   },
+   {
+    "hour_s": 1794261600,
+    "v_max": 13.935
+   },
+   {
+    "hour_s": 1794268800,
+    "v_max": 14.083
+   },
+   {
+    "hour_s": 1794272400,
+    "v_max": 14.023
+   },
+   {
+    "hour_s": 1794333600,
+    "v_max": 14.193
+   },
+   {
+    "hour_s": 1794337200,
+    "v_max": 13.902
+   },
+   {
+    "hour_s": 1794340800,
+    "v_max": 13.821
+   },
+   {
+    "hour_s": 1794344400,
+    "v_max": 13.755
+   },
+   {
+    "hour_s": 1794348000,
+    "v_max": 13.745
+   },
+   {
+    "hour_s": 1794355200,
+    "v_max": 14.124
+   },
+   {
+    "hour_s": 1794358800,
+    "v_max": 13.993
+   },
+   {
+    "hour_s": 1794409200,
+    "v_max": 14.218
+   },
+   {
+    "hour_s": 1794416400,
+    "v_max": 14.009
+   },
+   {
+    "hour_s": 1794423600,
+    "v_max": 13.989
+   },
+   {
+    "hour_s": 1794430800,
+    "v_max": 13.925
+   },
+   {
+    "hour_s": 1794434400,
+    "v_max": 13.876
+   },
+   {
+    "hour_s": 1794441600,
+    "v_max": 14.034
+   },
+   {
+    "hour_s": 1794499200,
+    "v_max": 14.226
+   },
+   {
+    "hour_s": 1794502800,
+    "v_max": 13.95
+   },
+   {
+    "hour_s": 1794513600,
+    "v_max": 14.104
+   },
+   {
+    "hour_s": 1794582000,
+    "v_max": 14.245
+   },
+   {
+    "hour_s": 1794585600,
+    "v_max": 14.267
+   },
+   {
+    "hour_s": 1794614400,
+    "v_max": 14.193
+   },
+   {
+    "hour_s": 1794618000,
+    "v_max": 14.141
+   },
+   {
+    "hour_s": 1794679200,
+    "v_max": 14.247
+   },
+   {
+    "hour_s": 1794682800,
+    "v_max": 14.137
+   },
+   {
+    "hour_s": 1794697200,
+    "v_max": 14.166
+   },
+   {
+    "hour_s": 1794787200,
+    "v_max": 14.237
+   },
+   {
+    "hour_s": 1794852000,
+    "v_max": 14.276
+   },
+   {
+    "hour_s": 1794855600,
+    "v_max": 14.086
+   },
+   {
+    "hour_s": 1794859200,
+    "v_max": 13.753
+   },
+   {
+    "hour_s": 1794862800,
+    "v_max": 13.99
+   },
+   {
+    "hour_s": 1794866400,
+    "v_max": 13.961
+   },
+   {
+    "hour_s": 1794870000,
+    "v_max": 13.841
+   },
+   {
+    "hour_s": 1794873600,
+    "v_max": 14.18
+   },
+   {
+    "hour_s": 1794931200,
+    "v_max": 14.273
+   },
+   {
+    "hour_s": 1794934800,
+    "v_max": 13.913
+   },
+   {
+    "hour_s": 1794945600,
+    "v_max": 14.148
+   },
+   {
+    "hour_s": 1794949200,
+    "v_max": 14.111
+   },
+   {
+    "hour_s": 1794952800,
+    "v_max": 14.105
+   },
+   {
+    "hour_s": 1794956400,
+    "v_max": 14.143
+   },
+   {
+    "hour_s": 1794960000,
+    "v_max": 13.823
+   },
+   {
+    "hour_s": 1794963600,
+    "v_max": 14.173
+   },
+   {
+    "hour_s": 1795024800,
+    "v_max": 14.24
+   },
+   {
+    "hour_s": 1795028400,
+    "v_max": 13.754
+   },
+   {
+    "hour_s": 1795032000,
+    "v_max": 13.662
+   },
+   {
+    "hour_s": 1795046400,
+    "v_max": 14.183
+   },
+   {
+    "hour_s": 1795111200,
+    "v_max": 14.202
+   },
+   {
+    "hour_s": 1795114800,
+    "v_max": 13.971
+   },
+   {
+    "hour_s": 1795118400,
+    "v_max": 13.953
+   },
+   {
+    "hour_s": 1795183200,
+    "v_max": 14.236
+   }
+  ]
+ },
+ "camry_new_battery_soh_watch": {
+  "device_id": "1c8f5733cfae",
+  "alert": {
+   "device_id": "1c8f5733cfae",
+   "kind": "soh_watch",
+   "severity": "warn",
+   "title": "Luke v2.2: battery is weakening",
+   "body": "The newest measurement-grade starts, rested or not, put the battery's health below the watch line (75 %); no measured figure with a range is published for them. Still starting reliably, but plan a replacement.",
+   "created_at": 1794952633,
+   "resolved_at": null
+  },
+  "battery": {
+   "id": "c6a66965-caac-440a-9e3d-55c689fc4f18",
+   "chemistry": 0,
+   "rated_cca": 640,
+   "rated_ah": 50,
+   "installed_at": 1794855327,
+   "source": "user"
+  },
+  "legacy_soh": 0.674,
+  "note": "E44: 67.4 % on the rated basis (R_ref = 2.268 / 640 via derate 0.42); the headline had no rested-start band (insufficient-data), so today's rule (legacy) raised it"
+ }
+}

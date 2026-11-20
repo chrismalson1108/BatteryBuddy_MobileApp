@@ -29,7 +29,9 @@ import { FROZEN_LOOK_S } from './frozenTemp';
 import { parkedDrawFromRead, type ParkRead, type ParkedDraw, type ParkTempRow } from './parasitic';
 import type { DqAnnotation } from './dataQuality';
 import type { Qualified } from './qualifier';
-import { countCeilingPct } from './alerts';
+import { AGM_ADVISORY, countCeilingPct, type AgmChargingEvidence } from './alerts';
+import { ALTERNATOR_OK } from './chemistry';
+import { coveringAnnotations } from './dataQuality';
 
 const finite = (x: number | null | undefined): x is number => x != null && Number.isFinite(x);
 
@@ -264,4 +266,85 @@ export function openTempSensorFault(anns: readonly DqAnnotation[], deviceId: str
   const byStart = [...run].sort((x, y) => x.from_s - y.from_s);
   const notAbsent = byStart.find((a) => a.kind !== 'TEMP_ABSENT');
   return { kind: (notAbsent ?? byStart[0]).kind as SensorFaultKind, fromS: start };
+}
+
+/* ------------------------------------------------------------------ *
+ * E45: the parasitic point rule's quiet clock
+ * ------------------------------------------------------------------ */
+
+/**
+ * AlertContext.parkQuietS: how long THIS park has been quiet, seconds, from evidence of THIS connection only - the
+ * larger of
+ *  - the board's own park clock: park_rest_seconds of the newest stored RawState read, when that read shows an
+ *    OPEN park (openParkOf: park_open, and read within PARK_READ_FRESH_S of now) and was taken after this
+ *    connection came up (`linkUpAtS`, phone clock, as read_at is). A read from an earlier connection may describe
+ *    a park a drive this phone never saw has since closed; and
+ *  - this phone's own watched quiet, PhoneCount.quietS (0 after every seed, load, disconnect and unobserved gap).
+ * null when neither is known. Never the legacy SocState.restedSeconds (see AlertContext.parkQuietS for why).
+ * The board's figure is taken as read, not advanced to `nowS`: it is at most one autosync (120 s) old, and the
+ * direction that errs is the one that waits.
+ */
+export function pointRuleQuietS(a: {
+  read: ParkRead | null; nowS: number; linkUpAtS: number | null; phoneQuietS: number | null | undefined;
+}): number | null {
+  let board: number | null = null;
+  const park = openParkOf(a.read, a.nowS);
+  if (park && a.read && finite(a.linkUpAtS) && a.read.read_at >= a.linkUpAtS && finite(a.read.park_rest_seconds)
+    && a.read.park_rest_seconds >= 0) {
+    board = a.read.park_rest_seconds;
+  }
+  const phone = finite(a.phoneQuietS) && a.phoneQuietS >= 0 ? a.phoneQuietS : null;
+  if (board == null) return phone;
+  if (phone == null) return board;
+  return Math.max(board, phone);
+}
+
+/* ------------------------------------------------------------------ *
+ * E45: is the board on a car, and the AGM charging evidence
+ * ------------------------------------------------------------------ */
+
+/**
+ * AlertContext.onCar: true only when an engine start is recorded on the CURRENT battery (`cranksOnBattery`, the
+ * alert pass's crank list, already filtered to it) and no unretracted BENCH annotation covers `nowS`. Anything else
+ * is "not known to be on a car": the bench/chamber board 1c8f5733ce6a has no crank on its placeholder battery.
+ * Deliberately not tripTracker's E43 `car` rule (crankCount > 0 from the board, owned by A1), which a board that
+ * once sat on a car keeps after it moves to the bench.
+ */
+export function boardOnCar(cranksOnBattery: number, anns: readonly DqAnnotation[], deviceId: string, nowS: number): boolean {
+  if (!(cranksOnBattery > 0)) return false;
+  const bench = anns.some((x) => x.device_id === deviceId && x.kind === 'BENCH' && x.retracted_at == null
+    && finite(x.from_s) && x.from_s <= nowS && (x.to_s == null || x.to_s >= nowS));
+  return !bench;
+}
+
+/** The SAME as a resting-voltage reading taken after 12 h parked (rested_s 43,200, the board's 12 h reading). */
+const TWELVE_H_S = 43200 - 60;
+
+/**
+ * AlertContext.agmCharging, from what the phone stores for the CURRENT battery over AGM_ADVISORY.windowDays:
+ *  - restPcts: the stored `soc` (converted on the battery's own table, AGM here) of every ocv_readings row taken
+ *    after 12 h or more parked, inside the window and after the battery was fitted. A row with no soc (a
+ *    temperature that was not a measurement, D6) is left out, never converted here at an assumed one;
+ *  - chargingMaxV: the hourly v_max of every logged hour, inside the window and after the fit, in which the
+ *    alternator was regulating (v_max >= ALTERNATOR_OK.min, 13.6 V). The hour's max is at or above its plateau, so
+ *    "every max under 14.2 V" is a sufficient test of "every plateau under 14.2 V" and never fires on a spike.
+ *    An hour a data-quality annotation excludes for absolute voltage (BENCH) is left out.
+ * null when there is nothing to judge.
+ */
+export function agmChargingEvidence(a: {
+  ocv: readonly { epoch_s: number; soc: number | null; rested_s: number | null }[];
+  rollups: readonly { hour_s: number; v_max: number | null }[];
+  nowS: number; installedAt: number | null; annotations?: readonly DqAnnotation[]; deviceId?: string;
+}): AgmChargingEvidence | null {
+  const from = Math.max(a.nowS - AGM_ADVISORY.windowDays * 86400, finite(a.installedAt) ? a.installedAt : -Infinity);
+  const restPcts = a.ocv
+    .filter((r) => r.epoch_s >= from && r.epoch_s <= a.nowS && finite(r.rested_s) && r.rested_s >= TWELVE_H_S && finite(r.soc))
+    .map((r) => (r.soc as number) * 100);
+  const excluded = (h: number) => a.deviceId != null && a.annotations != null
+    && coveringAnnotations(a.annotations, a.deviceId, h, h + 3599, 'voltage_abs').length > 0;
+  const chargingMaxV = a.rollups
+    .filter((r) => r.hour_s >= from && r.hour_s <= a.nowS && finite(r.v_max) && r.v_max >= ALTERNATOR_OK.min && !excluded(r.hour_s))
+    .map((r) => r.v_max as number);
+  if (!restPcts.length && !chargingMaxV.length) return null;
+  return { restPcts, chargingMaxV };
 }

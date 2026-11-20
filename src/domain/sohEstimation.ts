@@ -1425,8 +1425,11 @@ export interface SohResult {
    * D51 for B4.4: today's raise input, the pre-B3.3 rule - the newest 10
    * measurement-grade starts of the window, any rest, any segment, POINT band
    * - so the alert pass can keep today's raise rule as an OR.
+   * `basis` (E45, A4): the reference THIS figure was graded against - it can be 'rated' while the headline's own
+   * `basis` reads 'insufficient-data' (no rested starts yet), which is exactly a new battery's first weeks; the
+   * alert words a new battery's rated-basis figure by it (alerts.ts newBatteryWording).
    */
-  legacy: { soh: number | null; band: 'good' | 'watch' | 'replace' | 'unknown'; confidence: number; n: number; ratingAssumed?: boolean };
+  legacy: { soh: number | null; band: 'good' | 'watch' | 'replace' | 'unknown'; confidence: number; n: number; ratingAssumed?: boolean; basis?: string };
   /**
    * Signals behind the number. `impact` is the share of the score attributable
    * to that signal; rows with impact 0 are context, not deductions.
@@ -1529,6 +1532,7 @@ export function computeSoh(input: SohInput): SohResult {
       band: legacySet.n < MIN_CRANKS_FOR_A_BAND ? 'unknown' : sohBand(legacySet.soh),
       confidence: confidenceOf(legacyUsable.map(r25Of).filter((x): x is number => x != null).slice(0, HEADLINE_MEDIAN_N), legacySet.r25, legacyRefInfo.basis),
       n: legacySet.n,
+      basis: legacyRefInfo.basis,
       ...(refInfo ? {} : { ratingAssumed: true }),
     }
     : { soh: null, band: 'unknown', confidence: 0, n: legacySet.n };
