@@ -338,6 +338,8 @@ describe('FW-08: device_calibration is a per-read snapshot of the Config frame',
       zero_counts: -726, crc_proven: 1, crc_enforced: 0, crc_bad: 5, reinits: 2,
       // v22: a 0.28 board does not report the 0.34.0 fields - NULL, never 0 or false.
       itc_counts_per_c: null, shunt_verified: null, zero_forced: null, self_current_set: null,
+      // v25 (OPEN_WORK E45 F2): no Status trim passed - NULL, "not reported", never 0.
+      temp_trim_c: null,
     });
   });
 

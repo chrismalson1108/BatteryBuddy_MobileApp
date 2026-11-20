@@ -152,10 +152,11 @@ describe('the export carries the calibration history', () => {
     expect(e).toBeDefined();
     const lines = new TextDecoder().decode(e!.data).split('\n');
     expect(lines[0]).toBe('device_id,file_stem,read_at_iso,read_at,calibrated_at_iso,volts_calibrated,zeroed,'
-      + 'zero_temp_C,shunt_micro_ohm,v_gain_ppm,v_offset_uv,zero_counts,crc_proven,crc_enforced,crc_bad,reinits');
+      // E45 F2: temp_trim_C appended (firmware 0.47 Status byte 5); blank = not reported.
+      + 'zero_temp_C,shunt_micro_ohm,v_gain_ppm,v_offset_uv,zero_counts,crc_proven,crc_enforced,crc_bad,reinits,temp_trim_C');
     expect(lines).toHaveLength(3);
-    expect(lines[1]).toBe('dev1,civic,2026-09-21T14:13:20.000Z,1790000000,,0,0,,100,0,0,,,,,');
-    expect(lines[2]).toBe('dev1,civic,2026-09-22T14:13:20.000Z,1790086400,2026-09-22T12:26:40.000Z,1,1,19,100,-120,35,-726,1,1,5,2');
+    expect(lines[1]).toBe('dev1,civic,2026-09-21T14:13:20.000Z,1790000000,,0,0,,100,0,0,,,,,,');
+    expect(lines[2]).toBe('dev1,civic,2026-09-22T14:13:20.000Z,1790086400,2026-09-22T12:26:40.000Z,1,1,19,100,-120,35,-726,1,1,5,2,');
   });
 
   test('the README says what the file is', () => {

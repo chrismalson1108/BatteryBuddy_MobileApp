@@ -27,6 +27,10 @@
  * the newest older rest the charge figure may quote while the newest is excluded: the board's 12-hour reading of
  * 10-16 (1792100027, 12.551 V, 44.375 C, rested 43,200 s, driven since). The Falcon's summaries and every other field
  * of 733a's are byte-identical.
+ * Re-written again for OPEN_WORK.md E45 F2 (schema v25: devices.temp_trim_c / largest_free_block / min_free_heap):
+ * checked string by string against the previous file, the ONLY change in all four summaries is the device row gaining
+ * `"temp_trim_c":null,"largest_free_block":null,"min_free_heap":null` (the fixtures predate firmware 0.47.0); with
+ * those three keys removed every summary is byte-identical. No figure moved.
  *
  * ⚠️ LABELS. These are IN-SAMPLE REGRESSION PINS: "the same inputs give the same outputs as before". They
  * say nothing about accuracy. The fixtures are loaded as test-utils/fixtureDb.ts approximates a phone's

@@ -72,7 +72,10 @@ describe('the real db() over the shim', () => {
       'shunt_micro_ohm', 'v_gain_ppm', 'v_offset_uv', 'zero_counts', 'crc_proven', 'crc_enforced',
       'crc_bad', 'reinits',
       // v22 (accuracy batch, B1.3): the 0.34.0 Config fields, appended.
-      'itc_counts_per_c', 'shunt_verified', 'zero_forced', 'self_current_set']);
+      'itc_counts_per_c', 'shunt_verified', 'zero_forced', 'self_current_set',
+      // v25 (OPEN_WORK E45 F2): the `cal temp` trim from firmware 0.47.0 Status byte 5, appended.
+      'temp_trim_c']);
+    expect(await cols('devices')).toEqual(expect.arrayContaining(['temp_trim_c', 'largest_free_block', 'min_free_heap']));
   });
 
   test('a second db() call returns the same connection, not a second migration run', async () => {

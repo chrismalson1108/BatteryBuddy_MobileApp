@@ -24,6 +24,7 @@ import { RecoverStarts } from '../ui/RecoverStarts';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 import { DriveElsewhereNote } from '../ui/DriveElsewhereNote';
 import { setDeveloperOpen } from '../state/linkKeeper';
+import { recordCalibrationAfterCommand } from '../lib/calibrationSnapshot';
 
 /**
  * ⚠️ DEVELOPER MODE - BENCH ONLY. The serial console over BLE on ONE screen:
@@ -173,6 +174,8 @@ export default function DeveloperScreen() {
       await new Promise((r) => setTimeout(r, SETTLE_MS));
       const after = await transport.readConfig();
       setCfg(after);
+      // E45 F2: recorded now, so the CALIBRATION_CHANGE point lands at this command, not the next connect.
+      await recordCalibrationAfterCommand(transport, activeDeviceId, after);
       const d = diffConfig(cmd, before, after);
       if (d.unchanged) append({ line, detail: [noChangeHint(cmd, transport.kind === 'sim' ? null : firmware)], tone: 'unchanged' }, cmd);
       else append({ line, detail: d.changed, tone: 'changed' }, cmd);

@@ -12,10 +12,15 @@
 import { boardEpoch } from '../../domain/dataQuality';
 import type { DetectorInput, DqCalibrationRead, DqCandidate } from './types';
 
-export const CALIBRATION_DETECTOR_VERSION = 1;
+// 2 (OPEN_WORK E45 F2): temp_trim_c joins the fields. Only firmware 0.47.0+
+// reports it, and NULL is skipped, so no earlier read can produce a new point.
+export const CALIBRATION_DETECTOR_VERSION = 2;
 
 export const CALIBRATION_FIELDS = [
   'zero_counts', 'v_gain_ppm', 'v_offset_uv', 'shunt_micro_ohm', 'zeroed', 'itc_counts_per_c',
+  // The `cal temp` trim (Status byte 5): a change moves every temperature the
+  // board reports after it, so fits split there like any other calibration.
+  'temp_trim_c',
 ] as const;
 type Field = typeof CALIBRATION_FIELDS[number];
 

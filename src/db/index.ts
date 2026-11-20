@@ -321,6 +321,13 @@ export interface DeviceRow {
   clock_epoch_s: number | null; clock_uptime_ms: number | null;
   free_heap: number | null; last_error_code: number | null; created_at: number;
   zeroed: number | null;
+  /**
+   * v25, firmware 0.47.0+ Status bytes 4-15 (OPEN_WORK E45 F2). The `cal temp`
+   * trim in degC (ADDED to every temperature the board reports), the largest
+   * free heap block and the free-heap low-water mark, from the latest Status
+   * read. NULL = not reported. Optional so row literals from before v25 type-check.
+   */
+  temp_trim_c?: number | null; largest_free_block?: number | null; min_free_heap?: number | null;
   /** Set when this board was swapped out. It keeps its vehicle_id — see schema v11. */
   replaced_at: number | null;
   /**
@@ -334,7 +341,8 @@ export interface DeviceRow {
 /** What upsertDevice will write. Everything else on DeviceRow is set by its own function. */
 export type DeviceUpsert = { device_id: string } & Partial<Pick<DeviceRow,
   'vehicle_id' | 'label' | 'firmware' | 'hardware' | 'transport' | 'peripheral_id' | 'last_seen_at'
-  | 'clock_epoch_s' | 'clock_uptime_ms' | 'free_heap' | 'last_error_code' | 'zeroed'>>;
+  | 'clock_epoch_s' | 'clock_uptime_ms' | 'free_heap' | 'last_error_code' | 'zeroed'
+  | 'temp_trim_c' | 'largest_free_block' | 'min_free_heap'>>;
 
 /**
  * ⚠️ THE HEALTH COLUMNS ARE WRITTEN, AND NEVER ERASED BY OMISSION. The cloud
@@ -352,8 +360,9 @@ export async function upsertDevice(d: DeviceUpsert): Promise<void> {
   const t = nowS();
   await (await db()).runAsync(
     `INSERT INTO devices (device_id,vehicle_id,label,firmware,hardware,transport,peripheral_id,last_seen_at,
-                          clock_epoch_s,clock_uptime_ms,free_heap,last_error_code,zeroed,created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                          clock_epoch_s,clock_uptime_ms,free_heap,last_error_code,zeroed,created_at,
+                          temp_trim_c,largest_free_block,min_free_heap)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(device_id) DO UPDATE SET
        vehicle_id      = COALESCE(excluded.vehicle_id, devices.vehicle_id),
        label           = COALESCE(excluded.label, devices.label),
@@ -366,11 +375,15 @@ export async function upsertDevice(d: DeviceUpsert): Promise<void> {
        clock_uptime_ms = COALESCE(excluded.clock_uptime_ms, devices.clock_uptime_ms),
        free_heap       = COALESCE(excluded.free_heap, devices.free_heap),
        last_error_code = COALESCE(excluded.last_error_code, devices.last_error_code),
-       zeroed          = COALESCE(excluded.zeroed, devices.zeroed)`,
+       zeroed          = COALESCE(excluded.zeroed, devices.zeroed),
+       temp_trim_c        = COALESCE(excluded.temp_trim_c, devices.temp_trim_c),
+       largest_free_block = COALESCE(excluded.largest_free_block, devices.largest_free_block),
+       min_free_heap      = COALESCE(excluded.min_free_heap, devices.min_free_heap)`,
     [d.device_id, d.vehicle_id ?? null, d.label ?? null, d.firmware ?? null, d.hardware ?? null,
      d.transport ?? 'ble', d.peripheral_id ?? null, d.last_seen_at ?? t,
      d.clock_epoch_s ?? null, d.clock_uptime_ms ?? null, d.free_heap ?? null,
-     d.last_error_code ?? null, d.zeroed ?? null, t]
+     d.last_error_code ?? null, d.zeroed ?? null, t,
+     d.temp_trim_c ?? null, d.largest_free_block ?? null, d.min_free_heap ?? null]
   );
 }
 
@@ -608,7 +621,21 @@ export async function setDeviceClock(deviceId: string, epochS: number, uptimeMs:
  */
 export async function setDeviceHealth(
   deviceId: string, uptimeMs: number, freeHeap: number, lastErrorCode: number,
+  ext?: { tempTrimC?: number | null; largestFreeBlock?: number | null; minFreeHeap?: number | null },
 ): Promise<void> {
+  // v25 (firmware 0.47.0 Status bytes 4-15): written as the board said them -
+  // a status without the extension stores NULL ("not reported"), so a board
+  // flashed back to older firmware does not keep showing a trim it no longer
+  // reports. Callers that pass no `ext` leave the three columns alone.
+  if (ext) {
+    await (await db()).runAsync(
+      `UPDATE devices SET clock_epoch_s = ?, clock_uptime_ms = ?, free_heap = ?, last_error_code = ?,
+              temp_trim_c = ?, largest_free_block = ?, min_free_heap = ?
+        WHERE device_id = ?`,
+      [Math.floor(Date.now() / 1000), uptimeMs, freeHeap, lastErrorCode,
+       ext.tempTrimC ?? null, ext.largestFreeBlock ?? null, ext.minFreeHeap ?? null, deviceId]);
+    return;
+  }
   await (await db()).runAsync(
     `UPDATE devices SET clock_epoch_s = ?, clock_uptime_ms = ?, free_heap = ?, last_error_code = ?
       WHERE device_id = ?`,
@@ -2468,6 +2495,12 @@ export interface DeviceCalibrationRow {
    */
   itc_counts_per_c?: number | null; shunt_verified?: number | null;
   zero_forced?: number | null; self_current_set?: number | null;
+  /**
+   * v25, firmware 0.47.0+ (Status byte 5, read with the Config this row
+   * records): the `cal temp` trim, degC ADDED to every temperature the board
+   * reports. NULL = not reported; 0 = reported, no trim.
+   */
+  temp_trim_c?: number | null;
 }
 
 /**
@@ -2496,21 +2529,22 @@ type DeviceConfig028 = DeviceConfig & {
  * (device_id, read_at): a re-read in the same second is idempotent.
  */
 export async function recordDeviceCalibration(
-  deviceId: string, cfg: DeviceConfig028, readAt = nowS(),
+  deviceId: string, cfg: DeviceConfig028, readAt = nowS(), tempTrimC: number | null = null,
 ): Promise<void> {
   const b = (v: boolean | null | undefined) => (v == null ? null : (v ? 1 : 0));
   await (await db()).runAsync(
     `INSERT OR REPLACE INTO device_calibration
        (device_id,read_at,calibrated_at,volts_calibrated,zeroed,zero_temp_c,shunt_micro_ohm,
         v_gain_ppm,v_offset_uv,zero_counts,crc_proven,crc_enforced,crc_bad,reinits,
-        itc_counts_per_c,shunt_verified,zero_forced,self_current_set)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        itc_counts_per_c,shunt_verified,zero_forced,self_current_set,temp_trim_c)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [deviceId, readAt, cfg.calibratedAt, b(cfg.voltsCalibrated), b(cfg.zeroed), cfg.zeroTempC,
      cfg.shuntMicroOhm, cfg.vGainPpm, cfg.vOffsetUv,
      cfg.zeroCounts ?? null, b(cfg.crcProven), b(cfg.crcEnforced), cfg.crcBad ?? null, cfg.reinits ?? null,
      // v22: decodeConfig leaves all four null unless the board reported them.
      cfg.itcCountsPerC != null && Number.isFinite(cfg.itcCountsPerC) ? cfg.itcCountsPerC : null,
-     b(cfg.shuntVerified), b(cfg.zeroForced), b(cfg.selfCurrentSet)]
+     b(cfg.shuntVerified), b(cfg.zeroForced), b(cfg.selfCurrentSet),
+     tempTrimC != null && Number.isFinite(tempTrimC) ? tempTrimC : null]
   );
 }
 
@@ -2531,7 +2565,7 @@ export async function deviceCalibrationForSync(
   return (await db()).getAllAsync<DeviceCalibrationRow>(
     `SELECT device_id,read_at,calibrated_at,volts_calibrated,zeroed,zero_temp_c,shunt_micro_ohm,
             v_gain_ppm,v_offset_uv,zero_counts,crc_proven,crc_enforced,crc_bad,reinits,
-            itc_counts_per_c,shunt_verified,zero_forced,self_current_set
+            itc_counts_per_c,shunt_verified,zero_forced,self_current_set,temp_trim_c
        FROM device_calibration WHERE device_id = ? AND read_at > ? ORDER BY read_at ASC LIMIT ?`,
     [deviceId, sinceReadAt, limit]);
 }
@@ -2556,12 +2590,13 @@ export async function insertCloudCalibrations(rows: Array<Record<string, any>>):
         `INSERT OR IGNORE INTO device_calibration
            (device_id,read_at,calibrated_at,volts_calibrated,zeroed,zero_temp_c,shunt_micro_ohm,
             v_gain_ppm,v_offset_uv,zero_counts,crc_proven,crc_enforced,crc_bad,reinits,
-            itc_counts_per_c,shunt_verified,zero_forced,self_current_set)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            itc_counts_per_c,shunt_verified,zero_forced,self_current_set,temp_trim_c)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [r.device_id, Number(r.read_at), num(r.calibrated_at), b(r.volts_calibrated), b(r.zeroed),
          num(r.zero_temp_c), num(r.shunt_micro_ohm), num(r.v_gain_ppm), num(r.v_offset_uv),
          num(r.zero_counts), b(r.crc_proven), b(r.crc_enforced), num(r.crc_bad), num(r.reinits),
-         num(r.itc_counts_per_c), b(r.shunt_verified), b(r.zero_forced), b(r.self_current_set)]);
+         num(r.itc_counts_per_c), b(r.shunt_verified), b(r.zero_forced), b(r.self_current_set),
+         num(r.temp_trim_c)]);
       n += res.changes;
     }
   });
