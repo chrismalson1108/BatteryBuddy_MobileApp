@@ -19,6 +19,22 @@ section Z for the current state.
 
 ---
 
+## E45. Asked for by Chris, 2026-11-20 (after the E44 audit): plan and build every change, firmware and app, and test it. IN PROGRESS
+
+"Plan out everything, all the changes that we need to make in the firmware and in the mobile app, and go ahead and start doing that. Make sure you test everything ... figure out what went wrong with the incorrect Corolla reading. I believe it's because I was connected to the Corolla and then I went on a drive, but the Corolla never went anywhere ... correct the issues with Luke's new battery and everything that happens and occurs when we click a new battery. But ... we should still be able to see like the state of charge change over time, the state of health over time ... and then maybe indicate when a new battery was placed in those charts. Do whatever you need to with the resistance temperature coefficients, the Corolla AGM ... and what should we do when it comes to the calibration and all of the temperature and current and voltage readings."
+
+Delegated ("make all the changes that you need to", "do whatever you need to"). The batch rule still holds: build, test, review and show; nothing is published (OTA, firmware release, migration push, production data edit) until Chris says go. No firmware OTA reaches 1c8f5733cfae before its 0x310000 flash dump (E44).
+
+Work packages, one branch and draft PR each, then one batch:
+- **A1 routes** - a geofence-started route is kept under a board only with that board's engine evidence; bench and retired boards get no geofence; existing ghost fixes are excluded, never deleted.
+- **A2 battery swap** - crank attribution by install/remove time (fixes #36/#37 through normal sync); the charge figure starts at the current battery's install; an undecidable `unknown` start no longer blocks a baseline; a learned per-battery baseline for a new battery (the app counterpart of firmware `rintrend::rNewOf`, E8 (b)) with its own uncertainty, rated basis kept as the fallback; the new install date reaches the board on a later connection.
+- **A3 history charts** - charge and health over time span every battery of the vehicle, not joined across a swap, with a "New battery" marker at each install.
+- **A4 alerts, AGM, cold curve** - parasitic point rule on the board's park clock; `alternator_fault` sustain beyond the firmware's 120 s hold; temperature alert says board temperature; an info-level AGM charging advisory; AGM rest readings labelled by chemistry; per-chemistry hint; the app's AGM charge-efficiency seed no longer more optimistic than the board's; `COLD_CURVE.factor` 0.5 -> 1.0; a rated-basis alert on a newly installed battery says to check the rating.
+- **A5 data quality** - INTERLEAVED v4 exempts load-edge rows; stale-clock blocks after a power-loss boot are detected on every board; CLOCK_SHIFTED stops covering genuine rows; the chamber TEMP_INVALID mislabel.
+- **F1 firmware swap, rest, gate** - a recommission with a new install date un-anchors the charge counter and drops older rest readings; `predatesInstall` re-checks after a config write; `est::sohGate` takes charge from the fresh rested anchor when there is one; a short parked module wake no longer restarts the 12 h rest; `cal itc` help sign.
+- **F2 visibility (firmware + app wire)** - the `cal temp` trim and the heap low-water mark reported over BLE in spare bytes and stored in the cloud; rows logged before the first clock sync of a boot restamped from uptime; every calibration command the app sends logged with its value; the heap decline traced in code.
+- **D calibration** - the workbook findings and a per-board calibration procedure written into the hardware docs; no gain change applied.
+
 ## E44. Asked for by Chris, 2026-11-20: audit all the new data - cold weather, the Corolla's AGM, the new battery in Luke's Camry, the internal-resistance temperature coefficient, and the bench temperature and current calibration - plus the app and the firmware. AUDITED, nothing built (report: https://claude.ai/artifact/3kGdpoyowmQFhyo5Ta7Bjp)
 
 "Look at all the recent data amongst the AGM battery with the Corolla, the new battery that we put in Luke's vehicle, our temperature coefficients for internal resistance, and just all the new data as it's been colder ... see what improvements we can make, what we need to change, what we need to update, anything that's gone wrong, anything that's gone right ... We also did temperature calibration and current calibration ... what this means for our current readings, our temperature readings, etc."
