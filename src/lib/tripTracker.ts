@@ -23,6 +23,12 @@
  *   - E42: a live link to a PARKED board moves that car's geofence to where
  *     the phone is (noteParkedLink), so one unrecorded drive no longer strands
  *     it; and the tracker writes its own lifecycle to app_events ('trip').
+ *   - E45: a route is written under a board only with that board's engine
+ *     behind it. A geofence session that has not heard the engine HOLDS its
+ *     fixes (lib/routeHolds, local table route_holds) until the engine is
+ *     heard or the board's own log decides; one that hears the board say
+ *     "not running" while the phone drives was the phone leaving WITHOUT the
+ *     car. A bench or retired board gets no geofence and no session at all.
  *
  * ⚠️ AND IT STOPS. A location watcher left running is the single most effective
  * way to flatten a phone battery, and a battery monitor that does it would be
@@ -35,9 +41,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as DB from '../db';
 import { askLocation, readLocation } from './permissions';
 import {
-  DRIVING_MPS, HARD_CAP_MS, STATIONARY_STOP_MS, metres, onEngineOff, onEngineRunning, onFix, onLinkLost, onLinkUp, onTick,
-  startEngineSession, startProbationSession, type Action, type FixIn, type RouteSession, type Spot,
+  DRIVING_MPS, HARD_CAP_MS, STATIONARY_STOP_MS, hasEngineEvidence, metres, onEngineOff, onEngineRunning, onFix, onLinkLost,
+  onLinkUp, onTick, startEngineSession, startProbationSession, type Action, type FixIn, type RouteSession, type Spot,
 } from '../domain/routeSession';
+import type { Eligibility } from '../domain/routeAttribution';
+import { boardEligibility, holdIdOf, liveEligibility, liveHint, releaseHold, resolveRouteHolds } from './routeHolds';
 
 /**
  * How often to take a point.
@@ -266,13 +274,19 @@ function noteRefused(deviceId: string, message: string, extra?: string): void {
 function noteEnded(s: RouteSession, why: string, stop?: Extract<Action, { kind: 'stop' }>): void {
   const n = s.recordedFixes ?? 0;
   const minutes = Math.max(0, Math.round((Date.now() - s.startedAtMs) / 60_000));
-  note('trip.ended', `Route recording ended (${why}): ${n} fix${n === 1 ? '' : 'es'} recorded`, s.deviceId, {
-    detail: [
-      `started_by=${s.fromGeofence ? 'geofence' : 'engine'}`, `confirmed=${s.confirmed}`, `minutes=${minutes}`,
-      `driven_while_linked=${s.drivenWhileLinked}`,
-      ...(stop ? [`parked=${stop.park ? 'yes' : 'no'}`, `geofence_moves=${stop.park && stop.arm ? 'yes' : 'no'}`] : []),
-    ].join(' '),
-  });
+  const engine = hasEngineEvidence(s);
+  // E45: a route without the engine is held, not recorded, and the line says which.
+  const what = engine || n === 0 ? 'recorded' : 'held until the board\'s log says whose they are';
+  note(stop?.leftWithoutCar ? 'trip.left_without_car' : 'trip.ended',
+    `Route recording ended (${why}): ${n} fix${n === 1 ? '' : 'es'} ${what}`, s.deviceId, {
+      detail: [
+        `started_by=${s.fromGeofence ? 'geofence' : 'engine'}`, `confirmed=${s.confirmed}`, `minutes=${minutes}`,
+        `driven_while_linked=${s.drivenWhileLinked}`, `engine_heard=${engine}`,
+        ...(stop?.leftWithoutCar ? ['live_hint=left_without_car'] : []),
+        ...(stop ? [`parked=${stop.park ? 'yes' : 'no'}`, `geofence_moves=${stop.park && stop.arm ? 'yes' : 'no'}`,
+          `verdict=${stop.verdict}`] : []),
+      ].join(' '),
+    });
 }
 
 /** Which of onTick's three ends this was - a label for the diary only; onTick decides. */
@@ -303,9 +317,21 @@ function noteArmed(deviceId: string, source: 'link' | 'park', prev: ParkedSpot |
 
 /* ---- carrying out the decisions ----------------------------------------- */
 
-async function record(deviceId: string, fixes: FixIn[]): Promise<void> {
+/**
+ * Write fixes under the board - or, `holdId` given (E45: the session has not
+ * heard this board's engine), aside under the session's hold, where nothing
+ * shows them and nothing uploads them until the engine says they are the car's.
+ */
+async function record(deviceId: string, fixes: FixIn[], holdId: string | null = null): Promise<void> {
   for (const f of fixes) {
     try {
+      if (holdId) {
+        await DB.recordHeldLocation(holdId, deviceId, {
+          epochS: f.epochS, lat: f.lat, lng: f.lng, accuracyM: f.accuracyM,
+          speedMps: f.speedMps != null && f.speedMps >= 0 ? f.speedMps : null, altitudeM: f.altitudeM,
+        });
+        continue;
+      }
       await DB.recordLocation(deviceId, {
         // ⚠️ SECONDS, MATCHING EVERY OTHER TIMESTAMP IN THIS DATABASE. The fix
         // carries milliseconds; storing those would make the join against the
@@ -322,20 +348,54 @@ async function record(deviceId: string, fixes: FixIn[]): Promise<void> {
 /** The session a stop action ends, and why - for its diary line. */
 interface Ending { s: RouteSession; why: string }
 
-/** Carry the actions out. Returns how many fixes were written to the route. */
-async function apply(deviceId: string, actions: Action[], ending?: Ending): Promise<number> {
+/**
+ * What a left-without-the-car stop says in the diary (E45). A HINT: the same
+ * frame comes from a running engine sagging at idle, so the hold stays pending
+ * for the board's log (R-A1 review).
+ */
+const LEFT_WITHOUT_CAR_WHY = 'left without the car? the board said its engine was not running while the phone drove';
+
+/**
+ * Carry the actions out. Returns how many fixes were written to the route.
+ * `s` is the session they came from: its hold (E45) is where held fixes go.
+ */
+async function apply(deviceId: string, actions: Action[], ending?: Ending, s?: RouteSession): Promise<number> {
   let written = 0;
+  const from = s ?? ending?.s;
+  const holdId = from ? holdIdOf(from.deviceId, from.startedAtMs) : null;
   for (const a of actions) {
     if (a.kind === 'record') {
-      await record(deviceId, a.fixes);
+      await record(deviceId, a.fixes, a.held ? holdId : null);
       written += a.fixes.length;
+    } else if (a.kind === 'release') {
+      // The engine was heard: everything held so far is this car's route.
+      if (holdId) {
+        try { await releaseHold(holdId, deviceId, "the board's engine was heard during the route"); }
+        catch (e) { void report('trip.release_failed', e); }
+      }
     } else {
       await stopUpdates();
-      if (ending) noteEnded(ending.s, ending.why, a);
-      if (a.park) await rememberParked(deviceId, a.park, a.arm);
+      if (ending) noteEnded(ending.s, a.leftWithoutCar ? LEFT_WITHOUT_CAR_WHY : ending.why, a);
+      const engine = from ? hasEngineEvidence(from) : true;
+      if (holdId && !engine) await settleHold(deviceId, holdId, a.leftWithoutCar ? LEFT_WITHOUT_CAR_WHY : null);
+      // A held session's parked spot is held with its route: it is where the PHONE stopped.
+      if (a.park) await rememberParked(deviceId, a.park, a.arm, engine ? null : holdId);
     }
   }
   return written;
+}
+
+/**
+ * A session without the engine has ended (E45): close its hold, pending. The
+ * board's log decides - now, if this phone has it, or on a later sync
+ * (resolveRouteHolds). `hint` (left without the car) is kept for the diary,
+ * never as a verdict.
+ */
+async function settleHold(deviceId: string, holdId: string, hint: string | null): Promise<void> {
+  try {
+    await DB.closeRouteHold(holdId, undefined, hint ? liveHint(hint) : null);
+    void resolveRouteHolds(deviceId).catch(() => { /* left pending: the next sync decides */ });
+  } catch (e) { void report('trip.hold_failed', e); }
 }
 
 /** The session with `n` more fixes counted against it (diary bookkeeping only). */
@@ -343,11 +403,11 @@ function withWritten(s: RouteSession, n: number): RouteSession {
   return n ? { ...s, recordedFixes: (s.recordedFixes ?? 0) + n } : s;
 }
 
-async function rememberParked(deviceId: string, spot: Spot, arm: boolean): Promise<void> {
+async function rememberParked(deviceId: string, spot: Spot, arm: boolean, holdId: string | null = null): Promise<void> {
   let prev: ParkedSpot | undefined;
   try {
     // The parked spot is also a fix: where the drive ended and the battery rests.
-    await record(deviceId, [{ epochS: spot.epochS, lat: spot.lat, lng: spot.lng, speedMps: 0, accuracyM: null, altitudeM: null }]);
+    await record(deviceId, [{ epochS: spot.epochS, lat: spot.lat, lng: spot.lng, speedMps: 0, accuracyM: null, altitudeM: null }], holdId);
     // ⚠️ ONLY AN ARMABLE PARK MOVES THE GEOFENCE. An engine run that never
     // drove (a warm-up, a bench test of the real car) or a drive the board was
     // not heard on used to overwrite the car's armed spot with armed: false,
@@ -368,18 +428,56 @@ async function parkedSpots(): Promise<Record<string, ParkedSpot>> {
   return raw ? JSON.parse(raw) : {};
 }
 
+/* ---- which boards may have a route at all (E45) --------------------------- *
+ * ⚠️ A BENCH OR RETIRED BOARD GETS NO GEOFENCE AND NO SESSION. The bench
+ * chamber board 1c8f5733ce6a passed E43's `car` rule on its lifetime crank
+ * counter and recorded speed-confirmed fixes on 11-12 and 11-19; the retired
+ * 441d644f733a (its vehicle archived and merged on 11-05) still started
+ * probation sessions on 11-16 and 11-19 from a parked spot this phone had
+ * kept. routeAttribution.routeEligibility says which from the fleet's own
+ * rows; unknown (nothing on this phone to say) keeps what was done before -
+ * the held route still waits for the board's engine either way. Cached, as
+ * startTracking asks on every engine frame (2 Hz) and a bench supply at 14 V
+ * reads as an engine.
+ */
+const ELIGIBILITY_TTL_MS = 60_000;
+const eligibilityCache = new Map<string, { atMs: number; e: Eligibility }>();
+
+async function eligibility(deviceId: string): Promise<Eligibility> {
+  const hit = eligibilityCache.get(deviceId);
+  if (hit && Date.now() - hit.atMs < ELIGIBILITY_TTL_MS) return hit.e;
+  const e = await boardEligibility(deviceId);
+  // ⚠️ A REFUSAL IS NEVER CACHED (R-A1 review): a board whose first start has not synced yet must be asked again.
+  if (e.eligible !== false) eligibilityCache.set(deviceId, { atMs: Date.now(), e }); else eligibilityCache.delete(deviceId);
+  return e;
+}
+
+const NOT_A_CAR: Record<string, string> = {
+  sim: 'it is the simulator',
+  retired: 'the board is retired (replaced, or its vehicle archived or merged)',
+  'no-vehicle': 'the board is on no vehicle',
+  bench: 'the board is on the bench (an open BENCH annotation)',
+  'never-started': 'the board has never recorded an engine start (a bench board)',
+};
+const notACar = (e: Eligibility) => NOT_A_CAR[e.why] ?? e.why;
+
 /**
  * One geofence per car whose parked spot is ARMED (routeSession.armable: the
  * session knew it was this car). Replaces the whole set, so a car that moved
  * leaves no stale region behind. Needs "Always"; without it this does nothing
- * and the trip page says why routes are partial.
+ * and the trip page says why routes are partial. E45: never for a board that
+ * is not a car (see eligibility).
  */
 export async function armGeofences(): Promise<boolean> {
   try {
     if ((await Location.getBackgroundPermissionsAsync()).status !== 'granted') return false;
     const parked = await parkedSpots();
+    const cars = new Set<string>();
+    for (const [deviceId, p] of Object.entries(parked)) {
+      if (p.armed && (await eligibility(deviceId)).eligible !== false) cars.add(deviceId);
+    }
     const regions = Object.entries(parked)
-      .filter(([, p]) => p.armed)
+      .filter(([deviceId]) => cars.has(deviceId))
       .sort(([, a], [, b]) => b.epochS - a.epochS)
       .slice(0, MAX_REGIONS)
       .map(([deviceId, p]) => ({
@@ -431,6 +529,12 @@ export async function armGeofences(): Promise<boolean> {
  * (`car`): an active vehicle's board that has recorded an engine start - so a
  * household phone that links to a car it has never driven arms that car too,
  * and every car this phone links to gets its own geofence.
+ *
+ * ⚠️ E45: THE STORE'S `car` WAS NOT ENOUGH. It rests on the board's lifetime
+ * crank COUNTER, and the bench chamber board 1c8f5733ce6a carries one from its
+ * weeks on a Camry: it got a geofence and recorded fixes on 11-12 and 11-19.
+ * The fleet's own rows now have the last word (eligibility, routeAttribution
+ * routeEligibility): a bench or retired board is 'not-a-car' and never armed.
  */
 
 /** A fix less certain than this is not a parked spot. Inside the 150 m radius with room to spare. */
@@ -454,6 +558,7 @@ export type RearmOutcome =
   | 'busy'           // a session is recording, or an attempt is already running
   | 'rate-limited'   // within REARM_EVERY_MS of the last attempt, or done for this connection
   | 'never-driven'   // no armed spot for this board on this phone (a bench board)
+  | 'not-a-car'      // E45: a bench or retired board (routeAttribution.routeEligibility)
   | 'no-always'      // location is not "Always": a geofence would never be delivered
   | 'no-fix'         // no position in time
   | 'poor-fix'       // less accurate than REARM_MAX_ACCURACY_M, or not fresh
@@ -464,6 +569,23 @@ interface RearmState { lastAttemptMs: number; tries: number; doneForLink: boolea
 const rearm = new Map<string, RearmState>();
 /** When a link last armed each car's region: the GEOFENCE_TASK's restatement guard. */
 const linkArmedAt = new Map<string, number>();
+/**
+ * When each board was last heard saying it is parked (noteParkedLink: a live
+ * link, AT_REST, engine not running). E45: an Exit from that car's geofence
+ * while this is fresh is the phone leaving WITHOUT the car.
+ */
+const lastParkedFrameMs = new Map<string, number>();
+
+/**
+ * Every telemetry frame of a live link (the store): one that does not say
+ * parked (engine running, key on, cranking, no reading yet) means the phone is
+ * no longer beside a PARKED car, whatever the last parked frame said.
+ */
+export function noteBoardFrame(deviceId: string, parked: boolean): void {
+  if (!parked) lastParkedFrameMs.delete(deviceId);
+}
+/** A parked frame this recent means the link is live now (frames come at 2 Hz). */
+export const PARKED_LINK_LIVE_MS = 15_000;
 
 function rearmState(deviceId: string): RearmState {
   let r = rearm.get(deviceId);
@@ -491,6 +613,8 @@ function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
  * and synchronous until an attempt is actually due. Never throws.
  */
 export function noteParkedLink(deviceId: string, opts: { car?: boolean } = {}): Promise<RearmOutcome> {
+  // E45: the board is heard saying it is parked, now - whatever happens below.
+  lastParkedFrameMs.set(deviceId, Date.now());
   if (tracking()) return Promise.resolve('busy');
   const r = rearmState(deviceId);
   if (r.inFlight) return Promise.resolve('busy');
@@ -502,7 +626,7 @@ export function noteParkedLink(deviceId: string, opts: { car?: boolean } = {}): 
     .catch((e): RearmOutcome => { void report('trip.rearm_failed', e); return 'failed'; })
     .then((out) => {
       if (out !== 'busy') r.tries += 1;
-      if (out === 'armed' || out === 'in-place' || out === 'never-driven' || r.tries >= REARM_TRIES_PER_LINK) {
+      if (out === 'armed' || out === 'in-place' || out === 'never-driven' || out === 'not-a-car' || r.tries >= REARM_TRIES_PER_LINK) {
         r.doneForLink = true;
       }
       return out;
@@ -512,6 +636,9 @@ export function noteParkedLink(deviceId: string, opts: { car?: boolean } = {}): 
 
 async function rearmFromLink(deviceId: string, car: boolean): Promise<RearmOutcome> {
   if (!car && !(await parkedSpots())[deviceId]?.armed) return 'never-driven';
+  // E45: the store's `car` (an active vehicle's board with a crank COUNTER above 0) is not enough - a bench board
+  // that once rode in a car has one. Not a car by the fleet's own rows: no geofence.
+  if ((await eligibility(deviceId)).eligible === false) return 'not-a-car';
   if ((await Location.getBackgroundPermissionsAsync()).status !== 'granted') {
     note('trip.geofence_refused',
       'The trip-start geofence cannot follow the car: location is not "Always" for BatteryBuddy, so a drive begun with the app closed records no route',
@@ -671,7 +798,7 @@ function deliver(locations: any[]): Promise<void> {
         speedMps: loc.coords.speed ?? null, accuracyM: acc ?? null, altitudeM: loc.coords.altitude ?? null,
       };
       const r = onFix(s!, fix, Date.now());
-      s = withWritten(r.s, await apply(deviceId, r.actions));
+      s = withWritten(r.s, await apply(deviceId, r.actions, undefined, r.s));
     }
     await save(await tickSession(s!, Date.now()));
   });
@@ -733,6 +860,23 @@ TaskManager.defineTask(GEOFENCE_TASK, async ({ data, error }: any) => {
       await AsyncStorage.setItem(stateKey(deviceId), enter ? 'inside' : 'outside');
     } catch { /* unknown state: not a departure */ }
     if (!departed) return;
+    // ⚠️ E45: THE PHONE IS LEAVING, NOT NECESSARILY THE CAR. Linked to this car's
+    // board right now and the board says it is parked: whatever the phone is
+    // in, it is not this car. Nothing is started.
+    if (Date.now() - (lastParkedFrameMs.get(deviceId) ?? -Infinity) <= PARKED_LINK_LIVE_MS) {
+      note('trip.left_without_car',
+        'The phone left the car\'s parked spot while connected to it, and the board says the car is parked: no route was started for this car',
+        deviceId, { windowMs: 10 * 60_000 });
+      return;
+    }
+    // ⚠️ E45: AND A BENCH OR RETIRED BOARD HAS NO DRIVES. Its region is dropped as well.
+    const e = await eligibility(deviceId);
+    if (e.eligible === false) {
+      note('trip.start_refused', `The phone left a parked spot kept for this board, but ${notACar(e)}: no route was started`,
+        deviceId, { severity: 'info', windowMs: DIARY_REFUSED_WINDOW_MS, detail: `eligibility=${e.why}` });
+      await armGeofences();
+      return;
+    }
     let started = false;
     await serial(async () => {
       if (await load()) return;                         // already recording
@@ -785,6 +929,13 @@ export async function armedParkedEpochs(): Promise<Record<string, number>> {
 
 /** The board of the route being recorded, if this process knows of one. Synchronous, like tracking(). */
 export function sessionDeviceId(): string | null { return cached?.deviceId ?? null; }
+
+
+/** A session ended by the app, not by the drive (E45): its hold is closed pending, for the board's log to decide. */
+async function closeHeld(s: RouteSession): Promise<void> {
+  if (hasEngineEvidence(s)) return;
+  try { await DB.closeRouteHold(holdIdOf(s.deviceId, s.startedAtMs)); } catch { /* left open: decided once closed */ }
+}
 
 /**
  * Ask once per process, when a drive has actually begun.
@@ -844,12 +995,25 @@ export function startTracking(deviceId: string): Promise<void> {
         }
       }
       const r = onEngineRunning(s, Date.now());
-      await save(withWritten(r.s, await apply(deviceId, r.actions)));
+      await save(withWritten(r.s, await apply(deviceId, r.actions, undefined, s)));
       await AsyncStorage.removeItem(LINK_LOST_DEADLINE_KEY).catch(() => {});
+      return;
+    }
+    // ⚠️ E45: A BENCH SUPPLY AT 14 V READS AS AN ENGINE. A board the fleet's own
+    // rows say is not a car (retired, on no vehicle, an open BENCH annotation)
+    // starts no route - and does not end a car's either. "Never started" does
+    // not refuse here: this ENGINE_RUNNING frame is itself a start, and a newly
+    // installed board's first crank may not be on the phone yet (R-A1 review).
+    // Asked every time, never cached.
+    const e = await liveEligibility(deviceId);
+    if (e.eligible === false) {
+      noteRefused(deviceId, `The board says its engine is running, but ${notACar(e)}: no route is recorded for it`,
+        `eligibility=${e.why}`);
       return;
     }
     if (s) {                                                       // a different car
       noteEnded(s, 'another board\'s engine started');
+      await closeHeld(s);                                         // its held route, for its own board's log to decide
       await stopUpdates(); await save(null); s = null;
     }
     const perm = await ensurePermission();
@@ -895,7 +1059,7 @@ export function endDrive(deviceId?: string): Promise<void> {
   return serial(async () => {
     const s = await load();
     if (!s || otherBoard(s, deviceId)) return;
-    const r = onEngineOff(s);
+    const r = onEngineOff(s, Date.now());
     await apply(s.deviceId, r.actions, { s, why: 'the board said the engine stopped' });
     await save(null);
   });
@@ -909,6 +1073,8 @@ export function endDrive(deviceId?: string): Promise<void> {
  * stored deadline it already granted.
  */
 export function noteLinkLost(deviceId?: string): void {
+  // E45: no longer linked, so no longer "beside the parked car" (the GEOFENCE_TASK's left-without-the-car test).
+  if (deviceId) lastParkedFrameMs.delete(deviceId); else lastParkedFrameMs.clear();
   void serial(async () => {
     const s = await load();
     if (!s || otherBoard(s, deviceId)) return;
@@ -944,6 +1110,7 @@ export function stopTracking(): Promise<void> {
     clearTick();
     const s = await load().catch(() => null);
     if (s) noteEnded(s, 'stopped by the app: a deliberate disconnect, an archived car or sign-out');
+    if (s) await closeHeld(s);
     await stopUpdates();
     await save(null);
     try { await AsyncStorage.removeItem(LINK_LOST_DEADLINE_KEY); } catch { /* gone */ }
@@ -959,6 +1126,8 @@ export async function forgetRoutes(): Promise<void> {
   await stopTracking();
   rearm.clear();
   linkArmedAt.clear();
+  eligibilityCache.clear();
+  lastParkedFrameMs.clear();
   try {
     const keys = (await AsyncStorage.getAllKeys()).filter((k) => k.startsWith(GEOFENCE_STATE_PREFIX));
     await AsyncStorage.multiRemove([PARKED_KEY, ...keys]);
@@ -977,11 +1146,14 @@ export async function forgetDevice(deviceId: string): Promise<void> {
     const s = await load();
     if (s && s.deviceId === deviceId) {
       noteEnded(s, 'the car was archived');
+      await closeHeld(s);
       await stopUpdates(); await save(null);
     }
   });
   rearm.delete(deviceId);
   linkArmedAt.delete(deviceId);
+  eligibilityCache.delete(deviceId);
+  lastParkedFrameMs.delete(deviceId);
   try {
     const raw = await AsyncStorage.getItem(PARKED_KEY);
     const parked: Record<string, unknown> = raw ? JSON.parse(raw) : {};
@@ -1001,6 +1173,8 @@ export function _resetTripTrackerForTests(): void {
   rearm.clear();
   linkArmedAt.clear();
   lastRefusedNoteMs.clear();
+  eligibilityCache.clear();
+  lastParkedFrameMs.clear();
 }
 
 // A relaunched process with a stored session needs its timer back.

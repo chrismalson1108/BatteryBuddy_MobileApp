@@ -8,7 +8,7 @@ import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { liveEngineWatch } from '../../state/liveEngine';
 import { loadRestInputs, restOcvRows } from '../../state/restInputs';
-import { chargeFigureArgs, shownRests } from '../../domain/shownCharge';
+import { chargeFigureArgs, shownRests, socStateForBattery } from '../../domain/shownCharge';
 import { phoneCountQualified, snapshotZeroed, snapshotZeroForced, voltsCalibratedAt, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
 import { historyAnchors } from '../../lib/crankAnchors';
 import { markCrankContext, markFrozenAnchors, markFrozenTemps, markStartGaps, tempInvalidAtFor } from '../../lib/tempHealth';
@@ -18,8 +18,8 @@ import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { exclusionIndex, type DqAnnotation } from '../../domain/dataQuality';
 import { isWeakCrank } from '../../domain/crankQuality';
 import { chargeFigure, displaySoh, headlineWindow, internalResistance, notAStart, partlyRecorded, PARTLY_RECORDED_TEXT, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
-import { ALTERNATOR_OK, isChemistry } from '../../domain/chemistry';
-import { alternatorLowFloorV } from '../../domain/alerts';
+import { ALTERNATOR_OK, isChemistry, ocvSlopeHint } from '../../domain/chemistry';
+import { AGM_ADVISORY, alternatorLowFloorV } from '../../domain/alerts';
 import { parkedDraw, type ParkedDraw, type ParkTempRow } from '../../domain/parasitic';
 import { currentOffsetBandA, type OffsetCal } from '../../domain/bands';
 import { lastReportedRestart } from '../../domain/lastRestart';
@@ -40,9 +40,10 @@ import { projectionsForRests } from '../../domain/ocvProjection';
 import { clock, hoursText, latestBest, latestSettledBest, LOG_GAP_S, mainReading65, settlingLine, unsettledHint } from '../../domain/restReadings';
 import { ocvEma, restEma } from '../../domain/ocvEma';
 import {
-  joinBoardPoints, joinSocHistory, rebootSpansFrom, resistanceChartSeries, socAnchorsFrom, sohHistory, socHistory,
-  socHistoryCaption, socHistoryHours, sohHistoryCaption, sohTempGaps,
-  type SocAnchorRead, type SocHour,
+  batteryChartNote, batteryMarkers, batterySohInput, batterySpans, breakAtMarkers, clipSocHistory, inSpan, joinBoardPoints, joinSocHistory,
+  rebootSpansFrom, resistanceAcrossBatteries, resistanceChartSeries, socAcrossBatteries, socAnchorsFrom, socHistoryForSpan,
+  restedPointText, socHomeSpan, socPointText, sohAcrossBatteries, sohPointText, sohHistory, socHistory, socHistoryCaption, socHistoryHours, sohHistoryCaption, sohTempGaps,
+  type BatteryCount, type BatterySpan, type ChartBattery, type SocAnchorRead, type SocHour,
 } from '../../domain/history';
 import { deviceTimeline, earlierBoardsMarked, isPooledFromEarlierBoard, POOLED_SEQ_STEP } from '../../state/fleetHealth';
 import { offsetCalFrom } from '../../lib/tripParkData';
@@ -60,6 +61,7 @@ import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { chargeColor, chargeWords, healthColor, healthFigureColor, healthFigureWords, healthLabel, shownFraction, radius, space, type as T, useTheme } from '../../ui/theme';
 import { checkForUpdate, firmwareChannelFor, type UpdateCheck } from '../../lib/firmwareUpdate';
 import { loadEarlierHistory, type EarlierHistory } from '../../lib/earlierBoardHistory';
+import { loadPastBatteries, type BatteryHistoryRead } from '../../lib/pastBatteries';
 import { ResistanceChart } from '../../ui/ResistanceChart';
 import { ReplaceLineBar } from '../../ui/ReplaceLineBar';
 import { fetchDeviceLive } from '../../lib/deviceUplink';
@@ -77,6 +79,7 @@ const DEVICE_LIVE_POLL_MS = 30_000;
  * literal in load()'s DB.listCranks(deviceId, 40, ...), which eol.backtest's source pin reads as written.
  */
 const CRANK_LIST_N = 40;
+
 /** The history list's read cap ("every crank on this battery"); a list this long may not be every one. */
 const HISTORY_CRANK_LIMIT = 100_000;
 
@@ -151,6 +154,10 @@ export default function VehicleScreen() {
   const [pooledAnchorRows, setPooledAnchorRows] = useState<RestedAnchor[]>([]);
   const [earlierHistory, setEarlierHistory] = useState<EarlierHistory[]>([]);
   const [earlierHistoryFailed, setEarlierHistoryFailed] = useState(false);
+  // OPEN_WORK E45 A3: the vehicle's batteries (a HISTORY, CLAUDE.md) and each earlier battery's own starts, anchors and
+  // resting readings, so the charts span every battery, each graded on its own (history.ts "Across batteries").
+  const [batteryRead, setBatteryRead] = useState<BatteryHistoryRead | null>(null);
+  const [pastBatteriesFailed, setPastBatteriesFailed] = useState(false);
   // Where the charge and voltage charts begin: 30 days back, or the first earlier monitor's first start.
   const [chartSinceS, setChartSinceS] = useState<number | null>(null);
   // The count's band inputs (history.ts, B4.2 hand-off): the log summarised per hour with each row's temperature
@@ -477,6 +484,21 @@ export default function VehicleScreen() {
     }
     setEarlierHistory(past);
     setEarlierHistoryFailed(pastFailed);
+    // ⚠️ E45 A3: EVERY BATTERY OF THE VEHICLE, EACH WITH ITS OWN STARTS. The charts above stopped at the current battery's
+    // start, so a swap took the old battery's whole record off them (Luke's Camry, 2026-11-16). lib/pastBatteries reads
+    // each earlier battery on its own, cut to its span. Not for a vehicle whose board has moved on (its screen stops at
+    // that board's last start), and nothing on a failed read: the charts then show the current battery alone and say so.
+    let readB: BatteryHistoryRead | null = null;
+    let pastBFailed = false;
+    if (untilS == null && summary?.battery) {
+      try {
+        readB = await loadPastBatteries({
+          vehicleId: summary.vehicle.id, deviceId, currentBatteryId: summary.battery.id, earlierBoards,
+        });
+      } catch { readB = null; pastBFailed = true; }
+    }
+    setBatteryRead(readB);
+    setPastBatteriesFailed(pastBFailed);
   }, [deviceId, summary?.battery?.id, untilS, earlierKey]);
 
   // ⚠️ RELOAD WHEN THE STORE CHANGES, NOT ONLY ON MOUNT. `load` only changes
@@ -576,21 +598,58 @@ export default function VehicleScreen() {
   const hbCcaSource = hb?.rated_cca_source ?? null;
   const hbGroup = hb?.group_size ?? null;
   const hbStandard = hb?.rating_standard ?? null;
+  // E45 (d): the learned new-battery reference the headline used (fleetHealth), so a history point is the headline's figure.
+  const hbLearned = summary?.learnedReference ?? null;
   // ⚠️ THE SAME SohInput FIELDS AS fleetHealth's computeSoh (B4.2 hand-off): the rating's source, its group's
   // CCA range, the capacity, the device and the rating standard - and B4.4's legacyAssumedRatedCca (the alert
   // input only; it moves no point or band). Without them a history point would not be the headline's figure.
+  // The battery's fields as one value, rebuilt only when one of them changes (E45 A3: the input every battery's line is built from).
+  const hbChart = useMemo<ChartBattery | null>(() => (hbId ? {
+    id: hbId, installed_at: hbInstalled, removed_at: null, chemistry: hbChem, rated_cca: hbCca, rated_ah: hbAh,
+    rated_cca_source: hbCcaSource, group_size: hbGroup, rating_standard: hbStandard, baseline_resistance: hbBaseline,
+  } : null), [hbId, hbInstalled, hbChem, hbCca, hbAh, hbCcaSource, hbGroup, hbStandard, hbBaseline]);
+  // history.batterySohInput: the same fields fleetHealth's computeSoh is given (rating, its source and group range, capacity,
+  // chemistry, baseline, install date, device, standard, legacyAssumedRatedCca), built in the one place every battery's is.
   const sohSeries = useMemo(() => {
-    if (!hbId) return [];
-    const group = hbGroup ? findGroup(hbGroup) : null;
-    return sohHistory({
-      cranks: historyCranks, ratedCca: hbCca, chemistry: hbChem,
-      baselineResistance: hbBaseline, installedAt: hbInstalled, restedOcv: pooledAnchorRows,
-      ratedCcaSource: hbCcaSource, groupRange: group ? { ccaMin: group.ccaMin, ccaMax: group.ccaMax } : null,
-      ratedAh: hbAh, deviceId, ratingStandard: hbStandard, legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA,
-    });
-  }, [hbId, hbCca, hbChem, hbBaseline, hbInstalled, historyCranks, pooledAnchorRows, hbCcaSource, hbGroup, hbAh, deviceId, hbStandard]);
+    if (!hbChart) return [];
+    return sohHistory(batterySohInput(hbChart, {
+      cranks: historyCranks, restedOcv: pooledAnchorRows, deviceId, chemistry: hbChem, learnedReference: hbLearned,
+    }));
+  }, [hbChart, hbChem, historyCranks, pooledAnchorRows, deviceId, hbLearned]);
+  // ⚠️ E45 A3: EVERY BATTERY, EACH ON ITS OWN (history.ts "Across batteries"). Only when every earlier battery's rows were
+  // read: a battery missing from the read would otherwise be drawn as one with nothing to show.
+  const spans = useMemo<BatterySpan[]>(() => batteryRead?.spans ?? [], [batteryRead]);
+  const pastBatteries = useMemo(() => batteryRead?.past ?? [], [batteryRead]);
+  const across = hbChart != null && spans.length > 1 && spans[spans.length - 1].batteryId === hbChart.id
+    && spans.every((sp) => sp.batteryId === hbChart.id || pastBatteries.some((p) => p.battery.id === sp.batteryId));
+  const pastOf = useCallback((id: string) => pastBatteries.find((p) => p.battery.id === id) ?? null, [pastBatteries]);
+  const spanLabel = useCallback((id: string | undefined) => spans.find((sp) => sp.batteryId === id)?.label, [spans]);
+  const markers = useMemo(() => (across ? batteryMarkers(spans) : []), [across, spans]);
+  const sohAcross = useMemo(() => {
+    if (!across || !hbChart) return null;
+    return sohAcrossBatteries(spans.map((span) => {
+      const p = span.batteryId === hbChart.id ? null : pastOf(span.batteryId);
+      return {
+        span,
+        // ⚠️ E45 B1: EACH BATTERY ON THE REFERENCE IT HAD (A2's learned new-battery reference). The current battery on the
+        // headline's own (summary.learnedReference, from fleetHealth); an earlier battery on the one it learned from its
+        // own first starts after its own swap (lib/pastBatteries, fleetHealth's arguments), never re-graded on the rated
+        // basis once a newer battery is fitted.
+        input: p
+          ? batterySohInput(p.battery, { cranks: p.cranks, restedOcv: p.anchors, deviceId, learnedReference: p.learned })
+          : batterySohInput(hbChart, {
+            cranks: historyCranks, restedOcv: pooledAnchorRows, deviceId, chemistry: hbChem, learnedReference: hbLearned,
+          }),
+      };
+    }));
+  }, [across, hbChart, spans, pastOf, deviceId, historyCranks, pooledAnchorRows, hbChem, hbLearned]);
+  const sohShown = sohAcross?.points ?? sohSeries;
   // The stretches where starts were refused because the temperature was not a measurement (caption marks them).
-  const sohGaps = useMemo(() => sohTempGaps(historyCranks, hbChem, pooledAnchorRows), [historyCranks, hbChem, pooledAnchorRows]);
+  const sohGaps = useMemo(() => [
+    ...sohTempGaps(historyCranks, hbChem, pooledAnchorRows),
+    // E45 A3: each earlier battery's own stretches, on its own chemistry and anchors.
+    ...(across ? pastBatteries.flatMap((p) => sohTempGaps(p.cranks, p.battery.chemistry, p.anchors)) : []),
+  ].sort((a, b) => a.fromS - b.fromS), [historyCranks, hbChem, pooledAnchorRows, across, pastBatteries]);
   // ⚠️ ONE ZERO FLAG FOR EVERY CURRENT FIGURE ON THIS SCREEN (B4.1 review round 3): the charge inputs, then
   // the newest Config snapshot, then the devices row (which can lag it) - the order the live card and the
   // parked card use (offsetCal below). The history band took devices.zeroed alone, so a stale
@@ -622,12 +681,65 @@ export default function VehicleScreen() {
     ratedAh: hbAh, ratedCca: hbCca, zeroed: zeroedFlag, cal: historyCal, deviceId,
     voltsCalibratedAt: (e) => voltsCalibratedAt(historyCalV, e), annotations,
   }), [untilS, hourlySoc, socRollups, historyAnchorRows, hbChem, countAnchors, socHours, rebootSpans, hbAh, hbCca, zeroedFlag, historyCal, chartSinceS, deviceId, historyCalV, annotations]);
-  const frozenLeftOut = useMemo(() => historyCranks.filter((c) => c.tempFrozen).length, [historyCranks]);
+  const frozenLeftOut = useMemo(() => historyCranks.filter((c) => c.tempFrozen).length
+    + (across ? pastBatteries.reduce((n, p) => n + p.cranks.filter((c) => c.tempFrozen).length, 0) : 0), [historyCranks, across, pastBatteries]);
   // The charge and voltage lines are each board's own, joined; every start-based figure is already pooled in historyCranks.
-  const socShown = useMemo(() => (earlierHistory.length ? joinSocHistory(earlierHistory.map((h) => h.soc), socSeries) : socSeries), [earlierHistory, socSeries]);
-  const trendShown = useMemo(() => (earlierHistory.length ? joinBoardPoints([...earlierHistory.map((h) => h.terminal), trend]) : trend), [earlierHistory, trend]);
-  const resistanceChart = useMemo(() => resistanceChartSeries(
-    resistanceTrendPoints(historyCranks, { chemistry: hbChem, anchors: pooledAnchorRows })), [historyCranks, hbChem, pooledAnchorRows]);
+  const socJoined = useMemo(() => (earlierHistory.length ? joinSocHistory(earlierHistory.map((h) => h.soc), socSeries) : socSeries), [earlierHistory, socSeries]);
+  // ⚠️ E45 A3: THE BOARD'S COUNT, ONE BATTERY AT A TIME. The same socHistory per battery on the rows of its span
+  // (history.socHistoryForSpan): that battery's rating and chemistry, its own resting readings as dots, and a band only
+  // from a re-anchor inside its span - the count runs on through a swap from the OLD battery's anchor. An earlier
+  // board's series goes to the span(s) it falls in, its caption counts to one of them.
+  const socAcross = useMemo(() => {
+    if (!across || !hbChart) return null;
+    const base = {
+      raw: hourlySoc, rollups: socRollups, sinceS: chartSinceS ?? Math.floor(Date.now() / 1000) - 30 * 86400,
+      countAnchors, ...(socHours ? { hours: socHours } : {}), rebootSpans, zeroed: zeroedFlag, cal: historyCal, deviceId,
+      voltsCalibratedAt: (e: number) => voltsCalibratedAt(historyCalV, e), annotations,
+    };
+    return socAcrossBatteries(spans.map((span) => {
+      const p = span.batteryId === hbChart.id ? null : pastOf(span.batteryId);
+      const b: ChartBattery = p?.battery ?? hbChart;
+      const own = socHistoryForSpan({
+        ...base, anchors: p ? p.dots : historyAnchorRows, chemistry: b.chemistry ?? Chemistry.Flooded, ratedAh: b.rated_ah ?? null, ratedCca: b.rated_cca ?? null,
+      }, span);
+      const earlier = earlierHistory.flatMap((h) => {
+        const home = socHomeSpan(h.soc, spans) === span;
+        const c = clipSocHistory(h.soc, span, home);
+        return c.counted.length + c.rested.length > 0 || home ? [c] : [];
+      });
+      return { span, soc: earlier.length ? joinSocHistory(earlier, own) : own };
+    }));
+  }, [across, hbChart, spans, pastOf, hourlySoc, socRollups, chartSinceS, countAnchors, socHours, rebootSpans, zeroedFlag, historyCal,
+    deviceId, historyCalV, annotations, historyAnchorRows, earlierHistory]);
+  const socShown = socAcross ?? socJoined;
+  const trendShown = useMemo(() => {
+    const joined = earlierHistory.length ? joinBoardPoints([...earlierHistory.map((h) => h.terminal), trend]) : trend;
+    // E45 A3: the terminal voltage is whatever battery was fitted, so the hourly line breaks at each new battery too.
+    if (!markers.length) return joined;
+    return breakAtMarkers(joined, markers).map((p) => {
+      const sp = spans.find((x) => inSpan(p.t, x));
+      return sp ? { ...p, label: sp.label } : p;
+    });
+  }, [earlierHistory, trend, markers, spans]);
+  const resistanceChart = useMemo(() => {
+    if (!across || !hbChart) {
+      return { ...resistanceChartSeries(resistanceTrendPoints(historyCranks, { chemistry: hbChem, anchors: pooledAnchorRows })), counts: [] as BatteryCount[] };
+    }
+    // E45 A3: each battery's starts on its own chemistry and anchors, cut to its span and broken at each change.
+    return resistanceAcrossBatteries(spans.map((span) => {
+      const p = span.batteryId === hbChart.id ? null : pastOf(span.batteryId);
+      return {
+        span,
+        points: p
+          ? resistanceTrendPoints(p.cranks, { chemistry: (p.battery.chemistry ?? Chemistry.Flooded) as Chemistry, anchors: p.anchors.filter((a) => inSpan(a.epochS, span)) })
+          : resistanceTrendPoints(historyCranks, { chemistry: hbChem, anchors: pooledAnchorRows.filter((a) => inSpan(a.epochS, span)) }),
+      };
+    }));
+  }, [across, hbChart, spans, pastOf, historyCranks, hbChem, pooledAnchorRows]);
+  const sohNote = sohAcross ? batteryChartNote(sohAcross.counts, 'health') : '';
+  const socNote = socAcross ? batteryChartNote(socAcross.counts, 'charge') : '';
+  const rNote = batteryChartNote(resistanceChart.counts, 'resistance');
+  const pastNote = pastBatteriesFailed ? "This car's earlier batteries could not be read, so these charts show the current battery only." : '';
   // ⚠️ THE ONE PLACE THE CAR'S TWO MONITORS ARE STILL SAID: for the final report, where a reading came from is the claim.
   const earlierLastS = summary?.earlierBoards?.length ? Math.max(...summary.earlierBoards.map((b) => b.lastCrankS)) : null;
   const earlierNote = earlierLastS != null
@@ -638,7 +750,9 @@ export default function VehicleScreen() {
   }
 
   const { vehicle, battery, soh, device } = summary;
-  const socState = isLive ? liveSoc : summary.socState;
+  // E45 (b): a count anchored before the current battery was installed is never this screen's (the gauge, the methods
+  // panel's phone row) - live or from the summary.
+  const socState = socStateForBattery(isLive ? liveSoc : summary.socState, summary.chargeFromS ?? null);
   // ⚠️ displaySoh, NOT soh.soh. computeSoh returns `soh: NaN` alongside
   // `band: 'unknown'` for insufficient data, so the raw value is never shown.
   // B4.1 (SOH-8, TEM-6(2)): the headline is its Qualified figure, and the
@@ -1320,7 +1434,7 @@ export default function VehicleScreen() {
           </Card>
         ) : null}
         {isLive && telemetry ? (
-          <LiveCard telemetry={telemetry} zeroed={device?.zeroed} cal={offsetCal} tempC={liveTempC} ratedAh={battery?.rated_ah ?? null} />
+          <LiveCard telemetry={telemetry} zeroed={device?.zeroed} cal={offsetCal} tempC={liveTempC} ratedAh={battery?.rated_ah ?? null} chemistry={chemOk ? chem : null} />
         ) : null}
         {/* A board commissioned before it got the wifi16 firmware: offer setup once, dismissibly
             (domain/wifiUplink.showWifiPromptCard). Never for a 4 MB board, never once configured. */}
@@ -1356,20 +1470,26 @@ export default function VehicleScreen() {
         <Card testID="vehicle-history-card">
           <Heading>Charge and health over time</Heading>
           {earlierHistoryFailed ? <Caption style={{ color: t.watch, marginTop: space.xs }}>The earlier monitor's history could not be read, so these charts show this monitor only.</Caption> : null}
+          {pastNote ? <Caption testID="vehicle-history-past-batteries-failed" style={{ color: t.watch, marginTop: space.xs }}>{pastNote}</Caption> : null}
           <View testID="vehicle-soc-history" style={{ marginTop: space.md }}>
             {socShown.counted.length + socShown.rested.length >= 2 ? (
               <>
                 <Text style={[T.label, { color: t.text }]}>State of charge over time</Text>
                 <Caption style={{ marginTop: 2, marginBottom: space.sm }}>How full the battery has been, day by day.</Caption>
                 <TrendChart
-                  data={socShown.counted}
+                  testID="vehicle-soc-chart"
+                  data={socShown.counted.map((p) => ({ ...p, detail: socPointText(p), ...(p.batteryId != null ? { label: spanLabel(p.batteryId) } : {}) }))}
                   width={width - space.lg * 2 - space.lg * 2}
                   color={t.accent}
                   unit="%"
                   yMin={0}
                   yMax={100}
                   gapS={3 * 3600}
-                  marks={socShown.rested.map((r) => ({ t: r.t, v: r.v, color: t.text, ...(r.settled ? { fill: t.text } : {}) }))}
+                  marks={socShown.rested.map((r) => ({
+                    t: r.t, v: r.v, color: t.text, ...(r.settled ? { fill: t.text } : {}),
+                    detail: restedPointText(r), ...(r.batteryId != null ? { label: spanLabel(r.batteryId) } : {}),
+                  }))}
+                  markers={markers}
                 />
                 <Row gap={space.md} style={{ marginTop: space.xs, flexWrap: 'wrap' }}>
                   <Row gap={6} style={{ alignItems: 'center' }}>
@@ -1386,20 +1506,26 @@ export default function VehicleScreen() {
                   </Row>
                 </Row>
                 <MoreText testID="vehicle-soc-history-about-toggle" style={{ marginTop: space.sm }}>
-                  <Caption>{socHistoryCaption(socShown, zeroedFlag) + earlierNote}</Caption>
+                  <Caption>{socHistoryCaption(socShown, zeroedFlag) + earlierNote + (socNote ? ` ${socNote}` : '')}</Caption>
                 </MoreText>
               </>
             ) : <Caption>State of charge: not enough history yet</Caption>}
           </View>
           <Divider />
           <View testID="vehicle-soh-history">
-            {sohSeries.length >= 2 ? (
+            {sohShown.length >= 2 ? (
               <>
                 <Text style={[T.label, { color: t.text }]}>State of health over time</Text>
                 <Caption style={{ marginTop: 2, marginBottom: space.sm }}>How healthy the battery measured at each engine start.</Caption>
                 <TrendChart
-                  data={sohSeries.map((p) => ({
+                  testID="vehicle-soh-chart"
+                  markers={markers}
+                  // Review N2: the battery fitted now with no health figure yet - run the axis to today, so its empty
+                  // stretch is as long as it has really been fitted.
+                  untilS={sohAcross?.counts.some((c) => c.span.current && c.n === 0) ? Math.floor(Date.now() / 1000) : undefined}
+                  data={sohShown.map((p) => ({
                     t: p.t, v: p.soh * 100,
+                    detail: sohPointText(p), ...(p.batteryId != null ? { label: spanLabel(p.batteryId) } : {}),
                     // The median's own precision - what the band is judged on - as the ribbon, and the line broken. The
                     // full interval's lighter ribbon drew the health range, which is off the screen (E21). The line is broken
                     // where the capture segment changes. The caption describes exactly these.
@@ -1410,14 +1536,14 @@ export default function VehicleScreen() {
                   color={hc}
                   unit="%"
                   yMin={0}
-                  yMax={Math.max(100, ...sohSeries.map((p) => Math.max(p.soh, p.hi ?? 0, p.precisionHi ?? 0) * 100))}
+                  yMax={Math.max(100, ...sohShown.map((p) => Math.max(p.soh, p.hi ?? 0, p.precisionHi ?? 0) * 100))}
                   bands={[
                     { from: 0, to: SOH_REPLACE_BELOW * 100, color: t.bad },
                     { from: SOH_REPLACE_BELOW * 100, to: SOH_WATCH_BELOW * 100, color: t.watch },
                   ]}
                 />
                 <MoreText testID="vehicle-soh-history-about-toggle" style={{ marginTop: space.sm }}>
-                  <Caption>{sohHistoryCaption(sohSeries, { frozenLeftOut, gaps: sohGaps }) + earlierNote}</Caption>
+                  <Caption>{sohHistoryCaption(sohShown, { frozenLeftOut, gaps: sohGaps }) + earlierNote + (sohNote ? ` ${sohNote}` : '')}</Caption>
                 </MoreText>
               </>
             ) : <Caption>State of health: not enough history yet</Caption>}
@@ -1511,6 +1637,13 @@ export default function VehicleScreen() {
                 </MoreText>
               </Card>
             ) : null}
+          </>
+        ) : summary.eolWithheld ? (
+          <>
+            {/* E45 (d): health on the learned basis has no end-of-life card yet; the row says why. */}
+            <SectionRow testID="vehicle-eol-toggle" title="End of life" summary="Not enough history yet"
+              open={isOpen('eol')} onToggle={() => toggleSection('eol')} />
+            {isOpen('eol') ? <Card><Caption>{summary.eolWithheld}</Caption></Card> : null}
           </>
         ) : null}
 
@@ -1723,6 +1856,12 @@ export default function VehicleScreen() {
                         (W2-139). Its plausible spread is a term of the range above, when one is shown. */}
                     <Caption>{ratedBasisCaption(battery?.rated_cca, false)}</Caption>
                   </>
+                ) : soh.basis === 'learned' && soh.learned ? (
+                  <>
+                    <Divider />
+                    {/* E45 (d): the reference is this battery's own first starts, and the caption says so. */}
+                    <Caption>{`Measured against this battery's own first ${soh.learned.n} starts after it was fitted (learned only over its first 60 days, and assuming it was new then), not a rested baseline - Estimated at best until 5 starts after 8 h of rest at 21 °C or warmer record one.`}</Caption>
+                  </>
                 ) : null}
               </Card>
             ) : null}
@@ -1736,10 +1875,10 @@ export default function VehicleScreen() {
                 <SectionRow testID="vehicle-resistance-history-toggle" title="Internal resistance over time" open={isOpen('resistanceHistory')} onToggle={() => toggleSection('resistanceHistory')} />
                 {isOpen('resistanceHistory') ? (
                 <Card>
-                  <ResistanceChart points={resistanceChart.points} width={width - space.lg * 2 - space.lg * 2 - techInset} color={t.watch} />
+                  <ResistanceChart points={resistanceChart.points} width={width - space.lg * 2 - space.lg * 2 - techInset} color={t.watch} markers={markers} />
                   <MoreText testID="vehicle-resistance-history-about-toggle" style={{ marginTop: space.sm }}>
                     <Caption>{'Each point is one start that passes the health checks, normalised to 25 °C. Filled points follow 8 h or more of rest. '
-                      + `The line breaks where the monitor's crank capture changed.${earlierNote}`}</Caption>
+                      + `The line breaks where the monitor's crank capture changed.${earlierNote}${rNote ? ` ${rNote}` : ''}`}</Caption>
                   </MoreText>
                 </Card>
                 ) : null}
@@ -1768,6 +1907,7 @@ export default function VehicleScreen() {
                     color={t.accent}
                     // Hourly points: a longer hole is hours nobody logged, not a straight line between its ends.
                     gapS={3 * 3600}
+                    markers={markers}
                     // Fixed to the range that actually means something for a 12 V
                     // lead-acid battery. Auto-scaling to the data made a tenth of a
                     // volt of sensor noise fill the frame and pushed the
@@ -1950,7 +2090,7 @@ export default function VehicleScreen() {
                 plain
                 title="Open-circuit voltage"
                 methods={ocvMethods(restCurve, { ongoing: restCurveOngoing, voltsCalibrated: restVoltsCal, chem: chemOk ? chem : null })}
-                hint={`Each predicts the voltage 12 hours after ${ocvHorizonText(restStop?.stopObserved === true)} - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest${restCurveOngoing ? ' so far' : ', where its log ends'}. Compare each only with the measured row in its own space; the flooded curve runs about 8 mV per 1% charge. Tap a row for what each assumes.`}
+                hint={`Each predicts the voltage 12 hours after ${ocvHorizonText(restStop?.stopObserved === true)} - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest${restCurveOngoing ? ' so far' : ', where its log ends'}. Compare each only with the measured row in its own space; ${ocvSlopeHint(chemOk ? chem : null)}. Tap a row for what each assumes.`}
               />
             ) : null}
 
@@ -2323,12 +2463,14 @@ function ViaWifiCard({ view, refreshError, cal, tempStuck }: {
  * band and the alternator floor then take their unknown-temperature forms,
  * never a stuck sensor's value.
  */
-function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh }: {
+function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh, chemistry }: {
   telemetry: NonNullable<ReturnType<typeof useApp.getState>['telemetry']>;
   zeroed: number | null | undefined;
   cal: OffsetCal;
   tempC: number | null;
   ratedAh: number | null;
+  /** E45: the battery's chemistry; an AGM gets a note that the healthy band shown is not an AGM's charging target. */
+  chemistry?: Chemistry | null;
 }) {
   const t = useTheme();
   const running = (telemetry.flags & TFlag.ENGINE_RUNNING) !== 0;
@@ -2382,6 +2524,12 @@ function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh }: {
       {altBad ? (
         <Caption style={{ marginTop: space.sm, color: t.watch }}>
           Charging voltage is outside the healthy {lowFloor.toFixed(2)}–{ALTERNATOR_OK.max} V band.
+        </Caption>
+      ) : null}
+      {/* E45: the band above is any alternator's; an AGM is charged higher (the AGM advisory's AGM_ADVISORY.chargeV). */}
+      {running && charging && chemistry === Chemistry.AGM && volts != null && volts < AGM_ADVISORY.chargeV ? (
+        <Caption style={{ marginTop: space.sm }}>
+          {`An AGM battery is normally charged at ${AGM_ADVISORY.chargeV.toFixed(1)} V or more when the monitor is ${AGM_ADVISORY.coolMaxC} °C or cooler; ${volts.toFixed(2)} V keeps it running but may not bring it to full.`}
         </Caption>
       ) : null}
       {caveat ? <Caption style={{ marginTop: space.sm }}>{caveat}</Caption> : null}

@@ -8,9 +8,13 @@ import { markCrankContext, markFrozenTemps } from '../../lib/tempHealth';
 import { useApp } from '../../state/store';
 import { boardOf } from '../../state/fleetSort';
 import { deviceTimeline } from '../../state/fleetHealth';
+import { loadPastBatteries } from '../../lib/pastBatteries';
 import { CFlag, Chemistry, type CrankEvent } from '../../device/contract';
-import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank, type ResistanceTrendPoint } from '../../domain/estimation';
-import { crankDqExcludedBy, crankRExcludedBy, dqWindowWords, resistanceChartSeries } from '../../domain/history';
+import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank, type RestedAnchor, type ResistanceTrendPoint } from '../../domain/estimation';
+import {
+  batteryChartNote, batteryMarkers, crankDqExcludedBy, crankRExcludedBy, dqWindowWords, inSpan, resistanceAcrossBatteries,
+  resistanceChartSeries, type BatteryCount, type BatterySpan,
+} from '../../domain/history';
 import { crankShown, crankTierHint, LOADED_START_MARK } from '../../domain/crankShown';
 import { recordIsNotAStart } from '../../domain/looseStarts';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
@@ -44,8 +48,11 @@ export function historyCountLabel(n: number, limit: number = HISTORY_LIMIT, notS
 /** The history list's sentence when the data-quality marks could not be read (fail closed, review round 5). */
 export const HISTORY_MARKS_FAILED_TEXT = 'Not graded: the data-quality marks for these starts could not be read, so which of them fall in a window excluded for crank resistance is unknown. No resistance chart and no resistance on any row until they can be.';
 
-/** A start and the board that recorded it: seq is only unique per board. */
-type BoardCrank = GradedCrank & { deviceId: string };
+/** A start and the board that recorded it: seq is only unique per board. E45 A3: and the battery it belongs to, when the vehicle has had more than one. */
+type BoardCrank = GradedCrank & { deviceId: string; batteryId?: string };
+
+/** An earlier battery's anchors and chemistry, for grading its starts on its own (E45 A3). */
+interface PastGrade { anchors: RestedAnchor[]; chemistry: Chemistry }
 
 export default function HistoryScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -76,6 +83,10 @@ export default function HistoryScreen() {
   const [haveWave, setHaveWave] = useState<Set<string>>(new Set());
   const [verdicts, setVerdicts] = useState<Map<string, boolean | null>>(new Map());
   const [fetching, setFetching] = useState<number | null>(null);
+  // E45 A3: the vehicle's batteries as spans (empty with one battery) and each earlier battery's own anchors and chemistry.
+  const [spans, setSpans] = useState<BatterySpan[]>([]);
+  const [pastGrades, setPastGrades] = useState<Map<string, PastGrade>>(new Map());
+  const [pastFailed, setPastFailed] = useState(false);
 
   // ⚠️ THE SUMMARY AND THE WAVEFORM ARE DIFFERENT DOWNLOADS, AND ONLY ONE IS
   // CHEAP. A crank record is 64 bytes and every new one arrives automatically;
@@ -110,17 +121,63 @@ export default function HistoryScreen() {
   const load = useCallback(async () => {
     const earlier = earlierRef.current ?? [];
     if (!deviceId && !earlier.length) return;
+    // ⚠️ E45 A3: EVERY BATTERY OF THE VEHICLE. A swap used to empty this list and its chart of the old battery's starts
+    // (Luke's Camry, 2026-11-16). With more than one battery each start is put in its battery's span: this board's
+    // strictly by battery (an earlier battery's, listCranksForBattery, cut to its span), a merged board's by time. A
+    // failed read of the earlier batteries leaves the current battery's list, and says so.
+    let spansB: BatterySpan[] = [];
+    let failedPast = false;
+    const grades = new Map<string, PastGrade>();
+    if (!summary?.movedBoard && summary?.battery && deviceId) {
+      try {
+        // lib/pastBatteries: the spans only when they end on this battery as the current one (review S2), and each
+        // earlier battery's anchors and chemistry, cut to its span (review S4/N6), read once per what they come from.
+        const read = await loadPastBatteries({
+          vehicleId: summary.vehicle.id, deviceId, currentBatteryId: summary.battery.id, earlierBoards: earlier,
+        });
+        spansB = read?.spans ?? [];
+        for (const p of read?.past ?? []) {
+          grades.set(p.battery.id, { anchors: p.anchors, chemistry: (p.battery.chemistry ?? Chemistry.Flooded) as Chemistry });
+        }
+      } catch { spansB = []; failedPast = true; }
+    }
+    const cur = summary?.battery?.id ?? null;
+    const batteryOf = new Map<string, string>();   // `${board}:${seq}` -> battery id, only with spans
     const byBoard = new Map<string, CrankEvent[]>();
     if (deviceId) {
-      byBoard.set(deviceId, summary?.movedBoard && summary.battery
+      const own = summary?.movedBoard && summary.battery
         ? await DB.listCranksForBattery(deviceId, summary.battery.id, HISTORY_LIMIT)
-        : await DB.listCranks(deviceId, HISTORY_LIMIT, summary?.battery?.id ?? null));
+        : await DB.listCranks(deviceId, HISTORY_LIMIT, cur);
+      if (spansB.length && cur) for (const c of own) batteryOf.set(`${deviceId}:${c.seq}`, cur);
+      const past: CrankEvent[] = [];
+      for (const sp of spansB) {
+        if (sp.batteryId === cur) continue;
+        try {
+          const rows = (await DB.listCranksForBattery(deviceId, sp.batteryId, HISTORY_LIMIT)).filter((c) => inSpan(c.epochS, sp));
+          for (const c of rows) batteryOf.set(`${deviceId}:${c.seq}`, sp.batteryId);
+          past.push(...rows);
+        } catch { failedPast = true; }
+      }
+      byBoard.set(deviceId, [...own, ...past]);
     }
     for (const b of earlier) {
-      // Not the old battery's starts, once this car has a new one: the same rule as the headline (fleetHealth).
+      // Not the old battery's starts, once this car has a new one: the same rule as the headline (fleetHealth). With
+      // every battery shown (E45 A3), each start goes to the battery whose span holds it instead.
       const fromS = summary?.battery?.installed_at ?? 0;
-      byBoard.set(b.deviceId, [...(byBoard.get(b.deviceId) ?? []),
-        ...(await DB.listCranksForBatteries(b.deviceId, b.batteryIds, HISTORY_LIMIT)).filter((c) => (c.epochS ?? 0) >= fromS)]);
+      const listed = await DB.listCranksForBatteries(b.deviceId, b.batteryIds, HISTORY_LIMIT);
+      const kept = spansB.length && !failedPast
+        ? listed.filter((c) => {
+          const sp = spansB.find((x) => inSpan(c.epochS, x));
+          if (sp) batteryOf.set(`${b.deviceId}:${c.seq}`, sp.batteryId);
+          return sp != null;
+        })
+        : listed.filter((c) => (c.epochS ?? 0) >= fromS);
+      byBoard.set(b.deviceId, [...(byBoard.get(b.deviceId) ?? []), ...kept]);
+    }
+    if (failedPast && spansB.length && deviceId) {
+      // The current battery's starts only, as before.
+      byBoard.set(deviceId, (byBoard.get(deviceId) ?? []).filter((c) => batteryOf.get(`${deviceId}:${c.seq}`) === cur));
+      spansB = [];
     }
     let failed = false;
     let rows: BoardCrank[] = [];
@@ -137,12 +194,18 @@ export default function HistoryScreen() {
         const deviceCranks = (await DB.listCranks(board, 100_000)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
         marked = await markCrankContext(board, frozen, { timeline, deviceCranks });
       } catch { marked = frozen; failed = true; }
-      rows.push(...marked.map((c) => ({ ...c, deviceId: board })));
+      rows.push(...marked.map((c) => {
+        const bid = spansB.length ? batteryOf.get(`${board}:${c.seq}`) : undefined;
+        return { ...c, deviceId: board, ...(bid ? { batteryId: bid } : {}) };
+      }));
     }
-    if (earlier.length) rows = rows.sort((x, y) => (y.epochS ?? 0) - (x.epochS ?? 0) || y.seq - x.seq).slice(0, HISTORY_LIMIT);
+    if (earlier.length || spansB.length) rows = rows.sort((x, y) => (y.epochS ?? 0) - (x.epochS ?? 0) || y.seq - x.seq).slice(0, HISTORY_LIMIT);
     // ⚠️ UNMARKED CRANKS HAVE NO dqKinds, SO EVERY WINDOW CHECK WOULD PASS THEM (B4.2 review round 5): the chart
     // would plot ground-test starts and the rows would print their R. Withhold both instead.
     setMarksFailed(failed);
+    setSpans(spansB);
+    setPastGrades(grades);
+    setPastFailed(failedPast);
     setCranks(rows);
     setLoaded(true);
     const have = new Set<string>();
@@ -186,28 +249,37 @@ export default function HistoryScreen() {
   // every render (a row's "Getting…" or a verdict landing re-rendered the whole list and re-graded 300 starts).
   const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const crankAnchors = summary?.crankAnchors;
+  const curBatteryId = summary?.battery?.id ?? null;
   const graded = useMemo(() => {
-    const points: ResistanceTrendPoint[] = [];
+    const byBattery = new Map<string, ResistanceTrendPoint[]>();
     let refusedN = 0;
     let noRN = 0;
     for (const board of new Set(cranks.map((c) => c.deviceId))) {
       // seq is only unique per board, so each is counted on its own. summary.crankAnchors already holds every board's.
-      const rows = cranks.filter((c) => c.deviceId === board);
-      const anchors = crankAnchors ?? [];
-      const boardChem = (board === deviceId ? chem : earlierBoards?.find((b) => b.deviceId === board)?.chemistry ?? chem) as Chemistry;
-      const pts = marksFailed ? [] : resistanceTrendPoints(rows, { chemistry: boardChem, anchors });
-      points.push(...pts);
-      const starts = rows.filter((c) => c.epochS != null && !notAStart(c));
-      const plotted = new Set(pts.map((p) => p.seq));
-      const refused = starts.filter((c) => !plotted.has(c.seq)
-        && measurementRefusal(c, boardChem, restedAnchorBefore(anchors, c.epochS)) != null).length;
-      refusedN += refused;
-      noRN += starts.filter((c) => !plotted.has(c.seq)).length - refused;
+      // E45 A3: and each battery on its own - an earlier battery's starts with its own anchors and chemistry.
+      for (const bid of new Set(cranks.filter((c) => c.deviceId === board).map((c) => c.batteryId ?? ''))) {
+        const rows = cranks.filter((c) => c.deviceId === board && (c.batteryId ?? '') === bid);
+        const past = bid && bid !== curBatteryId ? pastGrades.get(bid) : undefined;
+        const anchors = past ? past.anchors : crankAnchors ?? [];
+        const boardChem = (past ? past.chemistry
+          : board === deviceId ? chem : earlierBoards?.find((b) => b.deviceId === board)?.chemistry ?? chem) as Chemistry;
+        const pts = marksFailed ? [] : resistanceTrendPoints(rows, { chemistry: boardChem, anchors });
+        byBattery.set(bid, [...(byBattery.get(bid) ?? []), ...pts]);
+        const starts = rows.filter((c) => c.epochS != null && !notAStart(c));
+        const plotted = new Set(pts.map((p) => p.seq));
+        const refused = starts.filter((c) => !plotted.has(c.seq)
+          && measurementRefusal(c, boardChem, restedAnchorBefore(anchors, c.epochS)) != null).length;
+        refusedN += refused;
+        noRN += starts.filter((c) => !plotted.has(c.seq)).length - refused;
+      }
     }
-    const chart = resistanceChartSeries(points);
+    const chart: { points: ReturnType<typeof resistanceChartSeries>['points']; segments: string[]; counts: BatteryCount[] } = spans.length
+      ? resistanceAcrossBatteries(spans.map((span) => ({ span, points: byBattery.get(span.batteryId) ?? [] })))
+      : { ...resistanceChartSeries([...byBattery.values()].flat()), counts: [] };
     const trend = chart.points;
     return { chart, trend, refusedN, noRN, restedN: trend.filter((p) => p.rested).length };
-  }, [cranks, marksFailed, chem, crankAnchors, earlierBoards, deviceId]);
+  }, [cranks, marksFailed, chem, crankAnchors, earlierBoards, deviceId, spans, pastGrades, curBatteryId]);
+  const markers = useMemo(() => batteryMarkers(spans), [spans]);
 
   // ⚠️ HIDDEN, NOT DELETED (Chris, 2026-11-05). A record that was never a start (733a #79-84) stays in the database
   // and one tap away; it just does not sit in the list of starts or inflate its count.
@@ -246,8 +318,12 @@ export default function HistoryScreen() {
   //
   // Drawing it is still right - seeing the spread is useful - but the copy has
   // to say which of the two it is showing.
+  // E45 A3: one battery's span - two batteries' starts side by side are not a longer record of either.
   const trendSpanDays = trend.length > 1
-    ? (trend[trend.length - 1].t - trend[0].t) / 86400
+    ? Math.max(...[...new Set(trend.map((p) => p.batteryId ?? ''))].map((b) => {
+      const ts = trend.filter((p) => (p.batteryId ?? '') === b).map((p) => p.t);
+      return (Math.max(...ts) - Math.min(...ts)) / 86400;
+    }))
     : 0;
   const trendIsWear = trendSpanDays >= WEAR_TREND_MIN_DAYS;
 
@@ -280,7 +356,8 @@ export default function HistoryScreen() {
             <View style={{ marginBottom: space.md }}>
               <SectionHeader title="Internal resistance over time (at 25 °C)" />
               <Card>
-                <ResistanceChart points={trend} width={chartW} color={t.watch} />
+                <ResistanceChart points={trend} width={chartW} color={t.watch} markers={markers} />
+                {pastFailed ? <Caption style={{ marginTop: space.sm, color: t.watch }}>This car's earlier batteries could not be read, so this shows the current battery only.</Caption> : null}
                 {/* ⚠️ NOT BEHIND THE TOGGLE: a start missing from the chart is not something the line can say. */}
                 {refusedN > 0 || noRN > 0 ? (
                   <Caption style={{ marginTop: space.sm }}>
@@ -301,12 +378,13 @@ export default function HistoryScreen() {
                       Season and soak still move R25, and the Lukesmobile three-week rise was
                       that and no measurable wear. The end-of-life card is where a trend is judged. */}
                   {trendIsWear
-                    ? `These ${trend.length} starts span ${Math.round(trendSpanDays)} days. A start after a long cold soak still reads `
+                    ? `${chart.counts.length > 1 ? `One battery's starts here span at most ${Math.round(trendSpanDays)} days` : `These ${trend.length} starts span ${Math.round(trendSpanDays)} days`}. A start after a long cold soak still reads `
                       + 'higher than a warm restart, and the season moves it, so a rise over weeks is not wear on its own. Wear shows as a '
                       + 'rise that persists at matching temperatures over months; the end-of-life card says when there is one.'
-                    : `These ${trend.length} starts span ${trendSpanDays < 1 ? 'less than a day' : `${Math.round(trendSpanDays)} days`}, `
+                    : `${chart.counts.length > 1 ? "One battery's starts here span at most" : `These ${trend.length} starts span`} ${trendSpanDays < 1 ? 'less than a day' : `${Math.round(trendSpanDays)} days`}, `
                       + 'which is far too short to show wear: what the line shows is the scatter between starts. '
                       + 'Wear shows only as a rise that persists over months at matching temperatures.'}
+                  {chart.counts.length > 1 ? ` ${batteryChartNote(chart.counts, 'resistance')}` : ''}
                 </Caption>
                 </MoreText>
               </Card>
@@ -350,12 +428,17 @@ export default function HistoryScreen() {
           // null means no waveform, which means no verdict: render nothing.
           const weak = verdicts.get(`${item.deviceId}:${item.seq}`) ?? null;
           return (
-            <Card onPress={() => router.push(`/crank/${item.deviceId}:${item.seq}?vehicle=${id}`)} style={{ paddingVertical: space.md }}>
+            <Card onPress={() => router.push(`/crank/${item.deviceId}:${item.seq}?vehicle=${id}${item.batteryId && item.batteryId !== curBatteryId ? `&battery=${item.batteryId}` : ''}`)} style={{ paddingVertical: space.md }}>
               <Row style={{ justifyContent: 'space-between' }}>
                 <View style={{ flex: 1 }}>
                   <Text style={[T.body, { color: t.text, fontWeight: '600' }]}>
                     {item.epochS ? new Date(item.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : crankIdentityText(item)}
                   </Text>
+                  {item.batteryId && item.batteryId !== curBatteryId ? (
+                    <Caption testID="history-row-past-battery" style={{ color: t.textDim }}>
+                      {spans.find((sp) => sp.batteryId === item.batteryId)?.label ?? 'Previous battery'}
+                    </Caption>
+                  ) : null}
                   <Caption>
                     {fault ? 'Not a start - a monitor fault (current read into the battery)'
                       : partial ? 'Partly recorded - the monitor missed part of this event, so its dip and current are not this start\'s'

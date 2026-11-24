@@ -93,6 +93,14 @@ async function seedFleet(h: StoreHarness) {
     device_id: CAR, vehicle_id: VEH, firmware: '0.46.0', hardware: 'V2', transport: 'ble',
     peripheral_id: PID, last_seen_at: 1_000,
   });
+  // E45: a CAR by the fleet's own rows has an engine start stored (every phone pulls crank_events). A board with
+  // none is a bench board (the chamber board 1c8f5733ce6a): no geofence, no route session (routeEligibility).
+  await h.DB.insertCranks(CAR, null, [{
+    seq: 1, uptimeMs: 1, epochS: 1_794_700_000, vRest: 12.4, vMin: 9.6, iPeak: -600, durationMs: 900, rInt: 0.006,
+    ccaEst: 560, tempC: 25, sampleCount: 4000, bucketMs: 0.256, vMax: 12.6, iMax: 1, iAtVmin: -600, tVminMs: 0,
+    tIpeakMs: 0, tRecoverMs: 500, tCatchMs: null, prePoints: 900, flags: 0,
+  }]);
+  board.crankCount = 1;                                        // the board's own count agrees: no crank pull is due
 }
 
 function fixAt(p: { lat: number; lng: number }, speed: number) {

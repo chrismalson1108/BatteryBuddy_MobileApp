@@ -8,8 +8,21 @@
  * rest of 733a. That car wakes at about +0.5, +5.0, +7.0 and +9.5 h after
  * key-off; each wake of 0.5 A or more restarts the board's rest clock, so its
  * 12-hour readings arrived 17-22 h after the engine stopped (6 in 21 days).
- * The board's log has the rest of the curve, so the later readings come from
- * there.
+ * (That is firmware before 0.47.0; see the next paragraph.) The board's log
+ * has the rest of the curve, so the later readings come from there.
+ *
+ * ⚠️ FROM FIRMWARE 0.47.0 A 12-HOUR READING'S rested_s IS QUIET TIME, NOT A
+ * REST START (E45, firmware ocvw::RestClock). A short parked wake (engine off,
+ * <= 15 min, <= 0.5 Ah, <= 2 A mean, discharge only, <= 1 Ah per rest) PAUSES
+ * the 12-hour clock instead of restarting it, and the reading needs 2 h of
+ * quiet since the last wake. Its rested_s is the quiet total: 43,200 s or a
+ * little more, and far more for a second 12-hour reading after a later wake.
+ * epoch - rested_s is then NOT when the rest began (it is late by every wake),
+ * and V0/V1/V2 belong to the windows after the LAST wake, not after the stop
+ * (the firmware publishes them as NaN when a wake was carried). So such a
+ * reading is classified with quietClockFirmware / isBoard12hRestedS, placed by
+ * the log's own period, and its windows are carried only to the quiet stretch
+ * of the log they match (quietClockReading).
  *
  * ⚠️ AND A READING AT A TEMPERATURE NOBODY MEASURED HAS NO PERCENTAGE (plan
  * B1.6, D6). Best.tempValid is false when its temperature is missing, when
@@ -23,8 +36,8 @@
  * phone syncs, erases it. The log keeps the curve, and averaging it over the
  * board's own windows reproduces the board's V0/V1/V2 to within a millivolt,
  * so a lost reading is REBUILT with the board's own rules - and always
- * labelled as one. A reading the board REFUSED is never rebuilt into one: see
- * fateOf.
+ * labelled as one. A reading the board REFUSED (or withdrew, or held back) is
+ * never rebuilt into one: see fateDetail.
  *
  * ⚠️ NOTHING HERE IS STORED. Like ocvFit.ts, every entry is recomputed from
  * what the board sent (estimator_state, ocv_readings) and logged (samples), so
@@ -39,6 +52,7 @@ import { MIN_PLAUSIBLE_VOLTS } from './plausibility';
 import { LOG_GAP_S, TRUE_REST_S } from './restClock';
 import { emaAt, ocvEma } from './ocvEma';
 import { frozenRuns, ocvTempValid } from './frozenTemp';
+import { firmwareAtLeast } from './resetReason';
 import {
   OCV_LOAD_MERGE_S, OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_SHUTDOWN_S, OCV_WINDOWS_MIN, boardSettledBranch,
 } from './ocvFit';
@@ -65,6 +79,13 @@ export interface BoardOcv {
   v0: number | null; v1: number | null; v2: number | null;
   /** The 65-minute prediction, kept even once a 12-hour reading supersedes it. */
   extrapolated: number | null;
+  /**
+   * The firmware the phone recorded for the board when it first read this
+   * reading (estimator_state.firmware, schema v22; DB.listBoardOcv). Null or
+   * absent: not known. Decides what a 12-hour reading's rested_s means
+   * (quietClockReading).
+   */
+  firmware?: string | null;
 }
 
 /**
@@ -72,7 +93,11 @@ export interface BoardOcv {
  * method (isPhoneSocMethod) is never read as the board's, whatever its
  * rested_s says.
  */
-export interface StoredOcv { epoch_s: number; volts: number; temp_c: number | null; rested_s: number; soc_method?: string | null }
+export interface StoredOcv {
+  epoch_s: number; volts: number; temp_c: number | null; rested_s: number; soc_method?: string | null;
+  /** ocv_readings.firmware (v22): the board's firmware when the row was written. Null / absent: not known. */
+  firmware?: string | null;
+}
 
 /**
  * The soc_method a phone-written live row carries from B3.2 (plan B3.2: "a
@@ -90,7 +115,14 @@ export function isPhoneSocMethod(m: string | null | undefined): boolean {
  * by (reboots, last_ocv_epoch), with the first and last read of each group
  * (DB.listBoardOcvReads). ocv_epoch 0 = no reading held.
  */
-export interface BoardRead { reboots: number | null; ocv_epoch: number; first_read: number; last_read: number }
+export interface BoardRead {
+  reboots: number | null; ocv_epoch: number; first_read: number; last_read: number;
+  /**
+   * The board's firmware at those reads (estimator_state.firmware, v22). One
+   * value per uptime - an update reboots the board. Null / absent: not known.
+   */
+  firmware?: string | null;
+}
 
 /* ------------------------------------------------------------ constants */
 
@@ -120,10 +152,108 @@ const SHUTDOWN_S = OCV_SHUTDOWN_S;
 const GETTING_IN_S = 3 * 60;
 /** Slack between the board's own rest start and the log's. */
 const START_SLACK_S = 5 * 60;
+/**
+ * E45: how far two readings' quiet spans may miss each other and still be one
+ * park, with no log to say (buildRests' orphan grouping). The board's own clock
+ * stamps both, so only its pass timing separates them; a drive between two
+ * parks lasts longer than this.
+ */
+const SPAN_SLACK_S = 60;
 /** A board reading's time against an ocv_readings row's: the same reading if this close. */
 const SAME_READING_S = 2;
 /** ocv_readings rows the board wrote carry these rest lengths (OcvWindows.h). */
 const BOARD_65_S = WINDOWS_END_S;
+
+/* ------------------------------------------ the 12-hour clock from firmware 0.47.0 */
+
+/**
+ * The first firmware whose 12-hour reading carries the rest clock's QUIET
+ * time in rested_s (E45 F1, firmware ocvw::RestClock): a short parked wake
+ * pauses the clock instead of restarting it. Before it a 12-hour reading's
+ * rested_s was the uninterrupted rest, 43,200-43,201 s.
+ */
+export const QUIET_CLOCK_FIRMWARE = '0.47.0';
+
+/**
+ * Does this firmware count a 12-hour reading's rest as quiet time with short
+ * wakes left out? True / false, or null when the version is not known (the
+ * caller decides which side is safe for its own question).
+ */
+export function quietClockFirmware(firmware: string | null | undefined): boolean | null {
+  return firmwareAtLeast(firmware, QUIET_CLOCK_FIRMWARE);
+}
+
+/**
+ * The shortest rested_s a 0.47.0+ board 12-hour row carries: the board's
+ * 43,200 s less the same 60 s the older +-60 s match allowed. There is no
+ * upper limit on that firmware: the quiet total runs on past 12 h when a
+ * later wake lets a second 12-hour reading publish.
+ */
+export const BOARD_12H_MIN_S = TRUE_REST_S - 60;
+
+/**
+ * Is an ocv_readings row with this rest length the shape of the board's
+ * 12-hour reading? Firmware before 0.47.0, or not known: within 60 s of
+ * 43,200 s, as before. 0.47.0 and later: 43,140 s or more.
+ *
+ * ⚠️ ONLY THE SHAPE. A row is the board's only when no phone method wrote it
+ * and no phone read the board around it (buildRests, OCV-10); this decides
+ * only which board method a board-shaped row is. A firmware this phone never
+ * recorded keeps the +-60 s rule, so an old phone row of 50,000 s is never
+ * promoted to the board's measurement.
+ */
+export function isBoard12hRestedS(restedS: number, firmware: string | null | undefined): boolean {
+  if (!Number.isFinite(restedS)) return false;
+  if (Math.abs(restedS - TRUE_REST_S) <= 60) return true;
+  return quietClockFirmware(firmware) === true && restedS >= BOARD_12H_MIN_S;
+}
+
+/**
+ * Is this the board's 12-hour reading on the quiet clock - firmware 0.47.0 or
+ * later, or a rested_s only that clock can give (over 43,260 s: before 0.47.0
+ * the board published at the first pass past 43,200 s, so 43,200-43,201)?
+ * Then epoch - rested_s is not when its rest began, and its windows are not
+ * the windows after the stop. The rested_s test also covers a board flashed
+ * with the new rest clock before its version said so. A reading of older or
+ * unknown firmware at 43,200 s keeps the old meaning, so the history recorded
+ * before v22 reads exactly as before.
+ */
+export function quietClockReading(b: Pick<BoardOcv, 'method' | 'rested_s' | 'firmware'>): boolean {
+  if (b.method !== OcvMethod.TrueRested) return false;
+  return quietClockFirmware(b.firmware) === true || b.rested_s > TRUE_REST_S + 60;
+}
+
+/**
+ * What the diagnostics screen calls a reading's rested_s (lastOcvRestedS):
+ * on 0.47.0+ a 12-hour reading's rested_s is quiet time with short wakes left
+ * out, not one uninterrupted rest.
+ */
+export function restBehindReadingLabel(method: number | null | undefined, firmware: string | null | undefined): { k: string; suffix: string } {
+  return method === OcvMethod.TrueRested && quietClockFirmware(firmware) === true
+    ? { k: 'Quiet time behind that reading', suffix: ' (short wakes excluded)' }
+    : { k: 'Rest behind that reading', suffix: '' };
+}
+
+/*
+ * The firmware's RestClock rule (OcvWindows.h, 0.47.0), mirrored on LOGGED rows
+ * for the wake note only - never for a number. The board judges every 50 ms
+ * pass; the log keeps a row every 10-60 s, so this is the log's account of
+ * what the board would have done, and every sentence built on it says so.
+ */
+/** A wake longer than this ends the rest (kWakeMaxMs). */
+export const WAKE_MAX_S = 15 * 60;
+/** A wake carrying more than this ends the rest (kWakeMaxAh). */
+export const WAKE_MAX_AH = 0.5;
+/** A wake averaging more than this over its loaded rows ends the rest (kWakeMaxMeanA). */
+export const WAKE_MAX_MEAN_A = 2;
+/** The wakes of one rest may carry this much between them (kRestMaxWakeAh). */
+export const REST_MAX_WAKE_AH = 1;
+/** Quiet this long closes a wake (kWakeCloseMs). */
+const WAKE_CLOSE_S = 60;
+/** The 12-hour reading needs this much quiet since the last wake (kQuietAfterWakeMs). */
+export const QUIET_AFTER_WAKE_S = 2 * 3600;
+/** The classifier's engine-on hold: a load this soon after the stop ends the rest (Classifier::engineOn). */
+const ENGINE_HOLD_S = 120;
 /**
  * OCV-10: a phone read of the board this soon after a stored row (or during
  * the rest it closed) would have carried the board's reading if the board
@@ -278,12 +408,86 @@ export interface Reading65 {
    *   'replaced'  - same uptime, but already holding a NEWER reading: any
    *                 reading for this stretch was overwritten before a sync.
    *   'restarted' - the board restarted before any phone read it again.
+   *   'withdrawn' - same uptime: the first reads after the 65 minutes held
+   *                 NO reading, the run of reads just before them held one,
+   *                 and no read between the stretch's start and its 65
+   *                 minutes was empty - the board withdrew its readings
+   *                 (firmware 0.47.0+ does on a battery install-date change).
+   *                 Whether it measured this stretch cannot be told, and a
+   *                 withdrawn reading may predate the change: NO reading here,
+   *                 the logged windows for reference only.
+   *   'held'      - same uptime, still holding THIS park's 12-hour reading
+   *                 (firmware 0.47.0+): the board keeps a park's 12-hour
+   *                 reading for the rest of the park and publishes no later
+   *                 65-minute result. NO reading here.
    *   'unknown'   - no phone read the board after it.
+   * A rebuilt number is shown only for 'replaced', 'restarted' and 'unknown'.
    */
   boardFate: BoardFate | null;
 }
 
-export type BoardFate = 'refused' | 'replaced' | 'restarted' | 'unknown';
+export type BoardFate = 'refused' | 'replaced' | 'restarted' | 'withdrawn' | 'held' | 'unknown';
+
+/** Fates whose stretch is rebuilt into a number from the log (labelled as rebuilt), and why the board's own result is missing. */
+const FATE_TEXT: Record<'restarted' | 'replaced' | 'unknown', string> = {
+  restarted: 'the board restarted before a phone read it',
+  replaced: 'a later reading replaced it before a phone synced',
+  unknown: 'no phone read the board afterwards',
+};
+
+/** A fate that gives a stretch NO number, whatever the logged readings make of it. */
+const NO_NUMBER_FATES: ReadonlySet<BoardFate> = new Set<BoardFate>(['refused', 'withdrawn', 'held']);
+
+/** One estimator_state read, as DB.listBoardOcvReads selects it: what the board held, and when. */
+export interface BoardReadRow { reboots: number | null; ocv_epoch: number; read_at: number; firmware: string | null }
+
+/**
+ * The reads, collapsed into RUNS: consecutive reads (in read_at order) of one
+ * uptime holding the same reading (DB.listBoardOcvReads).
+ *
+ * ⚠️ RUNS, NOT ONE GROUP PER (uptime, reading) (E45 review R-RC A-1). Before
+ * firmware 0.47.0 an uptime only ever went from no reading to a reading and on
+ * to newer ones, so each (reboots, ocv_epoch) was one contiguous run anyway
+ * (cfae, ce4a, 733a and 50692 give identical groups and runs). From 0.47.0 the
+ * board can WITHDRAW its reading and hold none again in the same uptime; one
+ * group of every empty read would then span the whole uptime and stand for
+ * reads that were not made when it says. A board whose reboot counter was reset
+ * by a reflash (ce6a: 1..38 on 0.37-0.39, then 1..6 on 0.46.0) also no longer
+ * has two uptimes merged into one group. Reads with no reboot count keep one
+ * group per reading, as before (nothing reads them as runs).
+ *
+ * `firmware`: the highest version among the run's reads, compared as numbers
+ * (one uptime runs one firmware; reads written before v22 have none).
+ */
+export function readRuns(rows: readonly BoardReadRow[]): BoardRead[] {
+  const sorted = [...rows].filter((r) => Number.isFinite(r.read_at)).sort((x, y) => x.read_at - y.read_at);
+  const out: BoardRead[] = [];
+  const keepFw = (a: string | null | undefined, b: string | null | undefined) =>
+    !a ? (b ?? null) : !b ? a : firmwareAtLeast(b, a) === true && firmwareAtLeast(a, b) !== true ? b : a;
+  let run: BoardRead | null = null;
+  const nullGroups = new Map<number, BoardRead>();
+  for (const r of sorted) {
+    const ep = r.ocv_epoch ?? 0;
+    if (r.reboots == null) {
+      const g = nullGroups.get(ep);
+      if (g) { g.last_read = r.read_at; g.firmware = keepFw(g.firmware, r.firmware); }
+      else {
+        const n: BoardRead = { reboots: null, ocv_epoch: ep, first_read: r.read_at, last_read: r.read_at, firmware: r.firmware ?? null };
+        nullGroups.set(ep, n);
+        out.push(n);
+      }
+      continue;
+    }
+    if (run && run.reboots === r.reboots && run.ocv_epoch === ep) {
+      run.last_read = r.read_at;
+      run.firmware = keepFw(run.firmware, r.firmware);
+    } else {
+      run = { reboots: r.reboots, ocv_epoch: ep, first_read: r.read_at, last_read: r.read_at, firmware: r.firmware ?? null };
+      out.push(run);
+    }
+  }
+  return out;
+}
 
 export type DirectKind = 'board-12h' | 'latest' | 'at-12h' | 'phone';
 
@@ -487,6 +691,122 @@ function splitAtLoads(p: Period): { stretches: Stretch[]; loads: Load[] } {
   return { stretches, loads };
 }
 
+/* ------------------------------------------- the 0.47.0 rest clock, by the log */
+
+/** What restarted the 12-hour clock (firmware ocvw::RestEnd, the ones a log can show). */
+export type RestartWhy = 'engine-hold' | 'charge' | 'wake-too-long' | 'wake-too-much' | 'wake-mean-high' | 'wakes-total';
+
+/** In words, for the wake note. */
+export const RESTART_TEXT: Record<RestartWhy, string> = {
+  'engine-hold': 'a load within two minutes of the engine stopping',
+  'charge': 'charge going into the battery',
+  'wake-too-long': 'a wake longer than 15 minutes',
+  'wake-too-much': 'a wake over 0.5 Ah',
+  'wake-mean-high': 'a wake averaging over 2 A',
+  'wakes-total': 'wakes adding up to more than 1 Ah',
+};
+
+export interface LogRestClock {
+  /**
+   * When, by the log, the board's 12-hour reading fell due: 12 h of quiet in
+   * total with tolerated wakes left out, and 2 h of quiet since the last
+   * wake. Null when it never did in this parked period.
+   */
+  readyS: number | null;
+  /** Wakes the rule carried in the rest that was running at readyS (or at the period's end). */
+  tolerated: number;
+  /** The last time the clock was restarted after it had started, and why; null when nothing restarted it. */
+  lastRestart: { atS: number; why: RestartWhy } | null;
+}
+
+/**
+ * The firmware's 0.47.0 rest clock (OcvWindows.h RestClock::update), run on a
+ * parked period's LOGGED rows, for the wake note only (never for a number).
+ * Null when the log does not hold the engine stop. A row of 0.5 A or more is a
+ * load; a load row's current counts for the time since the previous row, as
+ * the firmware counts a pass. Approximate by construction: the board judges
+ * every pass, and the log keeps one row every 10-60 s.
+ */
+export function restClockByLog(p: { engineOff: boolean; stopGapS?: number | null; rows: RestLogRow[] }): LogRestClock | null {
+  if (!p.engineOff || !p.rows.length) return null;
+  const holdUntil = p.rows[0].epoch_s - (p.stopGapS ?? 0) + ENGINE_HOLD_S;
+  let phase: 'off' | 'quiet' | 'wake' = 'off';
+  let startS = 0;
+  let pausedS = 0;
+  let lastWakeEndS: number | null = null;
+  let wakesAh = 0;
+  let tolerated = 0;
+  let wStart = 0;
+  let wAh = 0;
+  let wActive = 0;
+  let closing = false;
+  let closeStart = 0;
+  let lastRestart: LogRestClock['lastRestart'] = null;
+  const start = (t: number) => {
+    phase = 'quiet'; startS = t; pausedS = 0; lastWakeEndS = null; wakesAh = 0; tolerated = 0;
+  };
+  const end = (t: number, why: RestartWhy) => {
+    if (phase === 'off') return;   // nothing to end: the firmware's end() on Phase::Off
+    lastRestart = { atS: t, why };
+    phase = 'off';
+  };
+  let prevT: number | null = null;
+  for (const r of p.rows) {
+    const t = r.epoch_s;
+    const dt = prevT == null ? 0 : t - prevT;
+    const last = prevT ?? t;
+    prevT = t;
+    const amps = Number.isFinite(r.amps) ? r.amps : NaN;
+    const load = Number.isFinite(amps) && Math.abs(amps) >= REST.currentThresholdA;
+    if (Number.isFinite(amps) && (amps >= REST.currentThresholdA || (load && amps > 0))) { end(t, 'charge'); continue; }
+    if (phase === 'off') {
+      if (!load) start(t);
+      continue;
+    }
+    if (phase === 'quiet') {
+      if (!load) {
+        const due = Math.max(startS + pausedS + TRUE_REST_S, (lastWakeEndS ?? startS) + QUIET_AFTER_WAKE_S);
+        if (due <= t) return { readyS: due, tolerated, lastRestart };
+        continue;
+      }
+      if (t < holdUntil) { end(t, 'engine-hold'); continue; }
+      phase = 'wake'; wStart = last; wAh = 0; wActive = 0; closing = false; closeStart = 0;
+    } else if (!load && !closing) {
+      closing = true; closeStart = t;
+    }
+    if (load) {
+      if (t < holdUntil) { end(t, 'engine-hold'); continue; }
+      closing = false;
+      wActive += dt;
+      wAh += Math.abs(amps) * dt / 3600;
+    }
+    const wasClosing = closing;
+    const closeAt = closeStart;
+    const activeEnd = closing ? closeStart : t;
+    let broke: RestartWhy | null = null;
+    if (activeEnd - wStart > WAKE_MAX_S) broke = 'wake-too-long';
+    else if (wAh > WAKE_MAX_AH) broke = 'wake-too-much';
+    else if (wakesAh + wAh > REST_MAX_WAKE_AH) broke = 'wakes-total';
+    else if (closing && t - closeStart >= WAKE_CLOSE_S && wActive > 0 && wAh * 3600 / wActive > WAKE_MAX_MEAN_A) broke = 'wake-mean-high';
+    if (broke) {
+      end(t, broke);
+      // A limit broken while the closing quiet ran: that quiet is a rest of its own, begun when it began.
+      if (wasClosing) start(closeAt);
+      continue;
+    }
+    if (closing && t - closeStart >= WAKE_CLOSE_S) {
+      pausedS += closeStart - wStart;
+      lastWakeEndS = closeStart;
+      wakesAh += wAh;
+      tolerated++;
+      phase = 'quiet';
+      const due = Math.max(startS + pausedS + TRUE_REST_S, lastWakeEndS + QUIET_AFTER_WAKE_S);
+      if (due <= t) return { readyS: due, tolerated, lastRestart };
+    }
+  }
+  return { readyS: null, tolerated, lastRestart };
+}
+
 /* --------------------------------------------------------------- build */
 
 const newest = <T extends { atS: number }>(xs: T[]): T | null =>
@@ -653,24 +973,101 @@ function buildRestsInner(a: {
    * still holding 06:23. Presenting the rebuild as the reading the board
    * would have taken would be inventing one.
    */
+  // Runs of reads (readRuns), oldest first; they do not overlap in time.
   const byFirst = [...reads].filter((g) => g.reboots != null).sort((x, y) => x.first_read - y.first_read);
-  const fateOf = (startS: number, markS: number): BoardFate => {
+  /**
+   * What the reads say became of the board's measurement of a stretch that
+   * began at `startS`, judged at the first read at or after `markS`.
+   * `olderThan`: a reading held then that is older than this is "still holding
+   * an older reading" (default: the stretch's start). `heldEpoch` / `seenAt`:
+   * the reading the board held then, and the latest time that run of reads saw
+   * it (for 'refused').
+   *
+   * ⚠️ NO READING IS NOT ALWAYS NO MEASUREMENT, AND NOT ALWAYS A WITHDRAWAL
+   * (E45, review R-RC A-1). From firmware 0.47.0 the board WITHDRAWS its reading
+   * on a battery install-date change, in the same uptime. Only when the run of
+   * reads just before the first post-mark run held a reading, in the same
+   * uptime, and no read between the stretch's start and its mark was empty, is
+   * an empty read a withdrawal ('withdrawn'). An empty read during the stretch,
+   * or reads that were empty since before it, mean the board refused it, as
+   * before 0.47.0. Neither fate gives a number.
+   */
+  const fateDetail = (startS: number, markS: number, olderThan = startS)
+    : { fate: BoardFate; heldEpoch: number | null; seenAt: number | null } => {
+    const none = (fate: BoardFate) => ({ fate, heldEpoch: null, seenAt: null });
     // The board's uptime when the stretch began: the latest observation before it.
     let before: number | null = null;
     for (const g of byFirst) if (g.first_read <= startS) before = g.reboots;
-    if (before == null) return 'unknown';
+    if (before == null) return none('unknown');
     let restarted = false;
-    for (const g of byFirst) {
+    for (let i = 0; i < byFirst.length; i++) {
+      const g = byFirst[i];
       if (g.last_read < markS) continue;
       if (g.reboots === before) {
-        if (g.ocv_epoch < startS) return 'refused';
-        return 'replaced';
+        if (g.ocv_epoch === 0) {
+          const prev = i > 0 ? byFirst[i - 1] : null;
+          const emptyInStretch = byFirst.some((h) => h.reboots === before && h.ocv_epoch === 0
+            && h.first_read < markS && h.last_read >= startS);
+          if (g.first_read >= markS && prev && prev.reboots === before && prev.ocv_epoch > 0 && !emptyInStretch) {
+            return none('withdrawn');
+          }
+        }
+        if (g.ocv_epoch < olderThan) return { fate: 'refused', heldEpoch: g.ocv_epoch, seenAt: g.last_read };
+        return { fate: 'replaced', heldEpoch: g.ocv_epoch, seenAt: g.last_read };
       }
       if (g.reboots! > before) restarted = true;
     }
-    return restarted ? 'restarted' : 'unknown';
+    return none(restarted ? 'restarted' : 'unknown');
+  };
+  /**
+   * The firmware the board ran at `t`: the reads of the latest uptime that
+   * began by then (one firmware per uptime), else the first read after it.
+   * Null when no read recorded one.
+   */
+  const firmwareAt = (t: number): string | null => {
+    let fw: string | null = null;
+    for (const g of byFirst) if (g.first_read <= t && g.firmware) fw = g.firmware;
+    return fw ?? byFirst.find((g) => g.first_read > t && g.firmware)?.firmware ?? null;
   };
   const periods = parkedPeriods(a.log);
+  /**
+   * E45: why a 0.47.0+ board left no 12-hour reading of a 12-hour park on this
+   * phone. The log's account of the firmware's rest clock (restClockByLog)
+   * says whether the rest met the rule; the reads say what became of it.
+   * Words only: nothing here makes or withholds a number.
+   */
+  const twelveHourNote = (p: Period): string => {
+    const rc = restClockByLog(p);
+    if (!rc) {
+      return 'This phone\'s log begins after the engine stopped, so it cannot say whether the rest met that rule; '
+        + 'no 12-hour reading from the board reached this phone.';
+    }
+    if (rc.readyS == null) {
+      const why = rc.lastRestart
+        ? `${RESTART_TEXT[rc.lastRestart.why]} at ${clock(rc.lastRestart.atS)} restarted it`
+        : 'its quiet time, with the wakes left out, never reached 12 hours with 2 hours since the last wake';
+      // Never checked against the reads, and the log's rows are coarser than the board's passes: a likely reason, not a proof.
+      return `By the log, ${why}, which would explain why no 12-hour reading from the board reached this phone `
+        + '(the board judges every pass; the log keeps a row every 10-60 s).';
+    }
+    const d = fateDetail(p.startS, rc.readyS, rc.readyS - START_SLACK_S);
+    const why = d.fate === 'refused'
+      ? `when a phone read the board at ${clock(d.seenAt!)}, with no restart in between, it still held an older reading: `
+        + `by the board's own passes, which see more than the log's 10-60 s rows, the rest had not completed by ${clock(d.seenAt!)}`
+      : d.fate === 'replaced'
+        ? 'when a phone next read the board it already held a later reading, which replaces a 12-hour one'
+        : d.fate === 'restarted'
+          // 0.47.0 keeps a 12-hour reading across a restart (its saved snapshot) but not the rest clock, so a restart
+          // DURING the rest is the likelier cause; the reads cannot say when it happened.
+          ? 'the board restarted before a phone read it again - most likely during the rest, since a restart starts its '
+            + 'rest clock again (a 12-hour reading already taken is kept); when it restarted cannot be told from the reads'
+          : d.fate === 'withdrawn'
+            ? 'the board withdrew its readings before a phone read it (it does when the battery\'s install date changes)'
+            : 'no phone read the board afterwards';
+    const paused = rc.tolerated ? ` (${rc.tolerated === 1 ? 'one wake' : `${rc.tolerated} wakes`} paused it)` : '';
+    return `By the log the rest met that rule at ${clock(rc.readyS)}${paused}, but no 12-hour reading from the board `
+      + `reached this phone: ${why}.`;
+  };
 
   /* ---- what the board published, de-duplicated by (time, method) ------ */
   const boardSeen = new Set<string>();
@@ -714,10 +1111,11 @@ function buildRestsInner(a: {
     const boardShaped = !byPhone && !boardReadAround(s);
     if (boardShaped && Math.abs(s.rested_s - BOARD_65_S) <= 60) {
       board.push({ epoch_s: s.epoch_s, method: null, volts: s.volts, temp_c: s.temp_c, rested_s: s.rested_s,
-        v0: null, v1: null, v2: null, extrapolated: null });
-    } else if (boardShaped && Math.abs(s.rested_s - TRUE_REST_S) <= 60) {
+        v0: null, v1: null, v2: null, extrapolated: null, firmware: s.firmware ?? null });
+    } else if (boardShaped && isBoard12hRestedS(s.rested_s, s.firmware)) {
+      // E45: on 0.47.0+ the board's 12-hour row carries its quiet time, 43,140 s and up (isBoard12hRestedS).
       board.push({ epoch_s: s.epoch_s, method: OcvMethod.TrueRested, volts: s.volts, temp_c: s.temp_c,
-        rested_s: s.rested_s, v0: null, v1: null, v2: null, extrapolated: null });
+        rested_s: s.rested_s, v0: null, v1: null, v2: null, extrapolated: null, firmware: s.firmware ?? null });
     } else if (s.rested_s >= WINDOWS_END_S) {
       phone.push(s);
     }
@@ -744,9 +1142,38 @@ function buildRestsInner(a: {
     const mine = board.filter((b) => !usedBoard.has(b) && inPeriod(b.epoch_s));
     for (const b of mine) usedBoard.add(b);
     const fmtT = (t: number) => clock(t);
+    /**
+     * ⚠️ E45: THE QUIET STRETCH A 0.47.0+ 12-HOUR READING'S WINDOWS CAME FROM.
+     * Its rested_s is quiet time, so epoch - rested_s is late by every wake, and
+     * its V0/V1/V2 are the windows after the LAST wake (the firmware publishes
+     * NaN when it carried one). They are placed only on a stretch of this log
+     * whose own windows match them within WINDOWS_AGREE_V, from that stretch's
+     * logged start - never assumed to begin at the stop. (The firmware sends
+     * finite windows only when no wake was carried, and then epoch - rested_s
+     * IS the rest start and the match finds the stretch from the stop; the
+     * match is what keeps an older build's or an edge row's windows honest.)
+     * "No stretch matched" is said only when some stretch could be compared.
+     */
+    /** Is there a stretch long and well-logged enough to compare a reading's windows with at all? */
+    const comparable = (b: BoardOcv) => stretches.some((x) => {
+      if (x.startS + WINDOWS_END_S > b.epoch_s || x.endS - x.startS < WINDOWS_END_S) return false;
+      const lw = logWindows(x.rows, x.startS);
+      return !!lw && lw.n.every((k) => k >= MIN_LOGGED_PER_WINDOW);
+    });
+    const matchStretch = (b: BoardOcv): Stretch | null => {
+      if (b.v0 == null || b.v1 == null || b.v2 == null || ![b.v0, b.v1, b.v2].every(Number.isFinite)) return null;
+      const w = [b.v0, b.v1, b.v2];
+      return stretches.find((x) => {
+        if (x.startS + WINDOWS_END_S > b.epoch_s || x.endS - x.startS < WINDOWS_END_S) return false;
+        const lw = logWindows(x.rows, x.startS);
+        return !!lw && lw.n.every((k) => k >= MIN_LOGGED_PER_WINDOW)
+          && Math.max(...w.map((v, i) => Math.abs(v - lw.v[i]))) <= WINDOWS_AGREE_V;
+      }) ?? null;
+    };
     for (const b of mine) {
-      const startB = b.epoch_s - b.rested_s;
-      const s = stretchAt(startB);
+      const quiet = quietClockReading(b);
+      const s = quiet ? matchStretch(b) : stretchAt(b.epoch_s - b.rested_s);
+      const startB = quiet ? (s ? s.startS : null) : b.epoch_s - b.rested_s;
       if (s) covered.add(s);
       if (b.method === OcvMethod.TrueRested) {
         const parked = b.epoch_s - firstS;
@@ -755,13 +1182,21 @@ function buildRestsInner(a: {
           notes.push(`The board counted ${hrs(b.rested_s)} of rest for its ${fmtT(b.epoch_s)} reading, but its own log shows `
             + `the engine running ${hrs(Math.max(0, parked))} before it - so it is shown at ${hrs(Math.max(0, parked))}.`);
         }
+        const hasWindows = [b.v0, b.v1, b.v2].every((v) => v != null && Number.isFinite(v));
+        if (quiet && !s && hasWindows && comparable(b)) {
+          notes.push(`The board's ${fmtT(b.epoch_s)} 12-hour reading carries window averages that match no quiet stretch `
+            + 'of 65 minutes or more in its log, so the 65-minute prediction it carries is not shown.');
+        }
       }
       // A 65-minute reading: the board's own, or the prediction a 12-hour row
       // still carries when the phone never saw the 65-minute one.
       const isSixtyFive = b.method == null || b.method === OcvMethod.Extrapolated || b.method === OcvMethod.SettledTerminal;
       const carried = b.method === OcvMethod.TrueRested && b.extrapolated != null && Number.isFinite(b.extrapolated)
-        && !mine.some((o) => o !== b && o.method !== OcvMethod.TrueRested && sameWindows(o, b));
+        && !mine.some((o) => o !== b && o.method !== OcvMethod.TrueRested && sameWindows(o, b))
+        // E45: a quiet-clock reading's windows are carried only to the stretch they match.
+        && (!quiet || s != null);
       if (!isSixtyFive && !carried) continue;
+      if (startB == null) continue;   // only a quiet-clock reading, and `carried` already needs its stretch
       const windows = b.v0 != null && b.v1 != null && b.v2 != null
         && [b.v0, b.v1, b.v2].every(Number.isFinite) ? [b.v0, b.v1, b.v2] as [number, number, number] : null;
       const lw = s ? logWindows(s.rows, startB) : null;
@@ -797,7 +1232,9 @@ function buildRestsInner(a: {
     }
 
     /* ---- quiet stretches the board said nothing about ----------------- */
-    const fates: Record<BoardFate, number> = { refused: 0, replaced: 0, restarted: 0, unknown: 0 };
+    const fates: Record<BoardFate, number> = { refused: 0, replaced: 0, restarted: 0, withdrawn: 0, held: 0, unknown: 0 };
+    // E45 (R-RC A-2): this park's quiet-clock 12-hour readings - from 0.47.0 the board holds one for the rest of the park.
+    const parkTwelves = mine.filter((b) => quietClockReading(b));
     for (const s of stretches) {
       if (covered.has(s) || s.endS - s.startS < WINDOWS_END_S) continue;
       const lw = logWindows(s.rows, s.startS);
@@ -805,13 +1242,16 @@ function buildRestsInner(a: {
       const verdict: Verdict = thin ? { kind: 'refused', why: 'thin' } : boardVerdict(...lw!.v);
       const at = s.startS + WINDOWS_END_S;
       const near = s.rows.find((r) => r.epoch_s >= at) ?? s.rows[s.rows.length - 1];
-      const boardFate = fateOf(s.startS, at);
+      const d = fateDetail(s.startS, at);
+      // Still holding THIS park's 12-hour reading, taken before the stretch began: the firmware's per-park hold.
+      const boardFate: BoardFate = d.fate === 'refused' && d.heldEpoch != null && parkTwelves.some((b) =>
+        Math.abs(b.epoch_s - d.heldEpoch!) <= SAME_READING_S && b.epoch_s <= s.startS) ? 'held' : d.fate;
       readings65.push({
         source: 'log', startS: s.startS, atS: at, windows: lw ? lw.v : null, logWindows: lw ? lw.v : null,
         verdict, todayVerdict: null,
-        // A stretch the board demonstrably refused gives no reading, whatever
-        // the logged readings make of it.
-        volts: verdict.kind === 'refused' || boardFate === 'refused' ? null : verdict.volts,
+        // A stretch the board demonstrably refused, withdrew or held back gives
+        // no reading, whatever the logged readings make of it.
+        volts: verdict.kind === 'refused' || NO_NUMBER_FATES.has(boardFate) ? null : verdict.volts,
         tempC: near.temp_c, method: null, aligned: null, windowsAgree: null, boardFate,
       });
       fates[boardFate]++;
@@ -823,13 +1263,22 @@ function buildRestsInner(a: {
         + 'holding an older reading. Its rules turned the curve down, so the logged windows are shown for reference and '
         + 'never used.');
     }
+    const n1 = (k: number) => (k === 1 ? 'one quiet stretch' : `${k} quiet stretches`);
+    if (fates.withdrawn) {
+      notes.push(`The board withdrew its readings before a phone read its result for ${n1(fates.withdrawn)} of 65 minutes `
+        + 'or more (firmware 0.47.0 and later does when the battery\'s install date changes). Whether it measured '
+        + `${fates.withdrawn === 1 ? 'that stretch' : 'them'} cannot be told, and a withdrawn reading may come from before the `
+        + 'change, so the logged windows are shown for reference and never used.');
+    }
+    if (fates.held) {
+      notes.push(`The board had already published its 12-hour reading for this park, and from firmware 0.47.0 it keeps `
+        + `that reading for the rest of the park, so it published no 65-minute result for ${n1(fates.held)} after it. `
+        + 'The logged windows are shown for reference and never used.');
+    }
     const rebuilt = fates.replaced + fates.restarted + fates.unknown;
     if (rebuilt) {
-      const why = [
-        fates.restarted ? 'the board restarted before a phone read it' : null,
-        fates.replaced ? 'a later reading replaced it before a phone synced' : null,
-        fates.unknown ? 'no phone read the board afterwards' : null,
-      ].filter(Boolean).join('; ');
+      const why = (['restarted', 'replaced', 'unknown'] as const)
+        .filter((f) => fates[f]).map((f) => FATE_TEXT[f]).join('; ');
       notes.push(`The board's own result for ${rebuilt === 1 ? 'one quiet stretch' : `${rebuilt} quiet stretches`} of 65 minutes or `
         + `more is not on this phone (${why}), so the app rebuilt ${rebuilt === 1 ? 'it' : 'them'} from the board's log with `
         + 'the board\'s own rules.');
@@ -894,9 +1343,19 @@ function buildRestsInner(a: {
     const has12 = direct.some((d) => d.kind === 'board-12h');
     if (wakes.length && !has12) {
       const long = lastS - firstS >= TRUE_REST_S;
-      notes.unshift(`Something drew current ${wakes.length === 1 ? 'once' : `${wakes.length} times`} while it was parked `
-        + '(the car waking itself, a door, the key). Each one restarts the board\'s rest clock'
-        + (long ? ', which is why the board never reached its 12-hour reading.' : '.'));
+      const drew = `Something drew current ${wakes.length === 1 ? 'once' : `${wakes.length} times`} while it was parked `
+        + '(the car waking itself, a door, the key).';
+      // E45: the firmware the board ran during this rest decides what a wake does to its 12-hour clock.
+      const fw = firmwareAt(firstS) ?? mine.find((b) => b.firmware)?.firmware ?? null;
+      if (quietClockFirmware(fw) === true) {
+        notes.unshift(`${drew} On this board's firmware (${QUIET_CLOCK_FIRMWARE} and later) a short wake - up to 15 minutes `
+          + 'and 0.5 Ah, drawing current only - pauses its 12-hour rest clock; a longer or heavier one, or charge going in, '
+          + 'restarts it.' + (long ? ` ${twelveHourNote(p)}` : ''));
+      } else {
+        // Before 0.47.0 (or not known): every wake of 0.5 A or more restarted the clock - today's wording.
+        notes.unshift(`${drew} Each one restarts the board's rest clock`
+          + (long ? ', which is why the board never reached its 12-hour reading.' : '.'));
+      }
     }
 
     rests.push(finish({
@@ -907,17 +1366,40 @@ function buildRestsInner(a: {
 
   /* ---- readings with no log behind them ------------------------------- */
   const orphans = board.filter((b) => !usedBoard.has(b)).sort((x, y) => x.epoch_s - y.epoch_s);
-  const groups: BoardOcv[][] = [];
+  /**
+   * ⚠️ E45: A QUIET-CLOCK 12-HOUR READING HAS NO KNOWN START. Its rested_s
+   * leaves the tolerated wakes out, so epoch - rested_s is an UPPER bound on
+   * when the rest began, and the readings of one park no longer share a start:
+   * the board's 65-minute reading after the +5 h wake begins hours after the
+   * stop and still belongs to that night. Every quiet span lies inside its own
+   * park ([epoch - rested_s, epoch] is all quiet), so a quiet-clock reading
+   * joins a group whose spans overlap its own; readings of other firmware keep
+   * the start rule exactly as before.
+   */
+  const spanStart = (b: BoardOcv) => b.epoch_s - b.rested_s;
+  const sameRest = (o: BoardOcv, b: BoardOcv) => {
+    if (sameWindows(o, b)) return true;
+    if (quietClockReading(o) || quietClockReading(b)) {
+      return spanStart(o) - SPAN_SLACK_S <= b.epoch_s && spanStart(b) - SPAN_SLACK_S <= o.epoch_s;
+    }
+    return Math.abs(spanStart(o) - spanStart(b)) <= START_SLACK_S;
+  };
+  // A quiet-clock 12-hour reading that joins two groups joins them: it spans the stretches either side of a
+  // wake, whose 65-minute readings were two groups until it came. Any other reading joins the first, as before.
+  let groups: BoardOcv[][] = [];
   for (const b of orphans) {
-    const startB = b.epoch_s - b.rested_s;
-    const g = groups.find((xs) => xs.some((o) => sameWindows(o, b) || Math.abs((o.epoch_s - o.rested_s) - startB) <= START_SLACK_S));
-    if (g) g.push(b); else groups.push([b]);
+    const hit = groups.filter((xs) => xs.some((o) => sameRest(o, b)));
+    if (!hit.length) groups.push([b]);
+    else if (!quietClockReading(b) || hit.length === 1) hit[0].push(b);
+    else groups = [...groups.filter((xs) => !hit.includes(xs)), [...hit.flat(), b]];
   }
+  groups.sort((x, y) => Math.min(...x.map((b) => b.epoch_s)) - Math.min(...y.map((b) => b.epoch_s)));
   // ⚠️ A PHONE READING WITH NO LOG STILL BELONGS TO A REST. With the log gone
   // (older than 14 days, or never synced) the only clue is time: a phone row
   // taken after a board rest began, and before the next one did, was read in
   // that rest - listing it as a rest of its own would show one night twice.
-  const groupStart = (g: BoardOcv[]) => Math.min(...g.map((b) => b.epoch_s - b.rested_s));
+  // An upper bound when the earliest is a quiet-clock 12-hour reading: no log, so the rest's times are lower bounds anyway.
+  const groupStart = (g: BoardOcv[]) => Math.min(...g.map(spanStart));
   const starts = groups.map(groupStart);
   const phoneFor = new Map<number, StoredOcv[]>();
   for (const s of phone) {
@@ -941,6 +1423,8 @@ function buildRestsInner(a: {
         direct.push({ kind: 'board-12h', atS: b.epoch_s, volts: b.volts, tempC: b.temp_c, parkedS: null, quietS: b.rested_s });
         if (b.extrapolated == null || !Number.isFinite(b.extrapolated)) continue;
         if (g.some((o) => o !== b && o.method !== OcvMethod.TrueRested)) continue;
+        // E45: with no log there is nothing to place a quiet-clock reading's windows on (they are not the stop's).
+        if (quietClockReading(b)) continue;
       }
       const windows = b.v0 != null && b.v1 != null && b.v2 != null
         && [b.v0, b.v1, b.v2].every(Number.isFinite) ? [b.v0, b.v1, b.v2] as [number, number, number] : null;
@@ -995,8 +1479,10 @@ function finish(r: Omit<Rest, 'best' | 'check'>): Rest {
   const best = bestOf(r.direct, r.readings65, r.engineOff, r.hasLog ? r.startS : null);
   // The first 65-minute reading, against what the battery read later.
   // ⚠️ AT 12 H AFTER THE STOP FIRST (plan B3.1). The board's own 12-hour
-  // reading arrives 17-22 h after the stop on this car (every wake restarts
-  // its clock) and reads 20-62 mV below the 12-hour voltage, so grading
+  // reading arrived 17-22 h after the stop on this car (before firmware 0.47.0
+  // every wake restarted its clock; from 0.47.0 a short one pauses it, so the
+  // reading comes 12 h plus the wakes after the stop) and read 20-62 mV below
+  // the 12-hour voltage, so grading
   // against it first made every 65-minute reading look tens of mV worse than
   // it was against the 12-hour target. First choice: the log's reading 12 h
   // after the stop, after 30 min or more of quiet, taken no later than
@@ -1152,8 +1638,9 @@ export const PRE_CRANK_MAX_GAP_S = 3 * 3600;
  * SOC gate's other anchors are ocv_readings rows rested 4 h+. The voltage
  * sat 79-165 mV above its 12-hour value at 4 hours on every long rest of
  * 733a. That car wakes at about +0.5, +5.0, +7.0 and +9.5 h after key-off;
- * each wake of 0.5 A or more restarts the board's rest clock, so its 12-hour
- * readings arrived 17-22 h after the engine stopped (6 in 21 days) - and on
+ * each wake of 0.5 A or more restarted the board's rest clock (firmware before
+ * 0.47.0), so its 12-hour readings arrived 17-22 h after the engine stopped
+ * (6 in 21 days) - and on
  * many mornings neither the board's 12 h reading nor the phone's own 4 h row
  * had happened before the key went on, so its morning cranks
  * (#21, #23, #29, #35) stayed refused on a v_rest read with the key on, 140-200
@@ -1199,6 +1686,8 @@ export function restSummaryLine(r: Rest, nowS: number): string {
 /** Why a rest has no reading worth showing. */
 export function noReadingReason(r: Rest): string {
   if (r.readings65.some((x) => x.boardFate === 'refused')) return 'The board measured and published nothing';
+  if (r.readings65.some((x) => x.boardFate === 'held')) return 'The board kept this park\'s 12-hour reading';
+  if (r.readings65.some((x) => x.boardFate === 'withdrawn')) return 'The board withdrew its readings (battery install date changed)';
   const refused = r.readings65.find((x) => x.verdict?.kind === 'refused');
   if (refused && refused.verdict?.kind === 'refused') return `No reading: ${REFUSAL_TEXT[refused.verdict.why]}`;
   return 'Not parked long enough for a reading';

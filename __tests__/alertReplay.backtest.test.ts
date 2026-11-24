@@ -316,10 +316,12 @@ describe('charge, crank, parked-draw and sensor alerts on the real fixtures (in-
     expect([...new Set(p.map((s) => s.kind))].every((k) => k !== 'assessed')).toBe(true);
   });
 
-  test('temperature_extreme: the same open times, with the engine-bay wording', () => {
+  // OPEN_WORK E45: re-worded deliberately - the BOARD's own temperature, not "air"; the replay context does not say
+  // the board is on a car (ctx.onCar absent), so it takes the board-only wording. The open times are unchanged.
+  test('temperature_extreme: the same open times, with the board-temperature wording', () => {
     const t = AFTER[F733].telemetry;
     expect(t.episodes.temperature_extreme).toBe(53);
-    expect(t.bodies.temperature_extreme).toMatch(/^\d+ °C at the monitor in the engine bay\. This is air temperature, not the battery's; heat soak after a drive is normal\. Sustained heat shortens battery life\.$/);
+    expect(t.bodies.temperature_extreme).toMatch(/^The monitor's board reads \d+ °C\. This is the board's own temperature - it can run several degrees warmer than the air around it - not the battery's\. Sustained heat shortens a battery's life\.$/);
   });
 
   test('temp_sensor_fault: raised every hour while 733a\'s TEMP_FROZEN annotation is open (the fixture\'s, from 2026-10-18 11:12:37Z), never before', () => {

@@ -21,7 +21,7 @@ import type { ExportSelection } from './exportSelection';
 import { has, inRange } from './exportSelection';
 import {
   ccaFromResistance, computeSoh, dqKindsAt, dqRefusalFor, headlineWindow, HEADLINE_CRANK_WINDOW, internalResistance, measurementRefusal,
-  notAStart, partlyRecorded, preCrankTemp, preCrankTempFromRollups, qualifiedRestedAnchors, resistanceAt25C, resistanceAt25C_Cdr,
+  learnedReference, notAStart, partlyRecorded, preCrankTemp, preCrankTempFromRollups, qualifiedRestedAnchors, resistanceAt25C, resistanceAt25C_Cdr,
   restedAnchorBefore, TEMP_IMPLAUSIBLE_C, TEMP_IMPLAUSIBLE_MIN_ROWS, withStartGaps, loadedStart, type GradedCrank, type MeasurementRefusal, type RestedAnchor,
   type SocState,
 } from './estimation';
@@ -47,7 +47,7 @@ import { qualifiedReading, type ReadingSource } from './ocvQuality';
 import {
   PROJECTION_REFUSAL_TEXT, PROJECTION_SHOW_FORMULA_ON, projectionsForRests, qualifiedProjection, restV12,
 } from './ocvProjection';
-import { buildRests, isPhoneSocMethod, preCrankRestReading, type RestLogRow } from './restReadings';
+import { buildRests, isBoard12hRestedS, isPhoneSocMethod, preCrankRestReading, type RestLogRow } from './restReadings';
 import { frozenRuns, ocvTempValid, type FrozenInterval } from './frozenTemp';
 import { restedStart, timeFaultsOf, type RestClass } from './restClass';
 import { captureRevFor, firmwareTimeline, type CaptureRevSource, type FirmwareSpan } from './firmwareTimeline';
@@ -117,7 +117,9 @@ export interface ExportInput {
   waveforms: Record<string, { seq: number; points: WaveformPoint[] }[]>;
   ocv: Record<string, { epoch_s: number; volts: number; temp_c: number | null;
                         soc: number | null; rested_s: number;
-                        soc_method?: string | null }[]>;
+                        soc_method?: string | null;
+                        /** ocv_readings.firmware (v22): decides what a 12-hour row's rested_s means. */
+                        firmware?: string | null }[]>;
   samples: Record<string, { epoch_s: number; volts: number; amps: number;
                             temp_c: number | null; soc: number | null }[]>;
   rollups: Record<string, { hour_s: number; v_min: number; v_max: number; v_avg: number;
@@ -177,11 +179,19 @@ export interface ExportInput {
                                   itc_counts_per_c?: number | null; shunt_verified?: number | null;
                                   /** v22, firmware 0.34+: 1 = the stored zero was forced (socCharge.snapshotZeroed refuses it). */
                                   zero_forced?: number | null;
-                                  self_current_set?: number | null }[]>;
+                                  self_current_set?: number | null;
+                                  /** v25, firmware 0.47+ (Status byte 5): the `cal temp` trim, degC. NULL = not reported. */
+                                  temp_trim_c?: number | null }[]>;
   /** Keyed by device_id. Empty unless the user asked for routes. */
   locations?: Record<string, { epoch_s: number; lat: number; lng: number;
                                accuracy_m: number | null; speed_mps: number | null;
                                altitude_m: number | null }[]>;
+  /**
+   * E45: stored fixes left out of `locations` because they are not that car's
+   * (routeAttribution.attributeFixes), by device_id. The README names them.
+   */
+  locationsExcluded?: Record<string, { why: 'not-car' | 'known' | 'retired';
+                                       fromS: number; toS: number; fixes: number }[]>;
   alerts: { id: string; vehicle_id: string | null; kind: string; severity: string;
             title: string; body: string | null; created_at: number;
             acknowledged_at: number | null; resolved_at: number | null }[];
@@ -983,6 +993,13 @@ function qualifiersReadme(used: readonly string[]): string {
   return lines.join('\n') + '\n';
 }
 
+/** E45: why a stored fix is not in locations/*.csv, as the README says it. */
+const LOCATION_EXCLUDED_WHY: Record<'not-car' | 'known' | 'retired', string> = {
+  'not-car': "the board's own log shows the car parked through the whole session: the phone left in another vehicle",
+  known: "a session the E44 audit found the board's log shows parked throughout: the phone left in another vehicle",
+  retired: 'recorded after the board left this car, with no engine run in its log',
+};
+
 export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
   const out: ZipEntry[] = [];
   const wantedVehicles = d.vehicles.filter(
@@ -1082,11 +1099,11 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
     if (cal.length) {
       const cl = [row('device_id', 'file_stem', 'read_at_iso', 'read_at', 'calibrated_at_iso',
         'volts_calibrated', 'zeroed', 'zero_temp_C', 'shunt_micro_ohm', 'v_gain_ppm', 'v_offset_uv',
-        'zero_counts', 'crc_proven', 'crc_enforced', 'crc_bad', 'reinits')];
+        'zero_counts', 'crc_proven', 'crc_enforced', 'crc_bad', 'reinits', 'temp_trim_C')];
       for (const { dv, c } of cal) {
         cl.push(row(dv.device_id, nameFor(dv.device_id), iso(c.read_at), c.read_at, iso(c.calibrated_at),
           c.volts_calibrated, c.zeroed, c.zero_temp_c, c.shunt_micro_ohm, c.v_gain_ppm, c.v_offset_uv,
-          c.zero_counts, c.crc_proven, c.crc_enforced, c.crc_bad, c.reinits));
+          c.zero_counts, c.crc_proven, c.crc_enforced, c.crc_bad, c.reinits, c.temp_trim_c ?? null));
       }
       add('calibration.csv', cl.join('\n'), cal.length);
     }
@@ -1212,7 +1229,15 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         const b = gs[0].battery!;
         const desc = gs.map((g) => g.marked).sort((a, z) => ((z.epochS ?? 0) - (a.epochS ?? 0)) || (z.seq - a.seq));
         const group = b.group_size ? findGroup(b.group_size) : null;
+        // E45 (d): the learned new-battery reference, as fleetHealth takes it (every crank of the battery, re-cranks
+        // against every crank of the board).
+        const learned = learnedReference({
+          cranks: desc, chemistry: b.chemistry as Chemistry, installedAt: b.installed_at,
+          replacedAtS: attributionStartOf(d, b), anchors: anchors.get(b.id) ?? [],
+          deviceCranks: grades.map((x) => ({ seq: x.marked.seq, epochS: x.marked.epochS })),
+        });
         const base = {
+          learnedReference: learned,
           ratedCca: b.rated_cca, chemistry: b.chemistry as Chemistry, baselineResistance: b.baseline_resistance,
           installedAt: b.installed_at, restedOcv: anchors.get(b.id) ?? [],
           ratedCcaSource: (b.rated_cca_source ?? null) as Parameters<typeof computeSoh>[0]['ratedCcaSource'],
@@ -1349,9 +1374,12 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
           return best;
         })();
         const parkedS = restOf && fin(r.rested_s) ? Math.min(r.rested_s, r.epoch_s - restOf.startS) : null;
+        // E45: from firmware 0.47.0 the board's 12-hour row carries its quiet time (43,140 s and up, with no
+        // upper limit), so it is matched by restReadings.isBoard12hRestedS - +-60 s of 43,200 for older or
+        // unknown firmware, as before.
         const source: ReadingSource = isPhoneSocMethod(r.soc_method) ? 'phone'
           : Math.abs(r.rested_s - 3900) <= 60 ? 'board-65'
-          : Math.abs(r.rested_s - 43200) <= 60 ? 'board-12h' : 'phone';
+          : isBoard12hRestedS(r.rested_s, r.firmware) ? 'board-12h' : 'phone';
         const tValid = ctx.tempValidAt(r.epoch_s, r.temp_c);
         const b = ctx.batteryAt(r.epoch_s);
         const chem = b && CHEMS.includes(b.chemistry) ? b.chemistry as Chemistry : null;
@@ -1793,6 +1821,16 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
 
   if (has(sel, 'locations')) {
     for (const dv of devices) {
+      // E45: what was left out, and why - an archive that silently dropped fixes would look complete.
+      const out = (d.locationsExcluded?.[dv.device_id] ?? []).filter((x) => inRange(sel, x.fromS) || inRange(sel, x.toS));
+      if (out.length) {
+        const n = out.reduce((k, x) => k + x.fixes, 0);
+        const why = [...new Set(out.map((x) => LOCATION_EXCLUDED_WHY[x.why]))].join('; ');
+        notes.push(`locations/${nameFor(dv.device_id)}: ${n} stored fix${n === 1 ? '' : 'es'} in ${out.length} session${out.length === 1 ? '' : 's'} `
+          + `are left out as not this car's (${why}). They are kept in the database, not deleted. A session is left `
+          + 'out only on that evidence; one whose log cannot say (not synced, or an engine run under 2 minutes, '
+          + 'which is not a drive) stays in.');
+      }
       const rows = (d.locations?.[dv.device_id] ?? []).filter((r) => inRange(sel, r.epoch_s));
       if (!rows.length) continue;
       const log = d.samples[dv.device_id] ?? [];
@@ -2163,10 +2201,24 @@ function readme(
     '                    0 for "no sensor", indistinguishable from 0.00 C.',
     '  soc_*_pct         percent, 0-100',
     '  soc_method        the OCV -> SoC curve that produced soc_device_pct at the',
-    '                    time (bci-v1 = the BCI table from 2026-10-01).',
-    '                    legacy-table = written before the column existed, on',
-    '                    the superseded curve. Stored SOC is never recomputed.',
+    '                    time, as the writing code labelled it (provenance):',
+    '                    bci-v1 = the flooded BCI table from 2026-10-01;',
+    '                    agm-v1 / efb-v1 / gel-v1 = that chemistry\'s table',
+    '                    (from E45). Before E45 every board copy was labelled',
+    '                    bci-v1 whatever the chemistry: an AGM, EFB or gel',
+    '                    battery\'s bci-v1 row was converted on ITS OWN table.',
+    '                    phone-live-v2 = a phone\'s own 12 h reading, on the',
+    '                    battery\'s table. legacy-table = written before the',
+    '                    column existed, on the superseded curve. Stored SOC is',
+    '                    never recomputed.',
     '  rested_s          seconds the battery had rested when the reading was taken',
+    '                    (the board\'s 12-hour reading from firmware 0.47.0: QUIET',
+    '                    time: short parked wakes (<= 15 min, <= 0.5 Ah, drawing',
+    '                    current only) are left out, not restarted from, so it is',
+    '                    43200 or a little more, and far more for a second',
+    '                    12-hour reading after a later wake; the time since the',
+    '                    engine stopped is longer. Before 0.47.0 it was one',
+    '                    uninterrupted rest since the last load of 0.5 A or more)',
     '  hour_s n          rollup hour as raw epoch, and the samples it summarises',
     '  a_min a_max a_avg current envelope and mean over the hour',
     '  anchored          estimator: 1 = the board\'s coulomb counter had been',
@@ -2232,6 +2284,10 @@ function readme(
     '                    since boot, zero_counts the zero in raw counts. Blank =',
     '                    not reported by that firmware, never zero. Match a',
     '                    current to the newest row at or before its time.',
+    '                    temp_trim_C (firmware 0.47+): the board\'s `cal temp`',
+    '                    trim, ADDED to every temperature it reports - boards',
+    '                    with different trims are on different scales. Blank =',
+    '                    not reported (older firmware), 0 = no trim.',
     '  last_error_code   devices.csv: the reset reason code at the last status',
     '                    read; 0 or blank = not reported',
     '  dq_flags          plan 4.2 data-quality bits, decimal, OR of every live',
@@ -2255,7 +2311,8 @@ function readme(
     '                    holds that stop - beyond-12 h, tempco, the table, the gain);',
     '                    rest_clock_s is the clock it used',
     '  source            ocv: board-65 (the board\'s 65-minute result, capped as a',
-    '                    prediction), board-12h, or phone',
+    '                    prediction), board-12h (rested_s within 60 s of 43200,',
+    '                    or 43140 and up from firmware 0.47.0), or phone',
     '  v_abs_unc_mv      ocv: the voltage gain band, mV either way',
     '  ocv_temp_band_mv_lo/hi  ocv: the OCV tempco term, mV (lo = the corrected',
     '                    value may read high)',

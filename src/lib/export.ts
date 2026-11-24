@@ -7,6 +7,8 @@
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
+import { attributeFixes } from '../domain/routeAttribution';
+import { boardRouteContext, hoursOver } from './routeHolds';
 import * as DB from '../db';
 import { ALL_CRANKS_SINCE, boardSeqOf, crankFileStem, crankRef, isRekeyed } from '../domain/crankKey';
 import { markFrozenTemps, markStartGaps } from './tempHealth';
@@ -484,6 +486,7 @@ export async function gatherExportInput(
   const rollups: Record<string, any[]> = {};
   const estimator: Record<string, any[]> = {};
   const locations: Record<string, any[]> = {};
+  const locationsExcluded: NonNullable<ExportInput['locationsExcluded']> = {};
   const linkEvents: Record<string, any[]> = {};
   // ⚠️ READ FOR EVERY DEVICE, WHATEVER IS SELECTED. calibration.csv sits beside
   // devices.csv and is what places every amp figure against the zero it was
@@ -586,7 +589,18 @@ export async function gatherExportInput(
     }
     // The range filter is applied in the builder, so the read is unbounded and
     // one code path decides what "in range" means for every kind.
-    if (has(sel, 'locations')) locations[d.device_id] = await DB.listLocations(d.device_id, 0, NO_UPPER_BOUND);
+    // ⚠️ E45: ONLY THE FIXES THAT ARE THIS CAR'S. A phone that left the car's parked spot in another car
+    // recorded that car's drive under this board (the Silverback Corolla's 11 ghost sessions, E44); the
+    // board's own log shows the car parked through them. They stay in the database and are left out here,
+    // as on every screen; the README says how many and why (routeAttribution.attributeFixes).
+    if (has(sel, 'locations')) {
+      const raw = await DB.listLocations(d.device_id, 0, NO_UPPER_BOUND);
+      const log = (samples[d.device_id] ?? []).map((r: DB.SampleRow) => ({ epoch_s: r.epoch_s, volts: r.volts, amps: r.amps }));
+      const hours = raw.length ? await hoursOver(d.device_id, raw[0].epoch_s - 3600, raw[raw.length - 1].epoch_s + 3600) : [];
+      const a = attributeFixes(d.device_id, raw, log, hours, await boardRouteContext(d.device_id));
+      locations[d.device_id] = a.kept;
+      if (a.excluded.length) locationsExcluded[d.device_id] = a.excluded;
+    }
     calibration[d.device_id] = await DB.listDeviceCalibration(d.device_id);
     // ⚠️ NOT CAUGHT: an archive whose dq columns were silently left empty would look clean. A failed read
     // fails the export, which the screen reports.
@@ -608,7 +622,7 @@ export async function gatherExportInput(
     mergedVehicleIds,
     generatedAt: new Date(),
     appVersion,
-    vehicles, batteries, devices, cranks, waveforms, ocv, samples, rollups, estimator, locations, linkEvents,
+    vehicles, batteries, devices, cranks, waveforms, ocv, samples, rollups, estimator, locations, locationsExcluded, linkEvents,
     calibration,
     annotations,
     socState,

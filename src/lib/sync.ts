@@ -39,6 +39,7 @@
  */
 
 import { SKIP_NOT_CONFIGURED, SKIP_NO_SESSION } from './cloudSkip';
+import { attributedLocations, resolveRouteHolds } from './routeHolds';
 import * as DB from '../db';
 import { ensureSession, isCloudConfigured, supabase } from './supabase';
 import { isDeviceId, isTransportFailure, isAuthExpiredFailure, isMissingRelation, remoteDeviceIsFresher } from '../domain/transport';
@@ -276,6 +277,53 @@ async function accuracySchemaPresent(sb: any, deviceIds: string[]): Promise<bool
   return false;
 }
 
+/* ------------------------------------------------------------------------ *
+ * ⚠️ THE E45 VISIBILITY COLUMNS (migration 20261120120000_e45_visibility.sql)
+ * FOLLOW THE SAME RULE AS THE ACCURACY BATCH ABOVE, WITH THEIR OWN PROBE.
+ * device_calibration.temp_trim_c (the `cal temp` trim, firmware 0.47.0 Status
+ * byte 5) and devices.largest_free_block / min_free_heap (bytes 8-15) are sent
+ * only once a probe has seen device_calibration.temp_trim_c in the project.
+ * Until then the payloads are exactly what they were, so an app published
+ * before the migration is pushed keeps syncing everything else, and the first
+ * sync that finds the column resets the calibration push marks once so the
+ * snapshots that went up without the trim are sent again with it.
+ * ------------------------------------------------------------------------ */
+
+export const VISIBILITY_SCHEMA_SCOPE = 'cloud_schema:e45_visibility';
+
+/** A PostgREST / Postgres "no such column" refusal (42703, PGRST204, or the message). */
+export function isMissingColumn(e: { message?: string | null; code?: string | null } | null | undefined): boolean {
+  if (!e) return false;
+  return e.code === '42703' || e.code === 'PGRST204'
+    || /column .* does not exist|could not find the .* column/i.test(e.message ?? '');
+}
+
+/** 'present' | 'absent' | 'unknown' (a transport failure, or any other refusal). */
+export async function probeVisibilitySchema(sb: any): Promise<'present' | 'absent' | 'unknown'> {
+  try {
+    const { error } = await sb.from('device_calibration').select('temp_trim_c').limit(1);
+    if (!error) return 'present';
+    return isMissingColumn(error) || isMissingRelation(error) ? 'absent' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/** Whether this sync may send the E45 visibility columns. See the block above. */
+export async function visibilitySchemaPresent(sb: any, deviceIds: string[]): Promise<boolean> {
+  const state = await DB.syncWatermark(VISIBILITY_SCHEMA_SCOPE, '');
+  if (state >= SCHEMA_CONFIRMED) return true;
+  if ((await probeVisibilitySchema(sb)) === 'present') {
+    if (state === SCHEMA_PUSHED_WITHOUT) {
+      for (const id of deviceIds) await DB.setSyncWatermark('calibration', id, 0);
+    }
+    await DB.setSyncWatermark(VISIBILITY_SCHEMA_SCOPE, '', SCHEMA_CONFIRMED);
+    return true;
+  }
+  await DB.setSyncWatermark(VISIBILITY_SCHEMA_SCOPE, '', SCHEMA_PUSHED_WITHOUT);
+  return false;
+}
+
 /** The known faults are written before the first annotation push; a failure there is not a sync failure. */
 async function seedKnownAnnotationsQuietly(): Promise<void> {
   try { await seedKnownAnnotations(); } catch { /* retried by the next run's detectors */ }
@@ -445,7 +493,11 @@ async function pullEverything(
           reserve_capacity_min: b.reserve_capacity_min, group_size: b.group_size,
           brand: b.brand, part_number: b.part_number, barcode_raw: b.barcode_raw,
           date_code: b.date_code, manufactured_at: b.manufactured_at,
-          installed_at: b.installed_at, removed_at: b.removed_at,
+          // ⚠️ E45: A REMOVAL IS STICKY. A mirror row whose removed_at another phone pushed back to NULL (a pre-E45
+          // pull wrote NULL and a newer stamp) must not reopen the old battery here: the vehicle would lose its
+          // attribution boundary (attributionStart) and adoptOrphanCranks would run unbounded (W1-075). Nothing in the
+          // app un-removes a battery. The mirror keeps it the same way (migration 20261120150000, not yet applied).
+          installed_at: b.installed_at, removed_at: b.removed_at ?? existing.removed_at,
           baseline_resistance: b.baseline_resistance, baseline_source: b.baseline_source,
           notes: b.notes,
           ...batteryRatingFields(b),
@@ -463,6 +515,9 @@ async function pullEverything(
       installed_at: b.installed_at, removed_at: b.removed_at,
       baseline_resistance: b.baseline_resistance, baseline_source: b.baseline_source,
       notes: b.notes,
+      // E45: the row's own stamps. createBattery stamped created_at with THIS phone's clock, and the battery push
+      // sent it back, so the mirror's created_at became "when a second phone first pulled it".
+      created_at: b.created_at, updated_at: b.updated_at,
       ...batteryRatingFields(b),
     });
   }
@@ -508,6 +563,9 @@ async function pullEverything(
         last_seen_at: d.last_seen_at,
         clock_epoch_s: d.clock_epoch_s, clock_uptime_ms: d.clock_uptime_ms,
         free_heap: d.free_heap, last_error_code: d.last_error_code,
+        // E45 visibility columns: absent from a project without the migration,
+        // so undefined -> NULL, which upsertDevice's COALESCE keeps as "nothing newer".
+        largest_free_block: d.largest_free_block ?? null, min_free_heap: d.min_free_heap ?? null,
       });
     } else if (localD) {
       // Our copy is newer, so the observations stay. Only adopt the pairing
@@ -672,6 +730,13 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled'], acc = 
     for (const c of remoteC) saw(c.epoch_s);
     const seen = newestSyncedAt(remoteC);
     if (seen != null) await DB.setSyncWatermark('pull:crank_events', id, Math.max(crankMark, seen));
+  }
+  // E45 (a): a crank whose battery_id contradicts the time it was taken (a phone that did not know of a swap stamped
+  // it) is put on the battery that was fitted then - on EVERY pull, not only one that brought cranks: the rows that
+  // need it (1c8f5733cfae #36/#37) are usually already on the phone, and the battery row that decides it may be what
+  // this pull just brought. The push re-sends what changed.
+  if (d.vehicle_id) {
+    try { await DB.reattributeCranksByTime(d.vehicle_id); } catch { /* retried on the next pull */ }
   }
 
   // ⚠️ WAVEFORMS: THE seq LIST FIRST, BODIES ONLY FOR WHAT IS MISSING. The
@@ -962,8 +1027,8 @@ function cloudEstimatorRow(r: any): DB.EstimatorStateRow {
  * nine unmigrated crank columns reports the wrong table's columns, or none.
  * ------------------------------------------------------------------------ */
 
-async function pushDevices(ownerId: string, devices: DB.DeviceRow[]): Promise<void> {
-  await upsertChunked('devices', devices.map((d) => deviceRow(d, ownerId, JS_BUILD)), 'owner_id,device_id');
+async function pushDevices(ownerId: string, devices: DB.DeviceRow[], vis = false): Promise<void> {
+  await upsertChunked('devices', devices.map((d) => deviceRow(d, ownerId, JS_BUILD, vis)), 'owner_id,device_id');
 }
 
 /**
@@ -974,7 +1039,7 @@ async function pushDevices(ownerId: string, devices: DB.DeviceRow[]): Promise<vo
  * a phone that did wrote (appA:APP-02), which is the same COALESCE rule
  * upsertDevice applies locally.
  */
-export const deviceRow = (d: DB.DeviceRow, ownerId: string, jsBuild: number | null = null): Row => ({
+export const deviceRow = (d: DB.DeviceRow, ownerId: string, jsBuild: number | null = null, vis = false): Row => ({
   device_id: d.device_id, owner_id: ownerId, vehicle_id: d.vehicle_id,
   label: d.label, firmware: d.firmware, hardware: d.hardware,
   transport: d.transport, last_seen_at: d.last_seen_at,
@@ -987,6 +1052,9 @@ export const deviceRow = (d: DB.DeviceRow, ownerId: string, jsBuild: number | nu
   // it, every later measurement is dated to a known pair of code versions.
   // pushDevices passes JS_BUILD; absent when not given, like the health set.
   ...known({ js_build: jsBuild }),
+  // Firmware 0.47.0 Status bytes 8-15 (E45 visibility migration): with the
+  // schema, and only when this phone has read them.
+  ...(vis ? known({ largest_free_block: d.largest_free_block, min_free_heap: d.min_free_heap }) : {}),
 });
 
 /**
@@ -1067,11 +1135,11 @@ export const estimatorRow = (r: DB.EstimatorStateRow, ownerId: string, acc = fal
  * hour of overlap re-sends a snapshot re-read within the same second, which
  * the local INSERT OR REPLACE can rewrite.
  */
-async function pushCalibration(ownerId: string, deviceId: string, acc = false): Promise<void> {
+async function pushCalibration(ownerId: string, deviceId: string, acc = false, vis = false): Promise<void> {
   const mark = await DB.syncWatermark('calibration', deviceId);
   const rows = await DB.deviceCalibrationForSync(deviceId, pushSince(mark, ESTIMATOR_PUSH_OVERLAP_S, 0));
   if (!rows.length) return;
-  await upsertChunked('device_calibration', rows.map((r) => calibrationRow(r, ownerId, acc)), 'owner_id,device_id,read_at');
+  await upsertChunked('device_calibration', rows.map((r) => calibrationRow(r, ownerId, acc, vis)), 'owner_id,device_id,read_at');
   await DB.setSyncWatermark('calibration', deviceId, rows.reduce((m, r) => Math.max(m, r.read_at), mark));
 }
 
@@ -1081,7 +1149,7 @@ async function pushCalibration(ownerId: string, deviceId: string, acc = false): 
  * NULL - a 0.22-0.27 board did not report the 0.28 fields, and "false" or
  * "0 bad frames" would be a measurement nobody made.
  */
-export const calibrationRow = (r: DB.DeviceCalibrationRow, ownerId: string, acc = false): Row => ({
+export const calibrationRow = (r: DB.DeviceCalibrationRow, ownerId: string, acc = false, vis = false): Row => ({
   owner_id: ownerId, device_id: r.device_id, read_at: r.read_at,
   calibrated_at: r.calibrated_at,
   volts_calibrated: r.volts_calibrated == null ? null : r.volts_calibrated !== 0,
@@ -1098,6 +1166,9 @@ export const calibrationRow = (r: DB.DeviceCalibrationRow, ownerId: string, acc 
     zero_forced: r.zero_forced == null ? null : r.zero_forced !== 0,
     self_current_set: r.self_current_set == null ? null : r.self_current_set !== 0,
   }) : {}),
+  // The `cal temp` trim this snapshot was taken under (firmware 0.47.0 Status
+  // byte 5; E45 visibility migration): with the schema, and only when reported.
+  ...(vis ? known({ temp_trim_c: r.temp_trim_c }) : {}),
 });
 
 /**
@@ -1108,13 +1179,25 @@ export const calibrationRow = (r: DB.DeviceCalibrationRow, ownerId: string, acc 
  * monitor broken by a convenience feature.
  */
 async function pushLocations(ownerId: string, deviceId: string): Promise<void> {
+  // ⚠️ E45: A ROUTE GOES UP UNDER A BOARD ONLY WITH THAT BOARD'S ENGINE BEHIND IT.
+  // First the routes this phone held for the board's word are decided from its
+  // log (lib/routeHolds): the car's are copied into location_points and the
+  // mark lowered so they go up below. Then the fixes the board's log shows were
+  // NOT the car's (another car leaving its parked spot - 4,928 of them under the
+  // Silverback Corolla, E44) are left out of the push, as every screen leaves
+  // them out; the mark still passes them, so they are not offered again.
+  await resolveRouteHolds(deviceId);
   // A month of driving is ~30,000 fixes, and every one went up on every push
   // (W1-095). The 24 h overlap is for iOS delivering deferred background fixes
   // late, stamped with the time they were taken.
   const mark = await DB.syncWatermark('locations', deviceId);
-  const fixes = await DB.locationsForSync(deviceId, pushSince(mark, LOCATION_PUSH_OVERLAP_S, 0));
+  const since = pushSince(mark, LOCATION_PUSH_OVERLAP_S, 0);
+  const fixes = await DB.locationsForSync(deviceId, since);
   if (!fixes.length) return;
-  await upsertChunked('location_points', fixes.map((p) => locationRow(p, ownerId)), 'owner_id,device_id,epoch_s');
+  const { fixes: theCars } = await attributedLocations(deviceId, since + 1, fixes[fixes.length - 1].epoch_s);
+  if (theCars.length) {
+    await upsertChunked('location_points', theCars.map((p) => locationRow(p, ownerId)), 'owner_id,device_id,epoch_s');
+  }
   await DB.setSyncWatermark('locations', deviceId, fixes.reduce((m, p) => Math.max(m, p.epoch_s), mark));
 }
 
@@ -1225,11 +1308,16 @@ async function pushRekeyedCranks(
 ): Promise<{ sent: number; inMirror: Set<number> }> {
   const local = await DB.listRekeyedCranksForSync(deviceId);
   if (!local.length) return { sent: 0, inMirror: new Set() };
-  const remote = new Map<number, number | null>((await selectPaged((from, to) => sb
-    .from('crank_events').select(acc ? 'seq,capture_rev' : 'seq').eq('device_id', deviceId).lt('seq', 0)
-    .order('seq', { ascending: true }).range(from, to))).map((r: any) => [Number(r.seq), r.capture_rev ?? null]));
+  // E45 (a): battery_id too, so a re-key reattributeCranksByTime corrected goes up (re-keys are below the seq mark) -
+  // only when time attribution backs this phone's id (rekeyBatteryStale), so two phones can never ping-pong one row.
+  const remote = new Map<number, { rev: number | null; battery: string | null }>((await selectPaged((from, to) => sb
+    .from('crank_events').select(acc ? 'seq,capture_rev,battery_id' : 'seq,battery_id').eq('device_id', deviceId).lt('seq', 0)
+    .order('seq', { ascending: true }).range(from, to))).map((r: any) => [Number(r.seq), { rev: r.capture_rev ?? null, battery: r.battery_id ?? null }]));
+  let bats: Awaited<ReturnType<typeof DB.batteriesOfDevice>> = [];
+  try { bats = await DB.batteriesOfDevice(deviceId); } catch { bats = []; }
   const stale = local.filter((c) => !remote.has(c.seq)
-    || (acc && c.captureRev != null && remote.get(c.seq) !== c.captureRev));
+    || (acc && c.captureRev != null && remote.get(c.seq)!.rev !== c.captureRev)
+    || DB.rekeyBatteryStale(c.batteryId, remote.get(c.seq)!.battery, DB.coveringBattery(c.epochS, bats)));
   const sent = stale.length
     ? await upsertChunked('crank_events', stale.map((c) => crankRow(c, deviceId, ownerId, acc)), 'owner_id,device_id,seq')
     : 0;
@@ -1254,7 +1342,11 @@ export const crankRow = (
   deviceId: string, ownerId: string, acc = false,
 ): Row => ({
   owner_id: ownerId, device_id: deviceId, seq: c.seq,
-  battery_id: c.batteryId ?? null,
+  // ⚠️ E45: NO battery_id KEY WHEN IT IS NULL. A crank whose push mark moved back (reattributeCranksByTime,
+  // setCaptureRev) is re-sent with the rows after it, and an upsert that names battery_id = NULL would wipe an
+  // attribution another phone gave the mirror's copy. Omitted, an insert takes the column's NULL default and an update
+  // leaves it (upsertChunked groups rows by key set).
+  ...(c.batteryId != null ? { battery_id: c.batteryId } : {}),
   epoch_s: c.epochS, uptime_ms: c.uptimeMs,
   v_rest: c.vRest, v_min: c.vMin, i_peak: c.iPeak,
   duration_ms: c.durationMs, r_int: c.rInt, cca_est: c.ccaEst,
@@ -1571,6 +1663,8 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   let pushedVehicles = 0;
   // Asked once per sync, before any push: see accuracySchemaPresent.
   const acc = await accuracySchemaPresent(sb, devices.map((d) => d.device_id));
+  // And the E45 visibility columns, by their own probe (visibilitySchemaPresent).
+  const vis = await visibilitySchemaPresent(sb, devices.map((d) => d.device_id));
 
   // ⚠️ THE PER-VEHICLE LOOP BELOW LEARNED THIS LESSON AND THESE NEVER DID.
   // upsertChunked throws, and these were outside every catch in the function -
@@ -1604,7 +1698,7 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   // and firmware version never reached the mirror because a telemetry table
   // was behind (appA:APP-02).
   try {
-    await pushDevices(ownerId, devices);
+    await pushDevices(ownerId, devices, vis);
   } catch (e: any) {
     failures.push(`devices: ${e?.message ?? String(e)}`);
   }
@@ -1621,7 +1715,7 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   }
   for (const dev of devices) {
     try {
-      await pushCalibration(ownerId, dev.device_id, acc);
+      await pushCalibration(ownerId, dev.device_id, acc, vis);
     } catch (e: any) {
       failures.push(`calibration: ${e?.message ?? String(e)}`);
     }

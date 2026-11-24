@@ -161,6 +161,15 @@ const LOCAL_ONLY: Record<string, string> = {
   fleet_cache: 'DERIVED, not data: the fleet summaries this phone last computed from its own tables, kept so '
     + 'a launch can show them at once (F1). Every input is pushed in its own table; another phone computes '
     + 'its own. Pushing it would hand a second phone figures computed from data it does not hold.',
+  // E45 (v25). TRUE OF THE DATA: a held route is, by definition, not yet known to be the board's, and the whole
+  // point of holding it is that it does NOT go up under the board (5,464 fixes of another car went up as the
+  // Silverback Corolla's before it existed). The moment a hold is decided 'car' its fixes are copied into
+  // location_points, which IS pushed; every decision is written to app_events (trip.route_kept /
+  // trip.route_not_this_car), which IS pushed, so the diary is readable without the phone.
+  route_holds: 'E45: one row per route held for its board\'s engine evidence; the verdict is pushed as an app_event, '
+    + 'and a "car" route\'s fixes as location_points. Pushing the hold itself would put an unconfirmed route in the cloud.',
+  route_held_fixes: 'E45: the fixes of a held route - exactly what must not reach the cloud under the board until the '
+    + 'board\'s engine (live, or its own log) says they are the car\'s; then they are copied to location_points and pushed.',
   // device_calibration WAS EXCUSED HERE as "provenance for the readings on
   // THIS phone", which is exactly the provenance that is lost with the phone.
   // It is pushed from JS build 38 (W1-051); the excuse is gone with it.

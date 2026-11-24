@@ -298,9 +298,16 @@ export const HEALTH_TEMP_CURVE_FRACTION = 0.024;
 /**
  * Below 21 °C (the coldest valid crank was 21.25 °C) the CDR curve is
  * unchecked: per-crank width u = factor x (cdrTempFactor(T)/cdrTempFactor(21) - 1).
- * The 0.5 is an ASSUMPTION (C11).
+ *
+ * ⚠️ 1.0 FROM OPEN_WORK E45 (was 0.5, an ASSUMPTION, C11) - A TIGHTENING. The first winter data (E44, R vs T):
+ * below 25 °C the CDR curve over-corrects against BOARD temperature (fitted -0.14..-0.18 %/°C on three batteries
+ * against the curve's -0.74 %/°C at 15 °C), and the new Camry battery's first cold-soak start (#40, board 10.9 °C)
+ * sat 7-8 % from its warm figures, where 0.5 gave u = 3.9 % at 10.9 °C (4.26 % at 10 °C). 1.0 gives 7.8 % at
+ * 10.9 °C and 8.5 % at 10 °C: the observed spread, not more. Still an assumption (one battery's first cold
+ * mornings, board not battery temperature, every cold point a soak): it is widened to what was seen, and the curve
+ * itself is NOT refitted to board temperature (E44 HOLD).
  */
-export const COLD_CURVE = { checkedMinC: 21, factor: 0.5 } as const;
+export const COLD_CURVE = { checkedMinC: 21, factor: 1.0 } as const;
 /**
  * D53 (B3.3): the state-of-charge effect on a crank resistance read below the
  * 70 % gate, an ASSUMPTION: R(s) = R x (1 + g x max(0, knee - s)), g up to
@@ -318,6 +325,16 @@ export const SOC_R_EFFECT = { gainMax: 0.45, kneeSoc: 0.8 } as const;
  * restart: v x (1 - 1/(1 + RESTART_R_BIAS)).
  */
 export const RESTART_R_BIAS = 0.0457;
+/**
+ * E45 (d), review B1: a reference LEARNED from restarts may also sit HIGH against this battery's own rested starts, so
+ * health read against it may be overstated. On 1c8f5733cfae's new battery (E44, verified) restarts read R25 +1.8 to
+ * +8.4 % above the same morning's cold start (3 mornings), and its rested starts #40/#45/#49 read 7.6 / 3.6 / 5.2 %
+ * BELOW the restart-learned reference (app CDR R25 4.394 / 4.585 / 4.510 vs 4.756 mOhm, #41/#42/#43/#46/#48). The larger observed figure,
+ * 8.4 %, sizes the term's low side. Confounded with the CDR curve's over-correction below 25 C (E44: every cold point
+ * is a soak, every warm one a restart), so it is a bound from the data, not a measured restart effect. In-sample, one
+ * battery, n = 3 mornings.
+ */
+export const LEARNED_REF_HIGH_MAX = 0.084;
 /** Rank interval of the median: two-sided alpha per side, and the smallest n given a range. */
 export const MEDIAN_INTERVAL = { alphaPerSide: 0.025, minN: 3 } as const;
 
@@ -380,6 +397,8 @@ export const PROVENANCE_IDS = [
   'soh-precision', 'derate', 'temp-curve', 'cold-curve', 'catalog-rating',
   'r-repeat', 'r25-condition', 'eol-trend', 'projection-method-error',
   'soc-r-effect', 'restart-r-bias',
+  // E45 (d): the learned new-battery reference's own terms (sohEstimation.learnedReference, bands.sohTerms).
+  'learned-scatter', 'learned-restart-offset',
   // B5.4 review round 2: the rejected Arrhenius curve's own scatter (methodsSoh's comparison rows only).
   'arrhenius-scatter',
   // B3.1: the comparison rows' method errors (ocvQuality.ts).
@@ -528,7 +547,7 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'cold-curve': {
     value: COLD_CURVE, unit: 'fraction', kind: 'assumption',
-    citation: 'C11: below 21 °C (coldest valid crank 21.25 °C) the CDR curve is unchecked. u = 0.5 x (cdrTempFactor(T)/cdrTempFactor(21) - 1); the 0.5 is an assumption.',
+    citation: 'C11: below 21 °C (coldest valid crank 21.25 °C) the CDR curve is unchecked. u = factor x (cdrTempFactor(T)/cdrTempFactor(21) - 1). OPEN_WORK E44/E45: factor 1.0 (was 0.5): on the first winter data the new Camry battery\'s cold-soak start #40 (board 10.9 °C) sat 0.07-0.08 of R25 from its warm figures, against u = 0.039 at factor 0.5 and 0.078 at 1.0 (E44 R vs T: below 25 °C the CDR curve over-corrects against board temperature, fitted -0.14..-0.18 %/°C vs -0.74 %/°C). Still an assumption: one battery, board not battery temperature, every cold point a soak.',
     remedy: 'Cranks below 21 °C with a battery-case probe.', date: DATE,
   },
   'catalog-rating': {
@@ -562,6 +581,17 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
     citation: 'Soaked (6 h+ since the engine ran) against warm (< 1 h) starts on 733a: +4.57 % mean raw R, 16 vs 26 scorable cranks with no plan 4.2 time fault (B2.2; the plan\'s +4.8 % sits between the looser +4.72 and +4.86). In-sample, one battery. A health figure read from restarts reads high by up to v - clamp(2 - (2 - v) x 1.0457) on the linear scale (v x (1 - 1/1.0457) under the D3 ratio): one-sided, on the low side (B3.3 review round 2).',
     n: 42, fixture: `${DATASET} crank_events.json`, metric: 'crank.soakedVsWarm', validated: SOH_BOX,
     remedy: 'Let the car sit 8 h or more before the start that is read.', date: DATE,
+  },
+  'learned-scatter': {
+    value: MEDIAN_INTERVAL, unit: 'rank interval of the learned R_ref', kind: 'literature',
+    citation: 'E45 (d): a battery recorded as a replacement when it was fitted divides by the median R25 of its first 5-20 measurement-grade, non-loaded, 21-60 °C starts (rested or restart, no re-crank within 120 s, one capture segment: sohEstimation.learnedReference, the app counterpart of firmware rintrend::rNewOf). The reference\'s own uncertainty is the distribution-free rank interval of that median (as soh-precision; n = 5 gives min..max, 93.75 %), carried into health as R25 / R_ref x 1/(1 + f). Per battery, from its own starts.',
+    validated: SOH_BOX, remedy: 'Five or more starts after 8 h of rest at 21 °C or warmer give a commissioning baseline, which replaces it.', date: '2026-11-20',
+  },
+  'learned-restart-offset': {
+    value: { lo: LEARNED_REF_HIGH_MAX, hi: RESTART_R_BIAS }, unit: 'fraction of R_ref (two-sided: reference high by up to lo, low by up to hi)', kind: 'design',
+    citation: 'E45 (d): when the learned reference holds any start within 8 h of a drive, it can be wrong either way against the battery\'s rested starts. LOW side of health (the reference may be HIGH, health overstated): 8.4 %, the larger figure measured on the battery it was built for - 1c8f5733cfae\'s new battery (E44, verified): restarts +1.8..+8.4 % above the same morning\'s cold start (3 mornings), and its rested starts #40 / #45 / #49 7.6 / 3.6 / 5.2 % below the restart-learned 4.756 mOhm (#41/#42/#43/#46/#48) (fixtures/e45Swap_1c8f5733cfae.json); confounded with the CDR curve below 25 C, in-sample, n = 3. HIGH side (the reference may be low): the soaked-over-warm offset restart-r-bias, +4.57 % mean raw R (733a, B2.2, metric crank.soakedVsWarm), in-sample on 733a. Neither side is wider than what was observed.',
+    validated: SOH_BOX,
+    remedy: 'Five or more starts after 8 h of rest at 21 °C or warmer give a commissioning baseline, which replaces it.', date: '2026-11-20',
   },
   'eol-trend': {
     value: EOL_RATIO, unit: 'hi/lo ratio', kind: 'design',

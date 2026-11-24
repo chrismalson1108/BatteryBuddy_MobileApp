@@ -15,10 +15,11 @@ const CLOUD_LOG_WINDOW_MS = 15 * 60_000;
 import { create } from 'zustand';
 
 import { CFlag, Chemistry, Command, TFlag, type CrankEvent, type DeviceInfo, type RawEstimatorState, type Telemetry } from '../device/contract';
-import { isChemistry, socFromOcvChecked, SETTLED_REST_S } from '../domain/chemistry';
+import { isChemistry, ocvSocMethod, REST, socFromOcvChecked, SETTLED_REST_S } from '../domain/chemistry';
 import { argU32, ContractError, rinJumpFromFlags } from '../device/codec';
 import { SYNC_FAILED_SCOPE, SYNC_OK_SCOPE, type SyncHealth } from '../domain/syncHealth';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
+import type { DeviceConfig } from '../device/contract';
 // Aliased: this module already has its own AppState (the store's shape).
 import { AppState as RNAppState } from 'react-native';
 import * as Network from 'expo-network';
@@ -27,9 +28,9 @@ import { isTransportFailure, syncToCloud, type SyncResult } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { PHONE_LIVE_SOC_METHOD, capacityFor, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, pickSocSeed, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ChangeSinceStart, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
+import { PHONE_LIVE_SOC_METHOD, capacityFor, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, pickSocSeed, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ChangeSinceStart, type LearnedReference, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
 import type { WearTrend } from '../domain/wearTrend';
-import type { ShownRest } from '../domain/shownCharge';
+import { batteryChargeFromS, socStateForBattery, type ShownRest } from '../domain/shownCharge';
 import type { PreliminaryEol } from '../domain/eolPreliminary';
 import { gapShowsActivity, type ChargeInputs } from '../domain/socCharge';
 import { pointRuleZeroed } from '../domain/zeroState';
@@ -44,16 +45,18 @@ import { sortFleet } from './fleetSort';
 import { noteFleetRefreshed } from './refreshClock';
 import { countSeedExclusion } from '../domain/vehicleView';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
-import { NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
-import { chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, type ParkRowCache } from '../domain/alertInputs';
-import { armedParkedEpochs, endDrive, forgetDevice, noteParkedLink, sessionDeviceId, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
+import { AGM_ADVISORY, NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
+import { agmChargingEvidence, boardOnCar, chargingHoursCached, isReplacementInstall, movingDuring, type ChargingHour, chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, pointRuleQuietS, type ParkRowCache } from '../domain/alertInputs';
+import { armedParkedEpochs, endDrive, forgetDevice, noteBoardFrame, noteParkedLink, sessionDeviceId, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import * as keeper from './linkKeeper';
 import { APP_RESTED_PARKED, APP_YIELDED } from '../domain/problems';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
 import { lastResetSummary } from '../domain/crashReport';
+import { statusExt, statusExtText } from '../domain/statusExt';
+import { calibrationCommandEvent } from '../domain/calibrationLog';
 import { isUnpopulatedRawState } from '../domain/rawState';
-import { configWriteBack } from '../domain/configWriteBack';
+import { configWriteBack, newestBatteryRecord } from '../domain/configWriteBack';
 import { DEVICE_WAVEFORM_RING, wantedWaveformKeys } from '../domain/waveformRetry';
 import { recoveryMessage } from '../domain/recoverStarts';
 import { BulkRefusedError } from '../device/bulkAssembler';
@@ -111,6 +114,16 @@ export interface VehicleSummary {
   /** SOH-11 / SOH-9 (fleetHealth, B4.1): the wear trend and the change since monitoring began, for the vehicle screen. */
   wear?: WearTrend | null;
   changeSinceStart?: ChangeSinceStart | null;
+  /** E45 (d): the battery's learned new-battery reference (fleetHealth), so the history grades against it too. */
+  learnedReference?: LearnedReference | null;
+  /** E45 (d): why the end-of-life card is withheld (fleetHealth EOL_WITHHELD_LEARNED), or absent. */
+  eolWithheld?: string | null;
+  /**
+   * E45 (b): when the current battery's charge readings begin (shownCharge.batteryChargeFromS), for a replaced
+   * battery; absent for a vehicle's first. fleetCharge already left older inputs out of this summary; the screens'
+   * chargeFigureArgs leaves them out of the live frame too.
+   */
+  chargeFromS?: number | null;
   /** When this board's last sync succeeded and last failed (domain/syncHealth.ts). */
   syncHealth?: SyncHealth | null;
   /**
@@ -432,6 +445,11 @@ async function refreshChargeGate(deviceId: string): Promise<void> {
  * guard, volts calibrated for an anchor), from the Config read at connect.
  */
 const liveCal = new Map<string, { shuntMicroOhm: number | null; voltsCalibrated: boolean }>();
+/**
+ * E45 (e): the install date each connected board last reported (or was sent) this session, so the device sync re-runs
+ * the battery write-back only when the phone's current battery no longer matches it - one Config read, only then.
+ */
+const boardInstalledAt = new Map<string, number | null>();
 
 
 /**
@@ -1433,6 +1451,11 @@ export const useApp = create<AppState>((set, get) => ({
         activeDeviceId, battery ? { id: battery.id, startEpoch } : null, cranks);
       const nCranks = placed.inserted.length;
       reportPlacement(activeDeviceId, placed, 'sync');
+      // E45 (a): a stored crank whose battery_id contradicts the time it was taken goes to the battery fitted then
+      // (db reattributeCranksByTime) - before the baseline below reads this battery's cranks.
+      if (vehicleId) {
+        try { await DB.reattributeCranksByTime(vehicleId); } catch { /* a failed correction must never fail the sync */ }
+      }
       // Only once the listed cranks are STORED is the table complete again.
       if (!crankListError) await markCrankListComplete(activeDeviceId, listAskedS);
       // A board that restarted its numbering: its listed seqs, not the phone's, are what it has.
@@ -1622,7 +1645,7 @@ export const useApp = create<AppState>((set, get) => ({
       // fails the sync around it (appA:APP-02 item 6).
       try {
         const st = await transport.readStatus();
-        await DB.setDeviceHealth(activeDeviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode);
+        await DB.setDeviceHealth(activeDeviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode, statusExt(st));
       } catch { /* an older board, or a read that failed - the sync does not care */ }
 
       /* ---- which reboot has been dealt with --------------------------------- *
@@ -1755,7 +1778,9 @@ export const useApp = create<AppState>((set, get) => ({
             tempC: raw.lastOcvTempC,
             soc: socFromOcvChecked(raw.lastOcvVolts, anchorChem, raw.lastOcvTempC, tv.valid),
             restedS: raw.lastOcvRestedS,
-            socMethod: 'bci-v1',
+            // E45: the chemistry's own table label ('bci-v1' is the FLOODED table; an AGM row converted on the AGM
+            // table said 'bci-v1' until E45). Rows already stored keep theirs: soc_method is provenance.
+            socMethod: ocvSocMethod(anchorChem),
           });
         }
       } catch { /* never let the evidence-gathering lose the measurements */ }
@@ -1807,6 +1832,19 @@ export const useApp = create<AppState>((set, get) => ({
       // A failed crank list is not fresh: the catch below stamps SYNC_FAILED.
       if (!crankListError) {
         await DB.setSyncWatermark(SYNC_OK_SCOPE, activeDeviceId, Math.floor(Date.now() / 1000)).catch(() => {});
+      }
+      // ⚠️ E45 (e): A REPLACEMENT THIS PHONE LEARNED SINCE IT CONNECTED (the cloud pull) REACHES THE BOARD NOW. The
+      // connect-time write-back ran before that pull, against the battery this phone knew then; until the next
+      // connection the board kept the removed battery's install date (and firmware 0.31.1+ its Rin baseline). Only
+      // when the current battery's date differs from the one the board last reported this session; the same guards
+      // (writeBackBattery). Best effort: a failed write is tried on the next pass or connection.
+      if (vehicleId && boardInstalledAt.has(activeDeviceId)) {
+        try {
+          const cur = await DB.currentBattery(vehicleId);
+          if (cur?.installed_at != null && cur.installed_at !== boardInstalledAt.get(activeDeviceId)) {
+            await writeBackBattery(transport, activeDeviceId, vehicleId);
+          }
+        } catch { /* retried on the next pass */ }
       }
       // ⚠️ BOTH refreshFleet CALLS ARE LOAD-BEARING. runAlertPass iterates
       // state.fleet, so the first refresh is what hands it this sync's cranks,
@@ -1957,9 +1995,24 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   async sendCommand(cmd, arg) {
-    const { transport } = get();
+    const { transport, activeDeviceId } = get();
     if (!transport) throw new Error('Not connected');
-    await transport.sendCommand(cmd, arg);
+    // ⚠️ EVERY CALIBRATION COMMAND IS RECORDED, WITH ITS VALUE AND BOARD
+    // (OPEN_WORK E45 F2). The one path every sender takes - Developer Mode's
+    // controls and terminal, Diagnostics' zero - so none can skip it. A
+    // simulated board's commands are demo, not a calibration, and stay out.
+    const logCal = (error: string | null) => {
+      if (transport.kind === 'sim') return;
+      const ev = calibrationCommandEvent(cmd, arg, activeDeviceId, error);
+      if (ev) logEvent(ev);
+    };
+    try {
+      await transport.sendCommand(cmd, arg);
+    } catch (e: any) {
+      logCal(e?.message ?? String(e));
+      throw e;
+    }
+    logCal(null);
   },
 
 
@@ -2138,6 +2191,14 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     });
     dropCheck();
 
+    const seedBattery = vehicleId ? await DB.currentBattery(vehicleId) : null;
+    // ⚠️ E45 (b): NO SEED FROM BEFORE THE CURRENT BATTERY. The board republishes the removed battery's rest as its
+    // lastOcv until it re-anchors (1c8f5733cfae: the 11-15 17:12Z 12.509 V rest, four days after the swap), and the
+    // stored rows and the persisted count can be older still. A replaced battery's seeds start at
+    // shownCharge.batteryChargeFromS; a vehicle's first battery has no boundary.
+    const seedFromS = seedBattery && vehicleId
+      ? batteryChargeFromS(seedBattery.installed_at, await DB.attributionStart(seedBattery.id, vehicleId).catch(() => null)) : null;
+    const ownBatteryAt = (t: number | null | undefined) => seedFromS == null || (t != null && Number.isFinite(t) && t >= seedFromS);
     // The persisted count is freshened (B3.2, C5; countGapRecheck re-judges it).
     const persistedRow = await loadPersistedSocState(info.deviceId);
     const connectS = Math.floor(Date.now() / 1000);
@@ -2145,7 +2206,6 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     // "Temperature unavailable since" survives a reconnect (SOC_TEMP_INVALID_SCOPE).
     const persistedCapped = await withTempValidity(info.deviceId, persisted);
     dropCheck();
-    const seedBattery = vehicleId ? await DB.currentBattery(vehicleId) : null;
     const seedChem = (seedBattery?.chemistry ?? Chemistry.Flooded) as Chemistry;
 
     /* ---- a live seed from the board's own estimator, read right now ----- *
@@ -2168,7 +2228,8 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     try {
       const raw = await transport.readRawState();
       if (raw) {
-        liveSeed = seedSocFromLiveEstimator(raw, seedChem, Math.floor(Date.now() / 1000), await liveSeedTemp(info.deviceId, raw));
+        liveSeed = ownBatteryAt(raw.lastOcvEpoch)
+          ? seedSocFromLiveEstimator(raw, seedChem, Math.floor(Date.now() / 1000), await liveSeedTemp(info.deviceId, raw)) : null;
         liveRaw = raw;
       }
     } catch { /* an unreadable live frame just leaves the local/DB seed as the answer */ }
@@ -2200,7 +2261,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
         // one, because the newest row overall can be the too-early one while
         // an adequately-rested one from the same rest sits right behind it.
         const ocv = await DB.listOcv(info.deviceId, 0, 10);
-        const settled = ocv.find((r) => (r.rested_s ?? 0) >= SETTLED_REST_S) ?? null;
+        const settled = ocv.find((r) => (r.rested_s ?? 0) >= SETTLED_REST_S && ownBatteryAt(r.epoch_s)) ?? null;
         // ⚠️ THE SAME GUARDED SEED AS refreshFleet (W1-071). This site seeded
         // from a row of ANY age with secondsSinceAnchor reset to 0, so a fresh
         // phone could show a weeks-old voltage as "Confirmed - Measured at
@@ -2211,9 +2272,10 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
       } catch { /* an unreadable anchor just leaves the gauge honest at '—' */ }
     }
     dropCheck();
-    const picked = pickSocSeed(persistedCapped, liveSeed, fallbackSeed);
+    const persistedOwn = socStateForBattery(persistedCapped, seedFromS);   // E45 (b): not a count from before this battery
+    const picked = pickSocSeed(persistedOwn, liveSeed, fallbackSeed);
     // The count rides with the freshest anchored count among the candidates (B3.2).
-    let count = freshestCount(persistedCapped, liveSeed, fallbackSeed);
+    let count = freshestCount(persistedOwn, liveSeed, fallbackSeed);
     // ⚠️ B5.5 (review round 6): A COUNT SEEDED FROM A REST A DATA-QUALITY WINDOW EXCLUDES ANCHORS NOTHING
     // (countSeedExclusion, fleetCharge's rule), whichever candidate it came from; recheckCountSeed judges it again
     // after the first sync. Unreadable annotations here: none (as fleetCharge reads them); the recheck fails closed.
@@ -2226,8 +2288,8 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     seedRecheck.delete(info.deviceId);
     countSeedRecheck.delete(info.deviceId);
     countGapRecheck.delete(info.deviceId);
-    const fromPersisted = !!persistedCapped?.count?.anchored && persistedCapped.count.anchorEpochS === count.anchorEpochS
-      && persistedCapped.count.anchorKind === count.anchorKind;
+    const fromPersisted = !!persistedOwn?.count?.anchored && persistedOwn.count.anchorEpochS === count.anchorEpochS
+      && persistedOwn.count.anchorKind === count.anchorKind;
     if (count.anchored) {
       // A persisted count's gap runs from its save - or from an older gap a dropped connect never got to
       // check (socPersist markGapUnverified); a seed's from its reading. The start is persisted until the
@@ -2299,6 +2361,10 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     // Same synchronous block as the install: from here a drop belongs to the
     // handler, not to this attempt's catch.
     installed = true;
+    // E45: when THIS connection came up (phone clock, as estimator_state.read_at), for the parasitic point rule's
+    // park clock: only a read taken after it describes the park this phone is watching (alertInputs.pointRuleQuietS).
+    linkUpAtS.set(info.deviceId, Math.floor(Date.now() / 1000));
+    lastBusyAtS.delete(info.deviceId);
     set({
       transport,
       activeDeviceId: info.deviceId,
@@ -2381,19 +2447,16 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     // the shunt and trims, and on 0.28 the ADC's reinit/CRC counters - so a
     // sample or a crank can be traced to the calibration it was taken under.
     // Its own try: a provenance row must never cost the CCA write-back below.
-    try { await DB.recordDeviceCalibration(info.deviceId, cfg); }
+    // The `cal temp` trim rides on Status (firmware 0.47.0, byte 5 - no Config
+    // byte was free), so it is read here, beside the Config it is recorded
+    // with: each snapshot then names the temperature scale it was taken on.
+    // A failed or older Status read records NULL ("not reported").
+    // An async wrapper, so even a transport without readStatus cannot throw
+    // past the CCA write-back below.
+    const trim = await (async () => (await transport.readStatus()).tempTrimC ?? null)().catch(() => null);
+    try { await DB.recordDeviceCalibration(info.deviceId, cfg, undefined, trim); }
     catch { /* the live zeroed bit above is what the verdicts read */ }
-    const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
-    // Rating, capacity and (firmware 0.31.1+) the install date - see configWriteBack.
-    // Is the board's date one this phone knows (this vehicle's batteries, or
-    // ones this monitor was on)? If not, and it is later than ours, this phone
-    // is behind - see configWriteBack. A failed lookup falls back to "known":
-    // the write-back as it was, rather than none at all.
-    const boardDateKnown = cfg.installedAt && vehicleId
-      ? await DB.isKnownInstallDate(cfg.installedAt, vehicleId, info.deviceId).catch(() => true)
-      : true;
-    const next = configWriteBack(cfg, battery, boardDateKnown);
-    if (next) await transport.writeConfig(next);
+    await writeBackBattery(transport, info.deviceId, vehicleId, cfg);
   } catch { /* the board still works; its own estimates just stay quiet */ }
 
   let lastAt = Date.now();
@@ -2414,6 +2477,11 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     lastAt = now;
     if (elapsedS > 60) unobservedS += elapsedS - 60;
     noteLiveEngine(info.deviceId, Math.floor(now / 1000), elapsedS, t.flags, t.volts);
+    // E45 (review B1): a non-quiet frame on this link (|I| >= 0.5 A, the engine, charging, or no current reading)
+    // ends the board park clock's say for the parasitic point rule until the next link (alertInputs.pointRuleQuietS).
+    if (t.amps == null || !(Math.abs(t.amps) < REST.currentThresholdA) || (t.flags & (TFlag.ENGINE_RUNNING | TFlag.CHARGING)) !== 0) {
+      lastBusyAtS.set(info.deviceId, Math.floor(now / 1000));
+    }
 
     const entry = get().fleet.find((f) => f.device?.device_id === info.deviceId);
     if (entry) connBattery = entry.battery;
@@ -2467,6 +2535,10 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     const followTheEngine = () => {
       const rec = typeof sessionDeviceId === 'function' ? sessionDeviceId() : null;
       const benchOverDrive = rec != null && rec !== info.deviceId && !keeper.isVehicleBoard(transport.id);
+      // E45: a frame that does not say parked means the phone is no longer beside a PARKED car.
+      if (typeof noteBoardFrame === 'function') {
+        noteBoardFrame(info.deviceId, !!(t.flags & TFlag.AT_REST) && !(t.flags & TFlag.ENGINE_RUNNING) && !(t.flags & TFlag.CRANK_IN_PROGRESS));
+      }
       if (t.flags & TFlag.ENGINE_RUNNING) {
         if (!benchOverDrive) startTracking(info.deviceId).catch(() => { /* the tracker reports its own failures */ });
       } else if (tracking()) {
@@ -2638,7 +2710,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     bootUptimeMs = st.uptimeMs;
     const rr = resetReasonFromWire(st.lastErrorCode);
     try {
-      await DB.setDeviceHealth(info.deviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode);
+      await DB.setDeviceHealth(info.deviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode, statusExt(st));
     } catch { /* the 'up' row below still carries the same facts */ }
     // ⚠️ AND THE CRASH REPORT RIDES ON THE SAME ROW. Firmware 0.29 says in
     // DeviceInfo, read a few lines up on this very connect, which task starved
@@ -2648,7 +2720,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     const crash = info.lastReset ? ` ${lastResetSummary(info.lastReset)}` : '';
     await DB.recordLinkEvent(
       info.deviceId, 'up',
-      `boot=${resetReasonName(rr)} uptime=${(st.uptimeMs / 1000).toFixed(1)}s heap=${st.freeHeap}${crash}`,
+      `boot=${resetReasonName(rr)} uptime=${(st.uptimeMs / 1000).toFixed(1)}s heap=${st.freeHeap}${statusExtText(st)}${crash}`,
       Math.floor(Date.now() / 1000),
       { resetReason: rr, uptimeMs: st.uptimeMs, lastReset: info.lastReset ?? null },
     ).catch(() => {});
@@ -2731,14 +2803,21 @@ async function refreshFleetOnce(): Promise<void> {
       let changeSinceStart: ChangeSinceStart | null = null;
       let eol: PreliminaryEol | null = null;
       let legacySeed: SocState | null = null;
+      let learnedRef: LearnedReference | null = null;
+      let eolWithheld: string | null = null;
+      let chargeFromS: number | null = null;
 
       if (device) {
         // The health block, then the charge-and-seed block, in the order they
         // always ran (fleetHealth.ts, fleetCharge.ts; B0.2 SEAMS).
         const health = await vehicleHealth({ vehicle, battery, device });
         ({ soh, sohProvisional, crankAnchors, wear, eol, changeSinceStart } = health);
+        learnedRef = health.learnedReference;
+        eolWithheld = health.eolWithheld;
         let seed: SocState | null | undefined;
-        ({ socState, lastRest, lastSample, chargeInputs, legacySeed: seed } = await vehicleCharge({ device, chem: health.chem, ocv: health.ocv, nowS: health.nowS }));
+        // E45 (b): a replaced battery's charge starts at its install (shownCharge.batteryChargeFromS).
+        chargeFromS = battery ? batteryChargeFromS(battery.installed_at, await DB.attributionStart(battery.id, vehicle.id).catch(() => null)) : null;
+        ({ socState, lastRest, lastSample, chargeInputs, legacySeed: seed } = await vehicleCharge({ device, chem: health.chem, ocv: health.ocv, nowS: health.nowS, fromS: chargeFromS }));
         legacySeed = seed ?? null;
         let gate: { valid: boolean; sinceS: number | null } | undefined;
         try {
@@ -2760,7 +2839,9 @@ async function refreshFleetOnce(): Promise<void> {
       } else if (moved) {
         // Health as it stood when the board left: its window closes at this battery's last start, or a board gone for
         // 45 days would read as no figure at all. No charge: a car with no board on it has no current reading.
-        ({ soh, sohProvisional, crankAnchors, wear, changeSinceStart } = await vehicleHealth({ vehicle, battery, device: moved.device, atS: moved.lastCrankS }));
+        const h = await vehicleHealth({ vehicle, battery, device: moved.device, atS: moved.lastCrankS });
+        ({ soh, sohProvisional, crankAnchors, wear, changeSinceStart } = h);
+        learnedRef = h.learnedReference;
       }
 
       let syncHealth: SyncHealth | null = null;
@@ -2772,7 +2853,7 @@ async function refreshFleetOnce(): Promise<void> {
         } catch { /* a caption, never worth failing the fleet over */ }
       }
 
-      summaries.push({ ...(eol ? { eol } : {}), ...(earlierBoards.length ? { earlierBoards } : {}), ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS, zeroed: moved.device.zeroed ?? null } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
+      summaries.push({ ...(eol ? { eol } : {}), ...(earlierBoards.length ? { earlierBoards } : {}), ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS, zeroed: moved.device.zeroed ?? null } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, ...(learnedRef ? { learnedReference: learnedRef } : {}), ...(eolWithheld ? { eolWithheld } : {}), ...(chargeFromS != null ? { chargeFromS } : {}), socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
     }
 
     sortFleet(summaries);
@@ -2810,6 +2891,16 @@ const alertFirstSeen = new Map<string, Partial<Record<AlertKind, number>>>();
  * the condition drops out, mirroring updateFirstSeen).
  */
 const alertAltLowAmps = new Map<string, AmpsTracker>();
+
+/**
+ * E45: when each board's current connection came up, phone epoch seconds (set where connectTo installs the
+ * transport). The parasitic point rule trusts the board's park clock only from a read taken after it.
+ */
+const linkUpAtS = new Map<string, number>();
+/** E45 (review B1): when this phone last received a non-quiet frame from each board on its current link. */
+const lastBusyAtS = new Map<string, number>();
+/** E45 (review S2d): the AGM advisory's closed charging hours, per device (alertInputs.chargingHoursCached). */
+const agmHourCache = new Map<string, { hours: Map<number, ChargingHour>; closedTo: number }>();
 
 /**
  * Evaluate every vehicle against the alert rules and persist what fires.
@@ -2860,7 +2951,16 @@ export async function runAlertPass(): Promise<number> {
     // B4.4 (C6: this block only): the qualified inputs, built by
     // domain/alertInputs exactly as the screens build them. Each fails closed
     // to "no input", which leaves the alert to today's rule (D51).
-    const { inputs: q, holdOpen } = await alertQualifiedInputs(f, now, cranks[0] ?? null);
+    // E45: this phone's own watched quiet (PhoneCount.quietS) on the connected board only; the board's park
+    // clock is judged against when this connection came up.
+    const liveCount = state.activeDeviceId === f.device.device_id ? state.liveSoc?.count ?? null : null;
+    const { inputs: q, holdOpen } = await alertQualifiedInputs(f, now, cranks[0] ?? null, {
+      phoneQuietS: liveCount ? liveCount.quietS : null,
+      linkUpAtS: live ? linkUpAtS.get(f.device.device_id) ?? null : null,
+      lastBusyAtS: live ? lastBusyAtS.get(f.device.device_id) ?? null : null,
+      amps: live?.amps ?? null,
+      cranksOnBattery: cranks.length,
+    });
     const base: AlertContext = {
       vehicleName: f.vehicle.name,
       telemetry: live,
@@ -2890,7 +2990,15 @@ export async function runAlertPass(): Promise<number> {
       alertAltLowAmps.get(f.vehicle.id), observed.includes('alternator_low'), base.telemetry?.amps,
     );
     alertAltLowAmps.set(f.vehicle.id, altLowAmps);
-    const ctx: AlertContext = { ...base, firstSeen, altLowMeanAmps: trackerMeanA(altLowAmps) };
+    // E45 (review S3): alternator_fault is critical only with the car seen moving while its condition held - fixes at
+    // driving speed this phone recorded under this board since the condition was first seen. A failed read: not seen.
+    let movingDuringFault: boolean | null = null;
+    if (firstSeen.alternator_fault != null) {
+      try {
+        movingDuringFault = movingDuring(await DB.listLocations(f.device.device_id, firstSeen.alternator_fault, now), firstSeen.alternator_fault, now);
+      } catch { movingDuringFault = null; }
+    }
+    const ctx: AlertContext = { ...base, firstSeen, altLowMeanAmps: trackerMeanA(altLowAmps), movingDuringFault };
     const candidates = evaluateAlerts(ctx);
     // SOH-10: a held deeper kind supersedes the shallower one (alertPassPlan).
     // ⚠️ AN UNREADABLE OPEN LIST RAISES, IT DOES NOT ABORT (review round 1).
@@ -2947,6 +3055,38 @@ export async function runAlertPass(): Promise<number> {
 const parkRowCache = new Map<string, ParkRowCache>();
 
 /**
+ * The Config write that tells the board which battery it is on - rating, capacity and (firmware 0.31.1+) the install
+ * date - or nothing when the board already agrees (configWriteBack). Moved out of connectInner so the device sync can
+ * run it too (E45 (e)): a replacement recorded on another phone reaches this one by the cloud pull, and the board
+ * then learns the new install date on this connection's next sync instead of the next connection. `cfg` is a Config
+ * just read (connect), else it is read here. Returns true when it wrote.
+ *
+ * Is the board's date one this phone knows (this vehicle's batteries, or ones this monitor was on)? If not, and it
+ * is later than ours, this phone is behind - see configWriteBack. A failed lookup falls back to "known": the
+ * write-back as it was, rather than none at all. E45: and only the vehicle's newest battery record is written
+ * (newestBatteryRecord); a failed history read writes nothing.
+ */
+async function writeBackBattery(
+  transport: Transport, deviceId: string, vehicleId: string | null, cfgIn?: DeviceConfig,
+): Promise<boolean> {
+  const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
+  if (!battery?.rated_cca) return false;
+  const cfg = cfgIn ?? await transport.readConfig();
+  const boardDateKnown = cfg.installedAt && vehicleId
+    ? await DB.isKnownInstallDate(cfg.installedAt, vehicleId, deviceId).catch(() => true)
+    : true;
+  const newest = vehicleId
+    ? await DB.batteryHistory(vehicleId).then((h) => newestBatteryRecord(battery, h), () => false)
+    : false;
+  const next = configWriteBack(cfg, battery, boardDateKnown, { newest });
+  boardInstalledAt.set(deviceId, cfg.installedAt ?? null);
+  if (!next) return false;
+  await transport.writeConfig(next);
+  boardInstalledAt.set(deviceId, next.installedAt ?? null);
+  return true;
+}
+
+/**
  * The B4.4 alert inputs for one vehicle (amendment C6: part of the alert-context block):
  *  - charge / chargeCeiling: the home card's Charge figure qualifier, and a width-withheld count's top edge;
  *  - parked: parkedDraw over the newest RawState read's open park (TEM-5), with the log rows from
@@ -2960,6 +3100,7 @@ const parkRowCache = new Map<string, ParkRowCache>();
  */
 async function alertQualifiedInputs(
   f: VehicleSummary, now: number, newest: CrankEvent | null,
+  link: { phoneQuietS: number | null; linkUpAtS: number | null; lastBusyAtS: number | null; amps: number | null; cranksOnBattery: number },
 ): Promise<{ inputs: Partial<AlertContext>; holdOpen: AlertKind[] }> {
   const holdOpen: AlertKind[] = [];
   const device = f.device!;
@@ -2980,8 +3121,17 @@ async function alertQualifiedInputs(
   let annsRead = true;
   try { anns = await DB.listAnnotations(id); } catch { anns = []; annsRead = false; holdOpen.push('temp_sensor_fault', 'parasitic_drain'); }
   out.tempSensorFault = openTempSensorFault(anns, id);
+  // E45: an engine start on this battery and no open BENCH: the only thing that lets temperature_extreme say
+  // "engine bay". An unreadable annotation table says nothing (null), which takes the board-only wording.
+  out.onCar = annsRead ? boardOnCar(link.cranksOnBattery, anns, id, now) : null;
+  let read: Awaited<ReturnType<typeof DB.latestEstimatorState>> = null;
+  try { read = await DB.latestEstimatorState(id); } catch { read = null; }
+  // E45: the parasitic point rule's quiet - the board's park clock from THIS connection, or this phone's watched
+  // quiet; never the legacy socState.restedSeconds (AlertContext.parkQuietS).
+  out.parkQuietS = pointRuleQuietS({
+    read, nowS: now, linkUpAtS: link.linkUpAtS, phoneQuietS: link.phoneQuietS, lastBusyAtS: link.lastBusyAtS, amps: link.amps,
+  });
   if (annsRead) try {
-    const read = await DB.latestEstimatorState(id);
     const win = parkRowWindow(read, now);
     if (read && win) {
       const prev = parkRowCache.get(id) ?? null;
@@ -2998,6 +3148,38 @@ async function alertQualifiedInputs(
       });
     }
   } catch { out.parked = null; }
+  // E45: the AGM charging advisory's evidence, over the current battery's last AGM_ADVISORY.windowDays. Only for an
+  // AGM. Review S2c: a failed read HOLDS an open advisory (a missing reading never clears one).
+  out.chemistry = f.battery?.chemistry ?? null;
+  out.ratedCca = f.battery?.rated_cca ?? null;
+  if (f.battery?.chemistry === Chemistry.AGM) {
+    try {
+      const since = Math.max(now - AGM_ADVISORY.windowDays * 86400, f.battery.installed_at ?? 0);
+      // Review S2d: closed hours are cached per device; only the last AGM_RESCAN_S are re-read each pass. Hours older
+      // than the 14-day sample retention come from the rollups (their temp_avg is the whole hour's).
+      const [ocv, hours] = await Promise.all([
+        DB.listOcv(id, since, 500),
+        chargingHoursCached(agmHourCache, id, since, now, async (a, b) => {
+          const [rolled, raw] = await Promise.all([DB.listRollups(id, a), DB.hourlyVoltMax(id, a, b)]);
+          const byHour = new Map<number, { hour_s: number; v_max: number | null; temp_c: number | null }>();
+          for (const r of rolled) if (r.hour_s <= b) byHour.set(r.hour_s, { hour_s: r.hour_s, v_max: r.v_max, temp_c: r.temp_avg });
+          for (const r of raw) {
+            const prev = byHour.get(r.hour_s);
+            byHour.set(r.hour_s, { hour_s: r.hour_s, v_max: Math.max(prev?.v_max ?? -Infinity, r.v_max), temp_c: r.temp_c ?? prev?.temp_c ?? null });
+          }
+          return [...byHour.values()];
+        }),
+      ]);
+      out.agmCharging = agmChargingEvidence({
+        ocv, hours, nowS: now, installedAt: f.battery.installed_at ?? null, annotations: annsRead ? anns : undefined, deviceId: id,
+      });
+    } catch { out.agmCharging = null; holdOpen.push('agm_undercharge'); }
+  }
+  // E45 (review S1): a replacement - another battery of this vehicle removed within 7 days of this one's install.
+  try {
+    const all = f.battery ? await DB.batteryHistory(f.vehicle.id) : [];
+    out.replacedRecently = f.battery ? isReplacementInstall(f.battery.installed_at, all, f.battery.id) : null;
+  } catch { out.replacedRecently = null; }
   // ⚠️ NOT WHILE THE CRANK TABLE IS INCOMPLETE OVER THE WINDOW (C1 review round 3, note). A second start
   // inside it that only the board holds would put its run in this crank's rows, and the D19 sentence would
   // call it a delayed charge. Leaving the rows out drops only that sentence; no_start stays critical.

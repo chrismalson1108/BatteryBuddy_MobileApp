@@ -49,8 +49,13 @@ export const INTERLEAVE_CLUSTER_GAP_S = 900;
  * 4 (2026-11-11, E40): an overlap whose two streams do not alternate inside it - all of one stream's rows, then
  * all of the other's, the temperature continuous where they meet - is one stream after a gap (rule 6). A row an
  * earlier version wrote from such a handover is retracted in the cloud by hand, as for 2.
+ * 5 (2026-11-20, E44/E45): rule 5 reads an edge row at the overlap's end against the row after it, and a step at a
+ * parked load edge (the current crossing the rest threshold there or next to it, at most ONE_STREAM_LOAD_GAP_MAX_S)
+ * as the board's own (streamTracker rule 5 v5). On every board's full history only the two v4 rows the E44 verifier
+ * found false change (1c8f5733cfae 2026-11-17 05:53:04, 1c8f5733ce4a 2026-11-14 22:59:41); they are retracted in the
+ * cloud by hand, as for 2.
  */
-export const DETECT_INTERLEAVE_VERSION = 4;
+export const DETECT_INTERLEAVE_VERSION = 5;
 /** Annotation kinds under which a row's temperature is not a continuity cue (garbage or stuck). */
 export const TRACKER_TEMP_BLANK_KINDS: readonly DqKind[] = Object.freeze(['TEMP_FROZEN', 'TEMP_STUCK_REPORTED', 'BOOT_BURST'] as DqKind[]);
 

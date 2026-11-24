@@ -188,6 +188,8 @@ export function loadStore(opts: StoreHarnessOptions = {}): StoreHarness {
     setReconnectHook: jest.fn(),
     forgetDevice: jest.fn(async () => {}),
     noteParkedLink: jest.fn(async () => 'rate-limited'),
+    // E45: every frame tells the tracker whether the linked board says parked.
+    noteBoardFrame: jest.fn(),
     armedParkedEpochs: jest.fn(async () => ({})),
     sessionDeviceId: jest.fn(() => null),
   };

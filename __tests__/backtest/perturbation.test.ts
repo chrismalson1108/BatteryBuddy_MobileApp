@@ -717,7 +717,10 @@ d('2. Latin-hypercube coverage (SYNTHETIC, MODEL-CONDITIONAL; in-box coverage is
     // cuts' answered counts, and RSS now covers every answered case in each cut (rssCovered === answered). Was
     // (pre-0.40.0, B4.8 review round 2): [[228, 242], [232, 248], [214, 242], [221, 248], [234, 248]] of 248 either
     // way; before that (review round 1): [[253, 269], [259, 277], [239, 269], [248, 277], [260, 277]] of 277.
-    expect(Object.values(attribution).map((a) => [a.rssCovered, a.answered])).toEqual([[43, 43], [45, 45], [36, 36], [37, 37], [47, 47]]);
+    // ⚠️ RE-PINNED 2026-11-20 (OPEN_WORK E45, COLD_CURVE.factor 0.5 -> 1.0, a tightening): the wider cold-crank width
+    // withholds more cold cases, so fewer are answered in each cut; RSS still covers every answered one. Was
+    // [[43, 43], [45, 45], [36, 36], [37, 37], [47, 47]].
+    expect(Object.values(attribution).map((a) => [a.rssCovered, a.answered])).toEqual([[36, 36], [36, 36], [33, 33], [30, 30], [37, 37]]);
     // What ships (linear, D1) passes the bar under both step ranges.
     expect(split['within-rev'].linear.coverage).toBeGreaterThanOrEqual(P.PERTURB_BARS.answered);
     expect(split.mixed.linear.coverage).toBeGreaterThanOrEqual(P.PERTURB_BARS.answered);
@@ -1191,9 +1194,12 @@ function D1_SPLIT_PINS(split: ReturnType<typeof d1Split>): void {
   // here is reserved for Chris. Was (pre-0.40.0): of 248 answered, RSS 213 (85.9 %) mixed / 224 (90.3 %)
   // within-rev; linear 243 (98.0 %) / 246 (99.2 %); before that (review round 1, of 277): RSS 239 / 250, linear
   // 272 / 275.
-  expect([split.mixed.answered, split['within-rev'].answered]).toEqual([36, 45]);
-  expect([split.mixed.rss.covered, split.mixed.linear.covered]).toEqual([36, 36]);
-  expect([split['within-rev'].rss.covered, split['within-rev'].linear.covered]).toEqual([45, 45]);
+  // ⚠️ RE-PINNED 2026-11-20 (OPEN_WORK E45, COLD_CURVE.factor 0.5 -> 1.0, a tightening): the wider cold-crank width
+  // withholds more cold cases - answered 36 -> 33 (mixed) / 45 -> 37 (within-rev) - and every answered case is
+  // still covered. Was [36, 45] answered, all covered.
+  expect([split.mixed.answered, split['within-rev'].answered]).toEqual([33, 37]);
+  expect([split.mixed.rss.covered, split.mixed.linear.covered]).toEqual([33, 33]);
+  expect([split['within-rev'].rss.covered, split['within-rev'].linear.covered]).toEqual([37, 37]);
   // The invariant that is still real: linear fallback is never worse than RSS coverage, and both meet the bar.
   expect(split.mixed.linear.coverage).toBeGreaterThanOrEqual(split.mixed.rss.coverage);
   expect(split['within-rev'].linear.coverage).toBeGreaterThanOrEqual(split['within-rev'].rss.coverage);

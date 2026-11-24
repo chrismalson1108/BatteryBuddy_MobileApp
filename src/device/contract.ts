@@ -1512,6 +1512,12 @@ export function itcApplied(c: Pick<DeviceConfig, 'itcCountsPerC' | 'zeroed' | 'z
     && c.zeroed === true && c.zeroTempC != null;
 }
 
+/**
+ * ⚠️ STATUS BYTES 1-27 ARE RETIRED WiFi FIELDS - never fill them with WiFi
+ * state; WiFi is on GATT.WIFI. Every firmware sends wifi 0, rssi 0, ssidLen 0
+ * and ip 0 (still decoded below), and bytes 4-23 - the old ssid[20] - carry the
+ * firmware 0.47.0 extension when ssidLen is 0 (BleWire.h packStatus).
+ */
 export interface DeviceStatus {
   wifi: WifiState;
   ssid: string | null;
@@ -1527,7 +1533,62 @@ export interface DeviceStatus {
   lastErrorCode: number;
   uptimeMs: number;
   freeHeap: number;
+
+  /* ---- bytes 4-23, firmware 0.47.0+ (OPEN_WORK E45 F2) -------------------- *
+   * ⚠️ NULL UNLESS BYTE 4 CARRIES StatusFlag.EXT_PRESENT AND ssidLen (byte 3)
+   * IS 0. The bytes were ssid[20]; every firmware sent zeros there, so a
+   * board that did not say must read "not reported", never "trim 0" or
+   * "0 rows dropped". Optional so hand-built statuses (the simulator, tests)
+   * need not state them; decodeStatus always sets them.
+   * ----------------------------------------------------------------------- */
+  /**
+   * Byte 5: the board's `cal temp` trim, degC ADDED to the P3T1755 reading
+   * before ANY consumer sees it (Calib.tempOffsetC), int8 in 0.1 degC. Every
+   * temperature the board reports already includes it. 0 when reported means
+   * "no trim". No Config byte was free for it.
+   */
+  tempTrimC?: number | null;
+  /**
+   * Bytes 6-7: boots since the last accepted SetTime that started on a clock no
+   * phone set, this one included (firmware NVS count). The held log rows of all
+   * but the newest were lost to a reset or power loss before a phone connected.
+   */
+  unsyncedBoots?: number | null;
+  /**
+   * Bytes 8-11: heap_caps_get_largest_free_block, sampled by the board only
+   * while parked, at most once a minute (so it can be minutes old); null until
+   * the first parked sample of the boot. Free heap minus this is fragmentation.
+   */
+  largestFreeBlock?: number | null;
+  /** Bytes 12-15: esp_get_minimum_free_heap_size() since boot (RawState 100-103 holds the same, read at another moment). */
+  minFreeHeap?: number | null;
+  /** Bytes 16-17: log rows restamped from uptime at this boot's first SetTime (firmware PreSync.h). */
+  preSyncRestamped?: number | null;
+  /** Bytes 18-19: log rows thinned or unstampable before that SetTime - NOT kept by the board. */
+  preSyncDropped?: number | null;
+  /** Byte 4 bit 3: rows are being held right now, waiting for this boot's first SetTime. */
+  preSyncHolding?: boolean | null;
 }
+
+/**
+ * Status byte 4 (firmware 0.47.0+): which of bytes 5-23 mean something.
+ * Mirrors SF_* in the firmware's lib/Ble/src/BleWire.h.
+ */
+export const StatusFlag = {
+  /** Byte 4 is a flag byte; every earlier firmware sends 0x00. */
+  EXT_PRESENT: 1 << 7,
+  /** Byte 5. */
+  TEMP_TRIM: 1 << 0,
+  /** Bytes 12-15. */
+  HEAP_MIN: 1 << 1,
+  /** Bytes 16-19. */
+  PRESYNC: 1 << 2,
+  PRESYNC_HOLDING: 1 << 3,
+  /** Bytes 8-11 (a parked sample exists this boot). */
+  LARGEST_BLOCK: 1 << 4,
+  /** Bytes 6-7. */
+  UNSYNCED_BOOTS: 1 << 5,
+} as const;
 
 export interface CrankEvent {
   seq: number;

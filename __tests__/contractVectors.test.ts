@@ -891,7 +891,49 @@ describe('firmware 0.28 goldens decode field for field', () => {
 
   it('Status with esp_reset_reason() = 6 (TASK_WDT) at bytes 28-29', () => {
     const s = decodeStatus(unhex(FWV.statusReset6.hex));
-    expect(s).toEqual({ wifi: WifiState.Disabled, ssid: null, rssi: null, ip: null, lastErrorCode: 6, uptimeMs: 12300, freeHeap: 90000 });
+    // RE-PINNED 0.47.0 (OPEN_WORK E45 F2): decodeStatus now names the bytes
+    // 4-23 extension, and a board before 0.47 (byte 4 = 0) reports none of it
+    // - null, never "trim 0" or "0 rows dropped".
+    expect(s).toEqual({
+      wifi: WifiState.Disabled, ssid: null, rssi: null, ip: null, lastErrorCode: 6, uptimeMs: 12300, freeHeap: 90000,
+      tempTrimC: null, unsyncedBoots: null, largestFreeBlock: null, minFreeHeap: null,
+      preSyncRestamped: null, preSyncDropped: null, preSyncHolding: null,
+    });
+  });
+
+  it('Status bytes 4-23 (firmware 0.47.0): the cal temp trim, the heap block and low-water, pre-sync rows', () => {
+    const s = decodeStatus(unhex(FWV.statusExt047.hex));
+    expect(s).toEqual({
+      wifi: WifiState.Disabled, ssid: null, rssi: null, ip: null, lastErrorCode: 1, uptimeMs: 86400000, freeHeap: 14848,
+      tempTrimC: -7.1, unsyncedBoots: 2, largestFreeBlock: 10228, minFreeHeap: 5900,
+      preSyncRestamped: 3, preSyncDropped: 0, preSyncHolding: false,
+    });
+    const h = decodeStatus(unhex(FWV.statusExt047Holding.hex));
+    // No parked largest-block sample yet: null under its clear bit, while the low-water mark is reported.
+    expect(h).toMatchObject({ tempTrimC: 0, unsyncedBoots: 0xffff, largestFreeBlock: null, minFreeHeap: 52000,
+      preSyncRestamped: 0, preSyncDropped: 0xffff, preSyncHolding: true });
+    // Both round-trip byte for byte through the app's encoder.
+    expect(hex(encodeStatus(s, 2))).toBe(FWV.statusExt047.hex);
+    expect(hex(encodeStatus(h, 2))).toBe(FWV.statusExt047Holding.hex);
+  });
+
+  it('Status bytes 4-23 are the SSID, never the extension, when ssidLen > 0', () => {
+    const b = unhex(FWV.statusExt047.hex);
+    b[3] = 4;   // an ssidLen: bytes 4-7 are now characters
+    const dv = new DataView(b.buffer);
+    dv.setUint16(38, crc16(b.subarray(0, 38)), true);
+    const s = decodeStatus(b);
+    expect(s.ssid).not.toBeNull();
+    expect([s.tempTrimC, s.unsyncedBoots, s.largestFreeBlock, s.minFreeHeap, s.preSyncRestamped, s.preSyncDropped, s.preSyncHolding])
+      .toEqual([null, null, null, null, null, null, null]);
+  });
+
+  it('Status byte 4 without EXT_PRESENT reads as not reported', () => {
+    const b = unhex(FWV.statusExt047.hex);
+    b[4] = 0x37;   // the group bits without bit 7
+    new DataView(b.buffer).setUint16(38, crc16(b.subarray(0, 38)), true);
+    const s = decodeStatus(b);
+    expect([s.tempTrimC, s.largestFreeBlock, s.preSyncDropped]).toEqual([null, null, null]);
   });
 
   it('Telemetry with every sentinel: INT32_MIN volts/amps and INT16_MIN temperature are null', () => {

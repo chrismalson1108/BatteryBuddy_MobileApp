@@ -94,7 +94,7 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
 
 ### (b) The CDR temperature curve below 21 °C
 - **Claim:** health read through the CDR temperature curve keeps its curve, repeatability and condition terms at any crank temperature.
-- **Provenance:** `temp-curve`, `cold-curve`, `r-repeat`, `r25-condition`, `soh-precision`, `restart-r-bias`, `arrhenius-scatter`, `CRANK_R_SIGMA.repeat`, `CRANK_R_SIGMA.condition`, `HEALTH_TEMP_CURVE_FRACTION`, `RESTART_R_BIAS`
+- **Provenance:** `temp-curve`, `cold-curve`, `r-repeat`, `r25-condition`, `soh-precision`, `restart-r-bias`, `learned-scatter`, `learned-restart-offset`, `arrhenius-scatter`, `CRANK_R_SIGMA.repeat`, `CRANK_R_SIGMA.condition`, `HEALTH_TEMP_CURVE_FRACTION`, `RESTART_R_BIAS`
 - **Boxes:** `SOH_BOX.tempC`
 - **Metrics:** `soh.tempCurveResidual`, `crank.cvPlanAdmitted`, `crank.cvPlanRested15`, `crank.repeatPlanMedian`, `crank.repeatMedian`, `crank.conditionSigma`, `crank.soakedVsWarm`
 - **Evidence:** 733a fixture, all in-sample. CDR residual CV 2.48 % on 68 plan-admitted cranks (the plan's admission,
@@ -106,9 +106,15 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
   13.7 % as `arrhenius-scatter`: the comparison rows that show an Arrhenius figure carry it instead of the CDR
   curve's terms (B5.4 review round 2). That puts the mΩ row past the Rough bar at every temperature and the health
   ratio past it except at low health; past the bar a row is shown untiered and "not used".
+  E45 (d): a replaced battery's learned reference (the median R25 of its first 5-20 warm starts) carries that set's own
+  rank interval (`learned-scatter`) and, when the set holds restarts, a two-sided restart term on the reference
+  (`learned-restart-offset`): up to 8.4 % high (E44 on the new Camry battery: restarts +1.8..+8.4 % over that morning's
+  cold start; its rested starts 3.6-7.6 % below the learned reference; n = 3 mornings, confounded with this curve below
+  25 °C) and up to 4.57 % low (the soaked-over-warm offset above). It is capped Estimated (`learned-basis`) and, off
+  733a, Rough by this box.
 - **Pinned by:** `__tests__/backtest/derivations.backtest.test.ts`, `__tests__/backtest/cranks.backtest.test.ts`, `__tests__/validationLedger.test.ts`
 - **Validated box:** crank board temperature 21-67 °C, 640 CCA / 50 Ah flooded, 733a. Below 21 °C the cold-curve
-  term (an assumption, factor 0.5) applies and the figure is Rough.
+  term (an assumption, factor 1.0 from OPEN_WORK E45, was 0.5) applies and the figure is Rough.
 - **Needs:** 20 or more cold starts below 10 °C, and 30 or more soaked starts spanning 0-20 °C.
 - **Widen when:** the residual CV on those starts is 2.8 % or less. `SOH_BOX.tempC` then widens to the coldest
   admitted crank in them. The crank-resistance sigmas, the curve fraction and the restart bias are global: a refit
@@ -639,7 +645,7 @@ B4.8 perturbation range: ambient temperature -20 to 45 °C (the board reaches ab
 |---|---|---|---|---|---|---|---|---|
 | `OCV_BOX` | 16 to 60 | 640 | 50 | Flooded | 441d644f733a | tempC, cca, ah, chem, devices | `ema-lag`, `settling-to-12h`, `relax-beyond-12h`, `ocv-tempco`, `ocv-band`, `projection-method-error`, `cdr-method-error`, `fit-method-error` | tempC: (a); cca: (h); ah: (h); chem: (h); devices: (i) |
 | `OFFSET_BOX` | 19.8 to 60 | any | any | any | 441d644f733a, 441d644f7402 | tempC | `offset-drift-field` | tempC: (c) |
-| `SOH_BOX` | 21 to 67 | 640 | 50 | Flooded | 441d644f733a | tempC, cca, ah, chem, devices | `soh-precision`, `temp-curve`, `r-repeat`, `r25-condition`, `restart-r-bias`, `arrhenius-scatter` | tempC: (b); cca: (h); ah: (h); chem: (h); devices: (h) |
+| `SOH_BOX` | 21 to 67 | 640 | 50 | Flooded | 441d644f733a | tempC, cca, ah, chem, devices | `soh-precision`, `temp-curve`, `r-repeat`, `r25-condition`, `restart-r-bias`, `learned-scatter`, `learned-restart-offset`, `arrhenius-scatter` | tempC: (b); cca: (h); ah: (h); chem: (h); devices: (h) |
 
 #### Entries that carry a validated box
 
@@ -657,6 +663,8 @@ B4.8 perturbation range: ambient temperature -20 to 45 °C (the board reaches ab
 | `r25-condition` | data-fit | 0.0236 | fraction (1 sigma) | 68 | `crank.conditionSigma` | `SOH_BOX` | (b) |
 | `projection-method-error` | data-fit | 0.0087 | V RMS | 10 | `ocv.projectionRms` | `OCV_BOX` | (i) |
 | `restart-r-bias` | data-fit | 0.0457 | fraction of R (soaked over warm, minus 1) | 42 | `crank.soakedVsWarm` | `SOH_BOX` | (b) |
+| `learned-scatter` | literature | {"alphaPerSide":0.025,"minN":3} | rank interval of the learned R_ref | - | - | `SOH_BOX` | (b) |
+| `learned-restart-offset` | design | {"lo":0.084,"hi":0.0457} | fraction of R_ref (two-sided: reference high by up to lo, low by up to hi) | - | - | `SOH_BOX` | (b) |
 | `arrhenius-scatter` | data-fit | 0.137 | fraction (1 sigma) | 68 | `crank.cvPlanAdmitted` | `SOH_BOX` | (b) |
 | `cdr-method-error` | data-fit | 0.131 | V (one-sided, reads high) | 3 | `ocv.cdrMethodErrorMax` | `OCV_BOX` | (i) |
 | `fit-method-error` | data-fit | ocvQuality.FIT_METHOD_ERROR_MV | mV by hours of data (one-sided, reads high) | 10 | `ocv.fitMethodErrorMax` | `OCV_BOX` | (i) (s) |
@@ -680,7 +688,7 @@ B4.8 perturbation range: ambient temperature -20 to 45 °C (the board reaches ab
 | `capacity-cold` | assumption | 0.5 | fraction of (1 - capacityFactor) | Winter data with a battery-case probe. | (n) |
 | `unobserved-gap` | assumption | 0.15 | A (one-sided, x hours unobserved) | Keep the phone connected while parked, or flash firmware 0.34.0+ so the board's own count (which never stops) is the headline. | (o) |
 | `derate` | assumption | {"lo":0.35,"hi":0.5,"point":0.42} | CCA derate | Record a baseline resistance on a new battery, or test one battery of known CCA. | (f) (x) |
-| `cold-curve` | assumption | {"checkedMinC":21,"factor":0.5} | fraction | Cranks below 21 °C with a battery-case probe. | (b) |
+| `cold-curve` | assumption | {"checkedMinC":21,"factor":1} | fraction | Cranks below 21 °C with a battery-case probe. | (b) |
 | `soc-r-effect` | assumption | {"gainMax":0.45,"kneeSoc":0.8} | R gain per unit of charge below the knee | Charge the battery fully and re-test after 8 h of rest. | (p) |
 
 #### Fixtures against the minimum content (10 or more primary rests reaching 12 h, 20 or more admitted cranks, 3 or more parks of 36 h or more after the zero, the board temperature span recorded, a reliable clock)

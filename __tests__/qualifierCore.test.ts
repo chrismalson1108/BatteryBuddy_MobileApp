@@ -112,7 +112,8 @@ describe('caps', () => {
     const at = (t: string) => CAPS.filter((c) => CAP_CEILING[c] === t).sort();
     expect(at('good')).toEqual(['rest-under-24h', 'uncalibrated-volts', 'unresolved-term']);
     // E34 (OPEN_WORK E34, Chris 2026-11-11) added 'loaded-start': a health figure that includes a loaded start.
-    expect(at('estimated')).toEqual(['loaded-start', 'no-skill-vs-baseline', 'projection', 'rated-basis', 'rest-under-12h', 'unverified-shunt', 'unzeroed-current']);
+    // E45 (d) added 'learned-basis': health against a reference learned from the battery's own first starts.
+    expect(at('estimated')).toEqual(['learned-basis', 'loaded-start', 'no-skill-vs-baseline', 'projection', 'rated-basis', 'rest-under-12h', 'unverified-shunt', 'unzeroed-current']);
     // B5.3 added 'unwatched-time' (time the phone did not watch), at temperature-invalid's ceiling, which it
     // replaced for that time only, and 'few-starts' (a health figure from 1-2 rested starts, which before had no
     // Qualified at all): the plan's table (section 4.5) lists both.

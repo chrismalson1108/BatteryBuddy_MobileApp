@@ -1,5 +1,5 @@
-import React from 'react';
-import { View, Text } from 'react-native';
+import React, { useState } from 'react';
+import { View, Text, Pressable, type GestureResponderEvent } from 'react-native';
 import Svg, { Circle, Line, Path, Rect, Text as SvgText, Defs, LinearGradient, Stop } from 'react-native-svg';
 
 import { space, type as T, useTheme } from './theme';
@@ -135,6 +135,91 @@ export interface TrendPoint {
   ilo?: number; ihi?: number;
   /** The line (and its ribbons) break before this point, whatever the gap (a capture-segment change). */
   breakBefore?: boolean;
+  /** Whose point this is (the battery, E45 A3): said when the point is selected. */
+  label?: string;
+  /** The figure as a selection says it, with its range and tier (history.sohPointText etc.); else the bare value. */
+  detail?: string;
+}
+
+/**
+ * A vertical line where something changed on the vehicle - a new battery (E45 A3). Drawn dashed across the plot,
+ * darker and heavier than a capture-change break (review N1), with its label in a band ABOVE the plot (review S5: a
+ * label inside the plot hid the 92-100 % charge dots and the whisker tips), on the side with room; labels that would
+ * overlap go on the next row of the band. Exported for the resistance chart.
+ */
+export interface ChartMarker { t: number; label: string }
+
+/** One row of the label band above the plot. */
+export const MARKER_ROW_H = 12;
+/** About 5 px a character at 9 pt. */
+const labelW = (s: string) => s.length * 5 + 4;
+
+/** Each shown marker's x, side and band row, and how many rows the band needs (0 with no marker on the plot). */
+export function markerLayout(markers: readonly ChartMarker[], x: (t: number) => number, left: number, right: number): {
+  placed: { m: ChartMarker; mx: number; toLeft: boolean; row: number }[]; rows: number;
+} {
+  const rows: { x0: number; x1: number }[][] = [];
+  const placed = markers
+    .map((m) => ({ m, mx: x(m.t) }))
+    .filter((p) => p.mx >= left - 0.5 && p.mx <= right + 0.5)
+    .sort((p, q) => p.mx - q.mx)
+    .map((p) => {
+      const toLeft = p.mx > (left + right) / 2;
+      const ext = toLeft ? { x0: p.mx - 3 - labelW(p.m.label), x1: p.mx } : { x0: p.mx, x1: p.mx + 3 + labelW(p.m.label) };
+      let row = rows.findIndex((r) => r.every((e) => ext.x1 + 4 < e.x0 || ext.x0 > e.x1 + 4));
+      if (row < 0) { rows.push([]); row = rows.length - 1; }
+      rows[row].push(ext);
+      return { ...p, toLeft, row };
+    });
+  return { placed, rows: rows.length };
+}
+
+/**
+ * The marker lines and their labels. `bandTop` is the top of the label band; the plot runs from
+ * bandTop + rows x MARKER_ROW_H to plotBottom.
+ */
+export function MarkerLines({ layout, bandTop, plotBottom, color }: {
+  layout: ReturnType<typeof markerLayout>; bandTop: number; plotBottom: number; color: string;
+}) {
+  return (
+    <>
+      {layout.placed.map(({ m, mx, toLeft, row }, i) => {
+        const labelY = bandTop + row * MARKER_ROW_H + 9;
+        return (
+          <React.Fragment key={`bm${i}`}>
+            <Line testID="chart-battery-marker" x1={mx} y1={labelY - 9} x2={mx} y2={plotBottom} stroke={color} strokeWidth={1.6} strokeDasharray="6 3" />
+            <SvgText x={toLeft ? mx - 3 : mx + 3} y={labelY} fontSize="9" fontWeight="600" fill={color} textAnchor={toLeft ? 'end' : 'start'}>{m.label}</SvgText>
+          </React.Fragment>
+        );
+      })}
+    </>
+  );
+}
+
+/** The markers that belong on an axis starting at t0: one before the first point is off the chart, one after it widens the axis to show it. */
+export const markersOnAxis = (markers: readonly ChartMarker[] | undefined, t0: number): ChartMarker[] =>
+  (markers ?? []).filter((m) => Number.isFinite(m.t) && m.t >= t0);
+
+/** "Nov 16, 2:05 PM" for a selected point. */
+export const selectedWhen = (t: number): string =>
+  new Date(t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+/**
+ * The nearest of `pts` to a tap at `px` on the plot, by time. `preferred` (the resting-reading dots) wins over a
+ * nearer `pts` point within `slackPx` (review N7: a dot sits on the count line at nearly the same x).
+ */
+export function nearestByX<P extends { t: number }>(
+  pts: readonly P[], px: number, x: (t: number) => number, preferred: readonly P[] = [], slackPx = 8,
+): P | null {
+  const nearest = (xs: readonly P[]) => {
+    let best: P | null = null;
+    let d = Infinity;
+    for (const p of xs) { const e = Math.abs(x(p.t) - px); if (e < d) { d = e; best = p; } }
+    return { best, d };
+  };
+  const a = nearest(pts);
+  const b = nearest(preferred);
+  return b.best != null && b.d <= a.d + slackPx ? b.best : a.best;
 }
 
 /**
@@ -143,7 +228,7 @@ export interface TrendPoint {
  * hide exactly the excursions (a deep dip, an overcharge spike) worth seeing.
  */
 export function TrendChart({
-  data, width, height = 160, color, unit = '', yMin, yMax, bands, marks, gapS,
+  data, width, height = 160, color, unit = '', yMin, yMax, bands, marks, gapS, markers, testID, untilS,
 }: {
   data: TrendPoint[]; width: number; height?: number; color?: string; unit?: string;
   yMin?: number; yMax?: number;
@@ -153,7 +238,12 @@ export function TrendChart({
    * line. A hollow ring (fill = the card) unless `fill` is given, so a dot
    * stays distinct from a line of the same hue.
    */
-  marks?: { t: number; v: number; color: string; fill?: string }[];
+  marks?: { t: number; v: number; color: string; fill?: string; label?: string; detail?: string }[];
+  /** Vertical markers (a new battery, E45 A3). Points and marks carrying a `label` can then be tapped to name it. */
+  markers?: readonly ChartMarker[];
+  testID?: string;
+  /** Run the time axis at least to here (now, when the battery fitted now has nothing to show yet: review N2). */
+  untilS?: number;
   /**
    * Break the line where consecutive points are further apart than this, in
    * seconds. A line drawn across hours with no data reads as data.
@@ -161,10 +251,10 @@ export function TrendChart({
   gapS?: number;
 }) {
   const t = useTheme();
+  const [picked, setPicked] = useState<{ t: number; v: number; label?: string; detail?: string } | null>(null);
   const stroke = color ?? t.chartLine;
-  const padL = 34, padR = 8, padT = 10, padB = 20;
+  const padL = 34, padR = 8, padTop = 10, padB = 20;
   const w = Math.max(60, width - padL - padR);
-  const h = height - padT - padB;
 
   const inMarks = (marks ?? []).filter((m) => Number.isFinite(m.t) && Number.isFinite(m.v));
   // Marks alone are enough to draw: on a battery with settled readings and no
@@ -175,14 +265,20 @@ export function TrendChart({
 
   const allT = [...data.map((d) => d.t), ...inMarks.map((m) => m.t)];
   const t0 = Math.min(...allT);
-  const t1 = Math.max(...allT);
+  // A marker after the last point widens the axis: a new battery with nothing to show yet still shows where it began.
+  const shownMarkers = markersOnAxis(markers, t0);
+  const t1 = Math.max(...allT, ...shownMarkers.map((m) => m.t), ...(untilS != null && Number.isFinite(untilS) ? [untilS] : []));
   const span = t1 - t0 || 1;
+  const x = (tt: number) => padL + ((tt - t0) / span) * w;
+  // The markers' labels get a band of their own above the plot (review S5), as many rows as they need.
+  const layout = markerLayout(shownMarkers, x, padL, padL + w);
+  const padT = padTop + layout.rows * MARKER_ROW_H;
+  const h = height - padT - padB;
   const values = [...data.flatMap((d) => [d.v, d.lo ?? d.v, d.hi ?? d.v, d.ilo ?? d.v, d.ihi ?? d.v]), ...inMarks.map((m) => m.v)];
   const lo = yMin ?? Math.min(...values);
   const hi = yMax ?? Math.max(...values);
   const range = hi - lo || 1;
 
-  const x = (tt: number) => padL + ((tt - t0) / span) * w;
   const y = (v: number) => padT + h - ((v - lo) / range) * h;
 
   const broken = (i: number) => i === 0 || data[i].breakBefore === true || (gapS != null && data[i].t - data[i - 1].t > gapS);
@@ -201,7 +297,16 @@ export function TrendChart({
   const band = hasBand ? ribbon((d) => d.hi ?? d.v, (d) => d.lo ?? d.v) : null;
   const inner = data.some((d) => d.ilo != null && d.ihi != null) ? ribbon((d) => d.ihi ?? d.v, (d) => d.ilo ?? d.v) : null;
 
-  return (
+  const selectable = shownMarkers.length > 0 || data.some((d) => d.label != null) || inMarks.some((m) => m.label != null);
+  const fmtV = (v: number) => (unit === '%' ? `${Math.round(v)} %` : `${fmtTick(v, hi - lo)}${unit ? ` ${unit}` : ''}`);
+  const onPress = (e: GestureResponderEvent) => {
+    const px = e?.nativeEvent?.locationX;
+    if (!Number.isFinite(px)) return;
+    const p = nearestByX<{ t: number; v: number; label?: string; detail?: string }>(data, px, x, inMarks);
+    setPicked(p ? { t: p.t, v: p.v, label: p.label, detail: p.detail } : null);
+  };
+
+  const svg = (
     <Svg width={width} height={height}>
       {bands?.map((b, i) => {
         const top = y(Math.min(b.to, hi)), bottom = y(Math.max(b.from, lo));
@@ -221,9 +326,24 @@ export function TrendChart({
       {inMarks.map((m, i) => (
         <Circle key={`m${i}`} cx={x(m.t)} cy={y(m.v)} r={4} fill={m.fill ?? t.surface} stroke={m.color} strokeWidth={2} />
       ))}
+      <MarkerLines layout={layout} bandTop={padTop - 2} plotBottom={padT + h} color={t.text} />
+      {picked ? <Line x1={x(picked.t)} y1={padT} x2={x(picked.t)} y2={padT + h} stroke={t.textFaint} strokeWidth={1} /> : null}
       <SvgText x={padL} y={height - 5} fontSize="9" fill={t.textFaint}>{fmtDate(t0)}</SvgText>
       <SvgText x={padL + w} y={height - 5} fontSize="9" fill={t.textFaint} textAnchor="end">{fmtDate(t1)}</SvgText>
     </Svg>
+  );
+  if (!selectable) return svg;
+  return (
+    <View testID={testID}>
+      <Pressable testID={testID ? `${testID}-plot` : 'trend-chart-plot'} onPress={onPress} accessibilityLabel="Tap a point to see whose it is">
+        {svg}
+      </Pressable>
+      {/* Tapping the line clears the selection (review N7). */}
+      <Text testID={testID ? `${testID}-selected` : 'trend-chart-selected'} onPress={picked ? () => setPicked(null) : undefined}
+        style={[T.caption, { color: t.textDim, marginTop: 2 }]}>
+        {picked ? `${selectedWhen(picked.t)} · ${picked.detail ?? fmtV(picked.v)}${picked.label ? ` · ${picked.label}` : ''} (tap here to clear)` : 'Tap the chart to see a point and which battery it belongs to.'}
+      </Text>
+    </View>
   );
 }
 

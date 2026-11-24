@@ -21,12 +21,19 @@ import { tempInvalidAtFor, tempValidAt } from '../lib/tempHealth';
 import type { VehicleSummary } from './store';
 import { loadShownLastRest, tempVerdicts, type TempVerdict } from './restInputs';
 import { legacySeedBest, legacySeedState } from '../domain/alertInputs';
+import { boardForBattery, restForBattery, socStateForBattery } from '../domain/shownCharge';
 
 export interface VehicleChargeArgs {
   device: DB.DeviceRow;
   chem: Chemistry;
   ocv: DB.OcvRow[];
   nowS: number;
+  /**
+   * E45 (b): when the current battery's readings begin (shownCharge.batteryChargeFromS); null/absent for a vehicle's
+   * first battery. Every anchor, rest, count and board read from before it is left out of the summary - the screens,
+   * My Vehicles and the alert pass all read these fields - so the removed battery's charge is never this one's.
+   */
+  fromS?: number | null;
 }
 
 export interface VehicleCharge {
@@ -45,6 +52,8 @@ export interface VehicleCharge {
 
 export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCharge> {
   const { device, chem, ocv, nowS } = args;
+  const fromS = args.fromS ?? null;
+  const ownBattery = (atS: number) => fromS == null || atS >= fromS;
   let socState: SocState | null = null;
   let lastSample: DB.SampleRow | null = null;
   // B5.5: the board's annotations, read once, for the count seeds' and the last rest's exclusion (restChargeExclusion).
@@ -112,6 +121,7 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     const from = unverifiedGapFrom(persisted);
     socState = freshenLoadedSocState(persisted.state, nowS, persisted.savedAtS,
       { active: from != null ? gapUsed(from) : true });
+    socState = socStateForBattery(socState, fromS);   // E45 (b)
     // ⚠️ A PERSISTED SEED COUNT'S READING IS JUDGED HERE TOO, EVERY TIME (B3.2 review round 4). The live
     // path re-judges a seed12h count's temperature after its first sync (store.ts recheckCountSeed), but
     // the home card can read the saved count before that runs: a refresh between insertSamples and
@@ -149,7 +159,7 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   // ⚠️ A REFUSED PERSISTED COUNT DOES NOT HIDE A VALID 12-HOUR SEED (the connect path's freshestCount):
   // the legacy fields stay as loaded (D51); only the count is taken from the seed.
   // B5.5 (review round 6): a seed from an excluded rest anchors no count (refuseExcludedSeed; legacy fields as before).
-  const seedFromPick = () => (picked && picked.kind === 'direct' && picked.restedS != null
+  const seedFromPick = () => (picked && picked.kind === 'direct' && picked.restedS != null && ownBattery(picked.atS)
     ? refuseExcludedSeed(seedSocFromOcv(
         { epoch_s: picked.atS, volts: picked.volts, temp_c: picked.tempValid ? picked.tempC : null, rested_s: picked.restedS },
         chem, nowS, { gapActive: gapUsed(picked.atS) },
@@ -185,7 +195,9 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   // One row, not thirty days of them boxed into JS to read the last
   // element (W2-127). Both bounds are kept: see DB.latestSample.
   lastSample = await DB.latestSample(device.device_id, Math.floor(Date.now() / 1000) - 30 * 86400);
-  const chargeInputs = await chargeInputsFor(device, log, crankEpochs, lastSample, nowS, tempInvalidAt, cranksCompleteTo);
+  const chargeInputsAll = await chargeInputsFor(device, log, crankEpochs, lastSample, nowS, tempInvalidAt, cranksCompleteTo);
+  // E45 (b): the board's count, refused when its anchor can predate the current battery (shownCharge.boardForBattery).
+  const chargeInputs: ChargeInputs = { ...chargeInputsAll, board: boardForBattery(chargeInputsAll.board, fromS) };
   // ⚠️ THE LAST REST IS THE VEHICLE SCREEN'S, BUILT BY THE SAME LOADER AND FUNCTIONS (OPEN_WORK E35). It came from the
   // 26 h log above, which at 15:00Z began 12 h into Luke's 17.4 h rest of 2026-11-10: My Vehicles took it as 5.4 h
   // old, its settling bound withheld the figure, and the card read "no reading yet" beside the vehicle screen's
@@ -193,10 +205,12 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   // qualified as the screen judges it (state/restInputs.ts loadShownLastRest): never a settling reading (R2), its
   // temperature verdict (B1.6), its data-quality exclusion (B5.5 NEW-1) and "driven since" travel with it.
   // Unreadable annotations: none, as the screen reads them.
-  const lastRest: VehicleSummary['lastRest'] = await loadShownLastRest(device.device_id, {
+  const lastRest: VehicleSummary['lastRest'] = restForBattery(await loadShownLastRest(device.device_id, {
     nowS, chemistry: chem, cal: chargeInputs.cal, annotations: anns, validAt,
-  });
-  return { socState, lastRest, lastSample, chargeInputs, legacySeed: legacySeedState(seedBest, chem, nowS) };
+  }), fromS);
+  // E45 (b): never a seed (the phone's, above, or the alerts' legacy one) from the removed battery's rest.
+  const ownSeed = seedBest && ownBattery(seedBest.atS) ? seedBest : null;
+  return { socState, lastRest, lastSample, chargeInputs, legacySeed: legacySeedState(ownSeed, chem, nowS) };
 }
 
 /**

@@ -116,6 +116,7 @@ import VEC_JSON from './fixtures/guardRatchet.vectors.json';
 import EMA_RESTS from './fixtures/ocvEmaRests_733a.json';
 import RESTS_1002 from './fixtures/rests_2026-10-02.json';
 import FROZEN_FIX from './fixtures/frozenTemp_733a_2026-10-18.json';
+import E45_SWAP from './fixtures/e45Swap_1c8f5733cfae.json';
 import {
   CFlag, Chemistry, TFlag, measuredRInt,
   type CrankEvent, type RawEstimatorState, type Telemetry, type WaveformPoint,
@@ -137,7 +138,8 @@ import {
 } from '../src/domain/restReadings';
 import { frozenRunAround, type TempRow } from '../src/domain/frozenTemp';
 import { APP_R_SEGMENT } from '../src/domain/firmwareTimeline';
-import { crankSegmentKey, loadedStart, provisionalSoh, withStartGaps, type GradedCrank } from '../src/domain/sohEstimation';
+import { crankSegmentKey, learnedReference, loadedStart, provisionalSoh, withStartGaps, type GradedCrank } from '../src/domain/sohEstimation';
+import { restedStart, restLogRows, restUnknownIsFinal, timeFaultsOf } from '../src/domain/restClass';
 import { eolMethods } from '../src/domain/methodsSoh';
 import { wearCard } from '../src/domain/vehicleView';
 import type { WearTrend } from '../src/domain/wearTrend';
@@ -403,8 +405,14 @@ const WEAK_WAVE: WaveformPoint[] = Array.from({ length: 40 }, (_, i) => ({ tMs: 
  * be moved off its gate (say, made unzeroed, so the parasitic rule never runs
  * and the boundary probe reads 'missing' only by luck) without a lock change.
  */
-/** A zeroed board, at rest, settled an hour, drawing `a` amps (telemetry amps negative = out of the battery). */
-const parasiticAt = (a: number) => ctx({ zeroed: true, telemetry: telem({ amps: -a }), socState: soc({ soc: 0.8, restedSeconds: 3600 }) });
+/**
+ * A zeroed board, at rest, settled an hour, drawing `a` amps (telemetry amps negative = out of the battery).
+ * OPEN_WORK E45: "settled an hour" is now THIS park's quiet (AlertContext.parkQuietS 3600: the board's park clock
+ * from this connection, or this phone's watched quiet); the legacy socState.restedSeconds, which carried a seed's
+ * 12 h rest into a park five minutes old (the Corolla's false critical, 2026-11-17), settles nothing. The same
+ * thresholds are found (0.15 / 0.085 A); only this context's input changed (probe.inputsDigestE45's map).
+ */
+const parasiticAt = (a: number) => ctx({ zeroed: true, telemetry: telem({ amps: -a }), socState: soc({ soc: 0.8, restedSeconds: 3600 }), parkQuietS: 3600 });
 /** A health of `s` with the band today's thresholds give it (literals, so the probe input does not move with the code). */
 const sohBand = (s: number): SohResult['band'] => (s < 0.65 ? 'replace' : s < 0.8 ? 'watch' : 'good');
 const sohAt = (s: number) => ctx({ soh: soh({ soh: s, band: sohBand(s) }) });
@@ -454,6 +462,9 @@ const BOUNDARY_BASES: Record<string, unknown> = {
   cdrBandSteps: CDR_BAND_STEPS,
 };
 
+/** E45: three 12 h rests over eight days, all under 80 % (the AGM advisory's synthetic evidence). */
+const AGM_RESTS = [{ atS: NOW - 8 * 86400, pct: 64 }, { atS: NOW - 4 * 86400, pct: 70 }, { atS: NOW - 86400, pct: 77 }];
+
 /**
  * Alert contexts on which today's rules RAISE. D51: alerts never get rarer,
  * so each must keep raising its kind at no lower severity.
@@ -472,13 +483,28 @@ const RAISE_VECTORS: Record<string, AlertContext> = {
   'crank-weak': ctx({ recentCranks: [crank({})], lastCrankWave: WEAK_WAVE }),
   'alternator-high': ctx({ telemetry: telem({ volts: 15.3, amps: 5, flags: TFlag.ENGINE_RUNNING | TFlag.CHARGING }), firstSeen: { alternator_high: NOW - 120 } }),
   'alternator-low': ctx({ telemetry: telem({ volts: 13.2, amps: 0, tempC: 25, flags: TFlag.ENGINE_RUNNING | TFlag.CHARGING }), firstSeen: { alternator_low: NOW - 1200 }, altLowMeanAmps: 0 }),
-  'alternator-fault': ctx({ telemetry: telem({ volts: 12.5, amps: -10, flags: TFlag.ENGINE_RUNNING }), firstSeen: { alternator_fault: NOW - 120 } }),
+  // OPEN_WORK E45: sustained 360 s (was 120 s): alternator_fault now waits SUSTAIN_ALTERNATOR_FAULT_S (300 s), past a
+  // key-on engine stop and the firmware's 120 s engine hold (the Camry's false critical, 2026-11-09). The 120 s
+  // context is kept as a SILENCE below ('alternator-fault-key-on-stop').
+  // ... and with the car seen MOVING during the window (review R-A4 S3): only then is it critical. The same context
+  // without motion is 'alternator-fault-no-motion' below, a WARN.
+  'alternator-fault': ctx({ telemetry: telem({ volts: 12.5, amps: -10, flags: TFlag.ENGINE_RUNNING }), firstSeen: { alternator_fault: NOW - 360 }, movingDuringFault: true }),
   'sensor-fault': ctx({ telemetry: telem({ amps: 5 }) }),
   'temperature-extreme': ctx({ telemetry: telem({ tempC: 60 }) }),
   'battery-age': ctx({ installedAt: NOW - 6 * 365.25 * 86400 }),
   'device-unstable': ctx({ recentBoots: { n6h: 3, lastResetReason: null } }),
   'device-silent': ctx({ lastSeenAt: NOW - 8 * 86400 }),
   'rin-jump': ctx({ rinJump: true }),
+  // OPEN_WORK E45 (appended, a tightening): the AGM charging advisory (info), on the Corolla's shape - every 12 h rest
+  // under 80 % on the AGM table, every charging hour's top under 14.2 V.
+  // Review S2: rests spanning 8 days, cool charging hours only.
+  'agm-undercharge': ctx({ chemistry: Chemistry.AGM, agmCharging: { rests: AGM_RESTS, coolChargingMaxV: [13.99, 13.9, 14.09] } }),
+  // OPEN_WORK E45 (appended): a NEW battery (a replacement, review S1) on the rated basis keeps raising soh_watch /
+  // soh_replace at the same severity; only the wording says to check the rating.
+  'soh-watch-new-battery-rated': ctx({ soh: soh({ soh: 0.674, band: 'watch', basis: 'rated' }), installedAt: NOW - 2 * 86400, replacedRecently: true, ratedCca: 640, chemistry: Chemistry.Flooded }),
+  'soh-replace-new-battery-rated': ctx({ soh: soh({ soh: 0.40, band: 'replace', basis: 'rated' }), installedAt: NOW - 2 * 86400, replacedRecently: true, ratedCca: 640, chemistry: Chemistry.Flooded }),
+  // Review R-A4 S3 (appended): without motion evidence alternator_fault is still raised, as a WARN.
+  'alternator-fault-no-motion': ctx({ telemetry: telem({ volts: 12.5, amps: -10, flags: TFlag.ENGINE_RUNNING }), firstSeen: { alternator_fault: NOW - 360 } }),
 };
 
 /** Contexts on which an alert must NOT raise: the "never publish an unguarded number" side. */
@@ -500,6 +526,20 @@ const NEVER_RAISE_VECTORS: Record<string, [AlertContext, AlertKind[]]> = {
   'soc-unrested': [ctx({ socState: soc({ soc: 0.2, restedSeconds: 600 }) }), ['soc_low', 'soc_critical']],
   'soc-unconfident': [ctx({ socState: soc({ soc: 0.2, confidence: 0.3 }) }), ['soc_low', 'soc_critical']],
   'soh-unconfident': [ctx({ soh: soh({ soh: 0.5, band: 'replace', confidence: 0.3 }) }), ['soh_replace', 'soh_watch']],
+  // OPEN_WORK E45 (appended, tightenings). The legacy rest clock alone never settles a park: the Corolla's false
+  // critical (2026-11-17 00:25:26Z) - a connect seed's 12 h rest (43,200 s) on a park the board's own clock put at
+  // 235 s, with ~200 mA flowing five minutes after key-off. With no park clock at all, nothing either.
+  'parasitic-legacy-rest-only': [ctx({ zeroed: true, telemetry: telem({ amps: -0.199 }), socState: soc({ soc: 0.8, restedSeconds: 43200 }), parkQuietS: 235 }), ['parasitic_drain']],
+  'parasitic-no-park-clock': [ctx({ zeroed: true, telemetry: telem({ amps: -0.3 }), socState: soc({ soc: 0.8, restedSeconds: 43200 }) }), ['parasitic_drain']],
+  // A key-on engine stop held 120 s (ENGINE_RUNNING without CHARGING under 13.0 V): not an alternator fault.
+  'alternator-fault-key-on-stop': [ctx({ telemetry: telem({ volts: 12.42, amps: -9.3, flags: TFlag.ENGINE_RUNNING }), firstSeen: { alternator_fault: NOW - 120 } }), ['alternator_fault']],
+  // The AGM advisory: never on a flooded battery, never with one good charging hour, never on thin evidence.
+  'agm-flooded': [ctx({ chemistry: Chemistry.Flooded, agmCharging: { rests: AGM_RESTS, coolChargingMaxV: [13.99, 13.9, 14.09] } }), ['agm_undercharge']],
+  'agm-good-plateau': [ctx({ chemistry: Chemistry.AGM, agmCharging: { rests: AGM_RESTS, coolChargingMaxV: [13.99, 14.45, 14.09] } }), ['agm_undercharge']],
+  'agm-one-full-rest': [ctx({ chemistry: Chemistry.AGM, agmCharging: { rests: AGM_RESTS.map((r, i) => (i === 1 ? { ...r, pct: 85 } : r)), coolChargingMaxV: [13.99, 13.9, 14.09] } }), ['agm_undercharge']],
+  'agm-thin-evidence': [ctx({ chemistry: Chemistry.AGM, agmCharging: { rests: AGM_RESTS.slice(0, 2), coolChargingMaxV: [13.99, 13.9, 14.09] } }), ['agm_undercharge']],
+  // Review S2a: three rests in three days is too thin (the Corolla met three of each in about three days).
+  'agm-short-span': [ctx({ chemistry: Chemistry.AGM, agmCharging: { rests: AGM_RESTS.map((r, i) => ({ ...r, atS: NOW - (3 - i) * 86400 })), coolChargingMaxV: [13.99, 13.9, 14.09] } }), ['agm_undercharge']],
 };
 
 /** Open alerts that must stay open: clearing must not get easier. */
@@ -953,6 +993,56 @@ function sohProducerRaises(): string[] {
 }
 
 /**
+ * E45 (d), REAL (in-sample regression pin, NOT evidence): the new battery of 1c8f5733cfae (fixtures/e45Swap_*, its
+ * starts #36-#49 by time), judged as of each of its starts as fleetHealth would then - the starts so far, marked
+ * (rest class from the record, the other crank records, the real log and the board's live time-excluding
+ * annotations - INTERLEAVED 11-16 18:24:10Z makes #38/#39 'unknown'; final unknowns; capture revision 4), the
+ * battery row's rating (640 CCA, 'user'), its learned reference from the starts so far, read ten minutes later.
+ * learned = false is the rated basis, what the app did before E45: from #42 (11-17 21:56Z) it raised soh_watch, as it
+ * did in the field (11-17 21:57Z). The lock records that the learned basis no longer does, citing the evidence
+ * (alerts.sohRatedBasisCfaeNewE45 superseded by alerts.sohLearnedBasisE45).
+ */
+const E45_NEW = 'c6a66965-caac-440a-9e3d-55c689fc4f18';
+const E45_REMOVED = 1794855362;
+const E45_ARGS = { installedAt: 1794855327, createdAt: 1794855362, replacedAtS: E45_REMOVED, ratedCca: 640, readDelayS: 600 } as const;
+function e45Marked(): GradedCrank[] {
+  const rows = (E45_SWAP.samples as number[][]).map(([epoch_s, volts, amps]) => ({ epoch_s, volts, amps })).sort((a, b) => a.epoch_s - b.epoch_s);
+  const board = (E45_SWAP.cranks as any[]).map((c) => ({ seq: c.seq, epochS: c.epoch_s }));
+  return (E45_SWAP.cranks as any[]).filter((c) => c.epoch_s >= E45_REMOVED).map((c) => {
+    const k = crank({
+      seq: c.seq, uptimeMs: c.uptime_ms, epochS: c.epoch_s, vRest: c.v_rest, vMin: c.v_min, iPeak: c.i_peak, durationMs: c.duration_ms,
+      rInt: c.r_int, ccaEst: c.cca_est, tempC: c.temp_c, sampleCount: c.sample_count, flags: c.flags, bucketMs: c.bucket_ms,
+      prePoints: c.pre_points ?? 0, vMax: c.v_max, iMax: c.i_max, iAtVmin: c.i_at_vmin, tVminMs: c.t_vmin_ms, tIpeakMs: c.t_ipeak_ms,
+      tRecoverMs: c.t_recover_ms, tCatchMs: c.t_catch_ms,
+    });
+    const w = restLogRows(rows, k.epochS);
+    const restClass = restedStart(k, w, { cranks: board, timeFaults: timeFaultsOf(E45_SWAP.annotations as never, '1c8f5733cfae') });
+    const restFinal = restClass === 'unknown' && restUnknownIsFinal(k);
+    return { ...k, restClass, captureRev: c.capture_rev, dqKinds: [], ...(restFinal ? { restFinal } : {}) } as GradedCrank;
+  });
+}
+function sohLearnedBasisRaises(learned: boolean): string[] {
+  const all = e45Marked().sort((a, b) => ((b.epochS ?? 0) - (a.epochS ?? 0)) || (b.seq - a.seq));
+  const board = (E45_SWAP.cranks as any[]).map((c) => ({ seq: c.seq, epochS: c.epoch_s }));
+  const out: string[] = [];
+  all.forEach((asOf, i) => {
+    const sofar = all.slice(i);
+    const nowS = asOf.epochS! + E45_ARGS.readDelayS;
+    const L = learned ? learnedReference({
+      cranks: sofar, chemistry: Chemistry.Flooded, installedAt: E45_ARGS.installedAt, createdAt: E45_ARGS.createdAt,
+      replacedAtS: E45_ARGS.replacedAtS, deviceCranks: board.filter((b) => b.epochS <= asOf.epochS!),
+    }) : null;
+    const r = computeSoh({
+      cranks: sofar, legacyCranks: sofar.slice(0, HEADLINE_CRANK_WINDOW), ratedCca: E45_ARGS.ratedCca, chemistry: Chemistry.Flooded,
+      baselineResistance: null, learnedReference: L, installedAt: E45_ARGS.installedAt, now: nowS, restedOcv: [],
+    });
+    out.push(...raisedAtLeast(`cfaeNew@#${asOf.seq}`, evaluateAlerts(ctx({ soh: r, now: nowS }))
+      .filter((a) => a.kind === 'soh_replace' || a.kind === 'soh_watch')));
+  });
+  return out.sort();
+}
+
+/**
  * E10: a battery inside SOH_BOX at 25 °C, so outside-validated-domain can come
  * only from the capture segment. Hashed in probe.inputsDigest.
  */
@@ -1207,6 +1297,8 @@ function probeInputsDigest(): string[] {
   out.push(`socProducer:__args__:${digest(SOC_PRODUCER_ARGS)}`);
   for (const [id, s] of Object.entries(SOH_PRODUCER_SYNTHETIC)) out.push(`sohProducer:${id}:${digest(sohSyntheticInput(s))}`);
   out.push(`sohProducer:__real__:${digest(SOH_REAL_ARGS)}`);
+  // E45 (d): the real swap rows and the battery arguments the learned-basis probe reads.
+  out.push(`sohLearnedE45:__real__:${digest({ args: E45_ARGS, cranks: E45_SWAP.cranks, samples: E45_SWAP.samples, annotations: E45_SWAP.annotations })}`);
   out.push(`uncheckedSegment:__input__:${digest(UNCHECKED_SEGMENT_INPUT)}`);
   out.push(`healthUsable:__args__:${digest(SOH_USABLE_ARGS)}`);
   for (const [id, b] of Object.entries(BOUNDARY_BASES)) out.push(`boundary:${id}:${digest(b)}`);
@@ -1288,6 +1380,8 @@ const PROBES: Record<string, () => unknown> = {
   'alerts.socProducerVectors': () => socProducerRaises(),
   'alerts.socLiveSeedRefusals': () => refusedIds(Object.entries(LIVE_SEED_VECTORS).map(([id, v]) => ({ id, accepted: liveSeed(v) != null }))),
   'alerts.sohProducerVectors': () => sohProducerRaises(),
+  // E45 (d): the real new battery of 1c8f5733cfae on its learned basis (sohLearnedBasisRaises).
+  'alerts.sohLearnedBasisE45': () => sohLearnedBasisRaises(true),
   'verdict.cranks.recordAdmission': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: isAdmissibleCrankRecord(vecCrank(v)) }))),
   'verdict.cranks.notAStart': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: !notAStart(vecCrank(v)) }))),
   'verdict.stretches.boardRules': () => refusedIds(VEC.stretches.map((s) => ({ id: s.id, accepted: boardVerdict(...s.raw).kind !== 'refused' }))),
