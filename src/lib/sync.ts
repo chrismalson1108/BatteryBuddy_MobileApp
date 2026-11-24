@@ -278,7 +278,7 @@ async function accuracySchemaPresent(sb: any, deviceIds: string[]): Promise<bool
 }
 
 /* ------------------------------------------------------------------------ *
- * ⚠️ THE E45 VISIBILITY COLUMNS (migration 20261120120000_e45_visibility.sql)
+ * ⚠️ THE E45 VISIBILITY COLUMNS (migration 20261124142515_e45_visibility.sql)
  * FOLLOW THE SAME RULE AS THE ACCURACY BATCH ABOVE, WITH THEIR OWN PROBE.
  * device_calibration.temp_trim_c (the `cal temp` trim, firmware 0.47.0 Status
  * byte 5) and devices.largest_free_block / min_free_heap (bytes 8-15) are sent

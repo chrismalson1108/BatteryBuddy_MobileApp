@@ -4,7 +4,7 @@
  * `cal temp` trim, the heap's largest block and low-water mark, and the
  * pre-sync row counts - decoded (contractVectors.test.ts pins the bytes),
  * stored on the phone, and sent to the cloud only once the
- * 20261120120000_e45_visibility migration is there.
+ * 20261124142515_e45_visibility migration is there.
  *
  * ⚠️ THE MIGRATION IS NOT APPLIED WHEN THIS SHIPS. An unknown column refuses a
  * whole calibration or devices upsert, so "without the migration" must send
@@ -128,7 +128,7 @@ describe('the phone keeps what the board said', () => {
   });
 });
 
-describe('a project WITHOUT 20261120120000_e45_visibility', () => {
+describe('a project WITHOUT 20261124142515_e45_visibility', () => {
   test('today\'s column lists exactly, and no failure', async () => {
     const cloud = new FakeSupabase({ userId: OWNER, clock: () => T * 1000 });
     withoutMigration(cloud);
