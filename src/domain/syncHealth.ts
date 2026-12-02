@@ -41,19 +41,28 @@ export interface FreshnessInput {
 }
 
 /**
- * When this car's data on THIS phone was last current, from ANY phone on the account.
+ * When this car's data was last current: the newest reading this device holds, which every device that has synced
+ * holds too.
  *
  * ⚠️ okAt ALONE IS ONE PHONE'S STORY (Chris, 2026-11-04). It is a local row written only when this phone
  * finishes its own Bluetooth sync, so with the car feeding the cloud through someone else's phone the card read
- * "Updated 6d ago" beside a charge "as of 15 min ago". A family has several phones and several vehicles. The
- * newest reading held here is the same fact from whichever phone took it, so the later of the two wins.
- * last_seen_at stays the last resort only: it is written at connect, before any data arrives (audit #26).
+ * "Updated 6d ago" beside a charge "as of 15 min ago". A family has several phones and several vehicles.
+ *
+ * ⚠️ E46: AND SO IT NO LONGER COMPETES WITH THE READINGS. It was the later of okAt and the newest reading, so the
+ * phone that synced over Bluetooth said "just now" while the iPad, holding exactly the same rows from the cloud, said
+ * "12m ago". The newest synced sample is shared evidence - the same on every device that holds the same rows - so two
+ * devices show the same age. okAt and failedAt still drive "Last sync failed" (staleSyncLine / staleSyncShort): that
+ * one is a true fact about THIS device. Only a board with no reading at all on this device falls back: to this
+ * device's own last good sync, then to last_seen_at - which is written at connect, before any data arrives, so it is
+ * never preferred to a completed sync (audit #26).
  */
 export function lastUpdatedAt(s: FreshnessInput, nowS: number): number | null {
   const usable = (x: number | null | undefined): x is number =>
     x != null && Number.isFinite(x) && x > 0 && x <= nowS + FUTURE_SKEW_S;
-  const held = [s.syncHealth?.okAt, s.lastSample?.epoch_s].filter(usable);
-  if (held.length) return Math.max(...held);
+  const newest = s.lastSample?.epoch_s;
+  if (usable(newest)) return newest;
+  const ok = s.syncHealth?.okAt;
+  if (usable(ok)) return ok;
   const seen = s.device?.last_seen_at;
   return usable(seen) ? seen : null;
 }

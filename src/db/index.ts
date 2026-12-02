@@ -13,6 +13,8 @@ import { shouldRecordOcv } from '../domain/estimation';
 import { readRuns, type BoardOcv, type BoardRead, type BoardReadRow } from '../domain/restReadings';
 import { CONNECTION_PRAGMAS, MIGRATIONS } from './schema';
 import { PLAUSIBLE_EPOCH_FLOOR, MIN_PLAUSIBLE_VOLTS, hourFloor } from '../domain/plausibility';
+import { SAMPLE_RETENTION_S } from '../domain/syncWindows';
+import { EVALUATED_ALERT_KINDS } from '../domain/alertKinds';
 import { DQ_SOURCES, annotationProblem, expectedAnnotationId, type DqAnnotation } from '../domain/dataQuality';
 import { REKEY_SEQ_SPAN, boardSeqOf, currentKeyByBoardSeq, isRekeyed, placeCrank, type CrankIdentity } from '../domain/crankKey';
 
@@ -151,15 +153,47 @@ export async function getVehicle(id: Id): Promise<VehicleRow | null> {
   return (await db()).getFirstAsync<VehicleRow>('SELECT * FROM vehicles WHERE id = ?', [id]);
 }
 
+/**
+ * ⚠️ E46: created_at, updated_at AND archived_at ARE TAKEN FROM THE ROW WHEN IT CARRIES THEM, as createBattery does
+ * (E45). The cloud restore created every vehicle with THIS phone's clock and then archived the archived ones with it
+ * too, and the next push sent all three back: on 2026-12-02 a fresh install rewrote the created_at, updated_at and
+ * archived_at of all 8 of Chris's vehicles to the minute it signed in. archived_at is not only a label - it is a
+ * route-attribution boundary (domain/routeAttribution.ts). A vehicle made on this phone passes none and is stamped now.
+ */
 export async function createVehicle(v: Partial<VehicleRow> & { name: string }): Promise<Id> {
   const id = v.id ?? newId();
   const t = nowS();
+  const stamp = (x: number | null | undefined) => (x != null && Number.isFinite(x) ? x : null);
   await (await db()).runAsync(
-    `INSERT INTO vehicles (id,name,make,model,year,vin,plate,color,created_at,updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?)`,
-    [id, v.name, v.make ?? null, v.model ?? null, v.year ?? null, v.vin ?? null, v.plate ?? null, v.color ?? null, t, t]
+    `INSERT INTO vehicles (id,name,make,model,year,vin,plate,color,created_at,updated_at,archived_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    [id, v.name, v.make ?? null, v.model ?? null, v.year ?? null, v.vin ?? null, v.plate ?? null, v.color ?? null,
+     stamp(v.created_at) ?? t, stamp(v.updated_at) ?? t, stamp(v.archived_at)]
   );
   return id;
+}
+
+/**
+ * E46: the cloud's timestamps for a vehicle this phone already holds. created_at only ever moves EARLIER - the
+ * earliest stamp any device holds is the creation, a later one is some restore's clock - so a device that kept the
+ * original is never handed a restore's stamp, and one holding a restore's stamp is repaired by the row that kept the
+ * original. archived_at is replaced by the cloud's own value only when `archivedAt` is set (the pull sets it when the
+ * cloud row is the newer edit), never by this phone's clock. updated_at is not touched. True when a column changed.
+ */
+export async function adoptVehicleTimestamps(
+  id: Id, cloud: { created_at?: number | null; archived_at?: number | null }, opts: { archivedAt: boolean },
+): Promise<boolean> {
+  const created = cloud.created_at != null && Number.isFinite(cloud.created_at) ? cloud.created_at : null;
+  const archived = cloud.archived_at != null && Number.isFinite(cloud.archived_at) ? cloud.archived_at : null;
+  const withArchive = opts.archivedAt ? 1 : 0;
+  const res = await (await db()).runAsync(
+    `UPDATE vehicles SET
+       created_at  = CASE WHEN ? IS NOT NULL AND ? < created_at THEN ? ELSE created_at END,
+       archived_at = CASE WHEN ? = 1 THEN ? ELSE archived_at END
+     WHERE id = ?
+       AND ((? IS NOT NULL AND ? < created_at) OR (? = 1 AND archived_at IS NOT ?))`,
+    [created, created, created, withArchive, archived, id, created, created, withArchive, archived]);
+  return (res.changes ?? 0) > 0;
 }
 
 export async function updateVehicle(id: Id, patch: Partial<VehicleRow>): Promise<void> {
@@ -342,7 +376,7 @@ export interface DeviceRow {
 export type DeviceUpsert = { device_id: string } & Partial<Pick<DeviceRow,
   'vehicle_id' | 'label' | 'firmware' | 'hardware' | 'transport' | 'peripheral_id' | 'last_seen_at'
   | 'clock_epoch_s' | 'clock_uptime_ms' | 'free_heap' | 'last_error_code' | 'zeroed'
-  | 'temp_trim_c' | 'largest_free_block' | 'min_free_heap'>>;
+  | 'temp_trim_c' | 'largest_free_block' | 'min_free_heap' | 'created_at'>>;
 
 /**
  * ⚠️ THE HEALTH COLUMNS ARE WRITTEN, AND NEVER ERASED BY OMISSION. The cloud
@@ -355,6 +389,11 @@ export type DeviceUpsert = { device_id: string } & Partial<Pick<DeviceRow,
  * a caller that passes null means "I have nothing newer", not "forget it".
  * transport and last_seen_at are the two exceptions: both are facts about THIS
  * connection and always current.
+ *
+ * ⚠️ E46: created_at IS THE CLOUD ROW'S WHEN THE PULL PASSES IT, AND ONLY EVER MOVES EARLIER. A restore stamped
+ * every board with the restoring phone's clock and the devices push (which sends created_at on every sync) wrote it
+ * back over the mirror's; the earliest stamp is the pairing. A caller that passes none stamps now on an insert and
+ * leaves an existing row's alone (now is never earlier).
  */
 export async function upsertDevice(d: DeviceUpsert): Promise<void> {
   const t = nowS();
@@ -378,11 +417,13 @@ export async function upsertDevice(d: DeviceUpsert): Promise<void> {
        zeroed          = COALESCE(excluded.zeroed, devices.zeroed),
        temp_trim_c        = COALESCE(excluded.temp_trim_c, devices.temp_trim_c),
        largest_free_block = COALESCE(excluded.largest_free_block, devices.largest_free_block),
-       min_free_heap      = COALESCE(excluded.min_free_heap, devices.min_free_heap)`,
+       min_free_heap      = COALESCE(excluded.min_free_heap, devices.min_free_heap),
+       created_at         = MIN(COALESCE(devices.created_at, excluded.created_at), excluded.created_at)`,
     [d.device_id, d.vehicle_id ?? null, d.label ?? null, d.firmware ?? null, d.hardware ?? null,
      d.transport ?? 'ble', d.peripheral_id ?? null, d.last_seen_at ?? t,
      d.clock_epoch_s ?? null, d.clock_uptime_ms ?? null, d.free_heap ?? null,
-     d.last_error_code ?? null, d.zeroed ?? null, t,
+     d.last_error_code ?? null, d.zeroed ?? null,
+     d.created_at != null && Number.isFinite(d.created_at) ? d.created_at : t,
      d.temp_trim_c ?? null, d.largest_free_block ?? null, d.min_free_heap ?? null]
   );
 }
@@ -780,6 +821,46 @@ export async function createBattery(b: Partial<BatteryRow> & { vehicle_id: Id })
      b.rated_cca_source ?? null, b.rating_standard ?? null]
   );
   return id;
+}
+
+/**
+ * E46: what this phone takes from the cloud's copy of a battery it already holds, WHATEVER the two updated_at say.
+ * Nothing here is an edit, so updated_at is not touched:
+ *  - removed_at: a removal the cloud has and this phone does not is adopted. Removal is one-way everywhere - nothing in
+ *    the app un-removes a battery (commission.tsx edits only the current one and never names removed_at;
+ *    replaceBattery only sets it) - so a NULL here beside a stamp there can only be a stale restore: TestFlight build
+ *    11's built-in October bundle (JS 50) wrote removed_at NULL with a newer updated_at for every battery it restored,
+ *    and the last-write-wins test below the pull then never let the removal back in. A local removal is never cleared.
+ *  - rated_cca_source / rating_standard (v22): filled where this phone holds NULL (an older build's restore did not
+ *    know them); a value this phone holds is never overwritten, and a value outside the set is ignored.
+ *  - created_at: only ever moves earlier (the earliest stamp is when the battery was recorded; learnedReference reads
+ *    it against installed_at).
+ * Returns true when a column changed.
+ */
+export async function adoptBatteryFromCloud(
+  id: Id,
+  cloud: { removed_at?: number | null; rated_cca_source?: string | null; rating_standard?: string | null; created_at?: number | null },
+): Promise<boolean> {
+  const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : null);
+  const removed = num(cloud.removed_at);
+  const created = num(cloud.created_at);
+  const source = cloud.rated_cca_source != null && RATED_CCA_SOURCES.includes(cloud.rated_cca_source as RatedCcaSource)
+    ? cloud.rated_cca_source : null;
+  const standard = cloud.rating_standard != null && RATING_STANDARDS.includes(cloud.rating_standard as RatingStandard)
+    ? cloud.rating_standard : null;
+  const res = await (await db()).runAsync(
+    `UPDATE batteries SET
+       removed_at       = COALESCE(removed_at, ?),
+       rated_cca_source = COALESCE(rated_cca_source, ?),
+       rating_standard  = COALESCE(rating_standard, ?),
+       created_at       = CASE WHEN ? IS NOT NULL AND ? < created_at THEN ? ELSE created_at END
+     WHERE id = ?
+       AND ((removed_at IS NULL AND ? IS NOT NULL)
+         OR (rated_cca_source IS NULL AND ? IS NOT NULL)
+         OR (rating_standard IS NULL AND ? IS NOT NULL)
+         OR (? IS NOT NULL AND ? < created_at))`,
+    [removed, source, standard, created, created, created, id, removed, source, standard, created, created]);
+  return (res.changes ?? 0) > 0;
 }
 
 export async function updateBattery(id: Id, patch: Partial<BatteryRow>): Promise<void> {
@@ -1603,6 +1684,9 @@ export async function latestSampleAtOrAbove(deviceId: string, volts: number, sin
  * retention window. Without this a device logging every minute accumulates half
  * a million rows a year and the history charts get slower every week.
  *
+ * ⚠️ E46: THE WINDOW IS SAMPLE_RETENTION_S (30 days, the cloud's) AND IT RUNS FOR EVERY BOARD AFTER EVERY PULL
+ * (sync.ts), not only for the board this phone syncs over BLE - so every device holds the same raw log.
+ *
  * ⚠️ WHOLE HOURS ONLY, AND THE LARGER AGGREGATE WINS. This runs on every sync,
  * so the retention cutoff walks through each hour minute by minute. It used to
  * aggregate the slice of the hour below the cutoff, prune it, and on conflict
@@ -1632,7 +1716,7 @@ export async function latestSampleAtOrAbove(deviceId: string, volts: number, sin
  * arrives after its hour was rolled up does not rewrite that rollup: the
  * larger aggregate wins on conflict, and nothing here shrinks a stored n.
  */
-export async function rollupAndPrune(deviceId: string, retainDays = 14): Promise<void> {
+export async function rollupAndPrune(deviceId: string, retainDays = SAMPLE_RETENTION_S / 86400): Promise<void> {
   const d = await db();
   const hourCut = hourFloor(nowS() - retainDays * 86400);
   await d.runAsync(
@@ -1699,7 +1783,7 @@ export interface RollupRow {
  */
 /**
  * The board's logged state of charge, averaged per hour, over the raw samples
- * still on the phone (rollupAndPrune keeps 14 days; older hours are in the
+ * still on the phone (rollupAndPrune keeps SAMPLE_RETENTION_S, 30 days; older hours are in the
  * rollups' soc_avg). For the vehicle screen's state-of-charge history.
  */
 export async function listHourlySoc(deviceId: string, sinceEpoch: number): Promise<{ hour_s: number; soc: number }[]> {
@@ -1714,7 +1798,7 @@ export async function listHourlySoc(deviceId: string, sinceEpoch: number): Promi
 
 /**
  * E45 (the AGM charging advisory, alertInputs.agmChargingEvidence): the highest logged voltage of each hour in
- * [fromS, toS], from the RAW samples. sample_rollups only holds hours older than rollupAndPrune's 14-day retention,
+ * [fromS, toS], from the RAW samples. sample_rollups only holds hours older than rollupAndPrune's retention (SAMPLE_RETENTION_S, 30 days),
  * so recent drives exist only here. The same plausibility floor as the rollup (MIN_PLAUSIBLE_VOLTS).
  */
 export async function hourlyVoltMax(deviceId: string, fromS: number, toS: number): Promise<{ hour_s: number; v_max: number; temp_c: number | null }[]> {
@@ -1881,15 +1965,22 @@ export async function raiseAlert(a: Omit<AlertRow, 'id' | 'created_at' | 'acknow
  * alert clears on the next pass rather than sitting in the inbox waiting to be
  * dismissed by hand.
  *
+ * ⚠️ E46: AND ONLY KINDS THIS BUILD EVALUATES (`evaluated`, by default every kind domain/alerts knows). A kind
+ * added by a newer build is that build's to close: a JS 80 phone closed JS 81's agm_undercharge on every pass.
+ *
  * ⚠️ SCOPED TO ONE VEHICLE AND CALLED ONLY WITH THE KINDS THAT WERE ACTUALLY
  * EVALUATED. Passing an empty list for a vehicle whose device is absent would
  * resolve everything about it - a monitor out of range would silently clear
  * every warning it had raised.
  */
-export async function resolveMissingAlerts(vehicleId: Id, stillFiring: string[]): Promise<number> {
+export async function resolveMissingAlerts(
+  vehicleId: Id, stillFiring: string[], evaluated: readonly string[] = EVALUATED_ALERT_KINDS,
+): Promise<number> {
+  // E46: never a kind this build does not evaluate (domain/alertKinds.ts). An empty `evaluated` closes nothing.
+  if (!evaluated.length) return 0;
   const d = await db();
-  const r = await d.runAsync(sqlResolveMissing(stillFiring.length),
-    [nowS(), vehicleId, ...stillFiring]);
+  const r = await d.runAsync(sqlResolveMissing(stillFiring.length, evaluated.length),
+    [nowS(), vehicleId, ...stillFiring, ...evaluated]);
   return r.changes ?? 0;
 }
 
@@ -3366,4 +3457,161 @@ export async function insertPulledTempReferences(rows: Array<Record<string, any>
     }
   });
   return n;
+}
+
+/* ------------------- E46: repairing what an older build restored ------------------- */
+
+/**
+ * ⚠️ WHY THIS EXISTS (OPEN_WORK E46). A restore writes every pulled row INSERT OR IGNORE and moves its pull marks past
+ * them, so a column the restoring build did not know - or knew and left NULL - stays NULL for good: no later pull
+ * reads those rows again. TestFlight build 11 runs its built-in October bundle (JS 50) for its whole first session,
+ * and a user who signs in then gets a database with every crank's capture_rev, every estimator row's flags /
+ * anchor_byte / firmware and every OCV row's soc_method / firmware NULL. The missing anchor_byte alone made Luke's
+ * charge chart draw 95 hours the app refuses after a battery swap. The columns, from the schema history (schema.ts
+ * v22 and v25, and the two JS 50 wrote NULL into although it had them):
+ *   crank_events       capture_rev, capture_rev_source                      (v22)
+ *   estimator_state    flags (JS 50 wrote NULL), anchor_byte, firmware      (v22)
+ *   ocv_readings       soc_method (JS 50 wrote NULL), firmware              (v22)
+ *   device_calibration itc_counts_per_c, shunt_verified, zero_forced, self_current_set (v22), temp_trim_c (v25)
+ *   batteries          rated_cca_source, rating_standard (v22) - every pull, DB.adoptBatteryFromCloud
+ *   devices            largest_free_block, min_free_heap (v25) - every pull, DB.fillDeviceNulls
+ * Every fill is COALESCE(local, cloud): a value this phone holds is never replaced, and a NULL from the cloud changes
+ * nothing. The rows are matched on their natural key and came FROM the cloud, so no push mark moves.
+ */
+
+/** What of a board's provenance is NULL here: the keys to ask the cloud about, per table. */
+export interface NullProvenance {
+  crankSeqs: number[];
+  estimator: { n: number; from: number | null; to: number | null };
+  ocv: { n: number; from: number | null; to: number | null };
+  calibration: { n: number; from: number | null; to: number | null };
+}
+
+export async function nullProvenance(deviceId: string): Promise<NullProvenance> {
+  const d = await db();
+  const cranks = await d.getAllAsync<{ seq: number }>(
+    'SELECT seq FROM crank_events WHERE device_id = ? AND capture_rev IS NULL ORDER BY seq', [deviceId]);
+  const span = async (sql: string) => {
+    const r = await d.getFirstAsync<{ n: number; lo: number | null; hi: number | null }>(sql, [deviceId]);
+    return { n: r?.n ?? 0, from: r?.lo ?? null, to: r?.hi ?? null };
+  };
+  return {
+    crankSeqs: cranks.map((c) => c.seq),
+    estimator: await span(`SELECT COUNT(*) n, MIN(read_at) lo, MAX(read_at) hi FROM estimator_state
+      WHERE device_id = ? AND (flags IS NULL OR anchor_byte IS NULL OR firmware IS NULL)`),
+    ocv: await span(`SELECT COUNT(*) n, MIN(epoch_s) lo, MAX(epoch_s) hi FROM ocv_readings
+      WHERE device_id = ? AND (soc_method IS NULL OR firmware IS NULL)`),
+    calibration: await span(`SELECT COUNT(*) n, MIN(read_at) lo, MAX(read_at) hi FROM device_calibration
+      WHERE device_id = ? AND (itc_counts_per_c IS NULL OR shunt_verified IS NULL OR zero_forced IS NULL
+        OR self_current_set IS NULL OR temp_trim_c IS NULL)`),
+  };
+}
+
+/** Fill NULL estimator provenance (flags, anchor_byte, firmware) from cloud rows. Returns rows changed. */
+export async function fillEstimatorProvenance(
+  deviceId: string, rows: Array<{ read_at: number; flags?: number | null; anchor_byte?: number | null; firmware?: string | null }>,
+): Promise<number> {
+  const d = await db();
+  let n = 0;
+  await inTransaction(async () => {
+    for (const r of rows) {
+      const flags = Number.isInteger(r.flags) ? r.flags! : null;
+      const anchor = byteOrNull(r.anchor_byte);
+      const fw = typeof r.firmware === 'string' ? r.firmware : null;
+      if (flags == null && anchor == null && fw == null) continue;
+      const res = await d.runAsync(
+        `UPDATE estimator_state SET flags = COALESCE(flags, ?), anchor_byte = COALESCE(anchor_byte, ?),
+                firmware = COALESCE(firmware, ?)
+          WHERE device_id = ? AND read_at = ?
+            AND ((flags IS NULL AND ? IS NOT NULL) OR (anchor_byte IS NULL AND ? IS NOT NULL)
+              OR (firmware IS NULL AND ? IS NOT NULL))`,
+        [flags, anchor, fw, deviceId, Number(r.read_at), flags, anchor, fw]);
+      n += res.changes ?? 0;
+    }
+  });
+  return n;
+}
+
+/** Fill NULL OCV provenance (soc_method, firmware) from cloud rows. Returns rows changed. */
+export async function fillOcvProvenance(
+  deviceId: string, rows: Array<{ epoch_s: number; soc_method?: string | null; firmware?: string | null }>,
+): Promise<number> {
+  const d = await db();
+  let n = 0;
+  await inTransaction(async () => {
+    for (const r of rows) {
+      const method = typeof r.soc_method === 'string' ? r.soc_method : null;
+      const fw = typeof r.firmware === 'string' ? r.firmware : null;
+      if (method == null && fw == null) continue;
+      const res = await d.runAsync(
+        `UPDATE ocv_readings SET soc_method = COALESCE(soc_method, ?), firmware = COALESCE(firmware, ?)
+          WHERE device_id = ? AND epoch_s = ?
+            AND ((soc_method IS NULL AND ? IS NOT NULL) OR (firmware IS NULL AND ? IS NOT NULL))`,
+        [method, fw, deviceId, Number(r.epoch_s), method, fw]);
+      n += res.changes ?? 0;
+    }
+  });
+  return n;
+}
+
+/** Fill NULL calibration provenance (the v22 Config fields and the v25 trim) from cloud rows. Returns rows changed. */
+export async function fillCalibrationProvenance(deviceId: string, rows: Array<Record<string, any>>): Promise<number> {
+  const d = await db();
+  const b = (v: unknown) => (v == null ? null : (v ? 1 : 0));
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  let n = 0;
+  await inTransaction(async () => {
+    for (const r of rows) {
+      const vals = [num(r.itc_counts_per_c), b(r.shunt_verified), b(r.zero_forced), b(r.self_current_set), num(r.temp_trim_c)];
+      if (vals.every((v) => v == null)) continue;
+      const res = await d.runAsync(
+        `UPDATE device_calibration SET itc_counts_per_c = COALESCE(itc_counts_per_c, ?),
+                shunt_verified = COALESCE(shunt_verified, ?), zero_forced = COALESCE(zero_forced, ?),
+                self_current_set = COALESCE(self_current_set, ?), temp_trim_c = COALESCE(temp_trim_c, ?)
+          WHERE device_id = ? AND read_at = ?
+            AND ((itc_counts_per_c IS NULL AND ? IS NOT NULL) OR (shunt_verified IS NULL AND ? IS NOT NULL)
+              OR (zero_forced IS NULL AND ? IS NOT NULL) OR (self_current_set IS NULL AND ? IS NOT NULL)
+              OR (temp_trim_c IS NULL AND ? IS NOT NULL))`,
+        [...vals, deviceId, Number(r.read_at), ...vals]);
+      n += res.changes ?? 0;
+    }
+  });
+  return n;
+}
+
+/** The v25 heap columns a pull can fill where this phone holds NULL (never over a value). True when one changed. */
+export async function fillDeviceNulls(
+  deviceId: string, cloud: { largest_free_block?: number | null; min_free_heap?: number | null },
+): Promise<boolean> {
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const lfb = num(cloud.largest_free_block);
+  const mfh = num(cloud.min_free_heap);
+  if (lfb == null && mfh == null) return false;
+  const res = await (await db()).runAsync(
+    `UPDATE devices SET largest_free_block = COALESCE(largest_free_block, ?), min_free_heap = COALESCE(min_free_heap, ?)
+      WHERE device_id = ? AND ((largest_free_block IS NULL AND ? IS NOT NULL) OR (min_free_heap IS NULL AND ? IS NOT NULL))`,
+    [lfb, mfh, deviceId, lfb, mfh]);
+  return (res.changes ?? 0) > 0;
+}
+
+/**
+ * The newest updated_at among the pull marks other than `except` - when anything last pulled on this install. A build
+ * that pulls stamps every pull mark it moves (setSyncWatermark), including a build that knows nothing of E46.
+ */
+export async function newestPullMarkStamp(except: string): Promise<number> {
+  const r = await (await db()).getFirstAsync<{ t: number | null }>(
+    "SELECT MAX(updated_at) t FROM sync_state WHERE scope LIKE 'pull:%' AND scope != ?", [except]);
+  return r?.t ?? 0;
+}
+
+/** updated_at of one sync_state row (0 when absent). */
+export async function syncStateStamp(scope: string, deviceId = ''): Promise<number> {
+  const r = await (await db()).getFirstAsync<{ updated_at: number }>(
+    'SELECT updated_at FROM sync_state WHERE scope = ? AND device_id = ?', [scope, deviceId]);
+  return r?.updated_at ?? 0;
+}
+
+/** Clear one scope for every device (the repair marks, when another build has pulled since). */
+export async function clearSyncScope(scope: string): Promise<void> {
+  await (await db()).runAsync('DELETE FROM sync_state WHERE scope = ?', [scope]);
 }

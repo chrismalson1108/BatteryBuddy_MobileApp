@@ -6,6 +6,8 @@ import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
 import { useShallow } from 'zustand/react/shallow';
 import { appVersionLabel } from '../../version';
+import { testflightLine, versionInfo } from '../../lib/versionInfo';
+import { UpdatePendingNotice } from '../../ui/UpdatePendingNotice';
 import { devModeUnlocked, tapForDevMode } from '../../state/devMode';
 
 import * as DB from '../../db';
@@ -342,12 +344,16 @@ export default function SettingsScreen() {
           }}>
             <KeyValue k="App version" v={appVersionLabel()} />
           </Pressable>
+          {/* E46: the binary this OTA runs on, by its runtime (lib/versionInfo): build 11's first session runs the
+              October bundle built into it, so "which TestFlight build" is half of "which code". */}
+          <KeyValue k="TestFlight build" v={testflightLine(versionInfo())} />
           <KeyValue
             k="Update"
             v={Updates.isEmbeddedLaunch
               ? 'built in (no OTA yet)'
               : (Updates.updateId ?? 'unknown').slice(0, 8)}
           />
+          <UpdatePendingNotice style={{ marginTop: space.sm }} />
           {Updates.createdAt ? (
             <KeyValue k="Update published" v={Updates.createdAt.toLocaleString()} />
           ) : null}

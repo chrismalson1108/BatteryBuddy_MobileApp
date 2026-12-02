@@ -47,16 +47,18 @@ import { isDeviceId, isTransportFailure, isAuthExpiredFailure, isMissingRelation
 // React module and the store has no import cycle back to it.
 import { useApp } from '../state/store';
 import { Command, measuredRInt, type CrankEvent, type WaveformPoint } from '../device/contract';
-import { selectPaged } from './paged';
+import { selectKeysetDesc, selectPaged } from './paged';
 import {
   SAMPLE_PUSH_OVERLAP_S, LOCATION_PUSH_OVERLAP_S, ESTIMATOR_PUSH_OVERLAP_S, LINK_PUSH_OVERLAP_S, pushSince,
   PULL_SYNCED_AT_MARGIN_S, PULL_ESTIMATOR_MARGIN_S, PULL_LOCATION_MARGIN_S, SAMPLE_PULL_FLOOR_S,
-  WAVEFORM_PULL_PER_RUN, pullSince,
+  WAVEFORM_PULL_PER_RUN, pullSince, SAMPLE_RETENTION_S, SAMPLE_WINDOW_SCOPE, LOCATION_PULL_FLOOR_S,
 } from '../domain/syncWindows';
 import { hourFloor } from '../domain/plausibility';
 import { JS_BUILD } from '../version';
 import type { DqAnnotation } from '../domain/dataQuality';
 import { runDetectors, seedKnownAnnotations } from './dq';
+import { forgetPreCrankAnchorsFrom } from './crankAnchors';
+import { forgetLogVerdictsFrom } from './tempHealth';
 import { logEvent } from './eventLog';
 
 export { isTransportFailure, isMissingRelation };
@@ -410,15 +412,10 @@ function batteryRatingFields(b: any): Partial<DB.BatteryRow> {
  * roll back a measurement recorded while offline, which is precisely the case
  * offline-first exists to protect.
  */
-async function pullEverything(
-  sb: any, localVehicleIds: string[], acc = false,
-): Promise<SyncResult['pulled']> {
-  const out = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0, readings: 0, quality: 0 };
-  const known = new Set(localVehicleIds);
-  // Anything deleted here but not yet accepted by the cloud must not come back
-  // in the meantime - the push above may have failed, or been offline.
-  for (const vid of await DB.pendingTombstones()) known.add(vid);
+/** The cloud's vehicle and battery rows (E46: read before the push too - see adoptCloudMeta). */
+export interface CloudMeta { vehicles: any[]; batteries: any[] }
 
+export async function fetchCloudMeta(sb: any): Promise<CloudMeta> {
   // ⚠️ archived_at IS IN THE LIST BECAUSE THE SERVER RETURNS ONLY WHAT IS ASKED
   // FOR. The branches below read r.archived_at; without it in the select they
   // read undefined on every row, so a vehicle archived on one phone came back
@@ -429,16 +426,66 @@ async function pullEverything(
     .select('id,name,make,model,year,vin,plate,color,archived_at,created_at,updated_at')
     .is('deleted_at', null);
   if (vErr) throw new Error(`pull vehicles: ${vErr.message}`);
+  // A refused battery read restores no batteries this run and stops nothing else, as it always has.
+  const { data: remoteB } = await sb.from('batteries').select('*');
+  return { vehicles: remoteV ?? [], batteries: remoteB ?? [] };
+}
 
-  for (const r of remoteV ?? []) {
+/**
+ * ⚠️ E46: WHAT A DEVICE TAKES FROM THE CLOUD'S VEHICLE AND BATTERY ROWS WHATEVER THE updated_at - RUN BEFORE THE PUSH.
+ * The push goes first in syncOnce, so a database a stale build restored (removed_at NULL, created_at stamped at the
+ * restore, both with a NEWER updated_at than the cloud's) sent all of it back before the pull could repair anything:
+ * the battery push carries created_at, and the guard lets a newer updated_at through (20261002050000). Only the
+ * adoptions that are never edits run here - a removal, a NULL provenance column, an earlier created_at
+ * (DB.adoptBatteryFromCloud, DB.adoptVehicleTimestamps); edits stay last-write-wins in pullEverything, after the push,
+ * as before. Rows this device does not hold are left to the pull. Returns how many rows changed.
+ */
+export async function adoptCloudMeta(meta: CloudMeta): Promise<number> {
+  let n = 0;
+  for (const r of meta.vehicles) {
+    if (await DB.getVehicle(r.id) && await DB.adoptVehicleTimestamps(r.id, r, { archivedAt: false })) n++;
+  }
+  for (const b of meta.batteries) {
+    if (await DB.batteryById(b.id) && await DB.adoptBatteryFromCloud(b.id, b)) n++;
+  }
+  return n;
+}
+
+async function pullEverything(
+  sb: any, localVehicleIds: string[], acc = false, vis = false,
+): Promise<SyncResult['pulled']> {
+  try {
+    return await pullEverythingInner(sb, localVehicleIds, acc, vis);
+  } finally {
+    // E46: which build pulled last, and when (updated_at) - see restoredProvenanceRepair. Stamped even after a
+    // failed pull: the marks it moved were moved by this build.
+    try { await DB.setSyncWatermark(PULLED_BY_SCOPE, '', JS_BUILD); } catch { /* the repair just runs again */ }
+  }
+}
+
+async function pullEverythingInner(
+  sb: any, localVehicleIds: string[], acc: boolean, vis: boolean,
+): Promise<SyncResult['pulled']> {
+  const out = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0, readings: 0, quality: 0 };
+  const known = new Set(localVehicleIds);
+  // Anything deleted here but not yet accepted by the cloud must not come back
+  // in the meantime - the push above may have failed, or been offline.
+  for (const vid of await DB.pendingTombstones()) known.add(vid);
+
+  const meta = await fetchCloudMeta(sb);
+  const remoteV = meta.vehicles;
+
+  for (const r of remoteV) {
     if (!known.has(r.id)) {
+      // ⚠️ E46: WITH THE CLOUD'S OWN created_at, updated_at AND archived_at. createVehicle stamped this phone's
+      // clock and archiveVehicle stamped it again, and the next push sent all three back: a fresh install signing in
+      // on 2026-12-02 rewrote every one of Chris's vehicles to 17:52:00Z, archived ones included (phase1-parity).
+      // Restored as archived if that is how it left, rather than reappearing in the fleet on every new device.
       await DB.createVehicle({
         id: r.id, name: r.name, make: r.make, model: r.model, year: r.year,
         vin: r.vin, plate: r.plate, color: r.color,
+        created_at: r.created_at, updated_at: r.updated_at, archived_at: r.archived_at ?? null,
       });
-      // Restored as archived if that is how it left, rather than reappearing
-      // in the fleet on every new device.
-      if (r.archived_at) await DB.archiveVehicle(r.id);
       out.vehicles++;
       continue;
     }
@@ -455,11 +502,15 @@ async function pullEverything(
         name: r.name, make: r.make, model: r.model, year: r.year,
         vin: r.vin, plate: r.plate, color: r.color,
       });
-      // Archive state travels with the edit, both directions.
-      if (r.archived_at && !local.archived_at) await DB.archiveVehicle(r.id);
-      else if (!r.archived_at && local.archived_at) await DB.unarchiveVehicle(r.id);
+      // Archive state travels with the edit, both directions - E46: with the edit's own archived_at (a route-
+      // attribution boundary), not this phone's clock at the moment it heard about it.
+      await DB.adoptVehicleTimestamps(r.id, r, { archivedAt: true });
       // The edit keeps the stamp it was made with: re-stamped here, it bounced between the phones for ever.
       if (r.updated_at != null) await DB.stampUpdatedAt('vehicles', r.id, r.updated_at);
+      out.vehicles++;
+    } else if (local && await DB.adoptVehicleTimestamps(r.id, r, { archivedAt: false })) {
+      // E46: an earlier created_at than this phone holds (it holds a restore's clock). Not an edit: updated_at stays,
+      // and the push sends the repaired row because it differs from what was last sent.
       out.vehicles++;
     }
   }
@@ -476,8 +527,8 @@ async function pullEverything(
   // baseline_resistance. Without that the health of every restored vehicle
   // falls back to the rated-CCA basis and reads differently from the phone it
   // came off.
-  const { data: remoteB } = await sb.from('batteries').select('*');
-  for (const b of remoteB ?? []) {
+  const remoteB = meta.batteries;
+  for (const b of remoteB) {
     // ⚠️ MATCHED BY BATTERY ID, NOT "does this vehicle have a battery". The old
     // test skipped the row whenever the vehicle had ANY current battery, which
     // silently did two wrong things: an edited battery never updated, and every
@@ -505,6 +556,12 @@ async function pullEverything(
         // As for vehicles: keep the edit's own stamp, or it bounces between the phones on every sync.
         if (b.updated_at != null) await DB.stampUpdatedAt('batteries', b.id, b.updated_at);
       }
+      // ⚠️ E46: A REMOVAL THE CLOUD HAS IS ADOPTED WHATEVER THE updated_at, and the v22 rating provenance fills where
+      // this phone holds NULL. The branch above runs only for a newer cloud row, and a stale restore (JS 50, the
+      // built-in bundle of TestFlight build 11) left Luke's removed battery d836d453 current here with a NEWER stamp
+      // than the cloud's - so it never ran, health lost its swap boundary (70 % Watch against 100 % Good) and the
+      // charge chart drew the 95 hours it refuses after a swap. Never un-removes, never overwrites a value with NULL.
+      if (await DB.adoptBatteryFromCloud(b.id, b)) out.vehicles++;
       continue;
     }
     await DB.createBattery({
@@ -522,7 +579,19 @@ async function pullEverything(
     });
   }
 
-  const activeVehicles = new Set<string>((remoteV ?? []).map((r: any) => r.id));
+  const activeVehicles = new Set<string>(remoteV.map((r: any) => r.id));
+
+  // ⚠️ E46: A DEVICE THAT PULLED UNDER A NARROWER WINDOW READS THE NEW ONE ONCE. A phone that has been connecting holds
+  // 14 days of a board it pulled with the old floor, and its incremental pull (past synced_at) would never reach
+  // further back; the sample pull marks are reset once, so the next read is the whole window, INSERT OR IGNORE.
+  if (await DB.syncWatermark(SAMPLE_WINDOW_SCOPE, '') !== SAMPLE_RETENTION_S) {
+    await DB.clearSyncScope('pull:samples');
+    await DB.setSyncWatermark(SAMPLE_WINDOW_SCOPE, '', SAMPLE_RETENTION_S);
+  }
+  // E46: has a build other than this one pulled on this install since this build last did (an older bundle, say
+  // after an update was rolled back)? Then every board's repair runs again.
+  const repairAll = await DB.newestPullMarkStamp(PULLED_BY_SCOPE) > await DB.syncStateStamp(PULLED_BY_SCOPE, '');
+  if (repairAll) await DB.clearSyncScope(PROVENANCE_REPAIR_SCOPE);
   const { data: remoteD } = await sb.from('devices').select('*');
   const localDevices = new Map((await DB.listDevices()).map((d) => [d.device_id, d]));
   // One device's failure is recorded and the others still restore; the first
@@ -566,8 +635,12 @@ async function pullEverything(
         // E45 visibility columns: absent from a project without the migration,
         // so undefined -> NULL, which upsertDevice's COALESCE keeps as "nothing newer".
         largest_free_block: d.largest_free_block ?? null, min_free_heap: d.min_free_heap ?? null,
+        // E46: the cloud's pairing time, not this phone's clock (upsertDevice only ever moves it earlier).
+        created_at: d.created_at ?? null,
       });
     } else if (localD) {
+      // E46: the v25 heap columns an older build's restore left NULL, filled from the cloud (never over a value).
+      if (await DB.fillDeviceNulls(d.device_id, d)) out.quality++;
       // Our copy is newer, so the observations stay. Only adopt the pairing
       // facts a restore exists for - a vehicle assignment or a label made on
       // another phone. Those are decisions, not observations of the device,
@@ -578,6 +651,7 @@ async function pullEverything(
         label: localD.label ?? d.label,
         transport: localD.transport,
         last_seen_at: localD.last_seen_at,
+        created_at: d.created_at ?? null,
       });
     }
 
@@ -593,6 +667,19 @@ async function pullEverything(
     } catch (e: any) {
       deviceFailures.push(`${d.device_id}: ${e?.message ?? String(e)}`);
     }
+    // E46: what an older build's restore left NULL, once per install (restoredProvenanceRepair). Its own try: a
+    // repair that fails is logged and runs again next sync; it never fails the restore.
+    try {
+      out.quality += await restoredProvenanceRepair(sb, d.device_id, acc, vis, repairAll);
+    } catch (e: any) {
+      logEvent({ category: 'sync', severity: 'warning', code: 'sync.provenance_repair_failed', deviceId: d.device_id,
+        message: 'Filling in what an older app build left out of the restored history failed; it will be retried.',
+        detail: e?.message ?? String(e) });
+    }
+    // ⚠️ E46: EVERY BOARD KEEPS THE SAME RAW-LOG WINDOW ON EVERY DEVICE. Only the BLE-synced board was ever pruned
+    // (store.ts, after a board sync), so a device kept every other board's log for as long as it had been pulling
+    // and the Trips tab and the charts differed by device. The prune never drops a sample the mirror has not seen.
+    try { await DB.rollupAndPrune(d.device_id); } catch { /* retried after the next pull */ }
   }
 
   // ⚠️ THE PROBLEM LOG OF EVERY PHONE ON THE ACCOUNT (build 41). app_events was
@@ -667,6 +754,78 @@ function sinceSyncedAt(q: any, mark: number, col = 'synced_at'): any {
 /** The newest `changed_at` among `rows`, as epoch seconds (data_annotations' server stamp). */
 function newestChangedAt(rows: any[]): number | null {
   return newestSyncedAt(rows.map((r) => ({ synced_at: r.changed_at })));
+}
+
+/* ------------------------------------------------------------------------ *
+ * ⚠️ E46: THE ONE-TIME REPAIR OF ROWS AN OLDER BUILD RESTORED.
+ *
+ * Every restore write is INSERT OR IGNORE past a pull mark, so a column the restoring build did not know - or knew
+ * and wrote NULL - is never read again (DB.nullProvenance names them, from the schema history). A fresh install of
+ * TestFlight build 11 runs its built-in October bundle (JS 50) for its first session; a user who signs in then holds
+ * every crank's capture_rev, every estimator row's flags / anchor_byte / firmware and every OCV row's soc_method /
+ * firmware as NULL, for good. On 2026-12-02's rows that drew 95 extra hours on Luke's charge chart and banded 70 more
+ * of the Corolla's.
+ *
+ * WHEN. Per board, gated by sync_state:
+ *  - 'repair:restored_provenance' = the JS build that last ran it for that board; absent -> run. A new install has
+ *    none, and an owner change wipes it (every build's resetSyncWatermarks deletes it; JS 50's deletes every row).
+ *  - 'pull:by_build' = the build that last pulled, stamped (updated_at) at the end of every pull. If any other pull
+ *    mark was stamped later, a build that knows nothing of this marker has pulled on this install since - an older
+ *    bundle after a rolled-back update - and every board's repair mark is cleared, so it runs again.
+ * WHAT. Only the keys this phone holds NULL, only the provenance columns, and only once the cloud has them (acc, vis):
+ * crank seqs by `in` lists, the estimator, OCV and calibration rows by the span of their NULL keys. Every fill is
+ * COALESCE(local, cloud), so a value this phone holds is never replaced and a NULL changes nothing. Returns rows
+ * changed (pulled.quality, so the fleet repaints).
+ * ------------------------------------------------------------------------ */
+
+export const PROVENANCE_REPAIR_SCOPE = 'repair:restored_provenance';
+export const PULLED_BY_SCOPE = 'pull:by_build';
+const REPAIR_IN_CHUNK = 200;
+
+export async function restoredProvenanceRepair(
+  sb: any, id: string, acc: boolean, vis: boolean, force = false,
+): Promise<number> {
+  // Without the accuracy schema the cloud has none of these columns: nothing to fetch, and nothing marked done.
+  if (!acc) return 0;
+  if (!force && await DB.syncWatermark(PROVENANCE_REPAIR_SCOPE, id) > 0) return 0;
+  const nulls = await DB.nullProvenance(id);
+  let changed = 0;
+
+  for (let i = 0; i < nulls.crankSeqs.length; i += REPAIR_IN_CHUNK) {
+    const seqs = nulls.crankSeqs.slice(i, i + REPAIR_IN_CHUNK);
+    const { data, error } = await sb.from('crank_events').select('seq,epoch_s,capture_rev,capture_rev_source')
+      .eq('device_id', id).in('seq', seqs);
+    if (error) throw new Error(`repair cranks: ${error.message}`);
+    changed += await DB.adoptPulledCaptureRevs(id, (data ?? []).map((r: any) => ({
+      seq: Number(r.seq), epoch_s: r.epoch_s ?? null, capture_rev: r.capture_rev ?? null,
+      capture_rev_source: r.capture_rev_source ?? null,
+    })));
+  }
+
+  if (nulls.estimator.n > 0) {
+    const rows = await selectPaged((from, to) => sb.from('estimator_state').select('read_at,flags,anchor_byte,firmware')
+      .eq('device_id', id).gte('read_at', nulls.estimator.from).lte('read_at', nulls.estimator.to)
+      .order('read_at', { ascending: true }).range(from, to), 1000, 1_000_000);
+    changed += await DB.fillEstimatorProvenance(id, rows);
+  }
+
+  if (nulls.ocv.n > 0) {
+    const rows = await selectPaged((from, to) => sb.from('ocv_readings').select('epoch_s,soc_method,firmware')
+      .eq('device_id', id).gte('epoch_s', nulls.ocv.from).lte('epoch_s', nulls.ocv.to)
+      .order('epoch_s', { ascending: true }).range(from, to), 1000, 1_000_000);
+    changed += await DB.fillOcvProvenance(id, rows);
+  }
+
+  if (nulls.calibration.n > 0) {
+    const cols = `read_at,itc_counts_per_c,shunt_verified,zero_forced,self_current_set${vis ? ',temp_trim_c' : ''}`;
+    const rows = await selectPaged((from, to) => sb.from('device_calibration').select(cols)
+      .eq('device_id', id).gte('read_at', nulls.calibration.from).lte('read_at', nulls.calibration.to)
+      .order('read_at', { ascending: true }).range(from, to), 1000, 1_000_000);
+    changed += await DB.fillCalibrationProvenance(id, rows);
+  }
+
+  await DB.setSyncWatermark(PROVENANCE_REPAIR_SCOPE, id, JS_BUILD);
+  return changed;
 }
 
 async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled'], acc = false): Promise<void> {
@@ -811,22 +970,26 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled'], acc = 
     if (seen != null) await DB.setSyncWatermark('pull:sample_rollups', id, Math.max(rollMark, seen));
   }
 
-  // ⚠️ NEVER BELOW THE LOCAL PRUNE FLOOR. The window was 30 days against a
-  // 14-day local retention, so every sync re-pulled and re-inserted rows the
-  // next rollupAndPrune deleted - about 65k rows a day per device once the
-  // data was old enough (W2-129). DESCENDING, so if a read is ever capped it
-  // is the oldest rows that are dropped, not the newest.
+  // ⚠️ NEVER BELOW THE LOCAL PRUNE FLOOR (W2-129), AND THE SAME WINDOW ON EVERY DEVICE (E46): SAMPLE_PULL_FLOOR_S is
+  // SAMPLE_RETENTION_S, the cloud's 30 days, and rollupAndPrune keeps exactly that for every board after the pull.
+  // KEYSET-PAGED, NEWEST FIRST: 30 days of one board passes selectPaged's 100,000-row cap (112,538 rows for
+  // 1c8f5733cfae on 2026-12-02), which would have dropped the oldest rows in silence.
   const sampleFloor = hourFloor(Math.floor(Date.now() / 1000) - SAMPLE_PULL_FLOOR_S);
   const sampleMark = await DB.syncWatermark('pull:samples', id);
-  const remoteS = await selectPaged((from, to) => sinceSyncedAt(sb
-    .from('samples').select('*').eq('device_id', id).gte('epoch_s', sampleFloor), sampleMark)
-    .order('epoch_s', { ascending: false }).range(from, to));
+  const remoteS = await selectKeysetDesc((before, size) => {
+    const q = sinceSyncedAt(sb.from('samples').select('*').eq('device_id', id).gte('epoch_s', sampleFloor), sampleMark);
+    return (before == null ? q : q.lt('epoch_s', before)).order('epoch_s', { ascending: false }).limit(size);
+  }, 'epoch_s');
   if (remoteS.length) {
     // No cast: LogSample.tempC is nullable, as the column always was (cross:X-07).
     out.readings += await DB.insertSamples(id, remoteS.map((r: any) => ({
       epochS: r.epoch_s, volts: r.volts, amps: r.amps, tempC: r.temp_c, soc: r.soc,
     })));
     for (const r of remoteS) saw(r.epoch_s);
+    // E46: a kept pre-crank anchor read from a shorter log is read again (crankAnchors.ts).
+    const oldestPulled = remoteS.reduce((m: number, r: any) => Math.min(m, Number(r.epoch_s)), Infinity);
+    forgetPreCrankAnchorsFrom(id, oldestPulled);
+    forgetLogVerdictsFrom(id, oldestPulled);
     const seen = newestSyncedAt(remoteS);
     if (seen != null) await DB.setSyncWatermark('pull:samples', id, Math.max(sampleMark, seen));
   }
@@ -890,13 +1053,15 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled'], acc = 
   // restored phone actually needs; older fixes stay in the cloud and in the
   // export. One transaction per batch: 1120 autocommit inserts measured 384 ms
   // on a laptop, against 6 ms in one transaction, and a phone's NAND is slower.
+  // ⚠️ E46: a first pull reads the raw-log window (LOCATION_PULL_FLOOR_S), not every fix ever, and every pull is
+  // keyset-paged: the 100,000-row cap in selectPaged would otherwise drop the oldest routes in silence.
   const locMark = await DB.syncWatermark('pull:locations', id);
-  const locSince = pullSince(locMark, PULL_LOCATION_MARGIN_S);
-  const remoteL = await selectPaged((from, to) => {
-    const q = sb.from('location_points').select('*').eq('device_id', id);
-    return (locSince == null ? q : q.gt('epoch_s', locSince))
-      .order('epoch_s', { ascending: false }).range(from, to);
-  });
+  const locSince = pullSince(locMark, PULL_LOCATION_MARGIN_S)
+    ?? Math.floor(Date.now() / 1000) - LOCATION_PULL_FLOOR_S;
+  const remoteL = await selectKeysetDesc((before, size) => {
+    const q = sb.from('location_points').select('*').eq('device_id', id).gt('epoch_s', locSince);
+    return (before == null ? q : q.lt('epoch_s', before)).order('epoch_s', { ascending: false }).limit(size);
+  }, 'epoch_s');
   if (remoteL.length) {
     await DB.insertCloudLocations(remoteL.map((r: any) => ({
       device_id: id, epoch_s: r.epoch_s, lat: r.lat, lng: r.lng,
@@ -1532,7 +1697,7 @@ async function pushSamples(ownerId: string, deviceId: string): Promise<number> {
   // of new rows (W2-125). The overlap is the one path that can insert a row
   // below the mark after it was set, the reboot refetch, plus an hour; see
   // syncWindows.ts, and the test that pins it against REBOOT_LOOKBACK_S.
-  const floor = Math.floor(Date.now() / 1000) - 30 * 86400;
+  const floor = Math.floor(Date.now() / 1000) - SAMPLE_RETENTION_S;
   const mark = await DB.syncWatermark('samples', deviceId);
   const samples = await DB.listSamples(deviceId, pushSince(mark, SAMPLE_PUSH_OVERLAP_S, floor));
   const sent = await upsertChunked('samples', samples.map((sm) => sampleRow(sm, deviceId, ownerId)), 'owner_id,device_id,epoch_s');
@@ -1648,6 +1813,13 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
       failures.push(`vehicle deletion: ${e?.message ?? String(e)}`);
     }
   }
+
+  // ⚠️ E46: THE CLOUD'S VEHICLE AND BATTERY ROWS ARE READ BEFORE ANYTHING IS PUSHED, and what is never an edit is
+  // adopted from them now (adoptCloudMeta): a removal, a NULL provenance column, an earlier created_at. Two small
+  // reads (a vehicle and a battery list). A failed read changes nothing here; the pull adopts the same after the push.
+  try {
+    await adoptCloudMeta(await fetchCloudMeta(sb));
+  } catch { /* the pull below adopts them */ }
 
   /* ------------------------------ push ------------------------------ */
 
@@ -1779,7 +1951,14 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
           reserve_capacity_min: b.reserve_capacity_min, group_size: b.group_size,
           brand: b.brand, part_number: b.part_number, barcode_raw: b.barcode_raw,
           date_code: b.date_code, manufactured_at: b.manufactured_at,
-          installed_at: b.installed_at, removed_at: b.removed_at,
+          installed_at: b.installed_at,
+          // ⚠️ E46: NO removed_at KEY WHILE IT IS NULL, SO NO PUSH CAN REOPEN A BATTERY THE CLOUD HAS REMOVED. Removal
+          // is one-way and nothing in the app clears it, so NULL never has to travel: an insert takes the column's
+          // NULL default and an update leaves the mirror's stamp (upsertChunked groups rows by key set, as crankRow
+          // does with battery_id). With it, a device holding a stale restore's NULL and a newer updated_at - the
+          // JS 50 restore on 2026-12-02 - would have set d836d453 back to fitted for every phone, because the cloud's
+          // sticky-removal trigger (20261120150000) is not applied. The pull below then adopts the removal here.
+          ...(b.removed_at != null ? { removed_at: b.removed_at } : {}),
           baseline_resistance: b.baseline_resistance, baseline_source: b.baseline_source,
           notes: b.notes, created_at: b.created_at, updated_at: b.updated_at,
           // 20261021000000: with the schema, and only when recorded.
@@ -1836,7 +2015,9 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   // prevent a restore, which is the half the user notices.
   let pulled = NOTHING_PULLED;
   try {
-    pulled = await pullEverything(sb, vehicles.map((v) => v.id), acc);
+    // The pull reads the vehicle and battery rows again: it must see what this sync's push just put there (a board's
+    // history is pulled only under a vehicle the cloud holds).
+    pulled = await pullEverything(sb, vehicles.map((v) => v.id), acc, vis);
   } catch (e: any) {
     // Symmetrical with the push: a failed restore is reported, not thrown, so
     // whatever DID upload is still recorded and the watermarks stay honest.

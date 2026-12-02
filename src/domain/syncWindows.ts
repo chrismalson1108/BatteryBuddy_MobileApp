@@ -53,14 +53,37 @@ export const PULL_SYNCED_AT_MARGIN_S = 600;
 export const PULL_ESTIMATOR_MARGIN_S = 3600;
 export const PULL_LOCATION_MARGIN_S = 24 * 3600;
 
+
 /**
- * ⚠️ THE SAMPLES PULL MUST NOT REACH BELOW THE LOCAL PRUNE. rollupAndPrune
- * keeps raw samples for 14 days (its retainDays default, passed nowhere else);
- * a pull window wider than that re-inserted rows the next prune deleted, on
- * every sync, for ever. This is that fortnight, written once more because the
- * default parameter cannot be imported.
+ * ⚠️ E46: ONE RAW-LOG WINDOW FOR EVERY BOARD ON EVERY DEVICE, AND IT IS THE CLOUD'S. The mirror keeps 30 days of
+ * samples (pushSamples' floor; purge_old_samples(30)), and until E46 a fresh install pulled 14 of them while a phone
+ * that had been connecting kept its own board for 14 and every other board for as long as it had been pulling,
+ * because only the BLE-synced board was ever pruned. The Trips tab, the rest classes and the history charts all read
+ * the raw log, so the same cloud rows showed 67 drives on one device and 138 on another (2026-12-02). Now every
+ * device pulls this window, and rollupAndPrune keeps exactly this window for every board after every pull.
  */
-export const SAMPLE_PULL_FLOOR_S = 14 * 86400;
+export const SAMPLE_RETENTION_S = 30 * 86400;
+
+/**
+ * ⚠️ THE SAMPLES PULL MUST NOT REACH BELOW THE LOCAL PRUNE. A pull window wider than the retention re-inserted rows
+ * the next prune deleted, on every sync, for ever (W2-129). So it is the retention, exactly.
+ */
+export const SAMPLE_PULL_FLOOR_S = SAMPLE_RETENTION_S;
+
+/**
+ * Bumped when SAMPLE_RETENTION_S changes, so a device that pulled under an older window reads the new one once
+ * (sync.ts resets its sample pull marks when the stored window differs). The value is the window itself.
+ */
+export const SAMPLE_WINDOW_SCOPE = 'pull:samples_window';
+
+/**
+ * ⚠️ E46: A FIRST LOCATION PULL READS THE RAW-LOG WINDOW, NOT EVERY FIX EVER. A route is drawn only for a drive, and a
+ * drive is found only in the raw log (deriveTrips), so fixes older than the log draw nothing on any device; the first
+ * pull used to read them all, newest first, and selectPaged's 100,000-row cap (paged.ts) would have dropped the oldest
+ * routes inside the window once a board passed it (1c8f5733cfae held 74,619). One day of margin below the log's floor
+ * for a drive's lead-in fixes. Pulls are keyset-paged (selectKeysetDesc), so no cap applies inside the window.
+ */
+export const LOCATION_PULL_FLOOR_S = SAMPLE_RETENTION_S + PULL_LOCATION_MARGIN_S;
 
 /**
  * Traces restored per device per sync. A fresh phone against a vehicle with

@@ -3156,7 +3156,7 @@ async function alertQualifiedInputs(
     try {
       const since = Math.max(now - AGM_ADVISORY.windowDays * 86400, f.battery.installed_at ?? 0);
       // Review S2d: closed hours are cached per device; only the last AGM_RESCAN_S are re-read each pass. Hours older
-      // than the 14-day sample retention come from the rollups (their temp_avg is the whole hour's).
+      // than the sample retention (SAMPLE_RETENTION_S, 30 days) come from the rollups (their temp_avg is the whole hour's).
       const [ocv, hours] = await Promise.all([
         DB.listOcv(id, since, 500),
         chargingHoursCached(agmHourCache, id, since, now, async (a, b) => {

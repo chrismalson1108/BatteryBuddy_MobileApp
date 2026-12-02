@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 
 import { useApp, type VehicleSummary } from '../../state/store';
+import { attentionBannerText, useAlertCounts } from '../../state/alertSelectors';
 import { msSinceFleetRefresh } from '../../state/refreshClock';
 import { Body, Button, Caption, Card, Chevron, DetailsToggle, Divider, EmptyState, HealthDot, Heading, Pill, ProgressBar, Row, Screen, Sparkline, Title } from '../../ui/components';
 import { chargeColor, healthColor, healthFigureColor, healthLabel, shownFraction, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
@@ -27,8 +28,8 @@ export default function FleetScreen() {
   const insets = useSafeAreaInsets();
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
   // screen on every store write, including 2 Hz telemetry it never shows.
-  const { fleet, alerts, ready, refreshFleet, pushToCloud, startupError, startupPhase, init, fleetCachedAt, fleetRefreshError } = useApp(useShallow((s) => ({
-    fleet: s.fleet, alerts: s.alerts, ready: s.ready, refreshFleet: s.refreshFleet, pushToCloud: s.pushToCloud,
+  const { fleet, ready, refreshFleet, pushToCloud, startupError, startupPhase, init, fleetCachedAt, fleetRefreshError } = useApp(useShallow((s) => ({
+    fleet: s.fleet, ready: s.ready, refreshFleet: s.refreshFleet, pushToCloud: s.pushToCloud,
     startupError: s.startupError, startupPhase: s.startupPhase, init: s.init,
     fleetCachedAt: s.fleetCachedAt, fleetRefreshError: s.fleetRefreshError,
   })));
@@ -57,8 +58,11 @@ export default function FleetScreen() {
     } finally { setRefreshing(false); }
   };
 
-  const critical = alerts.filter((a) => a.severity === 'critical').length;
-  const warnings = alerts.filter((a) => a.severity === 'warn').length;
+  // ⚠️ E46: THE SELECTORS' COUNTS (state/alertSelectors), NOT state.alerts RAW. That counted archived vehicles'
+  // alerts for good and showed the banner for an info row alone, reading "0 things to watch".
+  const counts = useAlertCounts();
+  const critical = counts.critical;
+  const bannerText = attentionBannerText(counts);
 
   // ⚠️ A DATABASE THAT WOULD NOT OPEN IS NOT AN EMPTY FLEET (W2-056,
   // appA:APP-15). init() sets startupError and still sets ready, so without
@@ -128,8 +132,8 @@ export default function FleetScreen() {
           {cacheLine ? (
             <Caption style={{ marginBottom: space.xs, color: fleetRefreshError ? t.watch : t.textDim }}>{cacheLine}</Caption>
           ) : null}
-          {alerts.length ? (
-            <Pressable onPress={() => router.push('/alerts')}>
+          {bannerText ? (
+            <Pressable testID="home-alert-banner" onPress={() => router.push('/alerts')}>
               <View style={{
                 flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.md,
                 borderRadius: radius.md, marginBottom: space.xs,
@@ -139,7 +143,7 @@ export default function FleetScreen() {
                 <HealthDot color={critical ? t.bad : t.watch} size={12} />
                 <View style={{ flex: 1 }}>
                   <Text style={[T.label, { color: critical ? t.bad : t.watch }]}>
-                    {critical ? `${critical} need${critical === 1 ? 's' : ''} attention now` : `${warnings} thing${warnings === 1 ? '' : 's'} to watch`}
+                    {bannerText}
                   </Text>
                   <Caption>Tap to review</Caption>
                 </View>
