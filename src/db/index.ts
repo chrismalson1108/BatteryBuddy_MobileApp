@@ -13,7 +13,7 @@ import { shouldRecordOcv } from '../domain/estimation';
 import { readRuns, type BoardOcv, type BoardRead, type BoardReadRow } from '../domain/restReadings';
 import { CONNECTION_PRAGMAS, MIGRATIONS } from './schema';
 import { PLAUSIBLE_EPOCH_FLOOR, MIN_PLAUSIBLE_VOLTS, hourFloor } from '../domain/plausibility';
-import { SAMPLE_RETENTION_S } from '../domain/syncWindows';
+import { SAMPLE_PUSH_OVERLAP_S, SAMPLE_RETENTION_S } from '../domain/syncWindows';
 import { EVALUATED_ALERT_KINDS } from '../domain/alertKinds';
 import { DQ_SOURCES, annotationProblem, expectedAnnotationId, type DqAnnotation } from '../domain/dataQuality';
 import { REKEY_SEQ_SPAN, boardSeqOf, currentKeyByBoardSeq, isRekeyed, placeCrank, type CrankIdentity } from '../domain/crankKey';
@@ -177,8 +177,16 @@ export async function createVehicle(v: Partial<VehicleRow> & { name: string }): 
  * E46: the cloud's timestamps for a vehicle this phone already holds. created_at only ever moves EARLIER - the
  * earliest stamp any device holds is the creation, a later one is some restore's clock - so a device that kept the
  * original is never handed a restore's stamp, and one holding a restore's stamp is repaired by the row that kept the
- * original. archived_at is replaced by the cloud's own value only when `archivedAt` is set (the pull sets it when the
- * cloud row is the newer edit), never by this phone's clock. updated_at is not touched. True when a column changed.
+ * original. updated_at is not touched. True when a column changed.
+ *
+ * ⚠️ archived_at: WHEN BOTH COPIES ARE ARCHIVED, THE EARLIER STAMP IS KEPT, WHATEVER `archivedAt` SAYS. A newer edit
+ * changes only the archive STATE (archived <-> not, with the edit's own stamp when it archives). Taking a newer row's
+ * stamp as-is spread a stale restore's clock: a JS 50 first session set created_at = updated_at = archived_at = its
+ * clock on every vehicle, every E46 phone adopted that archive stamp (the cloud row was "newer") and pushed it back,
+ * and nothing moved it again because updated_at was equal from then on - it also undid the one-off repair. The same
+ * rule as the proposed server guard (20261202190000). The cost: a vehicle archived, un-archived and re-archived on
+ * another phone keeps the first archive stamp on a phone that never saw the un-archive; the server guard has the
+ * same limit, and a restore's clock reaching every phone is the commoner and worse case.
  */
 export async function adoptVehicleTimestamps(
   id: Id, cloud: { created_at?: number | null; archived_at?: number | null }, opts: { archivedAt: boolean },
@@ -189,10 +197,14 @@ export async function adoptVehicleTimestamps(
   const res = await (await db()).runAsync(
     `UPDATE vehicles SET
        created_at  = CASE WHEN ? IS NOT NULL AND ? < created_at THEN ? ELSE created_at END,
-       archived_at = CASE WHEN ? = 1 THEN ? ELSE archived_at END
+       archived_at = CASE WHEN archived_at IS NOT NULL AND ? IS NOT NULL THEN MIN(archived_at, ?)
+                          WHEN ? = 1 THEN ? ELSE archived_at END
      WHERE id = ?
-       AND ((? IS NOT NULL AND ? < created_at) OR (? = 1 AND archived_at IS NOT ?))`,
-    [created, created, created, withArchive, archived, id, created, created, withArchive, archived]);
+       AND ((? IS NOT NULL AND ? < created_at)
+         OR (archived_at IS NOT NULL AND ? IS NOT NULL AND ? < archived_at)
+         OR (? = 1 AND (archived_at IS NULL) <> (? IS NULL)))`,
+    [created, created, created, archived, archived, withArchive, archived, id,
+     created, created, archived, archived, withArchive, archived]);
   return (res.changes ?? 0) > 0;
 }
 
@@ -1546,12 +1558,65 @@ export async function insertSamples(
   const d = await db();
   let n = 0;
   await inTransaction(async () => {
+    let lowestNew = Infinity;
     for (const s of samples) {
       const res = await d.runAsync(
         'INSERT OR IGNORE INTO samples (device_id,epoch_s,volts,amps,temp_c,soc) VALUES (?,?,?,?,?,?)',
         [deviceId, s.epochS, s.volts, s.amps, s.tempC, s.soc]
       );
       n += res.changes;
+      if (res.changes > 0 && s.epochS < lowestNew) lowestNew = s.epochS;
+    }
+    // ⚠️ E46: A NEW ROW BELOW WHAT THE NEXT PUSH WILL SEND LOWERS THE PUSH MARK TO IT. The push sends from the mark
+    // less SAMPLE_PUSH_OVERLAP_S, and the prune keeps nothing below the mark, so a row inserted further down would be
+    // neither sent nor kept. A board fetch never reaches that far (sampleFetchSince starts at the newest stored row,
+    // less the reboot lookback) - except when it began before a cloud pull set the mark on an empty board
+    // (insertPulledSamples) and landed after it. Lowering only ever sends or keeps more.
+    if (Number.isFinite(lowestNew)) {
+      await d.runAsync(
+        `UPDATE sync_state SET watermark = ?, updated_at = ?
+          WHERE scope = 'samples' AND device_id = ? AND watermark > 0 AND ? < watermark - ?`,
+        [lowestNew, nowS(), deviceId, lowestNew, SAMPLE_PUSH_OVERLAP_S]);
+    }
+  });
+  return n;
+}
+
+/**
+ * ⚠️ E46: ROWS PULLED FROM THE MIRROR, AND WHEN THIS DEVICE HELD NONE OF ITS OWN FOR THE BOARD, THE PUSH MARK MOVES PAST
+ * THEM. pushSamples sends everything past its mark, and a fresh install's mark is 0, so its second sync uploaded every
+ * row the restore had just downloaded (181,917 sample rows on 2026-12-02's account, about 39 MB, waking every other
+ * phone over realtime). Rows that came from the mirror and are the only rows held for the board are all in the mirror,
+ * so nothing below the newest of them is unsent; the mark says so, and the prune guard stays truthful. Only rows at or
+ * before `nowS` count (a future-stamped row must not become the mark, as for latestSample). One transaction, so a
+ * board download (insertSamples) cannot land between the count and the mark; one that began before and lands after
+ * lowers the mark again (insertSamples). A device that already held rows for the board - its own, or an earlier pull's
+ * - is left exactly as before: the overlap re-sends the last SAMPLE_PUSH_OVERLAP_S, as for any push.
+ */
+export async function insertPulledSamples(
+  deviceId: string, samples: Array<Omit<LogSample, 'tempC'> & { tempC: number | null }>, nowSec: number,
+): Promise<number> {
+  if (!samples.length) return 0;
+  const d = await db();
+  let n = 0;
+  await inTransaction(async () => {
+    const held = (await d.getFirstAsync<{ n: number }>('SELECT COUNT(*) AS n FROM samples WHERE device_id = ?', [deviceId]))?.n ?? 0;
+    const mark = (await d.getFirstAsync<{ watermark: number }>(
+      "SELECT watermark FROM sync_state WHERE scope = 'samples' AND device_id = ?", [deviceId]))?.watermark ?? 0;
+    let newest = 0;
+    for (const s of samples) {
+      const res = await d.runAsync(
+        'INSERT OR IGNORE INTO samples (device_id,epoch_s,volts,amps,temp_c,soc) VALUES (?,?,?,?,?,?)',
+        [deviceId, s.epochS, s.volts, s.amps, s.tempC, s.soc]
+      );
+      n += res.changes;
+      if (s.epochS <= nowSec && s.epochS > newest) newest = s.epochS;
+    }
+    if (held === 0 && mark === 0 && newest > 0) {
+      await d.runAsync(
+        `INSERT INTO sync_state (scope,device_id,watermark,updated_at) VALUES ('samples',?,?,?)
+         ON CONFLICT(scope,device_id) DO UPDATE SET watermark = excluded.watermark, updated_at = excluded.updated_at`,
+        [deviceId, newest, nowS()]);
     }
   });
   return n;
@@ -3577,6 +3642,20 @@ export async function fillCalibrationProvenance(deviceId: string, rows: Array<Re
     }
   });
   return n;
+}
+
+/**
+ * ⚠️ E46: THE CLOUD'S EARLIER PAIRING TIME, ADOPTED BEFORE THE PUSH (sync.ts adoptCloudMeta). The devices push sends
+ * created_at on every sync and runs before the pull, so the pull's earliest-wins rule (upsertDevice) only ever saw
+ * this device's own value: a board row holding a restore's later stamp overwrote the mirror's original every sync,
+ * and never healed. Only ever earlier; a row this device does not hold is left to the pull. True when it changed.
+ */
+export async function adoptDeviceCreatedAt(deviceId: string, created: number | null | undefined): Promise<boolean> {
+  if (created == null || !Number.isFinite(created)) return false;
+  const r = await (await db()).runAsync(
+    'UPDATE devices SET created_at = ? WHERE device_id = ? AND (created_at IS NULL OR ? < created_at)',
+    [created, deviceId, created]);
+  return (r.changes ?? 0) > 0;
 }
 
 /** The v25 heap columns a pull can fill where this phone holds NULL (never over a value). True when one changed. */

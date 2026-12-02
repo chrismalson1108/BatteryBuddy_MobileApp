@@ -5,8 +5,8 @@
  * - resolveMissingAlerts closes only kinds this build evaluates. On 2026-11-24..26 a JS 80 phone closed JS 81's
  *   agm_undercharge (a kind it had never heard of) on every pass, the JS 81 phone raised it again, and the two phones
  *   raised and resolved each other's alerts 34 times.
- * - The store-level selectors the UI uses: open alerts for ACTIVE vehicles only, one per vehicle and kind (newest
- *   wins), sorted by severity; and the warn + critical counts for the home banner and the tab badge - which counted
+ * - The store-level selectors the UI uses: open alerts for ACTIVE vehicles only, one per vehicle and kind (the most
+ *   severe stands for it, the newest breaks a tie), sorted by severity; and the warn + critical counts for the home banner and the tab badge - which counted
  *   archived vehicles' alerts for good and read "0 things to watch" with only an info row open.
  */
 jest.mock('expo-sqlite', () => require('../test-utils/expoSqliteShim'));
@@ -69,7 +69,7 @@ describe('the alert selectors', () => {
     { vehicle: { id: 'v3', archived_at: 1_793_809_063 } },
   ];
 
-  test('active vehicles only, one per vehicle and kind (newest wins), critical first then newest', () => {
+  test('active vehicles only, one per vehicle and kind (equal severity: newest wins), critical first then newest', () => {
     const alerts = [
       row({ id: 'a', vehicle_id: 'v1', kind: 'soh_watch', created_at: 1000 }),
       row({ id: 'b', vehicle_id: 'v1', kind: 'soh_watch', created_at: 2000 }),          // the same condition from another phone
@@ -98,5 +98,31 @@ describe('the alert selectors', () => {
     expect(attentionBannerText(alertCounts(mixed))).toBe('2 things to watch');
     expect(attentionBannerText({ critical: 1, warn: 3, info: 0, attention: 4 })).toBe('1 needs attention now');
     expect(attentionBannerText({ critical: 0, warn: 1, info: 0, attention: 1 })).toBe('1 thing to watch');
+  });
+
+  test('the most severe row of a vehicle and kind stands for it: an older critical beside a newer warn is a critical', () => {
+    // Two phones raised parasitic_drain before syncing (pulled alerts are upserted by id, so both rows stay open), one
+    // as critical and, a minute later, one as warn. Newest-wins counted it as "1 thing to watch".
+    const open = selectOpenAlerts([
+      row({ id: 'crit', kind: 'parasitic_drain', severity: 'critical', created_at: 1000 }),
+      row({ id: 'warn', kind: 'parasitic_drain', severity: 'warn', created_at: 1060 }),
+    ], fleet);
+    expect(open.map((a) => a.id)).toEqual(['crit']);
+    expect(alertCounts(open).critical).toBe(1);
+    expect(attentionBannerText(alertCounts(open))).toBe('1 needs attention now');
+    // A tie on severity is still broken by the newest.
+    expect(selectOpenAlerts([
+      row({ id: 'w1', kind: 'parasitic_drain', severity: 'warn', created_at: 1000 }),
+      row({ id: 'w2', kind: 'parasitic_drain', severity: 'warn', created_at: 1060 }),
+    ], fleet).map((a) => a.id)).toEqual(['w2']);
+  });
+
+  test('keepUnassigned (the Alerts tab): an alert with no vehicle is listed; an archived vehicle\'s still is not', () => {
+    const rows = [
+      row({ id: 'g', vehicle_id: null, kind: 'device_silent' }),
+      row({ id: 'e', vehicle_id: 'v3', kind: 'soh_replace', severity: 'critical' }),
+    ];
+    expect(selectOpenAlerts(rows, fleet, { keepUnassigned: true }).map((a) => a.id)).toEqual(['g']);
+    expect(selectOpenAlerts(rows, fleet).map((a) => a.id)).toEqual([]);
   });
 });

@@ -6,7 +6,8 @@
  * its own board (the only one it pruned) and every other board for as long as it had been pulling. The Trips tab and
  * the charts read the raw log, so on 2026-12-02's rows the same cloud showed 67 drives on one device and 138 on
  * another. Now every device pulls SAMPLE_RETENTION_S (30 days) and prunes every board to it after every pull; a
- * device that pulled under the old window reads the new one once; and the pulls are keyset-paged, because 30 days of
+ * device that pulled under the old window reads, once, only the span the old floor left out; a fresh install does not
+ * push what it restored back; and the pulls are keyset-paged, because 30 days of
  * 1c8f5733cfae (112,538 rows) is past selectPaged's 100,000-row cap. With the fix, a fresh install, a JS-50-restored
  * iPad and a JS 81 phone that had been connecting showed identical Trips tabs and chart digests on those rows.
  *
@@ -16,7 +17,7 @@ jest.mock('expo-sqlite', () => require('../test-utils/expoSqliteShim'));
 
 import { FakeSupabase, supabaseModule } from '../test-utils/fakeSupabase';
 import { selectKeysetDesc, selectPaged } from '../src/lib/paged';
-import { LOCATION_PULL_FLOOR_S, SAMPLE_PULL_FLOOR_S, SAMPLE_RETENTION_S, SAMPLE_WINDOW_SCOPE } from '../src/domain/syncWindows';
+import { LOCATION_PULL_FLOOR_S, SAMPLE_PULL_FLOOR_S, SAMPLE_PUSH_FLOOR_S, SAMPLE_RETENTION_S, SAMPLE_WINDOW_SCOPE } from '../src/domain/syncWindows';
 import { hourFloor } from '../src/domain/plausibility';
 
 type Sync = typeof import('../src/lib/sync');
@@ -70,6 +71,9 @@ const floor = () => hourFloor(T - SAMPLE_RETENTION_S);
 test('the window is the cloud\'s 30 days, and the pull floor is exactly the prune\'s', () => {
   expect(SAMPLE_RETENTION_S).toBe(30 * D);
   expect(SAMPLE_PULL_FLOOR_S).toBe(SAMPLE_RETENTION_S);
+  // The push floor is its own constant, the mirror's window, and never narrower than what a device keeps.
+  expect(SAMPLE_PUSH_FLOOR_S).toBe(30 * D);
+  expect(SAMPLE_PUSH_FLOOR_S).toBeGreaterThanOrEqual(SAMPLE_RETENTION_S);
   expect(LOCATION_PULL_FLOOR_S).toBe(31 * D);
 });
 
@@ -108,12 +112,25 @@ test('a device that pulled under the old 14-day window reads the new one once, t
     .map((r) => ({ epochS: r.epoch_s, volts: r.volts, amps: r.amps, tempC: r.temp_c, soc: r.soc })));
   await DB.setSyncOwner(OWNER);
   await DB.setSyncWatermark('pull:samples', B, T);
-  expect(await DB.syncWatermark(SAMPLE_WINDOW_SCOPE, '')).toBe(0);
+  expect(await DB.syncWatermark(SAMPLE_WINDOW_SCOPE, B)).toBe(0);
 
+  const before = cloud.requests.length;
   await sync.syncToCloud();
   expect((await DB.listSamples(B, 0))[0].epoch_s).toBeLessThan(T - 14 * D);
   expect((await DB.listSamples(B, 0))[0].epoch_s).toBeGreaterThanOrEqual(floor());
-  expect(await DB.syncWatermark(SAMPLE_WINDOW_SCOPE, '')).toBe(SAMPLE_RETENTION_S);
+  expect(await DB.syncWatermark(SAMPLE_WINDOW_SCOPE, B)).toBe(SAMPLE_RETENTION_S);
+  // ⚠️ ONLY THE SPAN THE OLD FLOOR LEFT OUT IS RE-READ (review: the pull marks used to be reset, and the whole 30 days
+  // of every board came down again, most of it rows the device held). B's reads this sync: the backfill, bounded
+  // above by the old floor and not filtered on synced_at, and the unchanged incremental read.
+  const bReads = cloud.requests.slice(before).filter((q) => q.table === 'samples' && q.op === 'select' && q.filters.includes(`device_id=eq.${B}`));
+  const backfill = bReads.filter((q) => !q.filters.some((f) => f.startsWith('synced_at=')));
+  expect(backfill.length).toBeGreaterThan(0);
+  expect(backfill.every((q) => q.filters.includes(`epoch_s=lt.${hourFloor(T - 14 * D)}`))).toBe(true);
+  const span = cloud.rows('samples').filter((r) => r.device_id === B && r.epoch_s >= floor() && r.epoch_s < hourFloor(T - 14 * D)).length;
+  expect(backfill.reduce((n, q) => n + q.rows, 0)).toBe(span);
+  // The incremental read is what it always was: past the pull mark (less its margin), a row or two here.
+  const incremental = bReads.filter((q) => q.filters.some((f) => f.startsWith('synced_at=gt.')));
+  expect(incremental.reduce((n, q) => n + q.rows, 0)).toBeLessThanOrEqual(2);
 
   const mark = cloud.requests.length;
   nowSpy.mockReturnValue((T + 60) * 1000);
@@ -121,6 +138,46 @@ test('a device that pulled under the old 14-day window reads the new one once, t
   const again = cloud.requests.slice(mark).filter((q) => q.table === 'samples' && q.op === 'select');
   expect(again.length).toBeGreaterThan(0);
   expect(again.every((q) => q.filters.some((f) => f.startsWith('synced_at=gt.')))).toBe(true);
+});
+
+test('a board this device never pulled gets the whole window from the ordinary pull, with no second backfill read', async () => {
+  const cloud = seeded();
+  const { sync } = load(cloud);
+  await sync.syncToCloud();
+  const reads = cloud.requests.filter((q) => q.table === 'samples' && q.op === 'select');
+  expect(reads.some((q) => q.filters.some((f) => f.startsWith('epoch_s=lt.') && !q.filters.some((g) => g.startsWith('synced_at='))))).toBe(false);
+});
+
+test('a fresh install does not push the samples it just restored back to the cloud', async () => {
+  const cloud = seeded();
+  const { sync, DB } = load(cloud);
+  await sync.syncToCloud();                                // restore
+  const before = cloud.requests.length;
+  nowSpy.mockReturnValue((T + 60) * 1000);
+  await sync.syncToCloud();                                // used to upload every restored row (mark 0)
+  const sent = cloud.requests.slice(before).filter((q) => q.table === 'samples' && q.op === 'upsert').reduce((n, q) => n + q.rows, 0);
+  // At most the overlap the push always re-sends (SAMPLE_PUSH_OVERLAP_S, 7 h: two 6-hourly rows per board).
+  expect(sent).toBeLessThanOrEqual(2 * 2);
+  for (const dev of [A, B]) expect(await DB.syncWatermark('samples', dev)).toBe(T);
+});
+
+test('a board download that lands below a pulled push mark lowers it, so those rows are pushed and not pruned', async () => {
+  const cloud = seeded();
+  const { sync, DB } = load(cloud);
+  await sync.syncToCloud();                                // restore: A's push mark is now T
+  // A board fetch that began before that pull (on an empty board, so from 0) lands after it, with rows the mirror
+  // does not hold: between the 6-hourly rows, 10 days back.
+  const missing = [T - 10 * D + 600, T - 10 * D + 1200];
+  await DB.insertSamples(A, missing.map((epochS) => ({ epochS, volts: 12.5, amps: 0, tempC: 18, soc: 80 })));
+  expect(await DB.syncWatermark('samples', A)).toBe(missing[0]);
+  nowSpy.mockReturnValue((T + 60) * 1000);
+  await sync.syncToCloud();
+  const up = cloud.rows('samples').filter((r) => r.device_id === A).map((r) => r.epoch_s);
+  expect(up).toEqual(expect.arrayContaining(missing));
+  // A row the overlap already covers changes nothing (the reboot refetch's case).
+  const m = await DB.syncWatermark('samples', A);
+  await DB.insertSamples(A, [{ epochS: m - 3600 + 7, volts: 12.5, amps: 0, tempC: 18, soc: 80 }]);
+  expect(await DB.syncWatermark('samples', A)).toBe(m);
 });
 
 test('a first location pull reads the raw-log window (plus a day), not every fix ever', async () => {

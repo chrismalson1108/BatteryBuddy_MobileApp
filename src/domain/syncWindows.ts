@@ -65,16 +65,27 @@ export const PULL_LOCATION_MARGIN_S = 24 * 3600;
 export const SAMPLE_RETENTION_S = 30 * 86400;
 
 /**
+ * The oldest raw sample a push may send: the mirror's window (purge_old_samples(30)). Its own constant, as it was
+ * before E46 (a literal 30 days in pushSamples), so a later change to the LOCAL window cannot silently shrink what a
+ * device uploads - a narrower push floor would strand rows recorded while offline below it.
+ */
+export const SAMPLE_PUSH_FLOOR_S = 30 * 86400;
+
+/**
  * ⚠️ THE SAMPLES PULL MUST NOT REACH BELOW THE LOCAL PRUNE. A pull window wider than the retention re-inserted rows
  * the next prune deleted, on every sync, for ever (W2-129). So it is the retention, exactly.
  */
 export const SAMPLE_PULL_FLOOR_S = SAMPLE_RETENTION_S;
 
 /**
- * Bumped when SAMPLE_RETENTION_S changes, so a device that pulled under an older window reads the new one once
- * (sync.ts resets its sample pull marks when the stored window differs). The value is the window itself.
+ * The window each board was last pulled under, per board (sync_state, device_id = the board; the value is the window
+ * itself). A board whose stored window differs from SAMPLE_RETENTION_S is backfilled once, over only the span the old
+ * floor could have left out (sync.ts pullDeviceData).
  */
 export const SAMPLE_WINDOW_SCOPE = 'pull:samples_window';
+
+/** The samples pull floor of every build before E46 (2026-10-01 .. JS 81): what a board with no window mark was pulled under. */
+export const LEGACY_SAMPLE_PULL_FLOOR_S = 14 * 86400;
 
 /**
  * ⚠️ E46: A FIRST LOCATION PULL READS THE RAW-LOG WINDOW, NOT EVERY FIX EVER. A route is drawn only for a drive, and a

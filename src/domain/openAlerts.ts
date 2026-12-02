@@ -25,25 +25,41 @@ export function activeVehicleIds(fleet: readonly { vehicle: { id: string; archiv
     .map((f) => f.vehicle.id));
 }
 
+/** The (vehicle, kind) a shown alert stands for: every open row with the same key is one condition. */
+export function alertGroupKey(a: Pick<DB.AlertRow, 'vehicle_id' | 'kind'>): string {
+  return `${a.vehicle_id ?? ''}\u0000${a.kind}`;
+}
+
 /**
- * Open alerts for ACTIVE vehicles only, one per (vehicle, kind) - the newest wins - sorted by severity
- * (critical, warn, info) and then newest first. An alert with no vehicle, or whose vehicle is archived, merged or
- * gone, is not shown here; it is still in the database and in `state.alerts`.
+ * Open alerts for ACTIVE vehicles only, one per (vehicle, kind), sorted by severity (critical, warn, info) and then
+ * newest first. An alert whose vehicle is archived, merged or gone is not shown here; it is still in the database and
+ * in `state.alerts`. One with no vehicle is left out too unless `keepUnassigned` (the Alerts tab lists it, so it can be
+ * acknowledged; the badge and banner do not count it, because no alert pass ever judges it again - no current build
+ * raises one).
+ *
+ * ⚠️ THE MOST SEVERE ROW OF A (vehicle, kind) STANDS FOR IT; THE NEWEST ONLY BREAKS A TIE. Two phones that raised the
+ * same kind before syncing both keep their rows (pulled alerts are upserted by id), and parasitic_drain and
+ * alternator_fault are raised as warn or critical from inputs only one phone holds. Newest-wins let an older critical
+ * be counted as "1 thing to watch" beside a newer warn, and the badge lost its critical colour.
  */
 export function selectOpenAlerts(
   alerts: readonly DB.AlertRow[],
   fleet: Parameters<typeof activeVehicleIds>[0],
+  opts: { keepUnassigned?: boolean } = {},
 ): DB.AlertRow[] {
   const active = activeVehicleIds(fleet);
-  const newest = new Map<string, DB.AlertRow>();
+  const best = new Map<string, DB.AlertRow>();
+  const rank = (a: DB.AlertRow) => RANK[a.severity] ?? 3;
   for (const a of alerts) {
-    if (a.vehicle_id == null || !active.has(a.vehicle_id)) continue;
+    if (a.vehicle_id == null ? !opts.keepUnassigned : !active.has(a.vehicle_id)) continue;
     if (a.acknowledged_at != null || a.resolved_at != null) continue;
-    const k = `${a.vehicle_id}\u0000${a.kind}`;
-    const held = newest.get(k);
-    if (!held || a.created_at > held.created_at || (a.created_at === held.created_at && a.id > held.id)) newest.set(k, a);
+    const k = alertGroupKey(a);
+    const held = best.get(k);
+    const better = !held || rank(a) < rank(held)
+      || (rank(a) === rank(held) && (a.created_at > held.created_at || (a.created_at === held.created_at && a.id > held.id)));
+    if (better) best.set(k, a);
   }
-  return [...newest.values()].sort((x, y) =>
+  return [...best.values()].sort((x, y) =>
     (RANK[x.severity] ?? 3) - (RANK[y.severity] ?? 3) || y.created_at - x.created_at || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
 }
 

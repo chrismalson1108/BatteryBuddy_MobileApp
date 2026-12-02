@@ -51,7 +51,8 @@ import { selectKeysetDesc, selectPaged } from './paged';
 import {
   SAMPLE_PUSH_OVERLAP_S, LOCATION_PUSH_OVERLAP_S, ESTIMATOR_PUSH_OVERLAP_S, LINK_PUSH_OVERLAP_S, pushSince,
   PULL_SYNCED_AT_MARGIN_S, PULL_ESTIMATOR_MARGIN_S, PULL_LOCATION_MARGIN_S, SAMPLE_PULL_FLOOR_S,
-  WAVEFORM_PULL_PER_RUN, pullSince, SAMPLE_RETENTION_S, SAMPLE_WINDOW_SCOPE, LOCATION_PULL_FLOOR_S,
+  WAVEFORM_PULL_PER_RUN, pullSince, SAMPLE_RETENTION_S, SAMPLE_WINDOW_SCOPE, LOCATION_PULL_FLOOR_S, SAMPLE_PUSH_FLOOR_S,
+  LEGACY_SAMPLE_PULL_FLOOR_S,
 } from '../domain/syncWindows';
 import { hourFloor } from '../domain/plausibility';
 import { JS_BUILD } from '../version';
@@ -412,8 +413,8 @@ function batteryRatingFields(b: any): Partial<DB.BatteryRow> {
  * roll back a measurement recorded while offline, which is precisely the case
  * offline-first exists to protect.
  */
-/** The cloud's vehicle and battery rows (E46: read before the push too - see adoptCloudMeta). */
-export interface CloudMeta { vehicles: any[]; batteries: any[] }
+/** The cloud's vehicle and battery rows, and each board's pairing time (E46: read before the push too - see adoptCloudMeta). */
+export interface CloudMeta { vehicles: any[]; batteries: any[]; devices: Array<{ device_id: string; created_at: number | null }> }
 
 export async function fetchCloudMeta(sb: any): Promise<CloudMeta> {
   // ⚠️ archived_at IS IN THE LIST BECAUSE THE SERVER RETURNS ONLY WHAT IS ASKED
@@ -428,7 +429,10 @@ export async function fetchCloudMeta(sb: any): Promise<CloudMeta> {
   if (vErr) throw new Error(`pull vehicles: ${vErr.message}`);
   // A refused battery read restores no batteries this run and stops nothing else, as it always has.
   const { data: remoteB } = await sb.from('batteries').select('*');
-  return { vehicles: remoteV ?? [], batteries: remoteB ?? [] };
+  // The boards' pairing times, for adoptCloudMeta only (the device pull reads its own select('*')). A refused read
+  // adopts nothing, like the battery read.
+  const { data: remoteDc } = await sb.from('devices').select('device_id,created_at');
+  return { vehicles: remoteV ?? [], batteries: remoteB ?? [], devices: remoteDc ?? [] };
 }
 
 /**
@@ -447,6 +451,11 @@ export async function adoptCloudMeta(meta: CloudMeta): Promise<number> {
   }
   for (const b of meta.batteries) {
     if (await DB.batteryById(b.id) && await DB.adoptBatteryFromCloud(b.id, b)) n++;
+  }
+  // An earlier pairing time. Here and not only in the pull: the devices push sends created_at and runs first, so a
+  // board row holding a restore's later stamp would otherwise overwrite the mirror's original before any pull saw it.
+  for (const d of meta.devices) {
+    if (d?.device_id && await DB.adoptDeviceCreatedAt(d.device_id, d.created_at)) n++;
   }
   return n;
 }
@@ -503,13 +512,14 @@ async function pullEverythingInner(
         vin: r.vin, plate: r.plate, color: r.color,
       });
       // Archive state travels with the edit, both directions - E46: with the edit's own archived_at (a route-
-      // attribution boundary), not this phone's clock at the moment it heard about it.
+      // attribution boundary), not this phone's clock at the moment it heard about it; and when both copies are
+      // archived the earlier stamp stays (DB.adoptVehicleTimestamps), so a stale restore's clock does not spread.
       await DB.adoptVehicleTimestamps(r.id, r, { archivedAt: true });
       // The edit keeps the stamp it was made with: re-stamped here, it bounced between the phones for ever.
       if (r.updated_at != null) await DB.stampUpdatedAt('vehicles', r.id, r.updated_at);
       out.vehicles++;
     } else if (local && await DB.adoptVehicleTimestamps(r.id, r, { archivedAt: false })) {
-      // E46: an earlier created_at than this phone holds (it holds a restore's clock). Not an edit: updated_at stays,
+      // E46: an earlier created_at or archive stamp than this phone holds (it holds a restore's clock). Not an edit: updated_at stays,
       // and the push sends the repaired row because it differs from what was last sent.
       out.vehicles++;
     }
@@ -581,17 +591,14 @@ async function pullEverythingInner(
 
   const activeVehicles = new Set<string>(remoteV.map((r: any) => r.id));
 
-  // ⚠️ E46: A DEVICE THAT PULLED UNDER A NARROWER WINDOW READS THE NEW ONE ONCE. A phone that has been connecting holds
-  // 14 days of a board it pulled with the old floor, and its incremental pull (past synced_at) would never reach
-  // further back; the sample pull marks are reset once, so the next read is the whole window, INSERT OR IGNORE.
-  if (await DB.syncWatermark(SAMPLE_WINDOW_SCOPE, '') !== SAMPLE_RETENTION_S) {
-    await DB.clearSyncScope('pull:samples');
-    await DB.setSyncWatermark(SAMPLE_WINDOW_SCOPE, '', SAMPLE_RETENTION_S);
-  }
   // E46: has a build other than this one pulled on this install since this build last did (an older bundle, say
-  // after an update was rolled back)? Then every board's repair runs again.
+  // after an update was rolled back)? Then every board's repair runs again - and its samples-window backfill
+  // (pullDeviceData), because that build pulled under its own, narrower floor.
   const repairAll = await DB.newestPullMarkStamp(PULLED_BY_SCOPE) > await DB.syncStateStamp(PULLED_BY_SCOPE, '');
-  if (repairAll) await DB.clearSyncScope(PROVENANCE_REPAIR_SCOPE);
+  if (repairAll) {
+    await DB.clearSyncScope(PROVENANCE_REPAIR_SCOPE);
+    await DB.clearSyncScope(SAMPLE_WINDOW_SCOPE);
+  }
   const { data: remoteD } = await sb.from('devices').select('*');
   const localDevices = new Map((await DB.listDevices()).map((d) => [d.device_id, d]));
   // One device's failure is recorded and the others still restore; the first
@@ -974,25 +981,49 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled'], acc = 
   // SAMPLE_RETENTION_S, the cloud's 30 days, and rollupAndPrune keeps exactly that for every board after the pull.
   // KEYSET-PAGED, NEWEST FIRST: 30 days of one board passes selectPaged's 100,000-row cap (112,538 rows for
   // 1c8f5733cfae on 2026-12-02), which would have dropped the oldest rows in silence.
-  const sampleFloor = hourFloor(Math.floor(Date.now() / 1000) - SAMPLE_PULL_FLOOR_S);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const sampleFloor = hourFloor(nowSec - SAMPLE_PULL_FLOOR_S);
   const sampleMark = await DB.syncWatermark('pull:samples', id);
+  // ⚠️ E46: A BOARD PULLED UNDER A NARROWER WINDOW IS BACKFILLED ONCE - ONLY THE SPAN THE OLD FLOOR COULD HAVE LEFT OUT.
+  // A row an older floor W dropped at pull time t had epoch_s < hourFloor(t - W) <= hourFloor(now - W), so one read of
+  // [this floor, hourFloor(now - W)) with no synced_at filter finds every such row; the incremental pull below is
+  // unchanged. Resetting the pull marks instead re-read the whole 30 days of every board on every existing install,
+  // most of it rows the device already held (183,912 rows on a JS 81 phone that held 120,638 of them). W is the window
+  // this board was last pulled under, or 14 days - every build before E46 (SAMPLE_PULL_FLOOR_S since 2026-10-01; 30
+  // days before that, which leaves nothing to backfill). A board never pulled here (mark 0) gets the whole window from
+  // the pull below. Marked per board, after its read succeeded, so a failed board tries again next sync.
+  const windowWas = await DB.syncWatermark(SAMPLE_WINDOW_SCOPE, id);
+  let backfill: any[] = [];
+  if (windowWas !== SAMPLE_RETENTION_S && sampleMark > 0) {
+    const oldTop = hourFloor(nowSec - (windowWas > 0 ? windowWas : LEGACY_SAMPLE_PULL_FLOOR_S));
+    if (oldTop > sampleFloor) {
+      backfill = await selectKeysetDesc((before, size) => {
+        const q = sb.from('samples').select('*').eq('device_id', id).gte('epoch_s', sampleFloor).lt('epoch_s', oldTop);
+        return (before == null ? q : q.lt('epoch_s', before)).order('epoch_s', { ascending: false }).limit(size);
+      }, 'epoch_s');
+    }
+  }
   const remoteS = await selectKeysetDesc((before, size) => {
     const q = sinceSyncedAt(sb.from('samples').select('*').eq('device_id', id).gte('epoch_s', sampleFloor), sampleMark);
     return (before == null ? q : q.lt('epoch_s', before)).order('epoch_s', { ascending: false }).limit(size);
   }, 'epoch_s');
-  if (remoteS.length) {
+  const pulledS = backfill.length ? [...remoteS, ...backfill] : remoteS;
+  if (pulledS.length) {
     // No cast: LogSample.tempC is nullable, as the column always was (cross:X-07).
-    out.readings += await DB.insertSamples(id, remoteS.map((r: any) => ({
+    // insertPulledSamples, not insertSamples: see there (a fresh install no longer pushes its restore back).
+    out.readings += await DB.insertPulledSamples(id, pulledS.map((r: any) => ({
       epochS: r.epoch_s, volts: r.volts, amps: r.amps, tempC: r.temp_c, soc: r.soc,
-    })));
-    for (const r of remoteS) saw(r.epoch_s);
+    })), nowSec);
+    for (const r of pulledS) saw(r.epoch_s);
     // E46: a kept pre-crank anchor read from a shorter log is read again (crankAnchors.ts).
-    const oldestPulled = remoteS.reduce((m: number, r: any) => Math.min(m, Number(r.epoch_s)), Infinity);
+    const oldestPulled = pulledS.reduce((m: number, r: any) => Math.min(m, Number(r.epoch_s)), Infinity);
     forgetPreCrankAnchorsFrom(id, oldestPulled);
     forgetLogVerdictsFrom(id, oldestPulled);
+    // The incremental read's own stamps only: the backfill is not filtered on synced_at.
     const seen = newestSyncedAt(remoteS);
     if (seen != null) await DB.setSyncWatermark('pull:samples', id, Math.max(sampleMark, seen));
   }
+  if (windowWas !== SAMPLE_RETENTION_S) await DB.setSyncWatermark(SAMPLE_WINDOW_SCOPE, id, SAMPLE_RETENTION_S);
 
   // Same reasoning, and listOcv is ORDER BY epoch_s DESC - so index 0 is the
   // NEWEST, and using it as a floor skipped every older reading there was.
@@ -1697,7 +1728,7 @@ async function pushSamples(ownerId: string, deviceId: string): Promise<number> {
   // of new rows (W2-125). The overlap is the one path that can insert a row
   // below the mark after it was set, the reboot refetch, plus an hour; see
   // syncWindows.ts, and the test that pins it against REBOOT_LOOKBACK_S.
-  const floor = Math.floor(Date.now() / 1000) - SAMPLE_RETENTION_S;
+  const floor = Math.floor(Date.now() / 1000) - SAMPLE_PUSH_FLOOR_S;
   const mark = await DB.syncWatermark('samples', deviceId);
   const samples = await DB.listSamples(deviceId, pushSince(mark, SAMPLE_PUSH_OVERLAP_S, floor));
   const sent = await upsertChunked('samples', samples.map((sm) => sampleRow(sm, deviceId, ownerId)), 'owner_id,device_id,epoch_s');
@@ -1815,8 +1846,8 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   }
 
   // ⚠️ E46: THE CLOUD'S VEHICLE AND BATTERY ROWS ARE READ BEFORE ANYTHING IS PUSHED, and what is never an edit is
-  // adopted from them now (adoptCloudMeta): a removal, a NULL provenance column, an earlier created_at. Two small
-  // reads (a vehicle and a battery list). A failed read changes nothing here; the pull adopts the same after the push.
+  // adopted from them now (adoptCloudMeta): a removal, a NULL provenance column, an earlier created_at or archive
+  // stamp, a board's earlier pairing time. Three small reads (vehicle, battery and board lists). A failed read changes nothing here; the pull adopts the same after the push.
   try {
     await adoptCloudMeta(await fetchCloudMeta(sb));
   } catch { /* the pull below adopts them */ }

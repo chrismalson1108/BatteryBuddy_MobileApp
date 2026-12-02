@@ -144,3 +144,85 @@ describe('E46 (A): the restore keeps the cloud\'s stamps', () => {
     expect(cloud.rows('devices').find((x) => x.device_id === DEV)!.created_at).toBe(1_793_213_616);
   });
 });
+
+/**
+ * The mirror's guard_stale_row_update (20261002050000) for vehicles and batteries, which the plain fake lacks: an
+ * upsert carrying an OLDER updated_at than the row holds is ignored; an equal or newer one is applied.
+ */
+function withStaleRowGuard(cloud: FakeSupabase): FakeSupabase {
+  const from0 = cloud.from.bind(cloud);
+  (cloud as any).from = (table: string) => {
+    const q: any = from0(table);
+    if (table !== 'vehicles' && table !== 'batteries') return q;
+    const up0 = q.upsert.bind(q);
+    q.upsert = (rows: any, opts: any) => {
+      const held = new Map(cloud.tableRows(table).map((r) => [r.id, r]));
+      const keep = (Array.isArray(rows) ? rows : [rows])
+        .filter((r: any) => !(held.get(r.id) && r.updated_at < held.get(r.id)!.updated_at));
+      return up0(keep, opts);
+    };
+    return q;
+  };
+  return cloud;
+}
+
+describe('E46 (A, review): a stale restore\'s clock in the cloud does not spread to a device that kept the originals', () => {
+  const C0 = 1_790_309_879; const A0 = 1_793_809_063;   // the original stamps
+  const TR = 1_796_233_920;                              // a JS 50 first session's clock
+
+  test('archived_at: the earlier stamp is kept when both copies are archived, here and then in the cloud', async () => {
+    const cloud = withStaleRowGuard(new FakeSupabase({ userId: OWNER, clock: () => T * 1000, primaryKeys: { devices: 'device_id' } }));
+    cloud.seed('vehicles', [{ id: 'veh-old', owner_id: OWNER, name: 'Old car', make: null, model: null, year: null, vin: null,
+      plate: null, color: null, created_at: C0, updated_at: A0, archived_at: A0, deleted_at: null }]);
+    const { sync, DB } = load(cloud);
+    await DB.createVehicle({ id: 'veh-old', name: 'Old car', created_at: C0, updated_at: A0, archived_at: A0 });
+    await sync.syncToCloud();
+    // A new install's JS 50 session restores the vehicle with its own clock and pushes it (created_at, updated_at and
+    // archived_at all = TR): the cloud row is now the NEWER one.
+    const row = cloud.tableRows('vehicles')[0];
+    row.created_at = TR; row.updated_at = TR; row.archived_at = TR;
+    nowSpy.mockReturnValue((TR + 60) * 1000);
+    await sync.syncToCloud();
+    // Relaunched (the first sync after a launch re-sends every row), then synced again.
+    sync.forgetPushedRows();
+    nowSpy.mockReturnValue((TR + 120) * 1000);
+    await sync.syncToCloud();
+    nowSpy.mockReturnValue((TR + 180) * 1000);
+    await sync.syncToCloud();
+    // Before this fix: local and cloud archived_at both ended at TR, for good (updated_at equal from then on).
+    expect(pick((await DB.getVehicle('veh-old'))!, VEH_COLS)).toEqual({ created_at: C0, updated_at: TR, archived_at: A0 });
+    expect(pick(cloud.rows('vehicles')[0], VEH_COLS)).toEqual({ created_at: C0, updated_at: TR, archived_at: A0 });
+  });
+
+  test('a newer edit still changes the archive STATE, both ways, with the edit\'s own stamp when it archives', async () => {
+    const cloud = withStaleRowGuard(new FakeSupabase({ userId: OWNER, clock: () => T * 1000, primaryKeys: { devices: 'device_id' } }));
+    cloud.seed('vehicles', [{ id: 'veh-a', owner_id: OWNER, name: 'A', make: null, model: null, year: null, vin: null,
+      plate: null, color: null, created_at: C0, updated_at: T + 10, archived_at: null, deleted_at: null }]);
+    cloud.seed('vehicles', [{ id: 'veh-b', owner_id: OWNER, name: 'B', make: null, model: null, year: null, vin: null,
+      plate: null, color: null, created_at: C0, updated_at: T + 10, archived_at: T + 10, deleted_at: null }]);
+    const { sync, DB } = load(cloud);
+    await DB.createVehicle({ id: 'veh-a', name: 'A', created_at: C0, updated_at: A0, archived_at: A0 });   // un-archived elsewhere
+    await DB.createVehicle({ id: 'veh-b', name: 'B', created_at: C0, updated_at: A0 });                    // archived elsewhere
+    nowSpy.mockReturnValue((T + 20) * 1000);
+    await sync.syncToCloud();
+    expect((await DB.getVehicle('veh-a'))!.archived_at).toBeNull();
+    expect((await DB.getVehicle('veh-b'))!.archived_at).toBe(T + 10);
+  });
+
+  test('devices.created_at: a board row holding a restore\'s later stamp adopts the cloud\'s original BEFORE its push', async () => {
+    const D0 = 1_790_309_900; const DQ = 1_794_362_049;
+    const cloud = new FakeSupabase({ userId: OWNER, clock: () => T * 1000, primaryKeys: { devices: 'device_id' } });
+    cloud.seed('vehicles', [{ id: 'veh-live', owner_id: OWNER, name: 'Camry', make: null, model: null, year: null, vin: null,
+      plate: null, color: null, created_at: C0, updated_at: A0, archived_at: null, deleted_at: null }]);
+    cloud.seed('devices', [{ device_id: DEV, owner_id: OWNER, vehicle_id: 'veh-live', label: null, firmware: '0.47.0', hardware: null,
+      transport: 'ble', last_seen_at: 1_793_900_000, created_at: D0 }]);
+    const { sync, DB } = load(cloud);
+    await DB.createVehicle({ id: 'veh-live', name: 'Camry', created_at: C0, updated_at: A0 });
+    await DB.upsertDevice({ device_id: DEV, vehicle_id: 'veh-live', transport: 'ble', last_seen_at: 1_793_900_000, created_at: DQ });
+    // Before this fix the push (which runs before the pull and sends created_at) overwrote D0 with DQ on every sync,
+    // so the pull's earliest-wins rule only ever saw this device's own value.
+    await sync.syncToCloud();
+    expect((await DB.listDevices()).find((d) => d.device_id === DEV)!.created_at).toBe(D0);
+    expect(cloud.rows('devices').find((x) => x.device_id === DEV)!.created_at).toBe(D0);
+  });
+});

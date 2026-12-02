@@ -25,6 +25,14 @@
 -- the E46 build then take created_at (only ever earlier) and archived_at from it; phones on JS 81 and older take
 -- neither, and would push theirs back - hence the order above.
 --
+-- ⚠️ RE-READ THE ROWS BEFORE RUNNING: THE CLOUD MOVED AGAIN. Read at 20:04Z, no vehicle holds a restore's stamp any
+-- more (updated_at is still 1796233920 on all 8): another phone pushed its own copies, which sit within seconds to
+-- hours of the values below and on both sides of them - created_at earlier than the list here on 4 vehicles (Luke
+-- v2.2, Silverback Corolla, Toyota grandpa car, Millennium Falcon) and later on 4; archived_at earlier on 5 and later
+-- on LukesmobileN16 (1793857743 against 1793809063). least() below only ever moves a stamp earlier, so on that read
+-- it changes 4 created_at by 12 s to 5 min and one archive stamp by 13.5 h, and is no longer the repair of a restore.
+-- Which copy is the true creation is not known from the rows; decide from the batteries' created_at before running.
+--
 -- Owner d77728b9-a80a-4036-9af0-b9ae5c0d0034 only; deleted vehicles untouched. Runs as the table owner (SQL editor).
 
 begin;
@@ -62,6 +70,9 @@ commit;
 
 -- NOT PART OF THIS FIX, FOR CHRIS'S DECISION: the same ~18:55Z push also rewrote every board's devices.created_at to
 -- 1794362049..1794362084 (read 19:12Z; the 18:08Z read had 1790309879..1794335234) and battery d836d453's created_at
--- to 1794362049 (18:08Z: 1793301281). On the E46 build every device adopts the EARLIEST created_at any copy holds
--- (DB.upsertDevice, DB.adoptBatteryFromCloud), so those heal by themselves once a device that kept the originals
--- syncs on that build; no statement is proposed for them here.
+-- to 1794362049 (18:08Z: 1793301281). On the E46 build every device adopts the EARLIEST created_at any copy holds,
+-- BEFORE its push as well as in the pull (sync.ts adoptCloudMeta: DB.adoptDeviceCreatedAt, DB.adoptBatteryFromCloud,
+-- DB.adoptVehicleTimestamps) - without the pre-push step a board row's later stamp overwrote the mirror's original on
+-- every sync, because the devices push runs before the pull and sends created_at. Read at 20:04Z the boards already
+-- hold earlier stamps than the 18:08Z read (a phone that kept its own pushed them; for example 1c8f5733ce4a
+-- 1794332226, 1c8f5733cfae 1793115464) and d836d453's created_at is 1793300884. No statement is proposed for them.
