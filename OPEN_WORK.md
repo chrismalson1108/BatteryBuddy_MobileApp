@@ -24,11 +24,47 @@ section Z for the current state.
 "Can you update the mobile app to work on iPad? and iPad Pro the big one? Should utilize the screen. Show the graphs nicely. We are now going to work on entire UI/UX for the senior design expo. The mobile app should be looking and working like a finalized finished product. Also fix issue with iPad data not being the exact same as the mobile app data. Idk why that is. Keep in mind this app is for a consumer so should be super easy to use. You can hide the super in depth info as you best believe. Like also on the iPad when I click on a vehicle, I don't see the handy graphs right below it. ... Follow the best UI/UX design rules and make this app ready to be presented."
 
 **Known at the start (main 3f57e5b, JS build 81, runtime 1bacf11d, TestFlight build 11):**
-- `app.json`: `ios.supportsTablet: true` and `orientation: portrait`. The app already runs natively on iPad, locked to portrait, with the phone layout stretched.
+- `app.json`: `ios.supportsTablet: true` and `orientation: portrait`. The app already runs natively on iPad, with the phone layout stretched. (It is NOT portrait-locked there; see the phase 1 findings.)
 - Builds seen in `app_events` since 11-18: only 80 and 81. Whether the iPad runs an older binary or JS (an OTA reaches only runtime 1bacf11d) is unknown: check its Settings.
 - New native builds are approved (Chris, 2026-11-15).
 - Chris, same day: "You can keep iPad screen locked to portrait." No orientation change, so the iPad work needs no native build: JS only, OTA on runtime 1bacf11d.
-- The expo screenshots (`/Users/claw/battery-buddy-expo-shots/out/`) are being captured on the current UI. Retake them after this lands.
+- The expo screenshots (`/Users/claw/battery-buddy-expo-shots/out/`) were captured on the current UI (JS 81, real data) and pushed on the images-only branch `assets/expo-screenshots-2026-12-02`. Retake them after this lands.
+
+**Phase 1 findings (2026-12-02, five parallel investigations; reports in `/Users/claw/bb-work/e46/phase1-*.md` on the Mac mini):**
+- **Items 3 and 4 have one cause: the iPad ran JS build 50 on its first launch.** JS 50 is the bundle embedded in TestFlight build 11 (built from 35dfefc). Evidence:
+  - `app_events` row 454ec2d2 at 17:51:28Z, `cloud.push_partial` "No cloud session";
+  - the same install's restore stamped `created_at = updated_at = 1796233920` (17:52:00Z) on all 8 of Chris's vehicles, and `archived_at` on the 6 archived ones.
+
+  JS 50 has no "Charge and health over time" card (it arrived in JS 74). Its restore also leaves rows that JS 81 never repairs:
+  - Luke's removed battery d836d453 is open locally;
+  - crank `capture_rev`, estimator `anchor_byte`/`flags`/`firmware`, OCV `soc_method` and battery `rated_cca_source` are NULL.
+
+  So after a relaunch on JS 81 the charts appear, but Luke v2.2's health reads 70 % watch against 100 % Good on a clean restore. JS 81's first sync would also set d836d453 `removed_at` to NULL in the cloud (reproduced against the cloud stand-in). At 18:40Z the cloud still had it removed. Chris was told to delete the app from the iPad rather than relaunch it.
+- **Correction: build 11 is NOT portrait-locked on iPad.**
+  - `UISupportedInterfaceOrientations~ipad` lists all four orientations and `UIRequiresFullScreen` is false. Expo's plugin adds them because `supportsTablet` is true and `requireFullScreen` is unset.
+  - Apple TN3192 says windows resize anyway with the iOS 27 SDK.
+  - So layouts must adapt to any width from 320 to 1376 pt. Portrait stays the design target, with Rotation Lock at the booth.
+- **Layout today:**
+  - there is no responsive code anywhere;
+  - charts are the window width minus 64, at a fixed 160 tall (968x160 on an iPad Pro 13");
+  - gauges are capped at 150 pt;
+  - axis text is 9 pt, with only first and last date labels.
+- **Other ways two devices differ on the same rows:**
+  - the sample log: a fresh install pulls 14 days, while a phone keeps 30+ days for its own board, so the Trips tab shows 67 drives on one and 138 on the other;
+  - the phone-only coulomb count;
+  - the device-local "Updated" time;
+  - alerts closed by a build that does not evaluate them (JS 80 closed JS 81's `agm_undercharge`).
+- **Plan:**
+  - design: three directions, one spec, four critics;
+  - then a layout foundation, then screen packages in parallel, review, and simulator QA on iPhone 17, iPad mini, iPad Pro 11" and iPad Pro 13";
+  - show Chris, and publish one JS 82 OTA on his word;
+  - the data fix runs in parallel on `fix/e46-data-parity`.
+- **Needs Chris:**
+  - delete the iPad app now;
+  - approve the sticky-removal migration `20261120150000`;
+  - approve restoring the 8 vehicles' timestamps (SQL to come with the fix);
+  - decide on native build 12, so a fresh install never runs October code;
+  - pick one device to hold the monitor's single Bluetooth link at the booth.
 
 ## E45. Asked for by Chris, 2026-11-20 (after the E44 audit): plan and build every change, firmware and app, and test it. APP SHIPPED in JS build 81 (2026-11-24 17:30Z, update group fead2c5c, release PR #145, record PR #146); firmware 0.47.0 NOT RELEASED (PR #59)
 
