@@ -4,8 +4,11 @@
  *
  * Run under a fixed zone, the one the monitors live in (Richardson, Texas), so local midnights, Mondays and the 1st
  * are the same on every machine, and the 62-day span crosses the Nov 1 DST change.
+ *
+ * ⚠️ THE ZONE IS SET BY test-utils/jestGlobalTz.ts (package.json jest.globalSetup), NOT HERE. A `process.env.TZ = ...`
+ * in this file never reaches V8 (Jest gives each test file its own process.env), so it passed on a Central-time Mac and
+ * failed on CI in UTC. The first test below proves the zone is really in force.
  */
-process.env.TZ = 'America/Chicago';
 
 import { dateTicksFor, fmtAgo, fmtWhen } from '../src/ui/format';
 
@@ -80,6 +83,51 @@ describe('dateTicksFor: equal steps, aligned, never the raw ends', () => {
       expect(ticks.length).toBeGreaterThanOrEqual(2);
       expect(allEqual(diffs(ticks.map((k) => dayIdx(k.t))))).toBe(true);
       expect(ticks.every((k) => new Date(k.t * 1000).getHours() === 0 && k.t >= a && k.t <= b)).toBe(true);
+    }
+  });
+  it('45, 55 and 60 days off midnight on a phone: never a single date (the 1-month step alone gives one 1st)', () => {
+    // At n = 3 the 2-week grid gives 4 ticks and the 1-month grid only one; every other 2-week tick is used instead.
+    const starts = [local(2026, 10, 1, 6), local(2026, 10, 3), local(2026, 10, 2, 13, 45)];
+    for (const a of starts) {
+      for (const days of [45, 55, 60]) {
+        for (const w of [277, 284, 287]) {
+          const n = Math.max(2, Math.min(9, Math.floor(w / 90)));
+          const b = a + days * 86400;
+          const ticks = dateTicksFor(a, b, w, 90);
+          expect(ticks.length).toBeGreaterThanOrEqual(2);
+          expect(ticks.length).toBeLessThanOrEqual(n);
+          expect(ticks.every((k) => k.t >= a && k.t <= b && new Date(k.t * 1000).getHours() === 0)).toBe(true);
+          const byDay = diffs(ticks.map((k) => dayIdx(k.t)));
+          const byMonth = diffs(ticks.map((k) => monthIdx(k.t)));
+          const onFirsts = ticks.every((k) => new Date(k.t * 1000).getDate() === 1);
+          expect(onFirsts ? allEqual(byMonth) : allEqual(byDay)).toBe(true);
+        }
+      }
+    }
+    // The reviewer's probe: Oct 1 06:00 + 55 days at 287 pt used to give ['Nov 1'] alone.
+    expect(dateTicksFor(local(2026, 10, 1, 6), local(2026, 10, 1, 6) + 55 * 86400, 287, 90).map((k) => k.label))
+      .toEqual(['Oct 5', 'Nov 2']);
+  });
+  it('Tue 00:00 to Sun 00:00 at 214 pt (n = 2): two ticks, not none', () => {
+    // The 2-day grid gives 3 ticks (more than 2) and the 7-day grid has no Monday in the span.
+    const a = local(2026, 11, 10);
+    const b = local(2026, 11, 15);
+    const ticks = dateTicksFor(a, b, 214, 90);
+    expect(ticks).toHaveLength(2);
+    expect(allEqual(diffs(ticks.map((k) => dayIdx(k.t))))).toBe(true);
+    expect(ticks.every((k) => k.t >= a && k.t <= b && new Date(k.t * 1000).getHours() === 0)).toBe(true);
+  });
+  it('every span from 2 hours (the smallest step is an hour) to 400 days, at every width: 2..n ticks, equally spaced', () => {
+    const a = local(2026, 10, 1, 7, 20);
+    for (const hours of [2, 2.5, 5, 13, 30, 47, 49, 75, 100, 130, 200, 300, 500, 800, 1100, 1300, 1500, 2000, 3000, 5000, 9600]) {
+      for (const w of [180, 214, 277, 286, 326, 450, 656, 920]) {
+        const n = Math.max(2, Math.min(9, Math.floor(w / 90)));
+        const ticks = dateTicksFor(a, a + hours * 3600, w, 90);
+        expect([hours, w, ticks.length >= 2 && ticks.length <= n]).toEqual([hours, w, true]);
+        const ts = ticks.map((k) => k.t);
+        const evenly = allEqual(diffs(ts)) || allEqual(diffs(ts.map(dayIdx))) || allEqual(diffs(ts.map(monthIdx)));
+        expect([hours, w, evenly]).toEqual([hours, w, true]);
+      }
     }
   });
   it('400 days: month-and-year labels on the 1st, equal in months (two months counted from January)', () => {

@@ -140,7 +140,8 @@ function ticksAt(step: Step, t0: number, t1: number, max: number): number[] | nu
 /**
  * Equal-step ticks (A.3.3): the smallest step from [1h,3h,6h,12h,1d,2d,7d,14d,1mo,2mo,3mo,6mo,1y] giving at most
  * n = clamp(floor(plotW / minSpacing), 2, 9) ticks in [t0, t1], at every multiple of the step, aligned to local midnight /
- * Monday / the 1st. Never pinned to the raw first/last sample.
+ * Monday / the 1st. Never pinned to the raw first/last sample. When that step gives fewer than 2 ticks, every
+ * ceil(len / n)-th tick of the step before it (still equal steps, 2..n of them).
  *
  * Labels follow fmtWhen 'axis' for the span ("7 PM" under 48 h, "Nov 2025" over 300 days, else "Nov 3"), with two
  * additions so no two ticks read alike: an hour tick at local midnight names its day ("Dec 3"), and the first tick of a
@@ -152,10 +153,23 @@ export function dateTicksFor(t0: number, t1: number, plotW: number, minSpacing: 
   const width = Number.isFinite(plotW) ? plotW : 0;
   const n = Math.max(MIN_TICKS, Math.min(MAX_TICKS, Math.floor(width / spacing)));
   const spanS = t1 - t0;
-  for (const step of STEPS) {
-    const ts = ticksAt(step, t0, t1, n);
+  for (let k = 0; k < STEPS.length; k += 1) {
+    let step = STEPS[k];
+    let ts = ticksAt(step, t0, t1, n);
     if (ts == null) continue;
-    return ts.map((t, i) => {
+    if (ts.length < MIN_TICKS && k > 0) {
+      // The first step that fits n can leave a single date (or none) on the axis: a 55-day span that starts after the
+      // 1st holds one 1st of the month, while its 2-week grid gives 4 ticks at n = 3. Take the step before - which gave
+      // more than n - and keep every ceil(len / n)-th of its ticks: still equal steps (every other 2-week tick is 4
+      // weeks apart), never more than n, never fewer than 2 (len > n >= 2, so ceil(len / ceil(len / n)) is in [2, n]).
+      const prev = STEPS[k - 1];
+      const all = ticksAt(prev, t0, t1, Number.POSITIVE_INFINITY) ?? [];
+      const stride = Math.ceil(all.length / n);
+      step = prev;
+      ts = all.filter((_, i) => i % stride === 0);
+    }
+    const picked = ts;
+    return picked.map((t, i) => {
       const d = at(t);
       let label: string;
       if (step.unit === 'hour') {
@@ -163,7 +177,7 @@ export function dateTicksFor(t0: number, t1: number, plotW: number, minSpacing: 
       } else if (spanS > YEARS_AXIS_ABOVE_S) {
         label = monthYear(d);
       } else {
-        const newYear = i > 0 && at(ts[i - 1]).getFullYear() !== d.getFullYear();
+        const newYear = i > 0 && at(picked[i - 1]).getFullYear() !== d.getFullYear();
         label = newYear ? monthDayYear(d) : monthDay(d);
       }
       return { t, label };

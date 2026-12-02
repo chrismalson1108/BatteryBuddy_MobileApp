@@ -22,8 +22,9 @@ import type { ResistanceChartPoint } from '../src/domain/history';
 
 const H = 3600;
 const DAY = 86_400;
-// Luke v2.2's span: Oct 1 to Dec 2, 2026.
-const T0 = Date.UTC(2026, 9, 1, 5) / 1000;
+// Luke v2.2's span: Oct 1 to Dec 2, 2026. T0 is 06:00 CDT, NOT local midnight: at midnight the Oct 1 tick fell inside
+// the span by coincidence and hid a 55-day ResistanceChart that drew a single date (dateTicksFor's 1-month step).
+const T0 = Date.UTC(2026, 9, 1, 11) / 1000;
 const T1 = Date.UTC(2026, 11, 2, 15) / 1000;
 
 const mounted: TestRenderer.ReactTestRenderer[] = [];
