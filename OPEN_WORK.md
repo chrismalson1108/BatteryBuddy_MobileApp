@@ -27,6 +27,7 @@ section Z for the current state.
 - `app.json`: `ios.supportsTablet: true` and `orientation: portrait`. The app already runs natively on iPad, locked to portrait, with the phone layout stretched.
 - Builds seen in `app_events` since 11-18: only 80 and 81. Whether the iPad runs an older binary or JS (an OTA reaches only runtime 1bacf11d) is unknown: check its Settings.
 - New native builds are approved (Chris, 2026-11-15).
+- Chris, same day: "You can keep iPad screen locked to portrait." No orientation change, so the iPad work needs no native build: JS only, OTA on runtime 1bacf11d.
 - The expo screenshots (`/Users/claw/battery-buddy-expo-shots/out/`) are being captured on the current UI. Retake them after this lands.
 
 ## E45. Asked for by Chris, 2026-11-20 (after the E44 audit): plan and build every change, firmware and app, and test it. APP SHIPPED in JS build 81 (2026-11-24 17:30Z, update group fead2c5c, release PR #145, record PR #146); firmware 0.47.0 NOT RELEASED (PR #59)
