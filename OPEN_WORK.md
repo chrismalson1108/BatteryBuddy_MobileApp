@@ -19,6 +19,16 @@ section Z for the current state.
 
 ---
 
+## E46. Asked for by Chris, 2026-12-02: iPad and iPad Pro support, a consumer-grade UI/UX for the Senior Design Expo (Dec 10), and iPad data matching the phone. IN PROGRESS
+
+"Can you update the mobile app to work on iPad? and iPad Pro the big one? Should utilize the screen. Show the graphs nicely. We are now going to work on entire UI/UX for the senior design expo. The mobile app should be looking and working like a finalized finished product. Also fix issue with iPad data not being the exact same as the mobile app data. Idk why that is. Keep in mind this app is for a consumer so should be super easy to use. You can hide the super in depth info as you best believe. Like also on the iPad when I click on a vehicle, I don't see the handy graphs right below it. ... Follow the best UI/UX design rules and make this app ready to be presented."
+
+**Known at the start (main 3f57e5b, JS build 81, runtime 1bacf11d, TestFlight build 11):**
+- `app.json`: `ios.supportsTablet: true` and `orientation: portrait`. The app already runs natively on iPad, locked to portrait, with the phone layout stretched.
+- Builds seen in `app_events` since 11-18: only 80 and 81. Whether the iPad runs an older binary or JS (an OTA reaches only runtime 1bacf11d) is unknown: check its Settings.
+- New native builds are approved (Chris, 2026-11-15).
+- The expo screenshots (`/Users/claw/battery-buddy-expo-shots/out/`) are being captured on the current UI. Retake them after this lands.
+
 ## E45. Asked for by Chris, 2026-11-20 (after the E44 audit): plan and build every change, firmware and app, and test it. APP SHIPPED in JS build 81 (2026-11-24 17:30Z, update group fead2c5c, release PR #145, record PR #146); firmware 0.47.0 NOT RELEASED (PR #59)
 
 "Plan out everything, all the changes that we need to make in the firmware and in the mobile app, and go ahead and start doing that. Make sure you test everything ... figure out what went wrong with the incorrect Corolla reading. I believe it's because I was connected to the Corolla and then I went on a drive, but the Corolla never went anywhere ... correct the issues with Luke's new battery and everything that happens and occurs when we click a new battery. But ... we should still be able to see like the state of charge change over time, the state of health over time ... and then maybe indicate when a new battery was placed in those charts. Do whatever you need to with the resistance temperature coefficients, the Corolla AGM ... and what should we do when it comes to the calibration and all of the temperature and current and voltage readings."
