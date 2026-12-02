@@ -19,6 +19,18 @@ section Z for the current state.
 
 ---
 
+## E48. Found by E47's investigation, 2026-12-02: another car's route filed under the Corolla. IN PROGRESS
+
+**What happened:** on 12-02, Chris's phone had the Corolla's parking-spot geofence armed. It left in a DIFFERENT car at 19:50Z, drove west, and stood still from 20:16. Its held route (`1c8f5733ce4a:1796241001`, 19:50:01-20:22:01, `driven_while_linked=false engine_heard=false`) was released as the Corolla's at 20:43:23 (`trip.route_kept`), because the Corolla's board log showed the engine running in that window.
+
+That rule is E45 A1's "a geofence route is held until the board's own log shows the engine ran". The Corolla's engine was running only because someone else was driving it, from 20:06:14 to 20:37:29, with their own phone linked the whole time (20:02:52-20:58:12) and recording the true route.
+
+**Result:** the cloud's `location_points` for 1c8f5733ce4a hold two phones' fixes, interleaved 3 to 12 km apart. The Drive map showed Chris's own trip ending, and so the drive looked complete to him (E47).
+
+**Goal:**
+- A held route is released as a car's only with positive evidence that the phone was in that car. Consider: its timing matching the engine run, its motion matching the board's, no other phone linked to the board during the drive, or the phone hearing the board.
+- Today's mis-filed fixes stop showing on the Corolla, without deleting any row.
+
 ## E47. Asked for by Chris, 2026-12-02 (14:28 CST): the Drive screen's false "The rest of this drive is not here yet". IN PROGRESS
 
 "When you're done with everything, can you fix this rest of the driver is not here? I see the entire drive. Fix this for all and make sure if the drive is there it's not showing this false warning"
