@@ -59,6 +59,17 @@ section Z for the current state.
   - then a layout foundation, then screen packages in parallel, review, and simulator QA on iPhone 17, iPad mini, iPad Pro 11" and iPad Pro 13";
   - show Chris, and publish one JS 82 OTA on his word;
   - the data fix runs in parallel on `fix/e46-data-parity`.
+- **Chris, same day, on the list below:** "I give you permission to proceed with all the decisions you gave to me. I trust your judgement." What follows from it:
+  - **Sticky battery removal:** migration `20261120150000` gets applied with `supabase db push`, after an adversarial check. It was the only unapplied migration (`migration list`, 2026-12-02).
+  - **Vehicle dates:** migration `20261202200000_e46_restore_vehicle_dates.sql` puts back `created_at`/`archived_at` from the 18:01:49Z read.
+    - It is guarded by owner and by the 1796233920 stamp, and sets `updated_at` to now so every phone pulls it.
+    - Its branch merges to main straight after the push, so main matches the database.
+  - **Native build 12, after the E46 update:**
+    - It embeds the E46 JS, so a fresh install never runs October code.
+    - It carries the app.json items left for a native build (the stale `NSLocalNetworkUsageDescription`).
+    - `.expected-runtime` is updated in its own commit.
+    - Chris and Luke install it from TestFlight. Later OTAs target its runtime.
+  - **At the booth, the iPad holds the monitor's single Bluetooth link,** so the big screen shows the live card. The phones leave that monitor alone: Disconnect on that vehicle sticks for up to 12 h.
 - **Needs Chris:**
   - delete the iPad app now;
   - approve the sticky-removal migration `20261120150000`;
