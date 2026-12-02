@@ -38,6 +38,7 @@ const RATCHET: readonly string[] = [
   'src/ui/charts.tsx',
   'src/ui/ResistanceChart.tsx',
   'src/ui/components.tsx',
+  'src/ui/ChartFrame.tsx',
 ];
 
 const errorsOf = (events: { kind: string; fnName?: string | null; detail?: unknown }[]) => events
