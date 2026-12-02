@@ -16,7 +16,7 @@ import { CRANK_FLOOR_V } from '../src/domain/chemistry';
 import { INRUSH_MS } from '../src/domain/crankQuality';
 import type { WaveformPoint } from '../src/device/contract';
 import { CrankWaveformChart } from '../src/ui/charts';
-import { CrankStackedChart, crankPointText, drawnText, niceTicks, sameInstantText } from '../src/ui/CrankStackedChart';
+import { CrankStackedChart, crankPointText, drawnText, niceTicks, sameInstantText, stepDecimals } from '../src/ui/CrankStackedChart';
 import { lightTheme as t } from '../src/ui/theme';
 
 let mockPathRenders = 0;
@@ -107,6 +107,12 @@ describe('the same instant: drawn from sameInstant only', () => {
     expect(line.props.x1).toBe(line.props.x2);
     expect(dv.props.cx).toBe(line.props.x1);
     expect(da.props.cx).toBe(line.props.x1);
+    // Painted UNDER the traces, so it never hides the dip it marks (simulator); the dots are painted over them.
+    const order = tree.root.findAll((n) => typeof n.type !== 'string' && (n.props?.testID === 'crank-same-instant-line' || n.props?.testID === 'crank-same-instant-volts'
+      || (typeof n.props?.d === 'string' && n.props.fill === 'none')));
+    const idx = (pred: (n: TestRenderer.ReactTestInstance) => boolean) => order.findIndex(pred);
+    expect(idx((n) => n.props.testID === 'crank-same-instant-line')).toBeLessThan(idx((n) => typeof n.props.d === 'string'));
+    expect(idx((n) => n.props.testID === 'crank-same-instant-volts')).toBeGreaterThan(idx((n) => typeof n.props.d === 'string'));
     // Through both panels: from the voltage plot down past the current dot.
     expect(line.props.y1).toBeLessThan(dv.props.cy);
     expect(line.props.y2).toBeGreaterThan(da.props.cy);
@@ -173,6 +179,8 @@ describe('the voltage panel', () => {
     expect(svgString(one(tree, 'crank-floor-label'))).toBe(`${CRANK_FLOOR_V.toFixed(1)} V minimum`);
     expect(svgString(one(tree, 'crank-floor-label'))).toBe('9.6 V minimum');
     expect(one(tree, 'crank-floor-label').props.fill).toBe(t.badText);
+    // One text run: two runs under textAnchor="end" overprinted on the simulator ("V mi9.6mum").
+    expect(typeof one(tree, 'crank-floor-label').props.children).toBe('string');
     // Inside the voltage panel, above the dip dot (9.6 V is above 7.67 V).
     expect(line.props.y1).toBeLessThan(one(tree, 'crank-same-instant-volts').props.cy);
     expect(line.props.y1).toBeLessThan(PANELS.voltage);
@@ -198,6 +206,11 @@ describe('the voltage panel', () => {
     expect(Math.abs(bracket.props.x + bracket.props.width - xAt(800))).toBeLessThan(0.06);
     expect(bracket.props.x).toBeGreaterThan(one(tree, 'crank-same-instant-line').props.x1);
     expect(bracket.props.fill).toBe(t.surfaceAlt);
+    // The words sit in the row ABOVE the bar, so the bar's end caps never cut them (simulator, start #82); they start
+    // no further left than the bar.
+    const words = one(tree, 'crank-judged-label');
+    expect(words.props.y).toBeLessThanOrEqual(bracket.props.y);
+    expect(words.props.x).toBeGreaterThanOrEqual(bracket.props.x);
     expect(allText(tree)).toContain('Starter kicking in (not judged)');
     // Nothing judged: no bracket, no inrush words.
     const none = render(stacked({ judged: null }));
@@ -222,6 +235,12 @@ describe('the current panel and the shared axis', () => {
     expect(niceTicks(-100, 1000, 4)).toEqual({ ticks: [0, 500, 1000], step: 500 });
     expect(niceTicks(0, 750, 4).ticks).toEqual([0, 200, 400, 600]);
     expect(niceTicks(7.27, 12.75, 3)).toEqual({ ticks: [8, 10, 12], step: 2 });
+    // A 2.5 V step prints 12.5, never "13" (simulator, Luke v2.2 start #82).
+    expect([stepDecimals(2.5), stepDecimals(2), stepDecimals(0.25), stepDecimals(500)]).toEqual([1, 0, 2, 0]);
+    const tall = render(stacked({ points: wave.map((p) => (p.tMs > 800 ? { ...p, volts: 14.4 } : p)) }));
+    const vTicks = tall.root.findAll((n) => n.props?.textAnchor === 'end' && typeof n.props?.children === 'string' && /^\d+(\.\d)?$/.test(n.props.children) && typeof n.type !== 'string')
+      .map((n) => n.props.children as string);
+    expect(vTicks).toEqual(expect.arrayContaining(["7.5", "10.0", "12.5"]));
   });
 });
 

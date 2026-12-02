@@ -63,6 +63,12 @@ export function niceTicks(lo: number, hi: number, maxTicks: number): { ticks: nu
   return { ticks, step };
 }
 
+/** Decimals that print every multiple of `step` exactly (2.5 -> 1, 0.25 -> 2, 500 -> 0). */
+export function stepDecimals(step: number): number {
+  for (let d = 0; d < 4; d++) if (Math.abs(Math.round(step * 10 ** d) - step * 10 ** d) < 1e-9) return d;
+  return 4;
+}
+
 /** The nearest sample to time `ms` (points sorted by tMs, as the monitor stores them). */
 export function nearestSample(points: readonly WaveformPoint[], ms: number): WaveformPoint | null {
   if (!points.length || !Number.isFinite(ms)) return null;
@@ -111,7 +117,8 @@ function crankGeometry(
   const lt = labelText(axisFont, scale);
   // Room for 3 voltage ticks in the smallest panel; the current panel gets 2-3.
   const vT = niceTicks(vLo, vHi, 3);
-  const vLabel = (v: number) => v.toFixed(vT.step < 1 ? 1 : 0);
+  // The decimals follow the step: a 2.5 V step labelled to whole volts printed 12.5 as "13" (seen on the simulator).
+  const vLabel = (v: number) => v.toFixed(stepDecimals(vT.step));
   const cT = niceTicks(dLo, dHi, 2);
   const cLabel = (a: number) => a.toFixed(0);
   const maxChars = Math.max(...vT.ticks.map((v) => vLabel(v).length), ...cT.ticks.map((a) => cLabel(a).length));
@@ -184,23 +191,28 @@ const CrankStackedPlot = React.memo(function CrankStackedPlot({ geo }: { geo: Cr
     const bx0 = Math.max(padL, x(judged.fromMs));
     const bx1 = Math.min(right, x(judged.toMs));
     const label = judgedText(judged.avgV);
+    // ⚠️ THE WORDS GO IN THE TITLE ROW, starting over the bar's left end: a judged window is often narrower than its
+    // label (Luke v2.2 start #82: 123 pt for ~180 pt of words), and inside the bar's row its end cap cut the number.
     const lw = labelW(label, lt.charW);
-    const fits = lw + 8 <= bx1 - bx0;
-    const anchorStart = fits || bx0 + lw <= right;
+    const titleRight = 2 + labelW(CRANK_VOLTAGE_TITLE, lt.charW) + 8;
+    const lx = Math.max(bx0, titleRight);
+    const anchorStart = lx + lw <= right;
     const inrushX0 = Math.max(padL, x(judged.fromMs - INRUSH_MS));
     const inrushX1 = Math.max(inrushX0, bx0 - 1);
     const rowTop = geo.judgedRowY;
     const rowMid = rowTop + lt.rowH / 2;
     bracket = (
       <>
+        {/* ⚠️ THE END CAPS STAY INSIDE THE BAR'S OWN ROW: run down to the plot they cut through the bracket's words and
+            the "Starter kicking in" row under it (seen on the simulator). */}
         {bx1 > bx0 ? (
           <>
             <Rect testID="crank-judged-bracket" x={bx0} y={rowTop + 1} width={bx1 - bx0} height={lt.rowH - 2} fill={t.surfaceAlt} />
-            <Line x1={bx0} y1={rowTop + 1} x2={bx0} y2={geo.vPlotTop} stroke={t.textDim} strokeWidth={1} />
-            <Line x1={bx1} y1={rowTop + 1} x2={bx1} y2={geo.vPlotTop} stroke={t.textDim} strokeWidth={1} />
+            <Line x1={bx0} y1={rowTop + 1} x2={bx0} y2={rowTop + lt.rowH - 1} stroke={t.textDim} strokeWidth={1} />
+            <Line x1={bx1} y1={rowTop + 1} x2={bx1} y2={rowTop + lt.rowH - 1} stroke={t.textDim} strokeWidth={1} />
           </>
         ) : null}
-        <SvgText testID="crank-judged-label" x={fits ? bx0 + 4 : anchorStart ? bx0 : bx1} y={rowText(rowTop)} fontSize={lt.fontSize} fontWeight="600"
+        <SvgText testID="crank-judged-label" x={anchorStart ? lx : right} y={rowText(geo.vTop)} fontSize={lt.fontSize} fontWeight="600"
           fill={t.text} textAnchor={anchorStart ? 'start' : 'end'}>{label}</SvgText>
         {/* The first INRUSH_MS after the lowest point: not judged (crankQuality.ts:1-25). */}
         <Line x1={inrushX0} y1={rowMid} x2={inrushX1} y2={rowMid} stroke={t.textDim} strokeWidth={1} strokeDasharray="2 2" />
@@ -216,6 +228,11 @@ const CrankStackedPlot = React.memo(function CrankStackedPlot({ geo }: { geo: Cr
 
   return (
     <Svg width={width} height={height}>
+      {/* The same-instant line goes UNDER the traces: drawn over them, it hid the ~1-pt-wide dip it marks (simulator). */}
+      {sameInstant ? (
+        <Line testID="crank-same-instant-line" x1={x(sameInstant.tMs)} y1={geo.vPlotTop} x2={x(sameInstant.tMs)} y2={geo.cPlotBottom} stroke={t.text} strokeWidth={1} />
+      ) : null}
+
       {/* Voltage panel */}
       <SvgText x={2} y={rowText(geo.vTop)} fontSize={lt.fontSize} fontWeight="600" fill={t.textDim}>{CRANK_VOLTAGE_TITLE}</SvgText>
       {vTicks.map((v) => (
@@ -229,12 +246,15 @@ const CrankStackedPlot = React.memo(function CrankStackedPlot({ geo }: { geo: Cr
       {floorV != null ? (
         <>
           <Line testID="crank-floor-line" x1={padL} y1={yV(floorV)} x2={right} y2={yV(floorV)} stroke={t.bad} strokeWidth={1} strokeDasharray="4 3" />
-          <SvgText testID="crank-floor-label" x={right - 3} y={yV(floorV) - 4} fontSize={ax.fontSize} fill={t.badText} textAnchor="end">{floorV.toFixed(1)} V minimum</SvgText>
+          {/* ⚠️ ONE STRING: two text runs under textAnchor="end" are each anchored on the device and overprint ("V mi9.6mum"). */}
+          <SvgText testID="crank-floor-label" x={right - 3} y={yV(floorV) - 4} fontSize={ax.fontSize} fill={t.badText} textAnchor="end">{`${floorV.toFixed(1)} V minimum`}</SvgText>
         </>
       ) : null}
       <Path d={pathV} stroke={t.chartSeries} strokeWidth={2.2} fill="none" strokeLinejoin="round" strokeLinecap="round" />
 
       {/* Current panel: current drawn, positive up */}
+      {/* On the card's own colour: the same-instant line, painted first, runs through this row (simulator). */}
+      <Rect x={0} y={geo.cTop} width={labelW(CRANK_CURRENT_TITLE, lt.charW) + 4} height={lt.rowH} fill={t.surface} />
       <SvgText x={2} y={rowText(geo.cTop)} fontSize={lt.fontSize} fontWeight="600" fill={t.textDim}>{CRANK_CURRENT_TITLE}</SvgText>
       {cTicks.map((a) => (
         <React.Fragment key={`c${a}`}>
@@ -248,7 +268,6 @@ const CrankStackedPlot = React.memo(function CrankStackedPlot({ geo }: { geo: Cr
       {/* The same instant: the monitor's own pair, through both panels. Only when it was given. */}
       {sameInstant ? (
         <>
-          <Line testID="crank-same-instant-line" x1={x(sameInstant.tMs)} y1={geo.vPlotTop} x2={x(sameInstant.tMs)} y2={geo.cPlotBottom} stroke={t.text} strokeWidth={1} />
           <Circle testID="crank-same-instant-volts" cx={x(sameInstant.tMs)} cy={yV(sameInstant.volts)} r={4} fill={t.bad} stroke={t.surface} strokeWidth={1.5} />
           <Circle testID="crank-same-instant-amps" cx={x(sameInstant.tMs)} cy={yC(sameInstant.amps)} r={4} fill={t.chartSeries2} stroke={t.surface} strokeWidth={1.5} />
         </>
