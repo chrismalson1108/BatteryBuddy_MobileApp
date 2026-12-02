@@ -560,16 +560,27 @@ describe('history/[id] and the drive list', () => {
     expect(text).toMatch(/Net charge \+\d+\.\d Ah ± \d\.\d\d Ah/);
     expect(text).toContain('the board kept recording on its own, so');
     expect(text).not.toContain('The rest of this drive is not here yet');
+    // E47: an ended drive carries no end label at all.
+    expect(text).not.toContain('at least');
+    expect(text).not.toContain('so far');
+    expect(text).not.toContain('Last reading');
   });
 
-  it('build 46: control - when the board\'s own readings stop with the engine running, the page says so', async () => {
+  it('E47: control - when the board\'s own readings stop with the engine running, the figures say so, with no card', async () => {
+    // RE-PINNED by E47 (Chris, 2026-12-02: "Can you just remove the warnings period"): this was the "The rest of this
+    // drive is not here yet" card. The end is still not known, and the figures carry it: "at least" on the duration,
+    // "so far" on the battery words, and the last reading with its reason one tap away (domain/driveEnd.ts).
     const t0 = Math.floor(Date.now() / 1000) - 3600;
     await seedDrive(t0, 15, 0);
     setParams({ id: `${FIX.deviceId}:${t0}` });
     const D = require('../src/app/trip/[id]').default;
     const { text } = await render(<D />);
-    expect(text).toContain('The rest of this drive is not here yet');
+    expect(text).not.toContain('The rest of this drive is not here yet');
+    expect(text).not.toContain('Drive in progress');
+    expect(text).toContain('at least 15 min');
+    expect(text).toContain('so far');
     expect(text).toContain('Last reading');
+    expect(text).toContain('details below');
   });
 });
 

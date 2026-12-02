@@ -2993,6 +2993,26 @@ export async function listAppEventsOfDevice(deviceId: string, limit = 1000): Pro
     [limit, deviceId]);
 }
 
+/**
+ * E47: one board's route-ended diary rows (lib/tripDiary.ts) with epoch_ms in [fromMs, toMs], oldest first - the
+ * drive's end reads the ones where a phone heard the board say its engine stopped (domain/driveEnd.ts).
+ */
+export async function listRouteEndedEvents(deviceId: string, fromMs: number, toMs: number):
+  Promise<Pick<AppEventRow, 'epoch_ms' | 'code' | 'message'>[]> {
+  return (await db()).getAllAsync<Pick<AppEventRow, 'epoch_ms' | 'code' | 'message'>>(
+    `SELECT epoch_ms, code, message FROM app_events
+      WHERE device_id = ? AND code = 'trip.ended' AND epoch_ms BETWEEN ? AND ? ORDER BY epoch_ms ASC`,
+    [deviceId, fromMs, toMs]);
+}
+
+/** A stamp over listRouteEndedEvents' rows, for a screen's reload key (lib/boardInputs.ts). */
+export async function routeEndedStamp(deviceId: string, fromMs: number, toMs: number): Promise<string> {
+  const r = await (await db()).getFirstAsync<Record<string, number | null>>(
+    `SELECT COUNT(*) n, TOTAL(epoch_ms) s FROM app_events
+      WHERE device_id = ? AND code = 'trip.ended' AND epoch_ms BETWEEN ? AND ?`, [deviceId, fromMs, toMs]);
+  return ['n', 's'].map((k) => r?.[k] ?? '').join(':');
+}
+
 /** Oldest first past a watermark, for the cloud push (sync.ts pushAppEvents). */
 export async function appEventsForSync(sinceMs = 0, limit = 5000): Promise<AppEventRow[]> {
   return (await db()).getAllAsync<AppEventRow>(

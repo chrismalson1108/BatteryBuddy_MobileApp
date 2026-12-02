@@ -35,6 +35,7 @@
  * hard to defend. Every path ends: engine off, stopped, probation lapsed, cap.
  */
 
+import { ENGINE_STOPPED_WHY, ROUTE_ENDED_CODE, routeEndedMessage } from './tripDiary';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -277,8 +278,8 @@ function noteEnded(s: RouteSession, why: string, stop?: Extract<Action, { kind: 
   const engine = hasEngineEvidence(s);
   // E45: a route without the engine is held, not recorded, and the line says which.
   const what = engine || n === 0 ? 'recorded' : 'held until the board\'s log says whose they are';
-  note(stop?.leftWithoutCar ? 'trip.left_without_car' : 'trip.ended',
-    `Route recording ended (${why}): ${n} fix${n === 1 ? '' : 'es'} ${what}`, s.deviceId, {
+  note(stop?.leftWithoutCar ? 'trip.left_without_car' : ROUTE_ENDED_CODE,
+    routeEndedMessage(why, n, what), s.deviceId, {
       detail: [
         `started_by=${s.fromGeofence ? 'geofence' : 'engine'}`, `confirmed=${s.confirmed}`, `minutes=${minutes}`,
         `driven_while_linked=${s.drivenWhileLinked}`, `engine_heard=${engine}`,
@@ -1060,7 +1061,7 @@ export function endDrive(deviceId?: string): Promise<void> {
     const s = await load();
     if (!s || otherBoard(s, deviceId)) return;
     const r = onEngineOff(s, Date.now());
-    await apply(s.deviceId, r.actions, { s, why: 'the board said the engine stopped' });
+    await apply(s.deviceId, r.actions, { s, why: ENGINE_STOPPED_WHY });
     await save(null);
   });
 }

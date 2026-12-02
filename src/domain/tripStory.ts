@@ -10,9 +10,11 @@
  * ⚠️ AND A PHONE DISCONNECT IS NOT MISSING DATA. The page used to warn
  * "Monitor disconnected ... treat the end of this drive as unknown" whenever
  * the BLE link dropped during a drive - but the board keeps logging, and once
- * those rows are synced the drive is complete. The only case that deserves the
- * warning is the board's own readings stopping while the engine still ran:
- * `end.confirmed` is false exactly then.
+ * those rows are synced the drive is complete. `end.confirmed` says only whether
+ * the LOG shows the engine off after the drive (it reads the rest from there).
+ * ⚠️ WHAT THE SCREENS SAY ABOUT THE END IS domain/driveEnd.ts (E47): ended, in
+ * progress or cut short, from the log AND the board's other evidence, and never
+ * a warning card.
  *
  * Pure, so __tests__/tripStory.test.ts can check it without a phone or a map.
  */
@@ -38,7 +40,10 @@ export interface TripStory {
     epochS: number;
     /** The board logged the engine off after the drive, so this IS the end. */
     confirmed: boolean;
-    /** Not confirmed, and the last reading is minutes old: the drive is still going. */
+    /**
+     * Not confirmed, and the last reading is minutes old by the wall clock. E47: the screens no longer read this;
+     * driveEnd.ts decides "in progress" from when this phone last checked for data and what it hears live.
+     */
     inProgress: boolean;
     place: Fix | null;
   };

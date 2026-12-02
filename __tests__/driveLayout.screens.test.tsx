@@ -402,7 +402,7 @@ describe('E37: the drive screen, opened', () => {
     expect(StyleSheet.flatten(net.props.style).color).toBe(lightTheme.good);
     // The words' sentence and the calibration caveat, beside the figures they explain.
     expect(text).toContain('The alternator replaced more than the drive used, which is what a healthy charging system does.');
-    expect(text).toMatch(/Amp-hours are approximate This monitor's current channel has never been zeroed.*either way/);
+    expect(text).toMatch(/About these numbers This monitor's current channel has never been zeroed.*either way/);   // E47: renamed from the amber "Amp-hours are approximate"
   });
 
   it('the caveat is a tap inside Charge in and out, closed until asked for', async () => {
@@ -410,7 +410,10 @@ describe('E37: the drive screen, opened', () => {
     await open(r, 'trip-charge-toggle');
     const caveat = vehicleToggle(r, 'trip-caveat-toggle');
     expect(caveat.props.accessibilityState.expanded).toBe(false);
-    expect(flat(r)).toContain('Amp-hours are approximate');
+    // E47: a plain "About these numbers" line, not the amber "Amp-hours are approximate".
+    expect(flat(r)).toContain('About these numbers');
+    expect(flat(r)).not.toContain('Amp-hours are approximate');
+    expect(caveat.props.color).not.toBe(lightTheme.watch);
     expect(flat(r)).not.toContain('either way');
     await act(async () => { caveat.props.onPress(); });
     expect(flat(r)).toMatch(/This monitor's current channel has never been zeroed.*either way/);

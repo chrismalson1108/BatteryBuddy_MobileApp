@@ -693,7 +693,7 @@ describe('trip/[id] and (tabs)/trips (TEM-5, SOC-8)', () => {
     expect(text).not.toContain('Zeroed at 25 °C');
   });
 
-  it('a drive BEFORE the zero keeps the unzeroed band, precision and caveat; the list names which drives each caveat covers (B4.2 review)', async () => {
+  it('a drive BEFORE the zero keeps the unzeroed band, precision and caveat; on the list each drive carries its own (B4.2 review, E47)', async () => {
     patchFixtureDevice({ zeroed: 1 });
     const early = t0 - 3 * 86400;   // the zero took effect at t0 - 86400 + 60
     const rows: Row[] = [];
@@ -708,8 +708,11 @@ describe('trip/[id] and (tabs)/trips (TEM-5, SOC-8)', () => {
     expect(text).toMatch(/Net charge \+\d+\.\d Ah ± \d\.\d\d Ah/);   // one decimal: measured unzeroed
     const T = require('../src/app/(tabs)/trips').default;
     const list = await render(<T />);
-    expect(list).toMatch(/Drives (on|from) .{3,40}?: This monitor's current channel has never been zeroed/);
-    expect(list).toMatch(/Drives (on|from) .{3,40}?: Zeroed at 25 °C; the current channel drifts about/);
+    // RE-PINNED by E47: the list-level card named which drives each caveat covered ("Drives on ...: ..."); each drive
+    // now carries the caveat of the calibration it was measured under, under its own Details.
+    expect(list).not.toContain('Amp-hours are approximate');
+    expect(list).toMatch(/Net charge \+ ?\d+\.\d Ah ± \d\.\d\d Ah Alternator [\d.]+ V Starts \S+ About these numbers This monitor's current channel has never been zeroed/);
+    expect(list).toMatch(/Net charge \+ ?\d+\.\d\d Ah ± \d\.\d\d Ah Alternator [\d.]+ V Starts \S+ About these numbers Zeroed at 25 °C; the current channel drifts about/);
     // The early drive's net is at one decimal (measured unzeroed); the zeroed drives' at two.
     expect(list).toMatch(/Net charge \+ ?\d+\.\d Ah/);
     expect(list).toMatch(/Net charge \+ ?\d+\.\d\d Ah/);

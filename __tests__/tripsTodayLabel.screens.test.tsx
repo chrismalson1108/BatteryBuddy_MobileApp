@@ -66,6 +66,8 @@ const BOARD = {
   // A and B were measured on an unzeroed board, C and D on a zeroed one: two calibrations, so the list's caveat names
   // the drives each covers ("Drives on ...") and those days are worded at render too.
   bandBy: { a: bands(false), b: bands(false), c: bands(true), d: bands(true) },
+  // E47: each drive's log shows the engine off 10 s after its last charging row, so every one has ended.
+  nextRowBy: Object.fromEntries([A, B, C, D].map((x) => [x.id, { epoch_s: x.endedAt + 10, volts: 12.7 }])),
   cranks: [], annotations: [], annotationsFailed: false, tempValidAt: () => true, newest: null,
 };
 
@@ -226,19 +228,22 @@ describe('E36: the Trips tab names the day, and the day moves', () => {
     expect(resumeHandlers).toHaveLength(0);
   });
 
-  it('the list caveat names its drives by the same day words, and they move with the day', async () => {
+  it('E47: no caveat card over the list, no end label on drives that ended, and the day words still move', async () => {
+    // RE-PINNED by E47 (Chris, 2026-12-02, of the amber "Amp-hours are approximate" card: "Can you also remove this").
+    // The list-level card named its drives by day ("Drives from Today 4:07 PM to ..."); each drive now carries the
+    // caveat of the calibration it was measured under, under its own Details as "About these numbers".
     const r = await mount();
-    // The caveat sits behind an "Amp-hours are approximate" row (MoreText); its text is in the tree once opened.
-    await act(async () => { vehicleToggle(r, 'trips-caveat-toggle').props.onPress(); });
-    await settle();
-    expect(flat(r)).toContain('Drives from Nov 8 10:00 AM to Yesterday 6:34 PM');
-    expect(flat(r)).toContain('Drives from Today 4:07 PM to Today 7:36 PM');
+    expect(flat(r)).not.toContain('Amp-hours are approximate');
+    expect(r.root.findAll((n) => n.props?.testID === 'trips-caveat-toggle')).toHaveLength(0);
+    // (The caveat under each drive's Details is pinned on real bands in tripsLayout.screens and the zeroing screens;
+    // this file's bands are stubs that a drive's Details cannot render.)
+    // Every drive ended (its engine-off row is in the log): no end label anywhere.
+    expect(flat(r)).not.toMatch(/at least|so far|In progress/);
 
     jest.setSystemTime(at(11, 11, 9, 4));
     await resume();
     await settle();
-    expect(flat(r)).toContain('Drives from Yesterday 4:07 PM to Yesterday 7:36 PM');
-    expect(flat(r)).toContain('Drives from Nov 8 10:00 AM to Nov 9 6:34 PM');
+    expect(flat(r)).toContain('Yesterday 7:36 PM');
     expect(flat(r)).not.toContain('Today');
   });
 });

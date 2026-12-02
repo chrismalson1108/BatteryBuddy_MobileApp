@@ -167,15 +167,18 @@ async function press(node: ReactTestInstance, testID: string) {
   await act(async () => { c.props.onPress(); });
   await settle();
 }
-/** The Trips tab's text with its caveat open, and the text of drive `id`'s card with its Details open. */
+/**
+ * The Trips tab's text and the text of drive `id`'s card, with its Details and its caveat open (E47: the caveat that
+ * was a card over the list is under each drive's own Details, "About these numbers").
+ */
 async function tripsTab(id: string): Promise<{ tab: string; card: string }> {
   clearBoardTripsCache();
   const T = require('../src/app/(tabs)/trips').default;
   const r = await mount(<T />);
-  await press(r.root, 'trips-caveat-toggle');
   const card = r.root.findAll((n) => n.props?.trip?.id === id && 'bands' in n.props)[0];
   if (!card) throw new Error(`no card for ${id}`);
   await press(card, 'trips-drive-details-toggle');
+  await press(card, 'trips-drive-caveat-toggle');
   return { tab: flat(r), card: textOf(card).replace(/\s+/g, ' ') };
 }
 
@@ -229,7 +232,7 @@ describe('the Corolla\'s 19:36 drive reads the same on every phone (E38)', () =>
     expect(bandOf(drive)).toBe('0.07');
     const id = (await theDrive(dev)).id;
     const { tab, card } = await tripsTab(id);
-    // The tab's caveat for the board is the zeroed board's drift sentence, never the unzeroed one.
+    // The drive's caveat is the zeroed board's drift sentence, never the unzeroed one.
     expect(tab).toContain(ZEROED_SENTENCE);
     expect(tab).not.toContain(UNZEROED_SENTENCE);
     // The drive's card: the same direction and, under Details, the same net and band as the drive screen.

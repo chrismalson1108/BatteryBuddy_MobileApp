@@ -679,7 +679,7 @@ describe('drives', () => {
     expect(seen[1]).toContain('3 drives');
     expect(seen[1]).toContain('Other car');
   });
-  it('dates the earlier board\'s caveat, so two lines under one name say which drives they cover', async () => {
+  it('each drive carries its own board\'s caveat, so two caveats under one name never need dating (E47)', async () => {
     const c = await mergedCar('trip0004', { oldZeroed: 1, oldAh: 80 });
     await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 100 * H, { tempC: 33 })] as any);
     await DB.insertSamples(c.oldDev, drive(NOW - 100 * H) as any);
@@ -688,8 +688,12 @@ describe('drives', () => {
     await c.show();
     const text = await render(React.createElement(R('../src/app/(tabs)/trips')));
     expect(text).not.toContain('(earlier monitor)');
-    expect(text).toMatch(/Car trip0004: Drives on /);
-    expect(text).toMatch(/Car trip0004: This monitor/);
+    // RE-PINNED by E47 (Chris, 2026-12-02: the amber "Amp-hours are approximate" card, "Can you also remove this"): the
+    // list-level card dated the earlier board's line ("Car trip0004: Drives on ..."). Each drive now has its own
+    // caveat under its Details, beside its own date, so neither board's caveat can be read as the other's.
+    expect(text).not.toContain('Amp-hours are approximate');
+    expect(text).not.toMatch(/Car trip0004: Drives on /);
+    expect(text.match(/About these numbers This monitor/g)).toHaveLength(2);
   });
   describe('a zeroed earlier board beside a live board that never was', () => {
     const setup = async (tag: string) => {

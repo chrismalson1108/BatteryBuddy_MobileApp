@@ -23,6 +23,7 @@ import type { DqAnnotation } from '../domain/dataQuality';
 import { dqKindsAt } from '../domain/sohEstimation';
 import { tripBands, type TripBands, type TripCal } from '../domain/tripBands';
 import { deriveTrips, type Trip } from '../domain/trips';
+import { nextRowAfter } from '../domain/driveEnd';
 import { boardInputs, boardInputsKey } from './boardInputs';
 import { tempInvalidAtFor } from './tempHealth';
 import { offsetCalFrom } from './tripParkData';
@@ -38,6 +39,8 @@ export interface BoardTrips {
   annotationsFailed: boolean;
   /** The B1.6 verdict on a logged temperature: a measurement, not stuck, not excluded. */
   tempValidAt: (epochS: number, tempC: number | null) => boolean;
+  /** E47: each drive's first log row after its last charging row (driveEnd's nextRow), by trip id; null at the log's end. */
+  nextRowBy: Record<string, { epoch_s: number; volts: number } | null>;
   /** The newest row of the log (the only one currentMeasuredTempC reads), or null when the log is empty. */
   newest: { epoch_s: number; temp_c: number | null } | null;
 }
@@ -92,7 +95,9 @@ export async function boardTrips(
   // after a drive does not narrow its band. Each drive gets its own slice of the log (sorted by epoch_s),
   // not the whole log once per drive.
   const bandBy: Record<string, TripBands> = {};
+  const nextRowBy: Record<string, { epoch_s: number; volts: number } | null> = {};
   for (const tr of trips) {
+    nextRowBy[tr.id] = nextRowAfter(log, tr.endedAt);
     const lo = lowerBound(log, tr.startedAt);
     const hi = lowerBound(log, tr.endedAt + 1);
     bandBy[tr.id] = tripBands(tr, log.slice(lo, hi), cal, { tempValidAt, annotations: anns });
@@ -100,7 +105,7 @@ export async function boardTrips(
   let newest: BoardTrips['newest'] = null;
   for (const r of log) if (Number.isFinite(r.epoch_s) && (newest == null || r.epoch_s > newest.epoch_s)) newest = r;
   const value: BoardTrips = {
-    trips, bandBy, cranks, annotations: anns, annotationsFailed: annsFailed, tempValidAt,
+    trips, bandBy, nextRowBy, cranks, annotations: anns, annotationsFailed: annsFailed, tempValidAt,
     newest: newest ? { epoch_s: newest.epoch_s, temp_c: newest.temp_c } : null,
   };
   if (key != null) cache.set(dev, { key, value }); else cache.delete(dev);

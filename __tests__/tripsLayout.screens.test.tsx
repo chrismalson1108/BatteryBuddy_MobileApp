@@ -140,8 +140,12 @@ describe('E30: the Trips tab, collapsed', () => {
     expect(text).not.toMatch(/\d Ah/);
     expect(text).not.toContain('±');
     expect(text).not.toContain('Alternator');
-    // The list's caveat is still named on the simple view.
-    expect(text).toContain('Amp-hours are approximate');
+    // RE-PINNED by E47 (Chris, 2026-12-02: "Can you also remove this"): no amber caveat card over the list. Each
+    // drive's caveat is under its own Details (the opened test below).
+    expect(text).not.toContain('Amp-hours are approximate');
+    expect(text).not.toContain('About these numbers');
+    // Every drive here has its engine-off row: no end label on any of them (domain/driveEnd.ts).
+    expect(text).not.toMatch(/at least|so far|In progress|Last reading/);
     // Four drives, four closed Details, each reachable by its testID.
     const toggles = r.root.findAll((n) => typeof n.type === 'string' && n.props?.testID === 'trips-drive-details-toggle');
     expect(toggles).toHaveLength(4);
@@ -203,6 +207,12 @@ describe('E30: the Trips tab, everything open', () => {
       return StyleSheet.flatten(fig.props.style).color;
     }).sort();
     expect(shown).toEqual([lightTheme.bad, lightTheme.good, lightTheme.textDim, lightTheme.textDim].sort());
+    // E47: the calibration caveat that was the list's amber card is one tap into each drive's Details, in plain text.
+    expect(text.match(/About these numbers This monitor's current channel has never been zeroed/g)).toHaveLength(4);
+    expect(text).not.toContain('Amp-hours are approximate');
+    for (const c of r.root.findAll((n) => n.props?.testID === 'trips-drive-caveat-toggle' && typeof n.props?.color === 'string')) {
+      expect(c.props.color).not.toBe(lightTheme.watch);
+    }
   });
 });
 
