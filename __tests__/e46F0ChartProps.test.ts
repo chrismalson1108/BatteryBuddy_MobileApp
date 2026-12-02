@@ -255,13 +255,22 @@ describe('accessibilityLabel and the declared engine-start props', () => {
     }
     expect(render(e(TrendChart, { data, width: 326 })).root.findAll((n) => n.props.accessible === true)).toHaveLength(0);
   });
-  it('layout="stacked", panelHeights, sameInstant, judged and noLineReason are accepted and, until P3, draw today\'s overlay', () => {
+  // P3 built layout="stacked" (spec B.4: "'stacked' is built by P3; until then it renders overlay"), so the pin that the
+  // declared props drew today's overlay now holds for the DEFAULT layout: without layout="stacked" they change nothing.
+  // The stacked graph itself is __tests__/crankStacked.test.tsx.
+  it('panelHeights, sameInstant, judged and noLineReason without layout="stacked" draw today\'s overlay', () => {
     const wave = Array.from({ length: 20 }, (_, i) => ({ tMs: i * 10, volts: 12.5 - (i === 5 ? 4 : 0), amps: i === 5 ? -871 : -10 }));
     const today = render(e(CrankWaveformChart, { points: wave, width: 326 }));
     const declared = render(e(CrankWaveformChart, {
-      points: wave, width: 326, layout: 'stacked', panelHeights: { voltage: 150, current: 100, gap: 8 },
+      points: wave, width: 326, panelHeights: { voltage: 150, current: 100, gap: 8 },
       sameInstant: { volts: 8.5, amps: 871, tMs: 50 }, judged: { fromMs: 66, toMs: 190, avgV: 10.2 }, noLineReason: null,
     }));
     expect(JSON.stringify(declared.toJSON())).toBe(JSON.stringify(today.toJSON()));
+    const overlay = render(e(CrankWaveformChart, { points: wave, width: 326, layout: 'overlay', sameInstant: { volts: 8.5, amps: 871, tMs: 50 } }));
+    expect(JSON.stringify(overlay.toJSON())).toBe(JSON.stringify(today.toJSON()));
+    expect(flat(overlay.toJSON())).not.toMatch(/same instant/);
+    // layout="stacked" is no longer the overlay.
+    const stacked = render(e(CrankWaveformChart, { points: wave, width: 326, layout: 'stacked' }));
+    expect(JSON.stringify(stacked.toJSON())).not.toBe(JSON.stringify(today.toJSON()));
   });
 });
