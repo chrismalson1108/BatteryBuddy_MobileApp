@@ -1987,8 +1987,9 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
           // is one-way and nothing in the app clears it, so NULL never has to travel: an insert takes the column's
           // NULL default and an update leaves the mirror's stamp (upsertChunked groups rows by key set, as crankRow
           // does with battery_id). With it, a device holding a stale restore's NULL and a newer updated_at - the
-          // JS 50 restore on 2026-12-02 - would have set d836d453 back to fitted for every phone, because the cloud's
-          // sticky-removal trigger (20261120150000) is not applied. The pull below then adopts the removal here.
+          // JS 50 restore on 2026-12-02 - would have set d836d453 back to fitted for every phone; the cloud's
+          // sticky-removal trigger (20261120150000) was applied only later that day, and older builds still push NULL.
+          // The pull below then adopts the removal here.
           ...(b.removed_at != null ? { removed_at: b.removed_at } : {}),
           baseline_resistance: b.baseline_resistance, baseline_source: b.baseline_source,
           notes: b.notes, created_at: b.created_at, updated_at: b.updated_at,

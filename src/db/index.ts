@@ -184,7 +184,8 @@ export async function createVehicle(v: Partial<VehicleRow> & { name: string }): 
  * stamp as-is spread a stale restore's clock: a JS 50 first session set created_at = updated_at = archived_at = its
  * clock on every vehicle, every E46 phone adopted that archive stamp (the cloud row was "newer") and pushed it back,
  * and nothing moved it again because updated_at was equal from then on - it also undid the one-off repair. The same
- * rule as the proposed server guard (20261202190000). The cost: a vehicle archived, un-archived and re-archived on
+ * rule as the server guard trg_keep_earliest_vehicle_stamps (20261202210000, applied 2026-12-02). The cost: a vehicle
+ * archived, un-archived and re-archived on
  * another phone keeps the first archive stamp on a phone that never saw the un-archive; the server guard has the
  * same limit, and a restore's clock reaching every phone is the commoner and worse case.
  */
