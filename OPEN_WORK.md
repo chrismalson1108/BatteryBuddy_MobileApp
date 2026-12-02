@@ -33,6 +33,10 @@ His screenshot: Silverback Corolla, today 2:06 PM, about 6.4 mi, 13 min, 1 start
   - **cut short** (the car kept moving after the board's last reading, or nothing shows that it ended): no card, but the figures carry their own truthful labels ("at least 13 min", "last reading 2:19 PM", "so far"), with the reason one tap away.
 - That keeps the honesty rule without a banner. Chris can drop even the labels if he wants.
 
+**Chris, 14:31 CST, with a screenshot of the Trips tab's amber "Amp-hours are approximate" card** (per-vehicle zeroing caveats: "Zeroed at 27 °C ... out by up to 584 mA", "never been zeroed ... up to 2.07 A", "zeroed with the force option ... not trusted"): "Can you also remove this".
+- It goes, as part of E47. The amp-hour figures keep their own "about" and ± band, and the drive verdicts already account for the band.
+- The zeroing state and the "run the zero with the vehicle cable off the busbar" instruction move to the monitor's technical details, where whoever services the monitor looks. They are never dropped: CLAUDE.md's unzeroed-current warning still holds.
+
 **Known at the start:** the warning fires whenever the board's newest downloaded reading still shows the engine running. A phone that downloads the log as the car parks and then leaves gets every reading up to the last moment, except the engine-off row, which the board writes after the phone has gone.
 
 **Goal:** warn only when the evidence shows the totals or the end really are partial: the car kept moving after the board's last reading (a mid-drive restart), or the drive may still be going. Never warn when the route or other evidence shows the drive ended at the last reading. The honesty rule still holds: a genuinely partial total must never look complete.
