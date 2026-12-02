@@ -84,6 +84,12 @@ section Z for the current state.
   - Verified live: `pg_trigger` shows all seven triggers enabled, `migration list` shows nothing pending, bb-read 20:12:08Z shows all 8 restored, and d836d453 is still removed.
   - Not invented: Millennium Falcon's `created_at` stays 453 s after its first-mirror time, because no copy holds anything earlier.
   - PR #149 must drop its `20261202190000` before merging. A test on main now fails while it is there.
+- **Data parity (PR #149, head 0363c0e), decided under Chris's delegation on 2026-12-02:**
+  - 30 days of raw log on every device;
+  - a withheld health figure carries its word on My Vehicles (in the E46 fleet card);
+  - End-of-life gives no verdict beside a withheld health figure (`eolGate`).
+  - **Open:** the resting card's drive search stays at 14 days. Reaching the full 30 needs a log-gap rule first, or `rowsBackToLastDrive` counts a 480 h "rest" across a silent log (`screens.smoke` B4.1). For a 15-30-day rest, the card and the rests list can therefore differ.
+- **Cranking-voltage factor (D1, being built):** "Health evidence: Cranking voltage" warns on the inrush instant, which every healthy car fails, so it put an amber item on every vehicle. It is moving to the sustained voltage that `isWeakCrank` uses. This needs real-data proof that it hides no weak battery; its own PR, flagged for Chris.
 - **Needs Chris:**
   - delete the iPad app now;
   - decide on native build 12, so a fresh install never runs October code;
