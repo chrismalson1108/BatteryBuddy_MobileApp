@@ -239,6 +239,31 @@ that overwrote could roll back a measurement taken while offline. "Local wins a
 conflict" and "the account is the system of record" are not in tension: one is about
 what happens to a row both sides have, the other about where the data survives.
 
+## Values the database keeps against a stale device
+
+Every phone pushes whole rows. `20261002050000_stale_push_guards.sql` turns back a push whose stamp is older, but
+an EQUAL stamp passes. On 2026-12-02 that let a JS 81 phone undo a restore of the vehicles' dates (OPEN_WORK E46).
+Two later triggers hold specific values whatever the stamp. Nothing in either raises, so no device's sync fails.
+
+| Trigger | Rule | Migration |
+|---|---|---|
+| `trg_keep_battery_removal` on `batteries` | `removed_at`, once set, is never cleared. A NULL keeps the stored value; a different time still lands. | `20261120150000` |
+| `trg_keep_vehicle_dates` on `vehicles` | `created_at` only moves earlier. `archived_at` cannot change on an equal `updated_at`, and keeps the stored time while the vehicle stays archived. Archive, unarchive and re-archive still pass. | `20261202210000` |
+
+These rules apply to every role, the SQL editor included. A hand correction that breaks a rule (reopening a battery,
+moving a creation date later, changing an archive time) reports success and changes nothing, unless the trigger is
+switched off for that one transaction:
+
+```sql
+begin;
+alter table public.vehicles disable trigger trg_keep_vehicle_dates;   -- or batteries / trg_keep_battery_removal
+update public.vehicles set archived_at = ..., updated_at = extract(epoch from now())::bigint where id = '...';
+alter table public.vehicles enable trigger trg_keep_vehicle_dates;
+commit;
+```
+
+Bump `updated_at` in any hand correction, so every phone's pull takes the row.
+
 ## Accounts, and the anonymous leftovers
 
 The app no longer creates anonymous sessions: `ensureSession()` returns the

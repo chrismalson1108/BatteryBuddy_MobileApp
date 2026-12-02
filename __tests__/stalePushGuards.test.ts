@@ -67,8 +67,29 @@ describe('stale-push guards', () => {
     expect(local).toMatch(/notified_at\s+= COALESCE\(alerts\.notified_at, excluded\.notified_at\)/);
   });
 
+  test('batteries: a removal is never cleared by an update (20261120150000)', () => {
+    expect(lastTriggerExists('trg_keep_battery_removal', 'batteries', 'keep_battery_removal')).toBe(true);
+    expect(lastBody('keep_battery_removal')).toContain('new.removed_at := coalesce(new.removed_at, old.removed_at)');
+    // It fires after the stale guard (BEFORE triggers run in name order), so a stale copy is reverted whole first.
+    expect('trg_guard_stale_battery' < 'trg_keep_battery_removal').toBe(true);
+  });
+
+  test('vehicles: created_at only moves earlier, and archived_at holds while archived (E46, 20261202210000)', () => {
+    expect(lastTriggerExists('trg_keep_vehicle_dates', 'vehicles', 'keep_vehicle_dates')).toBe(true);
+    const b = lastBody('keep_vehicle_dates');
+    expect(b).toContain('new.created_at := least(old.created_at, new.created_at)');
+    // The same edit sent again (equal updated_at) cannot move archived_at - how a JS 81 phone undid a restore on 12-02.
+    expect(b).toMatch(/if new\.updated_at = old\.updated_at then new\.archived_at := old\.archived_at;/);
+    // Archived on both sides keeps the stored time; archive (NULL -> t) and unarchive (t -> NULL) still pass.
+    expect(b).toMatch(/elsif old\.archived_at is not null and new\.archived_at is not null then new\.archived_at := old\.archived_at;/);
+    // Decisions still land: nothing pins the editable fields.
+    for (const c of ['name', 'make', 'model', 'year', 'vin', 'plate', 'color', 'deleted_at', 'merged_into', 'updated_at'])
+      expect(b).not.toContain(`new.${c} :=`);
+    expect('trg_guard_stale_vehicle' < 'trg_keep_vehicle_dates').toBe(true);
+  });
+
   test('no guard ever raises - a stale write is merged or ignored, never a failed sync', () => {
-    for (const fn of ['guard_stale_device_update', 'guard_stale_row_update', 'guard_alert_update'])
+    for (const fn of ['guard_stale_device_update', 'guard_stale_row_update', 'guard_alert_update', 'keep_battery_removal', 'keep_vehicle_dates'])
       expect(lastBody(fn)).not.toMatch(/raise/);
   });
 });

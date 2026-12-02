@@ -496,7 +496,7 @@ async function pullEverything(
           // ⚠️ E45: A REMOVAL IS STICKY. A mirror row whose removed_at another phone pushed back to NULL (a pre-E45
           // pull wrote NULL and a newer stamp) must not reopen the old battery here: the vehicle would lose its
           // attribution boundary (attributionStart) and adoptOrphanCranks would run unbounded (W1-075). Nothing in the
-          // app un-removes a battery. The mirror keeps it the same way (migration 20261120150000, not yet applied).
+          // app un-removes a battery. The mirror keeps it the same way (migration 20261120150000, applied 2026-12-02).
           installed_at: b.installed_at, removed_at: b.removed_at ?? existing.removed_at,
           baseline_resistance: b.baseline_resistance, baseline_source: b.baseline_source,
           notes: b.notes,
