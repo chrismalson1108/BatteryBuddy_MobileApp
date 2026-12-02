@@ -94,6 +94,18 @@ describe('stale-push guards', () => {
     expect('trg_keep_battery_removal' < 'trg_keep_earliest_battery_created').toBe(true);
   });
 
+  test('each E46 stamp rule is defined in exactly one migration (filename order is not apply order)', () => {
+    // An older-versioned file that redefines these functions would be applied AFTER 20261202210000 by
+    // `db push --include-all`, so lastBody() above (which reads files in filename order) could not see it replace the
+    // rule. PR #149 carried such a file (20261202190000) with a weaker body; it must never come back.
+    const files = fs.readdirSync(DIR).filter((f) => f.endsWith('.sql'));
+    for (const fn of ['keep_earliest_vehicle_stamps', 'keep_earliest_created_at', 'keep_battery_removal']) {
+      const re = new RegExp(`create or replace function public\\.${fn}\\(\\)`, 'i');
+      const defining = files.filter((f) => re.test(fs.readFileSync(path.join(DIR, f), 'utf8')));
+      expect({ fn, defining }).toEqual({ fn, defining: [fn === 'keep_battery_removal' ? '20261120150000_battery_removal_sticky.sql' : '20261202210000_e46_keep_earliest_stamps.sql'] });
+    }
+  });
+
   test('no guard ever raises - a stale write is merged or ignored, never a failed sync', () => {
     for (const fn of ['guard_stale_device_update', 'guard_stale_row_update', 'guard_alert_update', 'keep_battery_removal', 'keep_earliest_vehicle_stamps', 'keep_earliest_created_at'])
       expect(lastBody(fn)).not.toMatch(/raise/);

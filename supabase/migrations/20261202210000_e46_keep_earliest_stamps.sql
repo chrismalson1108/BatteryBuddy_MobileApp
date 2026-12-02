@@ -19,8 +19,8 @@
 --   Every mechanism that rewrites these stamps writes a LATER time than the truth:
 --   - a restore stamps the restoring device's "now" (createVehicle, archiveVehicle, createBattery, upsertDevice);
 --   - a pull that applies another phone's archive stamps the pulling phone's clock. Four vehicles share the second
---     1793809063 that way, while the earlier copies 1793798346, 1793798358 and 1793798363 are three separate taps
---     on 11-04.
+--     1793809063 that way, while the earlier copies are five separate taps on 11-04, 13:19:06-13:19:28Z:
+--     1793798346, 1793798353, 1793798358, 1793798363 and 1793798368.
 --   So the earliest stamp any copy holds is the best one, and a device holding an earlier copy can still repair a row.
 --
 -- THE RULES (BEFORE UPDATE; they fire after the trg_guard_stale_* triggers, because BEFORE triggers run in name
@@ -40,8 +40,12 @@
 --
 -- THE RESTORE (vehicles only, Chris's 8)
 --   Each stamp becomes the earliest value any copy has shown. Sources:
---   - bb-reads at 17:53:59Z, 18:01:49Z, 18:07Z, 18:08Z, 19:33:49Z, 19:51Z and 19:56:16Z;
+--   - bb-reads at 17:53:59Z, 18:01:49Z, 18:07Z, 18:08Z, 19:33:49Z, 19:51Z and 19:56:16Z on 12-02;
+--   - a bb-read at 2026-11-05 02:19:02Z, which holds Lukesmobile's and LukesmobileN16's archive taps;
 --   - the 2026-10-20 snapshot.
+--   These are the earliest copies, not proven creation times. Millennium Falcon's created_at (1790313080) is still
+--   453 s after the row's own first-mirror time (synced_at 2026-09-25T05:03:47Z = 1790312627). No copy holds
+--   anything earlier, so no value is invented for it.
 --   The iPad's 1796233920 is never a candidate. The update uses least() only, so it can never move a stamp later and
 --   is correct whatever a device pushes before it runs. updated_at becomes now(), so every pull sees a newer row.
 --   PRE-IMAGE, bb-read 19:56:16Z, created_at / archived_at (updated_at 1796233920 on all 8):
@@ -75,8 +79,8 @@ update public.vehicles as v
   from (values
     ('73e9bd17-de39-41bf-a1f8-78eb0f36921f'::uuid, 1794937567::bigint, 1796061644::bigint),  -- Bat test (archived)
     ('ca558784-c258-4665-9dbc-5a0746aa5190'::uuid, 1793300884::bigint, null::bigint),        -- Luke v2.2
-    ('bbcc5655-0fa8-4dbe-b80a-b1a21cbe1475'::uuid, 1790642444::bigint, 1793885762::bigint),  -- Lukesmobile (archived)
-    ('98e13d4a-6d29-4051-aa0c-fc924875aded'::uuid, 1792713608::bigint, 1793809063::bigint),  -- LukesmobileN16 (archived)
+    ('bbcc5655-0fa8-4dbe-b80a-b1a21cbe1475'::uuid, 1790642444::bigint, 1793798368::bigint),  -- Lukesmobile (archived)
+    ('98e13d4a-6d29-4051-aa0c-fc924875aded'::uuid, 1792713608::bigint, 1793798353::bigint),  -- LukesmobileN16 (archived)
     ('9c391b00-18bc-4bff-8221-6b62f84dbbe8'::uuid, 1790313080::bigint, 1793798358::bigint),  -- Millennium Falcon (archived)
     ('a948a1f9-1ff7-4514-92c9-98aa97af9d71'::uuid, 1794358255::bigint, null::bigint),        -- Silverback Corolla
     ('d8687fe6-c949-44f5-91b7-e93d7607398c'::uuid, 1790286195::bigint, 1793798363::bigint),  -- Toyota grandpa car (archived)
