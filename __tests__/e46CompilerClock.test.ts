@@ -6,7 +6,8 @@
  * reactive inputs only, so "Last checked 5 min ago" in the compiled AlertsScreen never advances on a device, while
  * staleClockResume.screens passes in Jest. This compiles every src/**\/*.tsx the way a release build does and fails on a
  * Date.now() / new Date() that runs inside a memo-guarded block (the method of design/scratch/eng/clock-in-memo.js,
- * on the AST rather than on lines, so an event handler that reads the clock when pressed is not a finding).
+ * on the AST rather than on lines, so an event handler that reads the clock when pressed is not a finding, while a
+ * callback that runs during render - a .map over rows printing "N min ago" - is).
  *
  * The fix is useNowS() (src/ui/clock.ts) in the screen, passed down as `nowS`: time in STATE is a reactive input.
  */
@@ -47,44 +48,110 @@ function tsxUnder(dir: string): string[] {
 
 type ClockRead = { line: number; text: string };
 
+/** A function passed to one of these runs later (an effect, a timer, a promise), not while the block computes. */
+const DEFERRED_CALLEES = new Set([
+  'useEffect', 'useLayoutEffect', 'useInsertionEffect', 'useCallback', 'setTimeout', 'setInterval', 'requestAnimationFrame',
+  'queueMicrotask', 'addEventListener', 'addListener', 'subscribe', 'then', 'catch', 'finally',
+]);
+
 /**
- * Clock reads (Date.now(), or new Date() with no argument) that run INSIDE a memo-guarded block of compiled output -
- * the consequent of an `if ($[n] !== dep)` or `if ($[n] === Symbol.for("react.memo_cache_sentinel"))` - and not inside
- * a function defined there (an event handler reads the clock when it runs, which is fine). Such a read is computed
- * once per change of the block's reactive inputs, so on a device the time it captured never moves (spec B.3a).
- * Limit: a function defined in the block and CALLED while rendering is not followed.
+ * Clock reads (Date.now(), or new Date() with no argument) that run INSIDE a memo-guarded block of compiled output - the
+ * consequent of an `if ($[n] !== dep)` or `if ($[n] === Symbol.for("react.memo_cache_sentinel"))`. Such a read is
+ * computed once per change of the block's reactive inputs, so on a device the time it captured never moves (spec B.3a).
+ *
+ * A read inside a nested function counts when that function RUNS in a memo block: its uses are followed - directly, or
+ * through the compiler temp it is assigned to (`t2 = (r) => ...` then `items.map(t2)`), or through a module-level
+ * function the compiler hoisted (`_temp`) or the file declares - and any use that is not deferred and sits in a memo
+ * block (or in another function that runs in one) is a finding. Deferred uses are a JSX `on[A-Z]*` attribute, an
+ * `on[A-Z]*` object property, and an argument of DEFERRED_CALLEES: an event handler that reads the clock when pressed is
+ * not a finding. Components (capitalised) and hooks (use[A-Z]) are not followed: each renders under its own cache, where
+ * its own blocks are scanned.
  */
 function clockReadsInMemoBlocks(compiled: string): ClockRead[] {
   const parser = require('@babel/parser') as typeof import('@babel/parser');
   const traverse = (require('@babel/traverse') as { default: typeof import('@babel/traverse').default }).default;
   const t = require('@babel/types') as typeof import('@babel/types');
+  type Node = import('@babel/types').Node;
+  type AnyPath = import('@babel/traverse').NodePath;
   // The compiler leaves JSX in place (the JSX transform runs later in a real build).
   const ast = parser.parse(compiled, { sourceType: 'module', plugins: ['jsx'] });
   const lines = compiled.split('\n');
   const out: ClockRead[] = [];
-  const isCacheRef = (n: import('@babel/types').Node | null | undefined): boolean =>
+  const isCacheRef = (n: Node | null | undefined): boolean =>
     !!n && t.isMemberExpression(n) && t.isIdentifier(n.object, { name: '$' }) && n.computed;
-  const isMemoGuard = (test: import('@babel/types').Node): boolean =>
+  const isMemoGuard = (test: Node): boolean =>
     t.isBinaryExpression(test) && (test.operator === '!==' || test.operator === '===') && (isCacheRef(test.left) || isCacheRef(test.right))
     || (t.isLogicalExpression(test) && (isMemoGuard(test.left) || isMemoGuard(test.right)));
-  const isClockRead = (n: import('@babel/types').Node) =>
+  const isClockRead = (n: Node) =>
     (t.isCallExpression(n) && t.isMemberExpression(n.callee) && t.isIdentifier(n.callee.object, { name: 'Date' })
       && t.isIdentifier(n.callee.property, { name: 'now' }))
     || (t.isNewExpression(n) && t.isIdentifier(n.callee, { name: 'Date' }) && n.arguments.length === 0);
+  const calleeName = (n: Node): string | null =>
+    t.isIdentifier(n) ? n.name : t.isMemberExpression(n) && t.isIdentifier(n.property) ? n.property.name : null;
+
+  /** The paths where a function value is used: itself, or every reference to the name it is bound or assigned to. */
+  const usesOf = (fn: AnyPath): AnyPath[] => {
+    const name = (id: Node | null | undefined) => (t.isIdentifier(id) ? id.name : null);
+    let bound: string | null = null;
+    let scope = fn.parentPath?.scope;
+    if (fn.isFunctionDeclaration()) bound = name(fn.node.id);
+    else if (fn.parentPath?.isVariableDeclarator() && fn.key === 'init') bound = name(fn.parentPath.node.id);
+    else if (fn.parentPath?.isAssignmentExpression() && fn.key === 'right' && fn.parentPath.node.operator === '=') {
+      bound = name(fn.parentPath.node.left);
+      scope = fn.parentPath.scope;
+    }
+    if (bound == null) return [fn];
+    return scope?.getBinding(bound)?.referencePaths ?? [];
+  };
+  /** A use that does not run the function now: a handler, an effect, a timer, a cache store, an export, a JSX name. */
+  const isInertUse = (u: AnyPath): boolean => {
+    const p = u.parentPath;
+    if (!p) return true;
+    if (p.isJSXExpressionContainer() && p.parentPath?.isJSXAttribute()) {
+      const attr = p.parentPath.node.name;
+      return t.isJSXIdentifier(attr) && /^on[A-Z]/.test(attr.name);
+    }
+    if (p.isObjectProperty() && u.key === 'value') {
+      const k = p.node.key;
+      return (t.isIdentifier(k) && /^on[A-Z]/.test(k.name)) || (t.isStringLiteral(k) && /^on[A-Z]/.test(k.value));
+    }
+    if ((p.isCallExpression() || p.isNewExpression()) && u.listKey === 'arguments') {
+      const c = calleeName(p.node.callee);
+      return c != null && DEFERRED_CALLEES.has(c);
+    }
+    if (p.isAssignmentExpression() && u.key === 'right' && isCacheRef(p.node.left)) return true; // $[n] = t2
+    if (p.isExportSpecifier() || p.isExportDefaultDeclaration() || p.isJSXOpeningElement() || p.isJSXClosingElement()) return true;
+    return false;
+  };
+
+  const seen = new Set<Node>();
+  /** Does code at `p` run inside a memo-guarded block (directly, or in a function that runs in one)? */
+  const runsInMemoBlock = (p: AnyPath): boolean => {
+    let cur: AnyPath = p;
+    while (cur.parentPath) {
+      const parent: AnyPath = cur.parentPath;
+      if (parent.isIfStatement() && cur.key === 'consequent' && isMemoGuard(parent.node.test)) return true;
+      if (parent.isFunction()) return functionRunsInMemoBlock(parent);
+      cur = parent;
+    }
+    return false;
+  };
+  const functionRunsInMemoBlock = (fn: AnyPath): boolean => {
+    if (seen.has(fn.node)) return false;
+    seen.add(fn.node);
+    const own = (fn.isFunctionDeclaration() || fn.isFunctionExpression()) && t.isIdentifier(fn.node.id) ? fn.node.id.name
+      : fn.parentPath?.isVariableDeclarator() && t.isIdentifier(fn.parentPath.node.id) ? fn.parentPath.node.id.name : null;
+    if (own != null && (/^[A-Z]/.test(own) || /^use[A-Z]/.test(own))) return false;
+    return usesOf(fn).some((u) => !isInertUse(u) && runsInMemoBlock(u));
+  };
+
   traverse(ast, {
     enter(p) {
       if (!isClockRead(p.node)) return;
-      // Walk up: stop at the first function boundary; flag if a memo guard's consequent is crossed before it.
-      let cur: typeof p | null = p;
-      while (cur && cur.parentPath) {
-        const parent: typeof p = cur.parentPath;
-        if (parent.isFunction()) return; // the nearest function is the component (or a handler); nothing guarded below it
-        if (parent.isIfStatement() && cur.key === 'consequent' && isMemoGuard(parent.node.test)) {
-          const line = p.node.loc?.start.line ?? 0;
-          out.push({ line, text: (lines[line - 1] ?? '').trim().slice(0, 160) });
-          return;
-        }
-        cur = parent;
+      seen.clear();
+      if (runsInMemoBlock(p as AnyPath)) {
+        const line = p.node.loc?.start.line ?? 0;
+        out.push({ line, text: (lines[line - 1] ?? '').trim().slice(0, 160) });
       }
     },
   });
@@ -134,25 +201,45 @@ describe('no clock read inside a memo-guarded block of compiled code', () => {
     expect(EXPECTED_FAILURES.length).toBeLessThanOrEqual(1);
   });
 
-  it('the scan flags a read in a memo block and ignores one in an event handler', () => {
+  it('the scan flags a read in a memo block or in a callback that runs there, and ignores handlers and effects', () => {
     const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'e46clock-'));
     const f = path.join(dir, 'Probe.tsx');
     fs.writeFileSync(f, [
-      "import React from 'react';",
-      "import { Text } from 'react-native';",
+      "import React, { useEffect, useState } from 'react';",
+      "import { Text, View } from 'react-native';",
+      // Findings: a read in the component's own block, ...
       'export function Stale({ at }: { at: number }) {',
       '  const age = Math.round((Date.now() / 1000 - at) / 60);',
-      '  return <Text>{`${age} min ago`}</Text>;',
+      '  return <Text>{`STALE ${age} min ago`}</Text>;',
       '}',
+      // ... a read in a .map callback that captures a prop (the compiler keeps it in the block as a temp), ...
+      'export function Rows({ items, unit }: { items: { id: string; at: number }[]; unit: number }) {',
+      '  return <View>{items.map((r) => <Text key={r.id}>{`ROWS ${Math.round((Date.now() / 1000 - r.at) / unit)} min ago`}</Text>)}</View>;',
+      '}',
+      // ... and one that captures nothing (the compiler hoists it to a module-level _temp).
+      'export function Hoisted({ items }: { items: { id: string; at: number }[] }) {',
+      '  return <View>{items.map((r) => <Text key={r.id}>{`HOISTED ${Math.round((Date.now() / 1000 - r.at) / 60)} min ago`}</Text>)}</View>;',
+      '}',
+      // Not findings: an event handler, and an effect.
       'export function Fresh({ at, nowS, onPress }: { at: number; nowS: number; onPress: (t: number) => void }) {',
       '  const age = Math.round((nowS - at) / 60);',
-      '  return <Text onPress={() => onPress(Date.now())}>{`${age} min ago`}</Text>;',
+      '  return <Text onPress={() => onPress(Date.now())}>{`FRESH ${age} min ago`}</Text>;',
+      '}',
+      'export function Ticker({ at }: { at: number }) {',
+      '  const [nowS, setNowS] = useState(0);',
+      '  useEffect(() => { const id = setInterval(() => setNowS(Date.now() / 1000), 1000); return () => clearInterval(id); }, [at]);',
+      '  return <Text>{`TICKER ${Math.round((nowS - at) / 60)} min ago`}</Text>;',
       '}',
     ].join('\n'));
     try {
-      const reads = clockReadsInMemoBlocks(compile(f).code);
-      expect(reads).toHaveLength(1);
-      expect(reads[0].text).toMatch(/Date\.now\(\)/);
+      const { code } = compile(f);
+      // The probe exercises what it claims to: the .map callback is a memoised temp, the other one a hoisted _temp.
+      expect(code).toMatch(/t\d+ = r => <Text key=\{r\.id\}>\{`ROWS/);
+      expect(code).toMatch(/function _temp\d*\(r\)/);
+      const reads = clockReadsInMemoBlocks(code);
+      // Stale's read compiles to its own line (`t1 = Math.round((Date.now() / 1000 - at) / 60);`); the others carry a tag.
+      const which = (text: string) => text.match(/ROWS|HOISTED|FRESH|TICKER/)?.[0] ?? (/Date\.now\(\) \/ 1000 - at\)/.test(text) ? 'STALE' : text);
+      expect(reads.map((r) => which(r.text)).sort()).toEqual(['HOISTED', 'ROWS', 'STALE']);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
