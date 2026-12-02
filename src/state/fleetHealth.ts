@@ -121,7 +121,7 @@ export function isPooledFromEarlierBoard(c: object): boolean {
 const earlierMarked = new Map<string, { cranks: GradedCrank[]; anchors: RestedAnchor[] }>();
 
 /**
- * isWeakCrank's verdicts on the starts behind a health figure, by board and seq, for the session. A verdict cannot
+ * crankVerdict's verdicts on the starts of a health figure's window, by board and seq, for the session. A verdict cannot
  * change once the trace is on the phone (lib/weakVerdicts.ts), so each trace is read once; a start whose trace did not
  * read back is not cached, and is asked again on the next refresh (a sync may bring it). The key also carries the
  * start's time and flags, so if a different start is ever stored under the same seq (a board's rows deleted on the
@@ -130,10 +130,12 @@ const earlierMarked = new Map<string, { cranks: GradedCrank[]; anchors: RestedAn
 const verdictCache = new Map<string, CrankVerdict>();
 
 /**
- * E46 D1: run `grade` (computeSoh) with the verdicts the factor "Cranking voltage" reads. The factor asks only for the
- * starts of the headline, which are known once the headline is chosen, so the first pass answers from the cache and
- * notes the starts it could not; their traces are read, and only if one of them gave a verdict is the figure graded
- * again. A warm refresh is one pass; a start with no trace costs one lookup, never a second pass.
+ * E46 D1: run `grade` (computeSoh) with the verdicts the factor "Cranking voltage" reads. The factor asks for every
+ * start of the headline window (the last 45 days, less no-starts and records that are not starts), not only the
+ * headline's, so the first pass answers from the cache and notes the starts it could not; their traces are read, and
+ * only if one of them gave a verdict is the figure graded again. The first refresh of a session reads up to one
+ * window of traces per vehicle; a warm refresh is one pass; a start with no trace costs one lookup, never a second
+ * pass.
  */
 async function withCrankVerdicts<T>(
   deviceId: string, grade: (verdictOf: (c: GradedCrank) => CrankVerdict | undefined) => T,

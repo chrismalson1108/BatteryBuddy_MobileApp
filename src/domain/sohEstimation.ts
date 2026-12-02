@@ -1511,9 +1511,10 @@ export interface SohInput {
    */
   legacyAssumedRatedCca?: number | null;
   /**
-   * E46 D1: isWeakCrank's verdict on a crank (crankQuality.crankVerdict over its stored trace), for the factor
-   * "Cranking voltage". undefined = the caller does not know it. Absent, or no headline crank judged: the factor says
-   * it was not judged - never a fallback to vMin (isWeakCrank's header says why).
+   * E46 D1: the start's Weak / Normal verdict (crankQuality.crankVerdict over its stored trace), for the factor
+   * "Cranking voltage", which asks it of every start of the last HEADLINE_WINDOW_DAYS in `cranks` (not only the
+   * headline's) except a no-start and a record that is not a start. undefined = the caller does not know it. Absent,
+   * or no start judged: the factor says it was not judged - never a fallback to vMin (isWeakCrank's header says why).
    */
   crankVerdictOf?: (c: GradedCrank) => CrankVerdict | null | undefined;
 }
@@ -1888,18 +1889,29 @@ export function computeSoh(input: SohInput): SohResult {
   // depth does lean with the battery (the old one's dip was lower in 80 % of pairs), because the dip IS V_rest - I*R
   // (within 68 mV on 93 of their 94 starts, median 8 mV); the raw resistance, which the factors above grade, separates
   // the two in 99.8 % of pairs.
-  // A crank with no verdict (no stored trace, partly recorded) is left out, and the value says how many were judged;
-  // with none judged, the factor says so.
-  const verdicts = recent.map((c) => input.crankVerdictOf?.(c))
+  // COVERAGE: the coldest of those starts was 7.6 °C and none that was fully recorded rested below 12.05 V, so that
+  // data says nothing about cold or low-charge starts. The factor's behaviour there rests on the synthetic cold,
+  // low-charge and restart cases in __tests__/crankingVoltageFactor.test.ts.
+  //
+  // ⚠️ OVER EVERY START OF THE LAST HEADLINE_WINDOW_DAYS, NOT THE HEADLINE'S. The headline keeps only
+  // measurement-grade, rested starts, so it drops exactly the starts a weak battery fails on: at or below 0 °C,
+  // under the SOC gate, and restarts. Judged over `recent`, a weak cold morning read "ok" beside its own Weak pill
+  // (E46 D1 review). Each start here is the one its Weak / Normal pill judges (crankVerdict); a no-start and a
+  // record that is not a start carry their own pill instead, so they are left out. A start with no verdict (no
+  // stored trace, partly recorded, a record with no phase timing) is left out too, and the value says how many
+  // were judged; with none judged, the factor says so.
+  const judged = headlineWindow(cranks, now).filter((c) => !(c.flags & CFlag.NO_START) && !notAStart(c));
+  const verdicts = judged.map((c) => input.crankVerdictOf?.(c))
     .filter((v): v is CrankVerdict & { sustained: number } => v != null && v.weak != null && v.sustained != null);
   if (verdicts.length) {
     const lowest = Math.min(...verdicts.map((v) => v.sustained));
     const weak = verdicts.some((v) => v.weak === true);
     factors.push({
       label: 'Cranking voltage',
-      value: `weakest start averaged ${lowest.toFixed(2)} V once the starter was turning`
+      value: `weakest start in the last ${HEADLINE_WINDOW_DAYS} days averaged ${lowest.toFixed(2)} V once the starter was turning`
         + (weak ? ` — below the ${CRANK_FLOOR_V} V floor` : '')
-        + (verdicts.length < recent.length ? ` (${verdicts.length} of ${recent.length} starts had a full trace)` : ''),
+        + (verdicts.length < judged.length
+          ? ` (${verdicts.length} of ${judged.length} starts in the last ${HEADLINE_WINDOW_DAYS} days had a full trace)` : ''),
       impact: 0,
       ...(weak ? { state: 'warn' as const } : {}),
     });
@@ -1946,10 +1958,11 @@ export { SOC_R_EFFECT, RESTART_R_BIAS };
 export const RESTARTS_CAPTION = 'from starts not known to follow 8 h of rest';
 
 /**
- * The factor "Cranking voltage" when no start of the headline has a verdict (isWeakCrank null: no stored trace, or
- * partly recorded). Context, not a check: there is nothing to judge, and vMin is not a substitute (E46 D1).
+ * The factor "Cranking voltage" when no start of the last HEADLINE_WINDOW_DAYS has a verdict (crankVerdict null: no
+ * stored trace, partly recorded, or no phase timing). Context, not a check: there is nothing to judge, and vMin is
+ * not a substitute (E46 D1).
  */
-export const CRANKING_NOT_JUDGED = 'not judged: no full stored trace of these starts';
+export const CRANKING_NOT_JUDGED = `not judged: no full stored trace of the starts in the last ${HEADLINE_WINDOW_DAYS} days`;
 
 /** What the C2 all-grade set holds besides its rested starts (the 'Starts used' factor and ALL_GRADE_CAPTION). */
 const NOT_RESTED_INCLUDED = 'including starts not known to follow 8 h of rest';

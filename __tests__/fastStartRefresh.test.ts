@@ -41,6 +41,8 @@
  * `dips to 7.65 V — below the 9.6 V floor` [warn] to `not judged: no full stored trace of these starts` [context],
  * because fixtureDb loads no traces and a start without one has no verdict (isWeakCrank never falls back to vMin).
  * With that one factor object removed every summary is byte-identical; the Falcon's summaries did not move at all.
+ * Then, for the D1 review (the factor judges every start of the last 45 days, not only the headline's), that factor's
+ * value only: `not judged: no full stored trace of the starts in the last 45 days`. Still no trace, so still not judged.
  *
  * ⚠️ LABELS. These are IN-SAMPLE REGRESSION PINS: "the same inputs give the same outputs as before". They
  * say nothing about accuracy. The fixtures are loaded as test-utils/fixtureDb.ts approximates a phone's

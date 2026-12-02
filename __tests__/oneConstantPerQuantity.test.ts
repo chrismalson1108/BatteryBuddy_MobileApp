@@ -387,3 +387,13 @@ describe('[source-text] C4: the deprecated names are gone from the vehicle scree
     for (const n of NAMES) expect([n, users[n]]).toEqual([n, ALLOWED[n]]);
   });
 });
+
+describe('the sustained cranking voltage: one window', () => {
+  test('[source-text] the crank screen takes it from crankQuality, with no inrush literal of its own', () => {
+    // E46 D1 review: the health factor "Cranking voltage" quotes crankQuality's sustained mean, and the start it points
+    // to showed a re-implementation with a literal 50 ms. Changing INRUSH_MS would have moved one and not the other.
+    const src = readFileSync(join(__dirname, '..', 'src', 'app', 'crank', '[id].tsx'), 'utf8');
+    expect(src).not.toMatch(/tVminMs \?\? 0\) \+ \d/);
+    expect(src).toMatch(/crankQuality\(event, wave\)/);
+  });
+});

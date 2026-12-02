@@ -446,7 +446,7 @@ describe('D5 / D2 / D1-D3 on the vehicle screen', () => {
     setParams({ id: FIX.vehicleId });
     const Vs = V();
     const text = await render(<Vs />);
-    expect(text).toMatch(/Cranking voltage weakest start averaged 9\.20 V once the starter was turning — below the 9\.6 V floor check/);
+    expect(text).toMatch(/Cranking voltage weakest start in the last 45 days averaged 9\.20 V once the starter was turning — below the 9\.6 V floor check/);
     expect(text).not.toMatch(/below the 9\.6 V floor ok/);
   });
 

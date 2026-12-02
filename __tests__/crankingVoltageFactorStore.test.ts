@@ -1,6 +1,7 @@
 /**
  * E46 D1, the wiring: the factor "Cranking voltage" reaches the vehicle through the REAL refreshFleet over the real
- * src/db, reading each headline start's STORED trace (fleetHealth.withCrankVerdicts), on the committed 733a fixture.
+ * src/db, reading the STORED trace of each start of the headline window (fleetHealth.withCrankVerdicts) - every start
+ * of the last 45 days, not only the headline's (the D1 review) - on the committed 733a fixture.
  * The fixture carries no traces (test-utils/fixtureDb.ts), so each test stores synthetic ones on each start's own time
  * grid: a deep inrush dip, then the sustained voltage under test. The arithmetic is pinned in
  * crankingVoltageFactor.test.ts; this pins that the right trace is read for the right start, including the starts of
@@ -76,7 +77,7 @@ describe('"Cranking voltage" through refreshFleet, from the stored traces', () =
     await store(() => 10.8);
     const after = (await refresh()).soh!;
     const f = factorOf(after)!;
-    expect(f.value).toBe('weakest start averaged 10.80 V once the starter was turning');
+    expect(f.value).toBe('weakest start in the last 45 days averaged 10.80 V once the starter was turning');
     expect(f.state).toBeUndefined();
     // The factor is context: the health figure and band are the ones graded before any trace was stored.
     expect(after.soh).toBe(before.soh);
@@ -92,7 +93,27 @@ describe('"Cranking voltage" through refreshFleet, from the stored traces', () =
     await store((c) => (c.seq === one ? 9.3 : 11.2));
     const f = factorOf((await refresh()).soh)!;
     expect(f.state).toBe('warn');
-    expect(f.value).toMatch(/^weakest start averaged 9\.30 V once the starter was turning — below the 9\.6 V floor/);
+    expect(f.value).toMatch(/^weakest start in the last 45 days averaged 9\.30 V once the starter was turning — below the 9\.6 V floor/);
+  });
+
+  it('a weak start the headline leaves out (a restart, or one the health figure refuses) still warns', async () => {
+    // D1 review: judged over the headline only, a weak cold / low-charge / restart morning read "ok" beside its own
+    // Weak pill. Here the weak start is the newest start in the window that is NOT in the headline, and not a no-start.
+    const { CFlag } = require('../src/device/contract');
+    const { refresh, store, cranks, nowS } = await seeded();
+    const v0 = await refresh();
+    const headline = new Set(v0.soh!.subsets?.rested.seqs ?? []);
+    const outside = cranks
+      .filter((c) => !headline.has(c.seq) && !(c.flags & CFlag.NO_START) && c.epochS != null && c.epochS > nowS - 45 * 86400
+        && c.tVminMs != null && c.tCatchMs != null && (c.iAtVmin ?? c.iPeak) < 0)
+      .sort((a, b) => b.epochS! - a.epochS!)[0];
+    expect(outside).toBeDefined();
+    await store((c) => (c.seq === outside.seq ? 9.3 : 11.2));
+    const v = await refresh();
+    expect(v.soh!.soh).toBe(v0.soh!.soh);
+    const f = factorOf(v.soh)!;
+    expect(f.state).toBe('warn');
+    expect(f.value).toMatch(/^weakest start in the last 45 days averaged 9\.30 V once the starter was turning — below the 9\.6 V floor/);
   });
 
   it('a trace that arrives after a refresh is read on the next one (a missing trace is not remembered as missing)', async () => {
@@ -113,7 +134,7 @@ describe('"Cranking voltage" through refreshFleet, from the stored traces', () =
     // Every headline start is pooled from the earlier board (seq offset by pooledSeq).
     expect((v.soh?.subsets?.all.seqs ?? []).every((q) => q > 10_000_000)).toBe(true);
     const f = factorOf(v.soh)!;
-    expect(f.value).toBe('weakest start averaged 10.95 V once the starter was turning');
+    expect(f.value).toBe('weakest start in the last 45 days averaged 10.95 V once the starter was turning');
     expect(f.state).toBeUndefined();
   });
 });

@@ -7,17 +7,25 @@
  *
  * For every crank of every board in BB_PERF_DEVICES it prints one row: the battery it is stamped to, vMin, the
  * sustained voltage and trough after inrush (crankQuality), the factor's OLD verdict (the instantaneous vMin against
- * CRANK_FLOOR_V) and its NEW one (isWeakCrank), and the counts per battery. Then it asserts the one thing the change
- * must not do: hide a real weakness. Every crank the old rule flagged and the new rule does not must be one
- * isWeakCrank calls not weak, on a sustained voltage above the floor - never a crank it simply could not judge.
+ * CRANK_FLOOR_V) and its NEW one (crankVerdict: isWeakCrank, with no verdict on a record without phase timing), and
+ * the counts per battery. A no-start or a record that is not a start is listed as "left out": the factor does not
+ * judge it (sohEstimation.computeSoh).
+ *
+ * What it asserts can fail (D1 review: the earlier "cleared starts are above the floor" check restated isWeakCrank's
+ * definition and could not): the new rule never warns where the old one did not; every cleared start (old WARN, new
+ * ok) had a window bounded by its own tVminMs and tCatchMs, so its sustained figure is a cranking mean and not one
+ * that runs on into the alternator; and the cleared starts' lowest sustained voltage is the margin the PR quotes.
+ *
+ * ⚠️ COVERAGE: this data has no cold start (coldest 7.6 °C) and no fully recorded start rested below 12.05 V, so it
+ * says nothing about cold or low-charge starts; those rest on the synthetic cases in crankingVoltageFactor.test.ts.
  */
 import * as fs from 'fs';
 import * as path from 'path';
 import { PERF_DIR } from '../test-utils/perfRealData';
 import { CRANK_FLOOR_V } from '../src/domain/chemistry';
-import { crankQuality, isWeakCrank } from '../src/domain/crankQuality';
-import { partlyRecorded } from '../src/domain/sohEstimation';
-import type { CrankEvent, WaveformPoint } from '../src/device/contract';
+import { crankQuality, crankVerdict } from '../src/domain/crankQuality';
+import { notAStart, partlyRecorded } from '../src/domain/sohEstimation';
+import { CFlag, type CrankEvent, type WaveformPoint } from '../src/device/contract';
 
 const run = PERF_DIR ? test : test.skip;
 const DEVICES = (process.env.BB_PERF_DEVICES ?? '1c8f5733cfae,1c8f5733ce4a,441d644f733a,1cc3abf50692').split(',');
@@ -31,13 +39,15 @@ function traceOf(points: string | unknown[], bucketMs: number | null, prePoints:
   }));
 }
 
-run('every real crank: the old factor verdict (vMin), the new one (isWeakCrank), per battery', () => {
+run('every real crank: the old factor verdict (vMin), the new one (crankVerdict), per battery', () => {
   const { rowToCrank } = require('../src/db');
   const read = (f: string) => JSON.parse(fs.readFileSync(path.join(PERF_DIR, f), 'utf8')) as Record<string, any>[];
   const batteries = new Map(read('batteries.json').map((b) => [b.id as string, b]));
   type Row = {
     device: string; seq: number; epochS: number | null; battery: string; vMin: number; sustained: number | null;
     trough: number | null; partly: boolean; hasTrace: boolean; old: boolean; weak: boolean | null; rInt: number | null;
+    /** A no-start or not a start: the factor leaves it out. */
+    leftOut: boolean; tVminMs: number | null; tCatchMs: number | null; tempC: number | null; vRest: number;
   };
   const rows: Row[] = [];
   for (const d of DEVICES) {
@@ -51,31 +61,33 @@ run('every real crank: the old factor verdict (vMin), the new one (isWeakCrank),
       rows.push({
         device: d, seq: c.seq, epochS: c.epochS, battery: (r.battery_id as string | null) ?? 'none', vMin: c.vMin,
         sustained: partlyRecorded(c) ? null : q.sustained, trough: partlyRecorded(c) ? null : q.trough,
-        partly: partlyRecorded(c), hasTrace: !!wave?.length, old: c.vMin < CRANK_FLOOR_V, weak: isWeakCrank(c, wave), rInt: c.rInt,
+        partly: partlyRecorded(c), hasTrace: !!wave?.length, old: c.vMin < CRANK_FLOOR_V, weak: crankVerdict(c, wave).weak, rInt: c.rInt,
+        leftOut: !!(c.flags & CFlag.NO_START) || notAStart(c), tVminMs: c.tVminMs, tCatchMs: c.tCatchMs, tempC: c.tempC, vRest: c.vRest,
       });
     }
   }
   const f2 = (x: number | null) => (x == null ? '-' : x.toFixed(2));
-  const verdict = (w: boolean | null) => (w == null ? 'not judged' : w ? 'WARN' : 'ok');
-  const lines = ['| Board | Seq | Board time (UTC) | Battery | vMin V | Sustained V | Trough V | Old (vMin) | New (isWeakCrank) |',
+  const verdict = (r: Row) => (r.leftOut ? 'left out (no start)' : r.weak == null ? 'not judged' : r.weak ? 'WARN' : 'ok');
+  const lines = ['| Board | Seq | Board time (UTC) | Battery | vMin V | Sustained V | Trough V | Old (vMin) | New (crankVerdict) |',
     '|---|---|---|---|---|---|---|---|---|'];
   for (const r of rows) {
     lines.push(`| ${r.device} | ${r.seq} | ${r.epochS ? new Date(r.epochS * 1000).toISOString().slice(0, 16).replace('T', ' ') : '-'} `
       + `| ${r.battery.slice(0, 8)} | ${f2(r.vMin)} | ${f2(r.sustained)}${r.partly ? ' (partly recorded)' : !r.hasTrace ? ' (no trace)' : ''} `
-      + `| ${f2(r.trough)} | ${r.old ? 'WARN' : 'ok'} | ${verdict(r.weak)} |`);
+      + `| ${f2(r.trough)} | ${r.old ? 'WARN' : 'ok'} | ${verdict(r)} |`);
   }
   const per = new Map<string, Row[]>();
   for (const r of rows) per.set(r.battery, [...(per.get(r.battery) ?? []), r]);
-  const summary = ['| Battery | Vehicle | Removed | Cranks | Old WARN | New WARN | New ok | New not judged | Cleared (old WARN, new ok) | Old WARN, new not judged | vMin range V | Sustained range V | Median R mΩ |',
-    '|---|---|---|---|---|---|---|---|---|---|---|---|---|'];
+  const summary = ['| Battery | Vehicle | Removed | Cranks | Left out (no start) | Old WARN | New WARN | New ok | New not judged | Cleared (old WARN, new ok) | Old WARN, new not judged | vMin range V | Sustained range V | Median R mΩ |',
+    '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|'];
   const med = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null; };
-  for (const [b, rs] of per) {
+  for (const [b, all] of per) {
     const bat = batteries.get(b);
+    const rs = all.filter((r) => !r.leftOut);
     const sus = rs.map((r) => r.sustained).filter((x): x is number => x != null);
     const vm = rs.map((r) => r.vMin);
     const rr = rs.map((r) => r.rInt).filter((x): x is number => x != null && x > 0);
     summary.push(`| ${b.slice(0, 8)} | ${bat?.vehicle_id?.slice(0, 8) ?? '-'} | ${bat?.removed_at ? new Date(bat.removed_at * 1000).toISOString().slice(0, 10) : '-'} `
-      + `| ${rs.length} | ${rs.filter((r) => r.old).length} | ${rs.filter((r) => r.weak === true).length} | ${rs.filter((r) => r.weak === false).length} `
+      + `| ${all.length} | ${all.length - rs.length} | ${rs.filter((r) => r.old).length} | ${rs.filter((r) => r.weak === true).length} | ${rs.filter((r) => r.weak === false).length} `
       + `| ${rs.filter((r) => r.weak == null).length} | ${rs.filter((r) => r.old && r.weak === false).length} | ${rs.filter((r) => r.old && r.weak == null).length} `
       + `| ${f2(Math.min(...vm))}-${f2(Math.max(...vm))} | ${sus.length ? `${f2(Math.min(...sus))}-${f2(Math.max(...sus))}` : '-'} `
       + `| ${rr.length ? (med(rr)! * 1000).toFixed(2) : '-'} |`);
@@ -84,8 +96,8 @@ run('every real crank: the old factor verdict (vMin), the new one (isWeakCrank),
   // Listed beside what their own battery's judged starts did, so a reader can weigh them; nothing is asserted about them.
   const unjudged = ['| Board | Seq | Battery | vMin V | R mΩ | Why no verdict | Same battery, judged: n, lowest sustained V, R range mΩ |',
     '|---|---|---|---|---|---|---|'];
-  for (const r of rows.filter((x) => x.old && x.weak == null)) {
-    const sib = rows.filter((x) => x.battery === r.battery && x.weak != null);
+  for (const r of rows.filter((x) => x.old && x.weak == null && !x.leftOut)) {
+    const sib = rows.filter((x) => x.battery === r.battery && x.weak != null && !x.leftOut);
     const rs = sib.map((x) => x.rInt).filter((x): x is number => x != null && x > 0);
     unjudged.push(`| ${r.device} | ${r.seq} | ${r.battery.slice(0, 8)} | ${f2(r.vMin)} | ${r.rInt ? (r.rInt * 1000).toFixed(2) : '-'} `
       + `| ${r.partly ? 'partly recorded' : 'no stored trace'} | ${sib.length}, ${sib.length ? f2(Math.min(...sib.map((x) => x.sustained!))) : '-'}, `
@@ -94,18 +106,29 @@ run('every real crank: the old factor verdict (vMin), the new one (isWeakCrank),
   const out = process.env.BB_D1_TABLE_OUT;
   if (process.env.BB_D1_ROWS_OUT) fs.writeFileSync(process.env.BB_D1_ROWS_OUT, JSON.stringify(rows));
   if (out) fs.writeFileSync(out, `${summary.join('\n')}\n\n${unjudged.join('\n')}\n\n${lines.join('\n')}\n`);
-  console.log(`${summary.join('\n')}\n\n${unjudged.join('\n')}\n\n${lines.length - 2} cranks`);
+  const judged = rows.filter((r) => !r.leftOut && r.partly === false && r.tVminMs != null && r.tCatchMs != null);
+  const temps = judged.map((r) => r.tempC).filter((t): t is number => t != null);
+  const coverage = `Coverage: ${judged.length} fully recorded starts with phase timing; coldest ${f2(Math.min(...temps))} °C, `
+    + `lowest resting voltage ${judged.length ? f2(Math.min(...judged.map((r) => r.vRest))) : '-'} V.`;
+  console.log(`${summary.join('\n')}\n\n${unjudged.join('\n')}\n\n${coverage}\n\n${lines.length - 2} cranks`);
+  if (process.env.BB_D1_COVERAGE_OUT) fs.writeFileSync(process.env.BB_D1_COVERAGE_OUT, `${coverage}\n`);
 
   expect(rows.length).toBeGreaterThan(0);
   // Nothing the new rule calls weak was passed by the old one: sustained >= vMin always, so a weak sustained crank
   // was already under the floor at its dip. The new rule only ever REMOVES warnings.
   for (const r of rows) if (r.weak === true) expect(r.old).toBe(true);
-  // ⚠️ NO REAL WEAKNESS HIDDEN: every crank the old rule warned on and the new rule calls 'ok' held its sustained
-  // voltage above the floor (isWeakCrank's own verdict, checked against the number it came from).
-  for (const r of rows.filter((x) => x.old && x.weak === false)) {
-    expect(r.sustained).not.toBeNull();
-    expect(r.sustained!).toBeGreaterThanOrEqual(CRANK_FLOOR_V);
+  // ⚠️ NO REAL WEAKNESS HIDDEN, as far as this data reaches. Every start the old rule warned on and the new rule calls
+  // 'ok' had a window bounded at both ends by its own record (the dip, and the catch), so the figure it was cleared on
+  // is a cranking mean - not one that runs on into the alternator, as a record without phase timing would.
+  const cleared = rows.filter((x) => x.old && x.weak === false && !x.leftOut);
+  expect(cleared.length).toBeGreaterThan(0);
+  for (const r of cleared) {
+    expect(r.tVminMs).not.toBeNull();
+    expect(r.tCatchMs).not.toBeNull();
   }
+  // And the margin the PR quotes: the lowest sustained voltage of a cleared start is at least 10.4 V (it was 10.41 V,
+  // d836d453's #32, on 2026-12-02's pull) - 0.8 V above the floor, not a hair.
+  expect(Math.min(...cleared.map((r) => r.sustained!))).toBeGreaterThanOrEqual(10.4);
 });
 
 /*
