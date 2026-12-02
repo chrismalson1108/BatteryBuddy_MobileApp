@@ -70,10 +70,22 @@ section Z for the current state.
     - `.expected-runtime` is updated in its own commit.
     - Chris and Luke install it from TestFlight. Later OTAs target its runtime.
   - **At the booth, the iPad holds the monitor's single Bluetooth link,** so the big screen shows the live card. The phones leave that monitor alone: Disconnect on that vehicle sticks for up to 12 h.
+- **Database, applied 2026-12-02 20:11:30Z (PR #150, merged as ecc9f04)** with `scripts/supabase.sh --workdir <worktree> db push --include-all --project-ref nykujnarummkpzvabcqc`. A dry run first listed exactly these two files:
+  - `20261120150000_battery_removal_sticky.sql`: a battery's `removed_at` is never cleared.
+  - `20261202210000_e46_keep_earliest_stamps.sql`:
+    - Vehicles: `created_at` only moves earlier; while archived, `archived_at` only moves earlier; a push with an equal `updated_at` cannot archive or unarchive.
+    - Devices and batteries: `created_at` only moves earlier.
+    - It restored Chris's 8 vehicles to the earliest stamp any copy had held. Archive times are the five 11-04 taps, 13:19:06-13:19:28Z, plus Bat test 11-30 18:00:44Z.
+  - Why "earliest wins": the stamps were rewritten three times on 12-02 under one `updated_at` (iPad JS 50 at 17:52Z; a JS 81 phone at ~18:55Z with its 11-11 restore stamps; a third device at ~19:50Z). Every rewrite stamped a LATER time than the truth.
+  - Three adversarial review rounds shaped it:
+    - round 1: the first restore matched 0 rows, and phones would undo any restore;
+    - round 2: the 18:01Z "originals" were themselves re-stamps, so use `least()`; and pass `--workdir`;
+    - round 3: two earlier archive taps were found in a saved 11-05 read, and PR #149's weaker duplicate of the rule had to go.
+  - Verified live: `pg_trigger` shows all seven triggers enabled, `migration list` shows nothing pending, bb-read 20:12:08Z shows all 8 restored, and d836d453 is still removed.
+  - Not invented: Millennium Falcon's `created_at` stays 453 s after its first-mirror time, because no copy holds anything earlier.
+  - PR #149 must drop its `20261202190000` before merging. A test on main now fails while it is there.
 - **Needs Chris:**
   - delete the iPad app now;
-  - approve the sticky-removal migration `20261120150000`;
-  - approve restoring the 8 vehicles' timestamps (SQL to come with the fix);
   - decide on native build 12, so a fresh install never runs October code;
   - pick one device to hold the monitor's single Bluetooth link at the booth.
 
@@ -104,12 +116,12 @@ Work packages, one branch and draft PR each, then one batch:
 **Shipped 2026-11-24, on Chris's go ("make sure everything is good to go ... then push the update out"):**
 - JS build 81 published by `bb-ota --skip-sim-check` from main a63dd5b: bb-ota's own fresh-tree jest passed (293 suites, 5,723 tests), fingerprint 1bacf11d = TestFlight build 11, EAS confirmed group fead2c5c; record PR #146 merged.
 - Why `--skip-sim-check`: bb-ota's Simulator launch check calls `xcrun simctl`, which on this Mac hangs indefinitely on `xcodebuild -runFirstLaunch` (an admin prompt; measured 2026-11-24, the real simctl binary answers at once), so the first run died after 3,000 s with nothing published. The same check was done by hand instead: a63dd5b's bundle (blank Supabase config, 0 occurrences of the project ref) on the installed TestFlight binary in the Simulator - alive at 25 s and 45 s, vehicle screen opened, 0 crash reports; originals restored by checksum. bb-ota's sim check needs the first-launch prompt cleared (Chris, once, at the Mac) before it can run again.
-- Migration `e45_visibility` applied through the Supabase connector (recorded as version 20261124142515; the file is renamed to match, content unchanged). Migration `battery_removal_sticky` (20261120150000) was NOT applied - Chris declined it on 2026-11-24; the app does not need it (it only stops a stale phone reopening a retired battery in the mirror), and a future `supabase db push` would apply that file, so decide before the next push.
+- Migration `e45_visibility` applied through the Supabase connector (recorded as version 20261124142515; the file is renamed to match, content unchanged). Migration `battery_removal_sticky` (20261120150000) was NOT applied then - Chris declined it on 2026-11-24. **Applied 2026-12-02 20:11Z on his go (E46, PR #150).**
 - Still to do from the list below: 1 (cfae dump), 4 (firmware, also blocked on GitHub Actions billing: the release workflow holds the service key), 5 (dismiss two alerts, then the data-fix SQL - not run), 6, 7.
 
 **Needs Chris, in this order:**
 1. Dump 1c8f5733cfae's flash over USB before any firmware OTA reaches it (E44): `esptool.py read_flash 0x310000 0xE0000 cfae_old_store.bin`.
-2. `supabase db push` of `20261120120000_e45_visibility.sql` and `20261120150000_battery_removal_sticky.sql` (the app is safe before or after; push them with the batch).
+2. ~~`supabase db push` of `20261120120000_e45_visibility.sql` and `20261120150000_battery_removal_sticky.sql`~~ Both applied: e45_visibility on 2026-11-24, battery_removal_sticky on 2026-12-02 (E46).
 3. Publish the app batch (`bb-ota --merge-pr <batch PR>`). It must ship with or before firmware 0.47.0.
 4. Merge firmware PR #59 (a merge to main publishes to both stable channels). Nothing technical keeps 0.47.0 off 1c8f5733cfae once it is published: Luke must not tap Update on that board before step 1.
 5. After both phones run JS 81: dismiss two stale alerts in the app - Luke v2.2 "battery is weakening" (11-17) and Bat test "engine bay hot" (11-17, the chamber); a dismissal merges across phones and no second alert of a kind is raised while one is open. Then run `scripts/datafix/e45_dq/1_interleaved_retract.sql`, `2_clock_floor_stamp.sql` (promptly - if it RAISEs on ids a phone already wrote, drop those ids from its list), `3_temp_invalid_retract.sql`, and `supabase/oneoff/20261120_bench_ce6a.sql`. None deletes a row.
