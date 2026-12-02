@@ -74,6 +74,7 @@ import { ZERO_REFUSAL_HEAD, fmtLocalDateTimeExact, parseLocalDateTime } from '..
 import { seedSocFromOcv, stepSoc } from '../src/domain/socEstimation';
 import { phoneCountQualified } from '../src/domain/socCharge';
 import { displayRange, displayText } from '../src/domain/qualifier';
+import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 
 const setParams = (p: Record<string, string>) => { require('expo-router').__params.current = p; };
 
@@ -107,6 +108,10 @@ async function render(el: React.ReactElement): Promise<{ tree: ReactTestRenderer
   const r = tree as ReactTestRenderer | null;
   if (r) mounted.add(r);
   await settle();
+  // E46 (spec A.8.12, C.8): the research forms sit under Diagnostics' closed "Research tools" row
+  // (diagnostics-research-toggle, which IS_TOGGLE matches), so every test reads the screen with it open. The closed
+  // default is pinned in e46P6Diagnostics.test.tsx.
+  if (r) { await openVehicleDisclosures(r); await settle(); }
   expect(r!.toJSON()).not.toBeNull();
   return { tree: r!, text: () => textOf(r!.toJSON()).replace(/\s+/g, ' ') };
 }

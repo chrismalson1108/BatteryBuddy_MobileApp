@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { socStateForBattery } from '../domain/shownCharge';
-import { ScrollView, View, Text, TextInput, Pressable, useWindowDimensions, Alert } from 'react-native';
+import { ScrollView, View, Text, TextInput, Pressable, Alert } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { useRouter } from '../ui/nav';
 
@@ -21,7 +21,7 @@ import { restBehindReadingLabel } from '../domain/restReadings';
 import { describeLastReset } from '../domain/crashReport';
 import { storageVerdict } from '../domain/storageHealth';
 import { currentCaveat, fmtChargeAh, offsetSentence, zeroDriftCaveat } from '../domain/currentCaveat';
-import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
+import { DQ_POLICY, excludedAt, type DqAnnotation } from '../domain/dataQuality';
 import { liveTempGate, type LiveTempGate } from '../lib/tempHealth';
 import {
   appCountFigure, appCountView, boardOcvQualified, calibrationRows, endSetupChangeNow, fmtLocalDateTimeExact, invalidStretchSince,
@@ -37,8 +37,10 @@ import { configZeroed, configZeroForced, phoneCountQualified, withheldCharge } f
 import { isChemistry } from '../domain/chemistry';
 import { heapFragmentation, trimLabel } from '../domain/statusExt';
 import { recordCalibrationAfterCommand } from '../lib/calibrationSnapshot';
-import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
+import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, SectionRow, Sparkline, Stat, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
+import { CONTENT_MAX, contentStyle, useLayout } from '../ui/layout';
+import { MeasuredWidth } from '../ui/measure';
 import { DriveElsewhereNote } from '../ui/DriveElsewhereNote';
 
 const OCV_METHOD_LABEL: Record<number, string> = {
@@ -64,6 +66,43 @@ const RESET_CAPTION: Record<number, string> = {
   9: 'Brownout: the supply voltage dipped below what the ESP32 can run on - a deep crank sag or a poor '
     + 'connection at the terminal.',
 };
+
+/** The Reboot confirmation (E46 spec A.8.12, copy row 58). */
+export const REBOOT_CONFIRM_TITLE = 'Restart the monitor?';
+export const REBOOT_CONFIRM_BODY = 'It drops the connection for about 15 seconds.';
+
+/**
+ * Setup changes still open: not retracted, an interval with no end. Everything from their start on is left out of
+ * the figures that depend on them, so the closed Research tools row says so.
+ */
+export function openSetupChanges(annotations: readonly DqAnnotation[] | null): number {
+  return (annotations ?? []).filter((a) => SETUP_LIST_KINDS.includes(a.kind) && a.retracted_at == null && a.to_s == null
+    && DQ_POLICY[a.kind]?.shape !== 'point').length;
+}
+
+/**
+ * The research forms (setup changes, reference temperatures) under one closed row (E46 spec A.8.12). The testID
+ * matches test-utils/vehicleDisclosures.ts IS_TOGGLE, so the screen tests open it and read the forms.
+ */
+function ResearchTools({ openSetupChanges: openN, children }: { openSetupChanges: number; children: React.ReactNode }) {
+  const t = useTheme();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <SectionRow
+        testID="diagnostics-research-toggle"
+        title="Research tools"
+        summary={openN > 0
+          ? `${openN} setup change${openN === 1 ? '' : 's'} still open: everything from ${openN === 1 ? 'its' : 'each one\'s'} start on is left out until it is marked ended`
+          : 'Setup changes and reference temperatures'}
+        summaryColor={openN > 0 ? t.watch : undefined}
+        open={open}
+        onToggle={() => setOpen((o) => !o)}
+      />
+      {open ? children : null}
+    </>
+  );
+}
 
 /** Why there is no estimator state on screen, when there is none. */
 type RawProblem = { kind: 'absent' } | { kind: 'decode'; message: string } | null;
@@ -105,7 +144,8 @@ export function flashRowText(flashMb: number, wifiLink: WifiLink | null | undefi
 export default function DiagnosticsScreen() {
   const t = useTheme();
   const router = useRouter();
-  const { width } = useWindowDimensions();
+  // E46 (spec A.8.12): the reading width, and the sparklines measure their own card instead of reading the window.
+  const L = useLayout();
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09). The bare hook subscribes to
   // the whole store, so this screen re-rendered on every unrelated write as
   // well as on the 2 Hz telemetry it actually shows.
@@ -281,14 +321,12 @@ export default function DiagnosticsScreen() {
   if (!transport) {
     return (
       <Screen>
-        <View style={{ padding: space.xl }}>
+        <View style={{ width: '100%', maxWidth: CONTENT_MAX.reading + 2 * space.xl, alignSelf: 'center', padding: space.xl }}>
           <Body dim>Not connected to a monitor. Connect from a vehicle screen to see live diagnostics.</Body>
         </View>
       </Screen>
     );
   }
-
-  const sparkW = width - space.lg * 4;
 
   const firmware = info?.firmware ?? deviceRow?.firmware ?? null;
   // ⚠️ THE CURVE CHANGED ON THE BOARD IN 0.28 (cross:X-01). Before it, the
@@ -499,9 +537,20 @@ export default function DiagnosticsScreen() {
     );
   };
 
+  /**
+   * ⚠️ A REBOOT DROPS THE LINK, SO IT ASKS FIRST (E46 spec A.8.12, P7: nothing a visitor taps can break the demo).
+   * The command is sent only from the destructive button; Cancel, or dismissing the dialog, sends nothing.
+   */
+  const confirmReboot = () => {
+    Alert.alert(REBOOT_CONFIRM_TITLE, REBOOT_CONFIRM_BODY, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Restart', style: 'destructive', onPress: () => { void sendCommand(Command.Reboot); } },
+    ]);
+  };
+
   return (
     <Screen>
-      <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}>
+      <ScrollView contentContainerStyle={[contentStyle(L, 'reading'), { paddingTop: L.pad, gap: space.md, paddingBottom: 60 }]}>
         {/* E43: on another board while a car's route records - say why that car's numbers are not here. */}
         <DriveElsewhereNote />
 
@@ -509,7 +558,8 @@ export default function DiagnosticsScreen() {
         <Card>
           <Row style={{ justifyContent: 'space-between', marginBottom: space.md }}>
             <Heading>Live signal</Heading>
-            <Pill label={connection.phase} color={connection.phase === 'ready' ? t.good : t.watch} />
+            {/* E46 copy row 57: the link's state in a word a person says; the other phases keep their own name. */}
+            <Pill label={connection.phase === 'ready' ? 'Connected' : connection.phase} color={connection.phase === 'ready' ? t.good : t.watch} />
           </Row>
 
           {telemetry ? (
@@ -646,12 +696,16 @@ export default function DiagnosticsScreen() {
                 <Stat label="App count anchor" value={appCount.anchor} />
               </Row>
 
-              <View style={{ marginTop: space.md }}>
-                <Caption>Terminal voltage (last {bufs.v.length} samples)</Caption>
-                <Sparkline values={bufs.v} width={sparkW} height={44} color={t.accent} />
-                <Caption style={{ marginTop: space.sm }}>Current</Caption>
-                <Sparkline values={bufs.a} width={sparkW} height={44} color={t.watch} />
-              </View>
+              <MeasuredWidth estimate={L.innerWidth('reading')} style={{ marginTop: space.md }}>
+                {(sparkW) => (
+                  <>
+                    <Caption>Terminal voltage (last {bufs.v.length} samples)</Caption>
+                    <Sparkline values={bufs.v} width={sparkW} height={L.chart.sparkline} color={t.accent} />
+                    <Caption style={{ marginTop: space.sm }}>Current</Caption>
+                    <Sparkline values={bufs.a} width={sparkW} height={L.chart.sparkline} color={t.watch} />
+                  </>
+                )}
+              </MeasuredWidth>
 
               <Divider />
               {/* ⚠️ THE ESTIMATORS RAN FOR A WHOLE SESSION WITH NOBODY ABLE TO
@@ -1038,26 +1092,32 @@ export default function DiagnosticsScreen() {
                 nothing on the board - and a declared 100 % would be an
                 operator-declared state of charge, an unguarded number. The
                 counter anchors only on a measured rested voltage. */}
-            <Button label="Reboot device" variant="ghost" onPress={() => void sendCommand(Command.Reboot)} />
+            {/* E46 (spec A.8.12, copy row 58): a reboot drops the link, so it asks first and sends nothing on Cancel. */}
+            <Button label="Reboot device" variant="ghost" onPress={confirmReboot} />
           </View>
         </Card>
 
-        {/* ---------------- setup changes (TEM-1) ---------------- */}
-        {/* E35: a setup change or a reference temperature changes what the charge figures are judged by, so the fleet
-            is refreshed too: My Vehicles and the vehicle screen read the summary it rebuilds. */}
-        <SetupChangesCard
-          deviceId={offsetDeviceId}
-          annotations={allAnnotations}
-          onChanged={() => { setReloadKey((k) => k + 1); void useApp.getState().refreshFleet().catch(() => {}); }}
-        />
+        {/* ---------------- research tools: setup changes and reference temperatures ---------------- */}
+        {/* E46 (spec A.8.12): the two research forms sit under one closed row. A setup change still open is
+            bad news for every figure after it, so the closed row says so. */}
+        <ResearchTools openSetupChanges={openSetupChanges(allAnnotations)}>
+          {/* ---------------- setup changes (TEM-1) ---------------- */}
+          {/* E35: a setup change or a reference temperature changes what the charge figures are judged by, so the fleet
+              is refreshed too: My Vehicles and the vehicle screen read the summary it rebuilds. */}
+          <SetupChangesCard
+            deviceId={offsetDeviceId}
+            annotations={allAnnotations}
+            onChanged={() => { setReloadKey((k) => k + 1); void useApp.getState().refreshFleet().catch(() => {}); }}
+          />
 
-        {/* ---------------- reference temperature (TEM-9) ---------------- */}
-        <TempReferenceCard
-          deviceId={offsetDeviceId}
-          refs={refs}
-          check={refCheck}
-          onChanged={() => { setReloadKey((k) => k + 1); void useApp.getState().refreshFleet().catch(() => {}); }}
-        />
+          {/* ---------------- reference temperature (TEM-9) ---------------- */}
+          <TempReferenceCard
+            deviceId={offsetDeviceId}
+            refs={refs}
+            check={refCheck}
+            onChanged={() => { setReloadKey((k) => k + 1); void useApp.getState().refreshFleet().catch(() => {}); }}
+          />
+        </ResearchTools>
 
         {/* ---------------- simulator controls ---------------- */}
         {isSim ? (

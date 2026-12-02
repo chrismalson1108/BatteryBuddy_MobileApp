@@ -21,6 +21,7 @@ import {
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader } from '../ui/components';
 import { LockIcon } from '../ui/icons';
 import { radius, space, useTheme } from '../ui/theme';
+import { CONTENT_MAX, contentStyle, useLayout } from '../ui/layout';
 
 /**
  * WiFi setup for a board running the wifi16 build (firmware 0.35.0+).
@@ -45,6 +46,8 @@ import { radius, space, useTheme } from '../ui/theme';
  */
 export default function WifiScreen() {
   const t = useTheme();
+  // E46 (spec A.8.12): the reading width, with the padding from the layout (it was 12 here).
+  const L = useLayout();
   const nav = useNavigation();
   const { deviceId } = useLocalSearchParams<{ deviceId?: string }>();
   const { transport, connection, activeDeviceId, pushToCloud } = useApp(useShallow((s) => ({
@@ -183,7 +186,7 @@ export default function WifiScreen() {
   if (!live) {
     return (
       <Screen>
-        <View style={{ padding: space.xl, gap: space.md }}>
+        <View style={{ width: '100%', maxWidth: CONTENT_MAX.reading + 2 * space.xl, alignSelf: 'center', padding: space.xl, gap: space.md }}>
           <Heading>Connect to the monitor first</Heading>
           <Body dim>
             WiFi is set up over Bluetooth, so the phone has to be beside the car and connected. Open the vehicle,
@@ -196,7 +199,7 @@ export default function WifiScreen() {
   if (wrongBoard) {
     return (
       <Screen>
-        <View style={{ padding: space.xl, gap: space.md }}>
+        <View style={{ width: '100%', maxWidth: CONTENT_MAX.reading + 2 * space.xl, alignSelf: 'center', padding: space.xl, gap: space.md }}>
           <Heading>A different monitor is connected</Heading>
           <Body dim>
             This page was opened for {deviceId}, but the phone is connected to {activeDeviceId}. Setting up WiFi now
@@ -212,7 +215,7 @@ export default function WifiScreen() {
 
   return (
     <Screen>
-      <ScrollView contentContainerStyle={{ padding: space.md, gap: space.md }} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[contentStyle(L, 'reading'), { paddingVertical: L.pad, gap: space.md }]} keyboardShouldPersistTaps="handled">
         {link === undefined && !linkError ? (
           <Card><Body dim>Asking the monitor about WiFi…</Body></Card>
         ) : linkError && !link ? (
@@ -259,7 +262,8 @@ export default function WifiScreen() {
             </Card>
 
             {/* ---------------- scan ---------------- */}
-            <SectionHeader title="What the monitor can hear" />
+            {/* E46 copy row 60. */}
+            <SectionHeader title="Networks the monitor can see" />
             <Card>
               <Caption>
                 This is what the MONITOR hears from the engine bay, which is the real test of whether WiFi will work
