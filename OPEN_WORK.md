@@ -45,6 +45,16 @@ His screenshot: Silverback Corolla, today 2:06 PM, about 6.4 mi, 13 min, 1 start
   - **cut short** (the car kept moving after the board's last reading, or nothing shows that it ended): no card, but the figures carry their own truthful labels ("at least 13 min", "last reading 2:19 PM", "so far"), with the reason one tap away.
 - That keeps the honesty rule without a banner. Chris can drop even the labels if he wants.
 
+**Built (PR #153, `e47/drive-complete`, head 3e8981f, reviewed; gate green except the known `bgReconnect` load timeout, which passes alone; fingerprint 1bacf11d):**
+- `src/domain/driveEnd.ts` gives each drive one end state, from board evidence only, loaded by `src/lib/driveEndData.ts` for both screens:
+  - **ended:** two engine-off log rows, OR the new `board.engine_off_heard` event (the phone heard the engine off for 30 s), OR the board's park open for 30 s;
+  - **in progress:** the last reading was under 5 min old when this phone last received data;
+  - **cut short:** anything else.
+- No cards. Cut-short and in-progress figures (duration, distance, starts, charge) read "at least" or "so far". The map pin says "Parked" only on an ended drive.
+- On 30 days of data, 138 of 141 drives are plainly ended.
+  - Before 11-15 there was no heard-stop record, so 5 old false alarms stay "at least" / "so far". That is honest, not a warning.
+- **The screenshot drive was really still going.** The Corolla drove until 20:37 with another phone linked, and Chris's phone held a cloud copy about 9 min stale. It looked finished because his own trip in another car had been filed under the Corolla: that is E48.
+
 **Chris, 14:31 CST, with a screenshot of the Trips tab's amber "Amp-hours are approximate" card** (per-vehicle zeroing caveats: "Zeroed at 27 °C ... out by up to 584 mA", "never been zeroed ... up to 2.07 A", "zeroed with the force option ... not trusted"): "Can you also remove this".
 - It goes, as part of E47. The amp-hour figures keep their own "about" and ± band, and the drive verdicts already account for the band.
 - The zeroing state and the "run the zero with the vehicle cable off the busbar" instruction move to the monitor's technical details, where whoever services the monitor looks. They are never dropped: CLAUDE.md's unzeroed-current warning still holds.
