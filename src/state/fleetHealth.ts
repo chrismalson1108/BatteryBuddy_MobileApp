@@ -30,6 +30,7 @@ import {
 import { boundaries, setupBoundaries, type DqAnnotation } from '../domain/dataQuality';
 import { firmwareTimeline, type FirmwareSpan } from '../domain/firmwareTimeline';
 import { findGroup } from '../domain/batteryCatalog';
+import { crankVerdict, type CrankVerdict } from '../domain/crankQuality';
 import { wearTrend, type WearTrend } from '../domain/wearTrend';
 import { preliminaryEol, type PreliminaryEol } from '../domain/eolPreliminary';
 import { historyAnchors, preCrankLogAnchors } from '../lib/crankAnchors';
@@ -112,12 +113,54 @@ export const POOLED_SEQ_STEP = 10_000_000;
 export function pooledSeq(seq: number, boardIndex: number): number {
   return seq < 0 ? seq - (boardIndex + 1) * POOLED_SEQ_STEP : seq + (boardIndex + 1) * POOLED_SEQ_STEP;
 }
-const pooledFromEarlier = new WeakSet<object>();
+const pooledFromEarlier = new WeakMap<object, { deviceId: string; seq: number }>();
 /** True for a start earlierBoardsMarked pooled in from a board merged into this vehicle. */
 export function isPooledFromEarlierBoard(c: object): boolean {
   return pooledFromEarlier.has(c);
 }
 const earlierMarked = new Map<string, { cranks: GradedCrank[]; anchors: RestedAnchor[] }>();
+
+/**
+ * isWeakCrank's verdicts on the starts behind a health figure, by board and seq, for the session. A verdict cannot
+ * change once the trace is on the phone (lib/weakVerdicts.ts), so each trace is read once; a start whose trace did not
+ * read back is not cached, and is asked again on the next refresh (a sync may bring it). The key also carries the
+ * start's time and flags, so if a different start is ever stored under the same seq (a board's rows deleted on the
+ * phone and pulled again), the old start's verdict is not reused for it.
+ */
+const verdictCache = new Map<string, CrankVerdict>();
+
+/**
+ * E46 D1: run `grade` (computeSoh) with the verdicts the factor "Cranking voltage" reads. The factor asks only for the
+ * starts of the headline, which are known once the headline is chosen, so the first pass answers from the cache and
+ * notes the starts it could not; their traces are read, and only if one of them gave a verdict is the figure graded
+ * again. A warm refresh is one pass; a start with no trace costs one lookup, never a second pass.
+ */
+async function withCrankVerdicts<T>(
+  deviceId: string, grade: (verdictOf: (c: GradedCrank) => CrankVerdict | undefined) => T,
+): Promise<T> {
+  const keyOf = (c: GradedCrank) => {
+    const from = pooledFromEarlier.get(c);
+    const k = from ? { deviceId: from.deviceId, seq: from.seq } : { deviceId, seq: c.seq };
+    return { ...k, key: `${k.deviceId}:${k.seq}:${c.epochS ?? '-'}:${c.flags}` };
+  };
+  const missing = new Map<string, { deviceId: string; seq: number; crank: GradedCrank }>();
+  const first = grade((c) => {
+    const { key, ...k } = keyOf(c);
+    const v = verdictCache.get(key);
+    if (!v) missing.set(key, { ...k, crank: c });
+    return v;
+  });
+  let found = false;
+  for (const [key, m] of missing) {
+    let wave: Awaited<ReturnType<typeof DB.getWaveform>> = null;
+    try { wave = await DB.getWaveform(m.deviceId, m.seq); } catch { wave = null; }
+    if (!wave || !wave.length) continue;
+    const v = crankVerdict(m.crank, wave);
+    verdictCache.set(key, v);
+    if (v.weak != null) found = true;
+  }
+  return found ? grade((c) => verdictCache.get(keyOf(c).key)) : first;
+}
 
 /**
  * The starts and rested anchors of the boards merged into a vehicle, marked as the live board's are (Chris, 2026-11-05:
@@ -157,7 +200,7 @@ export async function earlierBoardsMarked(
     const current = (t: number | null | undefined) => fromS == null || (t != null && t >= fromS);
     for (const c of one.cranks.filter((x) => current(x.epochS))) {
       const pooled = { ...c, seq: pooledSeq(c.seq, i) };
-      pooledFromEarlier.add(pooled);
+      pooledFromEarlier.set(pooled, { deviceId: b.deviceId, seq: c.seq });
       cranks.push(pooled);
     }
     anchors.push(...one.anchors.filter((a) => current(a.epochS)));
@@ -254,7 +297,7 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
       // B4.4, provisional (D16 vs D51, OPEN_WORK E4): the alert input only.
       legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA,
     };
-    soh = computeSoh(sohInput);
+    soh = await withCrankVerdicts(device.device_id, (crankVerdictOf) => computeSoh({ ...sohInput, crankVerdictOf }));
     sohProvisional = provisionalSoh(sohInput, soh);
     const trendBoundaries = [...boundaries(await annotationsOf(device.device_id), device.device_id), ...(earlier?.boundaries ?? [])];
     wear = wearTrend(marked, {

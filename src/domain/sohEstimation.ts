@@ -17,6 +17,8 @@
 
 import { CFlag, Chemistry, measuredRInt } from '../device/contract';
 import type { CrankEvent } from '../device/contract';
+// Type only: crankQuality imports partlyRecorded from here, so a value import would be a cycle.
+import type { CrankVerdict } from './crankQuality';
 import { lostClassFromFlags } from '../device/codec';
 import {
   CRANK_FLOOR_V,
@@ -1508,6 +1510,12 @@ export interface SohInput {
    * still have no reference (D16); `legacy.ratingAssumed` says it was used.
    */
   legacyAssumedRatedCca?: number | null;
+  /**
+   * E46 D1: isWeakCrank's verdict on a crank (crankQuality.crankVerdict over its stored trace), for the factor
+   * "Cranking voltage". undefined = the caller does not know it. Absent, or no headline crank judged: the factor says
+   * it was not judged - never a fallback to vMin (isWeakCrank's header says why).
+   */
+  crankVerdictOf?: (c: GradedCrank) => CrankVerdict | null | undefined;
 }
 
 /** The rating batch-1 code assumed for an unrated battery; fleetHealth passes it as legacyAssumedRatedCca (B4.4). */
@@ -1865,19 +1873,39 @@ export function computeSoh(input: SohInput): SohResult {
     factors.push({ label: 'Rating', value: `rated in ${input.ratingStandard}, compared as if SAE CCA (no conversion is made)`, impact: 0, state: 'warn' });
   }
 
-  // Minimum crank voltage and calendar age are reported as CONTEXT, not as
+  // Cranking voltage and calendar age are reported as CONTEXT, not as
   // additional penalties on the score: the dip is determined by the
   // resistance already counted (V_rest - I*R), and deducting for it punishes
   // one physical cause twice.
-  const worstVMin = Math.min(...recent.map((c) => c.vMin));
-  factors.push({
-    label: 'Cranking voltage',
-    value: worstVMin < CRANK_FLOOR_V
-      ? `dips to ${worstVMin.toFixed(2)} V — below the ${CRANK_FLOOR_V} V floor`
-      : `holds ${worstVMin.toFixed(2)} V`,
-    impact: 0,
-    ...(worstVMin < CRANK_FLOOR_V ? { state: 'warn' as const } : {}),
-  });
+  //
+  // ⚠️ E46 D1: JUDGED ON THE SUSTAINED VOLTAGE, BY isWeakCrank, NOT ON vMin. The 9.6 V floor is a sustained
+  // criterion and vMin is the locked-rotor inrush instant, which takes every healthy car below it
+  // (crankQuality.ts's header). This factor compared the worst vMin, so every vehicle carried a "check" under a
+  // healthy status - Luke v2.2's crank #24 (1c8f5733cfae) dipped to 7.669 V while averaging 10.80 V. Over every
+  // production crank of four boards (271 records, read 2026-12-02) vMin warned on 262 and isWeakCrank on none; 7 had
+  // no verdict (6 with no trace, 1 partly recorded). Luke's replaced battery, at 45-50 % health, warned on 44 of its 44
+  // judged starts and the new one fitted after it on 49 of 49: at the floor the dip told the two apart not at all. Its
+  // depth does lean with the battery (the old one's dip was lower in 80 % of pairs), because the dip IS V_rest - I*R
+  // (within 68 mV on 93 of their 94 starts, median 8 mV); the raw resistance, which the factors above grade, separates
+  // the two in 99.8 % of pairs.
+  // A crank with no verdict (no stored trace, partly recorded) is left out, and the value says how many were judged;
+  // with none judged, the factor says so.
+  const verdicts = recent.map((c) => input.crankVerdictOf?.(c))
+    .filter((v): v is CrankVerdict & { sustained: number } => v != null && v.weak != null && v.sustained != null);
+  if (verdicts.length) {
+    const lowest = Math.min(...verdicts.map((v) => v.sustained));
+    const weak = verdicts.some((v) => v.weak === true);
+    factors.push({
+      label: 'Cranking voltage',
+      value: `weakest start averaged ${lowest.toFixed(2)} V once the starter was turning`
+        + (weak ? ` — below the ${CRANK_FLOOR_V} V floor` : '')
+        + (verdicts.length < recent.length ? ` (${verdicts.length} of ${recent.length} starts had a full trace)` : ''),
+      impact: 0,
+      ...(weak ? { state: 'warn' as const } : {}),
+    });
+  } else {
+    factors.push({ label: 'Cranking voltage', value: CRANKING_NOT_JUDGED, impact: 0, state: 'context' });
+  }
   if (installedAt) {
     const ageMonths = (now - installedAt) / (30.44 * 86400);
     factors.push({ label: 'Age', value: `${(ageMonths / 12).toFixed(1)} years in service`, impact: 0, state: 'context' });
@@ -1916,6 +1944,12 @@ export { SOC_R_EFFECT, RESTART_R_BIAS };
  * was true of only the first kind (a conservative mislabel; no figure or band changes with the words).
  */
 export const RESTARTS_CAPTION = 'from starts not known to follow 8 h of rest';
+
+/**
+ * The factor "Cranking voltage" when no start of the headline has a verdict (isWeakCrank null: no stored trace, or
+ * partly recorded). Context, not a check: there is nothing to judge, and vMin is not a substitute (E46 D1).
+ */
+export const CRANKING_NOT_JUDGED = 'not judged: no full stored trace of these starts';
 
 /** What the C2 all-grade set holds besides its rested starts (the 'Starts used' factor and ALL_GRADE_CAPTION). */
 const NOT_RESTED_INCLUDED = 'including starts not known to follow 8 h of rest';

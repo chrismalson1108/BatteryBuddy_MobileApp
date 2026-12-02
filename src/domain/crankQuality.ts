@@ -83,3 +83,20 @@ export function isWeakCrank(
   if (q.sustained == null) return null;
   return q.sustained < CRANK_FLOOR_V;
 }
+
+/** isWeakCrank's verdict on one crank, with the sustained voltage it was reached on. */
+export interface CrankVerdict {
+  /** isWeakCrank: true weak, false not weak, null no verdict (no trace, or a partly recorded record). */
+  weak: boolean | null;
+  /** crankQuality's sustained mean; null whenever `weak` is null (a figure with no verdict is not shown). */
+  sustained: number | null;
+}
+
+/**
+ * The verdict the health factor "Cranking voltage" (sohEstimation.computeSoh) reads, so that factor and the start's
+ * own Weak / Normal pill can never disagree. isWeakCrank decides; this only carries the number it decided on.
+ */
+export function crankVerdict(event: CrankEvent, wave: WaveformPoint[] | null | undefined): CrankVerdict {
+  const weak = isWeakCrank(event, wave);
+  return { weak, sustained: weak == null ? null : crankQuality(event, wave).sustained };
+}

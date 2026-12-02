@@ -36,6 +36,11 @@
  * checked string by string against the previous file, the ONLY change in all four summaries is the device row gaining
  * `"temp_trim_c":null,"largest_free_block":null,"min_free_heap":null` (the fixtures predate firmware 0.47.0); with
  * those three keys removed every summary is byte-identical. No figure moved.
+ * Edited for OPEN_WORK.md E46 D1 (the factor "Cranking voltage" judges isWeakCrank's sustained voltage, not vMin):
+ * checked string by string against the previous file, the ONLY change is 733a's factor (cold and warm alike), from
+ * `dips to 7.65 V — below the 9.6 V floor` [warn] to `not judged: no full stored trace of these starts` [context],
+ * because fixtureDb loads no traces and a start without one has no verdict (isWeakCrank never falls back to vMin).
+ * With that one factor object removed every summary is byte-identical; the Falcon's summaries did not move at all.
  *
  * ⚠️ LABELS. These are IN-SAMPLE REGRESSION PINS: "the same inputs give the same outputs as before". They
  * say nothing about accuracy. The fixtures are loaded as test-utils/fixtureDb.ts approximates a phone's
