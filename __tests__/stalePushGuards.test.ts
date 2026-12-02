@@ -74,22 +74,28 @@ describe('stale-push guards', () => {
     expect('trg_guard_stale_battery' < 'trg_keep_battery_removal').toBe(true);
   });
 
-  test('vehicles: created_at only moves earlier, and archived_at holds while archived (E46, 20261202210000)', () => {
-    expect(lastTriggerExists('trg_keep_vehicle_dates', 'vehicles', 'keep_vehicle_dates')).toBe(true);
-    const b = lastBody('keep_vehicle_dates');
-    expect(b).toContain('new.created_at := least(old.created_at, new.created_at)');
-    // The same edit sent again (equal updated_at) cannot move archived_at - how a JS 81 phone undid a restore on 12-02.
-    expect(b).toMatch(/if new\.updated_at = old\.updated_at then new\.archived_at := old\.archived_at;/);
-    // Archived on both sides keeps the stored time; archive (NULL -> t) and unarchive (t -> NULL) still pass.
-    expect(b).toMatch(/elsif old\.archived_at is not null and new\.archived_at is not null then new\.archived_at := old\.archived_at;/);
+  test('vehicles, devices and batteries: a creation or archive stamp never moves later (E46, 20261202210000)', () => {
+    expect(lastTriggerExists('trg_keep_earliest_vehicle_stamps', 'vehicles', 'keep_earliest_vehicle_stamps')).toBe(true);
+    expect(lastTriggerExists('trg_keep_earliest_device_created', 'devices', 'keep_earliest_created_at')).toBe(true);
+    expect(lastTriggerExists('trg_keep_earliest_battery_created', 'batteries', 'keep_earliest_created_at')).toBe(true);
+    const v = lastBody('keep_earliest_vehicle_stamps');
+    expect(v).toContain('new.created_at := least(old.created_at, new.created_at)');
+    // Archived on both sides: the earliest archive time wins (every rewrite seen stamped a LATER clock).
+    expect(v).toMatch(/if old\.archived_at is not null and new\.archived_at is not null then new\.archived_at := least\(old\.archived_at, new\.archived_at\);/);
+    // Otherwise the same edit sent again (equal updated_at) cannot archive or unarchive - how a JS 81 phone undid a restore on 12-02.
+    expect(v).toMatch(/elsif new\.updated_at = old\.updated_at then new\.archived_at := old\.archived_at;/);
     // Decisions still land: nothing pins the editable fields.
     for (const c of ['name', 'make', 'model', 'year', 'vin', 'plate', 'color', 'deleted_at', 'merged_into', 'updated_at'])
-      expect(b).not.toContain(`new.${c} :=`);
-    expect('trg_guard_stale_vehicle' < 'trg_keep_vehicle_dates').toBe(true);
+      expect(v).not.toContain(`new.${c} :=`);
+    expect(lastBody('keep_earliest_created_at')).toMatch(/^ ?begin new\.created_at := least\(old\.created_at, new\.created_at\); return new; end ?$/);
+    // Each fires after its table's stale guard (BEFORE triggers run in name order).
+    expect('trg_guard_stale_vehicle' < 'trg_keep_earliest_vehicle_stamps').toBe(true);
+    expect('trg_guard_stale_device' < 'trg_keep_earliest_device_created').toBe(true);
+    expect('trg_keep_battery_removal' < 'trg_keep_earliest_battery_created').toBe(true);
   });
 
   test('no guard ever raises - a stale write is merged or ignored, never a failed sync', () => {
-    for (const fn of ['guard_stale_device_update', 'guard_stale_row_update', 'guard_alert_update', 'keep_battery_removal', 'keep_vehicle_dates'])
+    for (const fn of ['guard_stale_device_update', 'guard_stale_row_update', 'guard_alert_update', 'keep_battery_removal', 'keep_earliest_vehicle_stamps', 'keep_earliest_created_at'])
       expect(lastBody(fn)).not.toMatch(/raise/);
   });
 });
