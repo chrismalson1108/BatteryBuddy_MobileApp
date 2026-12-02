@@ -19,6 +19,22 @@ section Z for the current state.
 
 ---
 
+## E47. Asked for by Chris, 2026-12-02 (14:28 CST): the Drive screen's false "The rest of this drive is not here yet". IN PROGRESS
+
+"When you're done with everything, can you fix this rest of the driver is not here? I see the entire drive. Fix this for all and make sure if the drive is there it's not showing this false warning"
+
+His screenshot: Silverback Corolla, today 2:06 PM, about 6.4 mi, 13 min, 1 start, "Battery gained charge". The card reads "The board's readings stop at 2:19 PM with the engine still running. Either the rest has not been downloaded yet - it appears once a phone next connects - or the board stopped recording there (a restart). Until then the totals and the end are partial." The map shows the whole route, to where the car parked.
+
+**Known at the start:** the warning fires whenever the board's newest downloaded reading still shows the engine running. A phone that downloads the log as the car parks and then leaves gets every reading up to the last moment, except the engine-off row, which the board writes after the phone has gone.
+
+**Goal:** warn only when the evidence shows the totals or the end really are partial: the car kept moving after the board's last reading (a mid-drive restart), or the drive may still be going. Never warn when the route or other evidence shows the drive ended at the last reading. The honesty rule still holds: a genuinely partial total must never look complete.
+
+**Plan:**
+- Investigate the code path, plus every flagged drive in the 30-day window on both boards, classified as true or false;
+- design and implement the rule (domain/lib; the E46 Drive screen package consumes it);
+- adversarial review;
+- ship in the E46 batch.
+
 ## E46. Asked for by Chris, 2026-12-02: iPad and iPad Pro support, a consumer-grade UI/UX for the Senior Design Expo (Dec 10), and iPad data matching the phone. IN PROGRESS
 
 "Can you update the mobile app to work on iPad? and iPad Pro the big one? Should utilize the screen. Show the graphs nicely. We are now going to work on entire UI/UX for the senior design expo. The mobile app should be looking and working like a finalized finished product. Also fix issue with iPad data not being the exact same as the mobile app data. Idk why that is. Keep in mind this app is for a consumer so should be super easy to use. You can hide the super in depth info as you best believe. Like also on the iPad when I click on a vehicle, I don't see the handy graphs right below it. ... Follow the best UI/UX design rules and make this app ready to be presented."
