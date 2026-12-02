@@ -4,7 +4,7 @@
  * F0 declares their props only. The text-driven gutters are __tests__/chartGutters.test.ts.)
  */
 import React from 'react';
-import { Rect, Text as SvgText } from 'react-native-svg';
+import { Path, Rect, Text as SvgText } from 'react-native-svg';
 import TestRenderer, { act } from 'react-test-renderer';
 
 import { CHART_TOUCH_PROMPT, CrankWaveformChart, RestCurveChart, TrendChart, readoutReserve } from '../src/ui/charts';
@@ -145,6 +145,54 @@ describe('axes', () => {
     // Nothing to shade when the window starts at the axis.
     const none = render(e(TrendChart, { data, width: 326, windowStartS: T0 }));
     expect(svgTexts(none).some((k) => k.label.startsWith('State of charge shown from'))).toBe(false);
+  });
+  it('the windowStartS words stay inside the shaded stretch and under the data (labelFont 12, 62- and 40-day axes)', () => {
+    // Luke v2.2's shape: a 62-day health axis and a 30-day charge window, at 96 % so the line runs along the top.
+    const T1 = T0 + 62 * DAY;
+    const charge = Array.from({ length: 30 * 24 + 1 }, (_, i) => ({ t: T1 - 30 * DAY + i * 3600, v: 96 }));
+    const shown: string[] = [];
+    for (const [axisDays, labelFont] of [[62, undefined], [62, 12], [40, 12], [40, undefined], [120, undefined]] as const) {
+      const tree = render(e(TrendChart, {
+        data: charge, width: 326, height: 180, unit: '%', yMin: 0, yMax: 100, labelFont,
+        xDomain: [T1 - axisDays * DAY, T1], windowStartS: T1 - 30 * DAY,
+      }));
+      // Tree order is paint order.
+      const all = tree.root.findAll((n) => n.type === Rect || n.type === Path || n.type === SvgText);
+      const rects = tree.root.findAllByType(Rect).filter((r) => r.props.fill === t.surfaceAlt);
+      const shade = rects.find((r) => r.props.x === 34);
+      expect(shade).toBeDefined();
+      const shadeRight = 34 + Number(shade!.props.width);
+      const backing = rects.find((r) => r.props.x === 36);
+      const words = svgTexts(tree).find((k) => /^(State of charge shown from|From) [A-Z][a-z]{2} \d+$/.test(k.label));
+      // Words and backing come together or not at all.
+      expect(backing == null).toBe(words == null);
+      if (backing && words) {
+        shown.push(`${axisDays}d/${labelFont ?? 9}: ${words.label.replace(/ [A-Z][a-z]{2} \d+$/, '')}`);
+        const boxL = Number(backing.props.x);
+        const boxR = boxL + Number(backing.props.width);
+        const boxT = Number(backing.props.y);
+        const boxB = boxT + Number(backing.props.height);
+        expect(boxR).toBeLessThanOrEqual(shadeRight);
+        // The text's own estimated width fits the backing too (0.56 em a character, 5 px at 9 pt).
+        const charW = labelFont == null ? 5 : 0.56 * labelFont;
+        expect(Number(words.props.x) + words.label.length * charW).toBeLessThanOrEqual(shadeRight);
+        // No plotted point inside the box.
+        const line = tree.root.findAllByType(Path).filter((n) => n.props.fill === 'none')[0];
+        const coords = [...String(line.props.d).matchAll(/[ML] ([\d.]+) ([\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])]);
+        expect(coords.length).toBeGreaterThan(100);
+        expect(coords.filter(([px, py]) => px >= boxL && px <= boxR && py >= boxT && py <= boxB)).toEqual([]);
+        // Painted before the data line, so a partial overlap could never hide data.
+        expect(all.indexOf(line)).toBeGreaterThan(-1);
+        expect(all.indexOf(backing)).toBeGreaterThan(-1);
+        expect(all.indexOf(backing)).toBeLessThan(all.indexOf(line));
+        const wordsNode = tree.root.findAllByType(SvgText).find((n) => n.props.children === words.label || [n.props.children].flat().join('') === words.label);
+        expect(all.indexOf(wordsNode!)).toBeGreaterThan(all.indexOf(backing));
+        expect(all.indexOf(wordsNode!)).toBeLessThan(all.indexOf(line));
+      }
+    }
+    // The long form where it fits (a 90-day shaded stretch), the short form where only it fits (the 62-day axis at 9 pt:
+    // the long form's 164-pt box ran 18 pt past the 147-pt shade), and no words where neither does (40 days at 12 pt).
+    expect(shown).toEqual(['62d/9: From', '62d/12: From', '40d/9: From', '120d/9: State of charge shown from']);
   });
   it('dateTicks="auto" gives equal-step date ticks instead of the first and last day', () => {
     const luke = Array.from({ length: 62 }, (_, i) => ({ t: T0 + i * DAY, v: 50 + (i % 7) }));

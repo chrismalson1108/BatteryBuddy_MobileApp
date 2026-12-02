@@ -504,7 +504,13 @@ export function TrendChart({
 
   // The part of a shared axis before this chart's own window: shaded, and said in words.
   const winEnd = windowStartS != null && Number.isFinite(windowStartS) && windowStartS > t0 ? Math.min(windowStartS, t1) : null;
-  const winText = winEnd != null ? `State of charge shown from ${fmtWhen(windowStartS as number, 'day', { nowS: t1 })}` : null;
+  // ⚠️ THE WORDS STAY INSIDE THE SHADED STRETCH. On a backing that ran past it, a 40-day axis hid ~150 pt of the charge
+  // line, and the label that exists so an empty stretch never reads as "no data" made real data read as none. The long
+  // form if it fits, else "From Oct 1", else no words (the shading stays; the caller's caption states the window).
+  const winRoom = winEnd != null ? x(winEnd) - padL : 0;
+  const winDay = winEnd != null ? fmtWhen(windowStartS as number, 'day', { nowS: t1 }) : '';
+  const winText = winEnd == null ? null
+    : [`State of charge shown from ${winDay}`, `From ${winDay}`].find((s) => labelW(s, lt.charW) + 4 <= winRoom) ?? null;
   const zones = (bands ?? []).map((b) => ({ b, top: y(Math.min(b.to, hi)), bottom: y(Math.max(b.from, lo)) }));
   const xLabels = dateTicks === 'auto'
     ? placeXLabels(dateTicksFor(t0, t1, w, minTickSpacing).map((k) => ({ x: x(k.t), label: k.label })), ax.fs, padL, padL + w)
@@ -532,6 +538,13 @@ export function TrendChart({
           <SvgText x={padL - 5} y={y(v) + ax.tickDy} fontSize={ax.fontSize} fill={tickColor} textAnchor="end">{tickLabel(v)}</SvgText>
         </React.Fragment>
       ))}
+      {/* Under the data, over the grid: a gridline never cuts the words, and nothing plotted is ever hidden by them. */}
+      {winText != null ? (
+        <>
+          <Rect x={padL + 2} y={padT + 2} width={Math.min(labelW(winText, lt.charW), winRoom - 2)} height={Math.ceil(lt.fs) + 4} fill={t.surfaceAlt} />
+          <SvgText x={padL + 4} y={padT + 2 + 2 + 0.8 * lt.fs} fontSize={lt.fontSize} fill={t.textDim}>{winText}</SvgText>
+        </>
+      ) : null}
       {band ? <Path d={band} fill={stroke} opacity={0.14} /> : null}
       {inner ? <Path d={inner} fill={stroke} opacity={0.22} /> : null}
       {data.length ? <Path d={line} stroke={stroke} strokeWidth={2} fill="none" strokeLinejoin="round" strokeLinecap="round" /> : null}
@@ -542,12 +555,6 @@ export function TrendChart({
       {zones.map(({ b, top, bottom }, i) => (b.label
         ? <ZoneLabel key={`z${i}`} label={b.label} color={b.color} top={top} bottom={bottom} right={padL + w} text={lt} t={t} />
         : null))}
-      {winText != null ? (
-        <>
-          <Rect x={padL + 2} y={padT + 2} width={labelW(winText, lt.charW)} height={Math.ceil(lt.fs) + 4} fill={t.surfaceAlt} />
-          <SvgText x={padL + 4} y={padT + 2 + 2 + 0.8 * lt.fs} fontSize={lt.fontSize} fill={t.textDim}>{winText}</SvgText>
-        </>
-      ) : null}
       <MarkerLines layout={layout} bandTop={padTop - 2} plotBottom={padT + h} color={t.text} text={lt} />
       {picked ? <Line x1={x(picked.t)} y1={padT} x2={x(picked.t)} y2={padT + h} stroke={t.textFaint} strokeWidth={1} /> : null}
       {xLabels ? xLabels.map((k) => (
