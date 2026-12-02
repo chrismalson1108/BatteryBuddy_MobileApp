@@ -54,11 +54,39 @@ export const lightTheme = {
   border: '#D8DEE7',
   text: brand.black,
   textDim: '#5A6572',
-  textFaint: '#8994A3',
+  // E46 A.4.2: re-valued from #8994A3 (3.0:1 on surface) so every caption clears 4.5:1 on surface, bg and surfaceAlt.
+  textFaint: '#626D7A',
   ...palette,
   chartGrid: '#E3E8EF',
   chartLine: brand.green,
   shadow: 'rgba(35,31,32,0.10)',
+  // E46 A.4.2. The fills above keep their values and meanings; these are the TEXT, TINT, CHART and ON-FILL shades.
+  // ⚠️ COLOURED TEXT USES A *Text TOKEN (through textOn), never a fill: light-mode good and watch are 2.3-2.5:1 on
+  // surface, allowed only on arcs, bars and the edge bar where the same thing is printed beside them.
+  goodText: '#2C7442',
+  watchText: '#9A5A0B',
+  badText: '#B3261E',
+  unknownText: '#5F6773',
+  /** = text, weight 600 with a chevron: a link under a red status is never the "healthy" green. */
+  link: brand.black,
+  // The fill at 14 % over surface, precomputed. ⚠️ Never textFaint on a tint (4.27:1 on badTint); textDim instead.
+  goodTint: '#E9F6EC',
+  watchTint: '#FCEFDF',
+  badTint: '#FAE2E0',
+  unknownTint: '#EAEBED',
+  // Chart zones: the fill at 10 % over surface.
+  chartBandWatch: '#FDF4E8',
+  chartBandBad: '#FBEAE9',
+  /** The data line (charge, health, resistance, voltage, rest curve): the zones carry status, the line carries data. */
+  chartSeries: '#2A78D6',
+  /** The starter-current panel. */
+  chartSeries2: '#D55181',
+  onAccent: brand.black,
+  onWatch: brand.black,
+  dangerFill: '#D93025',
+  onDanger: '#FFFFFF',
+  /** Light-mode card shadow (#101828 at 5 %); null in dark mode, where cards have a border only. */
+  cardShadow: 'rgba(16,24,40,0.05)' as string | null,
 };
 
 export const darkTheme = {
@@ -69,7 +97,7 @@ export const darkTheme = {
   border: '#31373F',
   text: '#F2F5F9',
   textDim: '#A2ADBB',
-  textFaint: '#6C7889',
+  textFaint: '#8A95A5',
   ...palette,
   // Lifted a step so the brand green keeps its contrast on a dark ground.
   good: brand.greenBright,
@@ -80,6 +108,25 @@ export const darkTheme = {
   chartGrid: '#282E36',
   chartLine: brand.greenBright,
   shadow: 'rgba(0,0,0,0.5)',
+  goodText: '#74D18C',
+  watchText: '#F2A93B',
+  badText: '#FF7A70',
+  unknownText: '#A0A9B6',
+  link: '#F2F5F9',
+  // The fill at 16 % over surface.
+  goodTint: '#2A3C36',
+  watchTint: '#3E3629',
+  badTint: '#3E282C',
+  unknownTint: '#292D34',
+  chartBandWatch: '#312E28',
+  chartBandBad: '#31252A',
+  chartSeries: '#3987E5',
+  chartSeries2: '#D55181',
+  onAccent: brand.black,
+  onWatch: brand.black,
+  dangerFill: '#D93025',
+  onDanger: '#FFFFFF',
+  cardShadow: null as string | null,
 };
 
 export type Theme = typeof lightTheme;
@@ -89,18 +136,53 @@ export function useTheme(): Theme {
   return scheme === 'dark' ? (darkTheme as unknown as Theme) : lightTheme;
 }
 
-export const space = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 } as const;
+export const space = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32, xxxl: 48 } as const;
 export const radius = { sm: 8, md: 12, lg: 16, xl: 22, pill: 999 } as const;
 
-export const type: Record<'display' | 'title' | 'heading' | 'body' | 'label' | 'caption' | 'mono', TextStyle> = {
-  display: { fontSize: 40, fontWeight: '700', letterSpacing: -1 },
-  title: { fontSize: 24, fontWeight: '700', letterSpacing: -0.4 },
-  heading: { fontSize: 17, fontWeight: '600' },
-  body: { fontSize: 15, fontWeight: '400' },
-  label: { fontSize: 13, fontWeight: '600' },
-  caption: { fontSize: 12, fontWeight: '500' },
-  mono: { fontSize: 13, fontVariant: ['tabular-nums'] },
+/**
+ * The type scale (E46 A.4.1), with explicit line heights. body is 16 (was 15) and caption 13 (was 12): 13 pt is the
+ * minimum for any sentence. subhead (15) keeps KeyValue rows and dense lists as dense as before. Hierarchy is by size
+ * and weight, not by grey.
+ */
+export const type: Record<'display' | 'title' | 'heading' | 'body' | 'subhead' | 'label' | 'caption' | 'mono', TextStyle> = {
+  display: { fontSize: 40, lineHeight: 46, fontWeight: '700', letterSpacing: -1 },
+  title: { fontSize: 24, lineHeight: 30, fontWeight: '700', letterSpacing: -0.4 },
+  heading: { fontSize: 17, lineHeight: 22, fontWeight: '600' },
+  body: { fontSize: 16, lineHeight: 22, fontWeight: '400' },
+  subhead: { fontSize: 15, lineHeight: 20, fontWeight: '400' },
+  label: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  caption: { fontSize: 13, lineHeight: 18, fontWeight: '500' },
+  mono: { fontSize: 13, lineHeight: 18, fontVariant: ['tabular-nums'] },
 };
+
+/** A verdict's tone. The colour is still CHOSEN by the existing helpers (chargeColor, healthColor, ...); these only shade it. */
+export type Tone = 'good' | 'watch' | 'bad' | 'neutral';
+
+/** The tone of a fill the existing helpers return: good/accent -> good, watch -> watch, bad -> bad, anything else -> neutral. */
+export function toneOf(t: Theme, fill: string): Tone {
+  if (fill === t.good || fill === t.accent) return 'good';
+  if (fill === t.watch) return 'watch';
+  if (fill === t.bad) return 'bad';
+  return 'neutral';
+}
+
+/** Text colour for a tone. */
+export function toneText(t: Theme, tone: Tone): string {
+  return tone === 'good' ? t.goodText : tone === 'watch' ? t.watchText : tone === 'bad' ? t.badText : t.unknownText;
+}
+
+/**
+ * The text shade of the same verdict: textOn(t, chargeColor(t, x)) is goodText / watchText / badText / unknownText.
+ * ⚠️ IT NEVER RECOMPUTES THE VERDICT: E24's "colour by the number" is the helper's choice; only the shade changes.
+ */
+export function textOn(t: Theme, fill: string): string {
+  return toneText(t, toneOf(t, fill));
+}
+
+/** The precomputed tint for a tone (pills, notices, the status strip). */
+export function tintOf(t: Theme, tone: Tone): string {
+  return tone === 'good' ? t.goodTint : tone === 'watch' ? t.watchTint : tone === 'bad' ? t.badTint : t.unknownTint;
+}
 
 /**
  * Health colour and label from the FULL interval of a qualified health figure
