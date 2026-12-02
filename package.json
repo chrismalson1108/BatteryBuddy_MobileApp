@@ -76,6 +76,7 @@
       "/android/",
       "/supabase/functions/"
     ],
+    "globalSetup": "<rootDir>/test-utils/jestGlobalTz.ts",
     "setupFilesAfterEnv": [
       "<rootDir>/test-utils/jestDefaultWindow.ts"
     ]
