@@ -67,8 +67,47 @@ describe('stale-push guards', () => {
     expect(local).toMatch(/notified_at\s+= COALESCE\(alerts\.notified_at, excluded\.notified_at\)/);
   });
 
+  test('batteries: a removal is never cleared by an update (20261120150000)', () => {
+    expect(lastTriggerExists('trg_keep_battery_removal', 'batteries', 'keep_battery_removal')).toBe(true);
+    expect(lastBody('keep_battery_removal')).toContain('new.removed_at := coalesce(new.removed_at, old.removed_at)');
+    // It fires after the stale guard (BEFORE triggers run in name order), so a stale copy is reverted whole first.
+    expect('trg_guard_stale_battery' < 'trg_keep_battery_removal').toBe(true);
+  });
+
+  test('vehicles, devices and batteries: a creation or archive stamp never moves later (E46, 20261202210000)', () => {
+    expect(lastTriggerExists('trg_keep_earliest_vehicle_stamps', 'vehicles', 'keep_earliest_vehicle_stamps')).toBe(true);
+    expect(lastTriggerExists('trg_keep_earliest_device_created', 'devices', 'keep_earliest_created_at')).toBe(true);
+    expect(lastTriggerExists('trg_keep_earliest_battery_created', 'batteries', 'keep_earliest_created_at')).toBe(true);
+    const v = lastBody('keep_earliest_vehicle_stamps');
+    expect(v).toContain('new.created_at := least(old.created_at, new.created_at)');
+    // Archived on both sides: the earliest archive time wins (every rewrite seen stamped a LATER clock).
+    expect(v).toMatch(/if old\.archived_at is not null and new\.archived_at is not null then new\.archived_at := least\(old\.archived_at, new\.archived_at\);/);
+    // Otherwise the same edit sent again (equal updated_at) cannot archive or unarchive - how a JS 81 phone undid a restore on 12-02.
+    expect(v).toMatch(/elsif new\.updated_at = old\.updated_at then new\.archived_at := old\.archived_at;/);
+    // Decisions still land: nothing pins the editable fields.
+    for (const c of ['name', 'make', 'model', 'year', 'vin', 'plate', 'color', 'deleted_at', 'merged_into', 'updated_at'])
+      expect(v).not.toContain(`new.${c} :=`);
+    expect(lastBody('keep_earliest_created_at')).toMatch(/^ ?begin new\.created_at := least\(old\.created_at, new\.created_at\); return new; end ?$/);
+    // Each fires after its table's stale guard (BEFORE triggers run in name order).
+    expect('trg_guard_stale_vehicle' < 'trg_keep_earliest_vehicle_stamps').toBe(true);
+    expect('trg_guard_stale_device' < 'trg_keep_earliest_device_created').toBe(true);
+    expect('trg_keep_battery_removal' < 'trg_keep_earliest_battery_created').toBe(true);
+  });
+
+  test('each E46 stamp rule is defined in exactly one migration (filename order is not apply order)', () => {
+    // An older-versioned file that redefines these functions would be applied AFTER 20261202210000 by
+    // `db push --include-all`, so lastBody() above (which reads files in filename order) could not see it replace the
+    // rule. PR #149 carried such a file (20261202190000) with a weaker body; it must never come back.
+    const files = fs.readdirSync(DIR).filter((f) => f.endsWith('.sql'));
+    for (const fn of ['keep_earliest_vehicle_stamps', 'keep_earliest_created_at', 'keep_battery_removal']) {
+      const re = new RegExp(`create or replace function public\\.${fn}\\(\\)`, 'i');
+      const defining = files.filter((f) => re.test(fs.readFileSync(path.join(DIR, f), 'utf8')));
+      expect({ fn, defining }).toEqual({ fn, defining: [fn === 'keep_battery_removal' ? '20261120150000_battery_removal_sticky.sql' : '20261202210000_e46_keep_earliest_stamps.sql'] });
+    }
+  });
+
   test('no guard ever raises - a stale write is merged or ignored, never a failed sync', () => {
-    for (const fn of ['guard_stale_device_update', 'guard_stale_row_update', 'guard_alert_update'])
+    for (const fn of ['guard_stale_device_update', 'guard_stale_row_update', 'guard_alert_update', 'keep_battery_removal', 'keep_earliest_vehicle_stamps', 'keep_earliest_created_at'])
       expect(lastBody(fn)).not.toMatch(/raise/);
   });
 });

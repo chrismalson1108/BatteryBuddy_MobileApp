@@ -1,6 +1,7 @@
 -- E45 (A2), review R-A2 should-fix 7: a battery's removal is never undone by a push.
 --
--- NOT APPLIED. Written for Chris to push with the E45 batch (`supabase db push`, docs/SUPABASE.md).
+-- Written for the E45 batch; Chris declined it on 2026-11-24 and approved it on 2026-12-02 (E46). Applied with
+-- `supabase db push` on 2026-12-02 (docs/SUPABASE.md).
 --
 -- Why: until E45 the app's createBattery wrote removed_at NULL for every battery a cloud pull created, and stamped
 -- it with the pulling phone's clock. A phone that pulled a battery AFTER it was retired therefore holds it as fitted
