@@ -26,7 +26,14 @@ const REQUIRED_NESTED = ['vehicle-how-calculated-toggle'];
  * required.
  */
 const DRIVE_REQUIRED = ['trip-charge-toggle', 'trip-current-toggle', 'trip-route-toggle', 'trip-electrical-toggle', 'trip-starts-toggle'];
-const IS_TOGGLE = /^(vehicle|fleet-card|trips|trip|history|rests)-.*-toggle$/;
+/**
+ * Every screen's disclosure toggles (E46 spec B.6 item 4), so a package's new disclosures are opened by the screen
+ * tests that already call openVehicleDisclosures. ⚠️ THE NAMING RULE: name every new toggle `<screen>-<thing>-toggle`;
+ * a per-item toggle puts the item's id in the middle (`alerts-{id}-body-toggle`), so this matches it. A toggle named
+ * otherwise is never opened here, and a "never prints X" assertion behind it passes on a collapsed screen.
+ * REQUIRED, REQUIRED_OPEN, REQUIRED_NESTED and DRIVE_REQUIRED are unchanged by E46.
+ */
+const IS_TOGGLE = /^(vehicle|fleet-card|trips|trip|history|rests|crank|alerts|settings|diagnostics|commission)-.*-toggle$/;
 
 const pressables = (tree: ReactTestRenderer) => tree.root.findAll((n) => typeof n.props?.testID === 'string'
   && IS_TOGGLE.test(n.props.testID) && typeof n.props?.onPress === 'function' && n.props?.accessibilityState != null);
