@@ -130,4 +130,8 @@ describe('the helpers carry the verdict, never recompute it', () => {
     expect(lightTheme.link).toBe(lightTheme.text);
     expect(darkTheme.link).toBe(darkTheme.text);
   });
+  it('chartRest is the text colour (A.4.2: resting-reading dots)', () => {
+    expect(lightTheme.chartRest).toBe(lightTheme.text);
+    expect(darkTheme.chartRest).toBe(darkTheme.text);
+  });
 });

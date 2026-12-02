@@ -81,6 +81,8 @@ export const lightTheme = {
   chartSeries: '#2A78D6',
   /** The starter-current panel. */
   chartSeries2: '#D55181',
+  /** = text: resting-reading dots (filled = high confidence, ring = lower). */
+  chartRest: brand.black,
   onAccent: brand.black,
   onWatch: brand.black,
   dangerFill: '#D93025',
@@ -122,6 +124,7 @@ export const darkTheme = {
   chartBandBad: '#31252A',
   chartSeries: '#3987E5',
   chartSeries2: '#D55181',
+  chartRest: '#F2F5F9',
   onAccent: brand.black,
   onWatch: brand.black,
   dangerFill: '#D93025',
