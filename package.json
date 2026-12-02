@@ -75,6 +75,9 @@
       "/ios/",
       "/android/",
       "/supabase/functions/"
+    ],
+    "setupFilesAfterEnv": [
+      "<rootDir>/test-utils/jestDefaultWindow.ts"
     ]
   }
 }
