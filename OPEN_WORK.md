@@ -25,6 +25,14 @@ section Z for the current state.
 
 His screenshot: Silverback Corolla, today 2:06 PM, about 6.4 mi, 13 min, 1 start, "Battery gained charge". The card reads "The board's readings stop at 2:19 PM with the engine still running. Either the rest has not been downloaded yet - it appears once a phone next connects - or the board stopped recording there (a restart). Until then the totals and the end are partial." The map shows the whole route, to where the car parked.
 
+**Chris, minutes later:** "Can you just remove the warnings period". Decided with that:
+- No warning cards on the Drive screen or in the Drives list, ever, including the amber "Amp-hours are approximate" card.
+- Each drive gets an end state from the evidence:
+  - **ended:** shown plainly, no label;
+  - **in progress:** a neutral "In progress";
+  - **cut short** (the car kept moving after the board's last reading, or nothing shows that it ended): no card, but the figures carry their own truthful labels ("at least 13 min", "last reading 2:19 PM", "so far"), with the reason one tap away.
+- That keeps the honesty rule without a banner. Chris can drop even the labels if he wants.
+
 **Known at the start:** the warning fires whenever the board's newest downloaded reading still shows the engine running. A phone that downloads the log as the car parks and then leaves gets every reading up to the last moment, except the engine-off row, which the board writes after the phone has gone.
 
 **Goal:** warn only when the evidence shows the totals or the end really are partial: the car kept moving after the board's last reading (a mid-drive restart), or the drive may still be going. Never warn when the route or other evidence shows the drive ended at the last reading. The honesty rule still holds: a genuinely partial total must never look complete.
