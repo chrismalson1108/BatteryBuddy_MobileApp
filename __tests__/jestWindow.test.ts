@@ -4,6 +4,7 @@
  */
 import { Dimensions, PixelRatio } from 'react-native';
 
+import { layoutFor } from '../src/ui/layout';
 import { setWindow, withWindow, WINDOWS, QA_WIDTHS } from '../test-utils/window';
 
 describe('the default Jest window', () => {
@@ -37,6 +38,14 @@ describe('the default Jest window', () => {
     expect(Dimensions.get('window').width).toBe(390);
     await expect(withWindow(834, 1194, async () => { throw new Error('boom'); })).rejects.toThrow('boom');
     expect(Dimensions.get('window')).toEqual({ width: 390, height: 844, scale: 2, fontScale: 1 });
+  });
+
+  it('layoutFor reads the default window as compact (the phone), not the preset\'s iPad-sized 750', () => {
+    const { width, height } = Dimensions.get('window');
+    const L = layoutFor(width, height);
+    expect(L.sizeClass).toBe('compact');
+    expect(L.innerWidth('dashboard')).toBe(326);
+    expect(layoutFor(750, 1334).sizeClass).toBe('medium');
   });
 
   it('names the QA windows', () => {
