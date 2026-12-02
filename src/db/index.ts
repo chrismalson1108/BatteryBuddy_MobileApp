@@ -2994,22 +2994,24 @@ export async function listAppEventsOfDevice(deviceId: string, limit = 1000): Pro
 }
 
 /**
- * E47: one board's route-ended diary rows (lib/tripDiary.ts) with epoch_ms in [fromMs, toMs], oldest first - the
- * drive's end reads the ones where a phone heard the board say its engine stopped (domain/driveEnd.ts).
+ * E47: one board's engine events with epoch_ms in [fromMs, toMs], oldest first - a phone hearing its engine stop and
+ * stay stopped, or hearing it running (lib/engineEvents.ts) - for a drive's end (domain/driveEnd.ts).
  */
-export async function listRouteEndedEvents(deviceId: string, fromMs: number, toMs: number):
-  Promise<Pick<AppEventRow, 'epoch_ms' | 'code' | 'message'>[]> {
-  return (await db()).getAllAsync<Pick<AppEventRow, 'epoch_ms' | 'code' | 'message'>>(
-    `SELECT epoch_ms, code, message FROM app_events
-      WHERE device_id = ? AND code = 'trip.ended' AND epoch_ms BETWEEN ? AND ? ORDER BY epoch_ms ASC`,
+export async function listEngineEvents(deviceId: string, fromMs: number, toMs: number):
+  Promise<Pick<AppEventRow, 'epoch_ms' | 'code'>[]> {
+  return (await db()).getAllAsync<Pick<AppEventRow, 'epoch_ms' | 'code'>>(
+    `SELECT epoch_ms, code FROM app_events
+      WHERE device_id = ? AND code IN ('board.engine_off_heard', 'trip.started_engine') AND epoch_ms BETWEEN ? AND ?
+      ORDER BY epoch_ms ASC`,
     [deviceId, fromMs, toMs]);
 }
 
-/** A stamp over listRouteEndedEvents' rows, for a screen's reload key (lib/boardInputs.ts). */
-export async function routeEndedStamp(deviceId: string, fromMs: number, toMs: number): Promise<string> {
+/** A stamp over listEngineEvents' rows, for a screen's reload key (lib/boardInputs.ts). */
+export async function engineEventStamp(deviceId: string, fromMs: number, toMs: number): Promise<string> {
   const r = await (await db()).getFirstAsync<Record<string, number | null>>(
     `SELECT COUNT(*) n, TOTAL(epoch_ms) s FROM app_events
-      WHERE device_id = ? AND code = 'trip.ended' AND epoch_ms BETWEEN ? AND ?`, [deviceId, fromMs, toMs]);
+      WHERE device_id = ? AND code IN ('board.engine_off_heard', 'trip.started_engine') AND epoch_ms BETWEEN ? AND ?`,
+    [deviceId, fromMs, toMs]);
   return ['n', 's'].map((k) => r?.[k] ?? '').join(':');
 }
 

@@ -82,9 +82,9 @@ export async function driveBoardKey(dev: string, nowS: number): Promise<string |
 export async function driveWindowKey(dev: string, w: DriveWindows | null): Promise<string | null> {
   if (!w) return '-';
   try {
-    // E47: and the route diary's ended rows in the link window - a heard engine stop is the drive's end (driveEnd.ts).
+    // E47: and the engine events in the link window - a held engine stop can be the drive's end (driveEnd.ts).
     return `${await DB.locationStamp(dev, w.fixes[0], w.fixes[1])}|${await DB.linkEventStamp(dev, w.links[0], w.links[1])}`
-      + `|${await DB.routeEndedStamp(dev, w.links[0] * 1000, w.links[1] * 1000)}`;
+      + `|${await DB.engineEventStamp(dev, w.links[0] * 1000, w.links[1] * 1000)}`;
   } catch {
     return null;
   }

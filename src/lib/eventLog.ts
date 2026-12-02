@@ -46,6 +46,12 @@ export interface EventInput {
    * lasts - found in the simulator before the migration was applied.
    */
   windowMs?: number;
+  /**
+   * When the event happened, if before it was written (epoch ms). E47: a held engine stop is written once it has
+   * held for 30 s and stamped when it began (lib/engineEvents.ts). The cloud push re-reads an hour back
+   * (APP_EVENT_PUSH_OVERLAP_MS), so a row this little older than its write is still pushed.
+   */
+  atMs?: number;
 }
 
 let context: { deviceId: string | null; firmware: string | null } = { deviceId: null, firmware: null };
@@ -99,7 +105,7 @@ export function prepareEvent(input: EventInput, nowMs = Date.now()): DB.AppEvent
   }
   return {
     id: DB.newId(),
-    epoch_ms: nowMs,
+    epoch_ms: input.atMs != null && Number.isFinite(input.atMs) ? Math.round(input.atMs) : nowMs,
     category: input.category,
     severity: input.severity,
     code: clip(input.code, 80),

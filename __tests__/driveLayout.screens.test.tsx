@@ -432,3 +432,28 @@ describe('E37: the drive screen, opened', () => {
     expect(renders.n).toBe(before);
   });
 });
+
+describe('E47: a drive still going says "so far" on every total the rest of it would add to', () => {
+  it('Distance, Duration, Starts, the route caption and the starts row: "so far"; the words "In progress", no card', async () => {
+    // A drive whose last reading is a minute old, with a start and a route: still going (domain/driveEnd.ts 'fresh').
+    const now = Math.floor(Date.now() / 1000);
+    const tOpen = now - 14 * 60;
+    const rows: Row[] = [];
+    for (let s = 0; s <= 13 * 60; s += 10) rows.push({ epochS: tOpen + s, volts: 14.1, amps: 18, tempC: working(22, s), soc: null });
+    await DB.insertSamples(FIX.deviceId, rows as any);
+    for (let i = 0; i <= 78; i++) await DB.recordLocation(FIX.deviceId, { epochS: tOpen + 10 * i, lat: 33.1 + i * 0.0004, lng: -96.8 + i * 0.0002 });
+    await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null }, [{ ...PARTIAL_13(tOpen - 5), seq: 14 }]);
+
+    const r = await mount(tOpen);
+    expect(tiles(r)).toEqual([
+      { label: 'Distance', prefix: 'about', value: expect.stringMatching(/^\d+\.\d$/), unit: 'mi', hint: 'so far' },
+      { label: 'Duration', prefix: undefined, value: '13', unit: 'min', hint: 'so far' },
+      { label: 'Starts', prefix: undefined, value: '1', unit: undefined, hint: 'so far' },
+    ]);
+    expect(summaryPills(r).map((p) => p.label)).toEqual(['In progress', 'Battery gained charge so far']);
+    expect(flat(r)).not.toContain('The rest of this drive is not here yet');
+    expect(vehicleToggle(r, 'trip-starts-toggle').findAll((n) => (n.type as unknown) === 'Text').map(hostText)).toContain('1 start so far');
+    await open(r, 'trip-route-toggle');
+    expect(flat(r)).toMatch(/79 location fixes · about \d+\.\d mi travelled so far\. The line/);
+  });
+});

@@ -8,7 +8,7 @@ import { attributedLocations } from '../../lib/routeHolds';
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { boardsOf, summaryForBoard } from '../../state/fleetSort';
-import { deriveTrips, meanValidChargingTempC, type Trip, type LogPoint } from '../../domain/trips';
+import { deriveTrips, MAX_GAP_S, meanValidChargingTempC, type Trip, type LogPoint } from '../../domain/trips';
 import type { CrankEvent } from '../../device/contract';
 import { humanDuration, whenLabel } from '../(tabs)/trips';
 import { joinRoute, routeDistanceM, type RoutePoint } from '../../domain/route';
@@ -24,8 +24,8 @@ import { crankTempText } from '../../domain/history';
 import type { DqAnnotation } from '../../domain/dataQuality';
 import type { OffsetCal } from '../../domain/bands';
 import { tripStory, END_FIX_AFTER_S, PARKED_MAX_AGE_S, type TripStory } from '../../domain/tripStory';
-import { driveEnd, driveEndWords, nextRowAfter, type DriveEnd } from '../../domain/driveEnd';
-import { boardEndEvidence } from '../../lib/driveEndData';
+import { driveEndWords, LIVE_ENGINE_S, rowsAfter, type DriveEnd } from '../../domain/driveEnd';
+import { driveEndsFor } from '../../lib/driveEndData';
 import { enablePermission, readPermission, type Access } from '../../lib/permissions';
 import { ALTERNATOR_LOW_NOT_CHARGING_A, tripAlternatorLow, tripAlternatorWatchV } from '../../domain/alerts';
 import { useLocalDay, useOnResume } from '../../lib/clock';
@@ -182,7 +182,7 @@ interface DriveLoad {
   key: string | null;
   /** The windows the fixes and link events were read over; null when the drive was not found. */
   windows: DriveWindows | null;
-  /** The drive is in progress (driveEnd): it reloads on every republish, so "in progress" never outlives it. */
+  /** The drive's end can change without its stored inputs changing (driveEnd): it reloads on every republish. */
   inProgress: boolean;
 }
 
@@ -437,10 +437,16 @@ export default function TripScreen() {
       // The fixes only add a reason; they never decide it.
       const nowS = Math.floor(Date.now() / 1000);
       const checked = useApp.getState().cloudSyncedAt;
-      const ev = await boardEndEvidence(deviceId, found.startedAt - 60, nowS,
-        { checkedAtS: checked != null ? Math.floor(checked / 1000) : null, parkReads: board.park.reads });
-      next.end = driveEnd(found, { ...ev, nextRow: nextRowAfter(log, found.endedAt), fixes });
-      inProgress = next.end.state === 'in-progress';
+      // The Drives list's own loader (lib/driveEndData.ts), so the two never disagree about the state.
+      next.end = (await driveEndsFor(deviceId, [found], { [found.id]: rowsAfter(log, found.endedAt) }, {
+        nowS, checkedAtS: checked != null ? Math.floor(checked / 1000) : null, parkReads: board.park.reads,
+        fixesBy: { [found.id]: fixes },
+      }))[found.id];
+      // In progress, or within the window where this phone hearing the engine would make it so (driveEnd: MAX_GAP_S
+      // after the last reading, heard within LIVE_ENGINE_S): the end then follows this phone's live frames and its last
+      // check for data, which the inputs key does not cover, so it reloads on every republish. Past that, only stored
+      // rows can change it, and the key covers those (the log, the link and engine events).
+      inProgress = next.end.state === 'in-progress' || nowS - found.endedAt <= MAX_GAP_S + LIVE_ENGINE_S;
       // The caption's temperature: the drive's newest logged one that is a measurement (else unknown: the wider band).
       const lastValid = [...inTrip].reverse().find((p) => board.tempValidAt(p.epoch_s, p.temp_c));
       next.tempNow = lastValid?.temp_c ?? null;
@@ -592,14 +598,14 @@ export default function TripScreen() {
             {route.length < 2
               ? <Stat label="Distance" value="—" hint="no route recorded" />
               : wentNowhere
-                ? <Stat label="Distance" value={distance.value} unit={distance.unit} hint="barely moved" />
-                : <Stat label="Distance" prefix="about" value={distance.value} unit={distance.unit} />}
+                ? <Stat label="Distance" value={distance.value} unit={distance.unit} hint={`barely moved${soFar}`} />
+                : <Stat label="Distance" prefix="about" value={distance.value} unit={distance.unit} hint={soFar ? 'so far' : undefined} />}
             <Stat label="Duration" value={duration.value} unit={duration.unit}
               prefix={endWords?.durationPrefix} hint={endWords?.durationHint} />
             {/* None recorded is not none: the engine started, the monitor did not catch it ("No crank was recorded"). */}
             {cranks.length
-              ? <Stat label="Starts" value={String(cranks.length)} />
-              : <Stat label="Starts" value="—" hint="none recorded" />}
+              ? <Stat label="Starts" value={String(cranks.length)} hint={soFar ? 'so far' : undefined} />
+              : <Stat label="Starts" value="—" hint={`none recorded${soFar}`} />}
           </View>
           <Divider />
           <Row gap={space.sm} style={{ flexWrap: 'wrap', marginTop: space.xs }}>
@@ -770,8 +776,8 @@ export default function TripScreen() {
                    available - a real drive taken without the phone has no
                    route at all, and would be deleted by that rule. Saying so
                    is what is available. */
-                ? `The vehicle barely moved: ${distanceLabel} over ${humanDuration(trip.durationS)}. This is what an idle or a bench test looks like — it is listed as a drive because that is decided from the charging current, which cannot tell idling from driving.`
-                : `${route.length} location fixes · about ${distanceLabel} travelled. The line is green where the alternator was charging and red where the battery was being drawn down.`}
+                ? `The vehicle barely moved: ${distanceLabel} over ${endWords ? endWords.duration(humanDuration(trip.durationS)) : humanDuration(trip.durationS)}. This is what an idle or a bench test looks like — it is listed as a drive because that is decided from the charging current, which cannot tell idling from driving.`
+                : `${route.length} location fixes · about ${distanceLabel} travelled${soFar}. The line is green where the alternator was charging and red where the battery was being drawn down.`}
           </Caption>
         </Card>
         </View>
@@ -787,8 +793,8 @@ export default function TripScreen() {
           <View testID="trip-ended" style={inset}>
           <Card>
             <KeyValue k={endWords?.endName ?? 'Last reading'} v={whenLabel(story.end.epochS, today)} />
-            {/* E47: why the end is open, said here rather than in a card above the summary. */}
-            {endWords && !ended ? (
+            {/* E47: why the end is open or provisional, said here rather than in a card above the summary. */}
+            {endWords && endWords.explain(clockLabel) ? (
               <Caption testID="trip-end-explain">{endWords.explain(clockLabel)}</Caption>
             ) : null}
             <Caption>
@@ -864,7 +870,7 @@ export default function TripScreen() {
          * Each row as it was (a partly recorded start keeps its pill and its reason); closed, the row names how many
          * are partly recorded, in the pill's colour. */}
         <SectionRow testID="trip-starts-toggle"
-          title={cranks.length ? `${cranks.length} start${cranks.length === 1 ? '' : 's'}` : 'Starts'}
+          title={cranks.length ? `${cranks.length} start${cranks.length === 1 ? '' : 's'}${soFar}` : 'Starts'}
           summary={cranks.length === 0 ? 'No crank was recorded for this drive'
             : partialStarts ? `${partialStarts} of ${cranks.length} partly recorded`
             : 'Each start\'s dip, draw, length and temperature'}

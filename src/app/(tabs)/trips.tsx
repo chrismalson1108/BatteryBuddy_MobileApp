@@ -12,8 +12,8 @@ import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/curren
 import { currentMeasuredTempC } from '../../domain/measuredTemp';
 import { bandText, type TripBands } from '../../domain/tripBands';
 import { boardTrips } from '../../lib/tripsData';
-import { driveEnd, driveEndWords, type DriveEnd } from '../../domain/driveEnd';
-import { boardEndEvidence, type BoardEndEvidence } from '../../lib/driveEndData';
+import { driveEndWords, type DriveEnd } from '../../domain/driveEnd';
+import { driveEndsFor } from '../../lib/driveEndData';
 import { looseCrankVerdict, looseStartsCaption, NOT_STARTS_CAPTION, type LooseVerdict } from '../../domain/looseStarts';
 import {
   Body, Caption, Card, Chevron, DetailsToggle, Divider, Heading, MoreText, Pill, Row, Screen, SectionHeader, SectionRow,
@@ -49,9 +49,6 @@ export function whenLabel(epochS: number, today: string = localDayKey()): string
 }
 
 type Loose = { crank: CrankEvent; deviceId: string; verdict: LooseVerdict };
-
-/** Wall-clock time of day, for an end's reason. */
-const clockOf = (epochS: number) => new Date(epochS * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 /**
  * Every drive the monitor has recorded.
@@ -109,6 +106,7 @@ export default function TripsScreen() {
   const [caveatBy, setCaveatBy] = useState<Record<string, string>>({});
   // E47: each drive's end (domain/driveEnd.ts), by trip id - the Drive screen's own decision, from the same evidence.
   const [endBy, setEndBy] = useState<Record<string, DriveEnd>>({});
+  const endByRef = useRef<Record<string, DriveEnd>>({});
   // ⚠️ "NO DRIVES YET" ONLY ONCE A LOAD HAS SAID SO (perf/smooth-screens). Before the first load landed the empty
   // lists printed "No drives yet" over a board with 28 of them, for as long as the load took.
   const [loaded, setLoaded] = useState(false);
@@ -143,20 +141,14 @@ export default function TripsScreen() {
         // The board's drives and their bands (lib/tripsData.ts): the log read, the temperature verdicts, deriveTrips
         // and tripBands, computed as they always were but only when the log, the cranks, the annotations or the
         // calibration have changed since the last load - not on every focus (perf/smooth-screens).
-        const { trips: ts, bandBy: boardBands, nextRowBy, cranks, annotations: anns, annotationsFailed: annsFailed, tempValidAt, newest } =
+        const { trips: ts, bandBy: boardBands, afterBy, cranks, annotations: anns, annotationsFailed: annsFailed, tempValidAt, newest } =
           await boardTrips(dev, { madeUntil, zeroed });
-        // E47: a drive whose log shows the engine off ends there; the rest are judged on the board's other evidence,
-        // read once for the board and only when some drive needs it.
-        const open: Trip[] = [];
-        for (const tr of ts) {
-          const e = driveEnd(tr, { nextRow: nextRowBy[tr.id] ?? null, nowS });
-          if (e.endedBy === 'engine-off-row') endsBy[tr.id] = e; else open.push(tr);
-        }
-        if (open.length) {
-          const ev: BoardEndEvidence = await boardEndEvidence(dev, Math.min(...open.map((x) => x.startedAt)) - 60, nowS,
-            { checkedAtS: checked != null ? Math.floor(checked / 1000) : null });
-          for (const tr of open) endsBy[tr.id] = driveEnd(tr, { ...ev, nextRow: nextRowBy[tr.id] ?? null });
-        }
+        // E47: each drive's end, by the Drive screen's own loader (lib/driveEndData.ts) - no fixes here, so no GPS
+        // reason on the list (the Drive screen gives it). An end that says what it said last load keeps its object,
+        // so the cards' memo holds.
+        Object.assign(endsBy, await driveEndsFor(dev, ts, afterBy, {
+          nowS, checkedAtS: checked != null ? Math.floor(checked / 1000) : null, prev: endByRef.current,
+        }));
         Object.assign(bandBy, boardBands);
         // ⚠️ THE CURRENT TEMPERATURE, OR NONE (B5.4, D11). This walked back to the newest VALID row, so on 733a's
         // stuck sensor it quoted the band "at the current temperature (20 °C)" (439 mA) where the unknown-temperature
@@ -187,6 +179,7 @@ export default function TripsScreen() {
       setNames(nameBy);
       setBandsBy(bandBy);
       setCaveatBy(cavBy);
+      endByRef.current = endsBy;
       setEndBy(endsBy);
       setLoaded(true);
     } finally {
@@ -377,14 +370,15 @@ const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name
                 <Body>{trip.meanChargingVolts != null ? `${trip.meanChargingVolts.toFixed(2)} V` : '—'}</Body>
               </View>
               <View>
-                <Caption>Starts</Caption>
+                <Caption>{`Starts${soFar}`}</Caption>
                 <Body>{trip.crankSeqs.length || '—'}</Body>
               </View>
             </Row>
-            {/* E47: the end, and why it is open, when it is (driveEnd's words). */}
-            {endWords && end && end.state !== 'ended' ? (
+            {/* E47: the end, when it is open or provisional (driveEnd's words). Its reason is on the Drive screen, under
+                Ended: the list reads no fixes, so it would give a different reason (lib/driveEndData.ts). */}
+            {endWords && end && (end.state !== 'ended' || end.provisional) ? (
               <Caption testID="trips-drive-end" style={{ marginTop: space.sm }}>
-                {`${endWords.endLine(whenLabel(end.lastReadingS, today))}. ${endWords.explain(clockOf) ?? ''}`}
+                {`${endWords.endLine(whenLabel(end.lastReadingS, today))}. Open the drive for why.`}
               </Caption>
             ) : null}
             {/* E47: the calibration caveat that was the amber card over the list, for this drive, one tap away. */}

@@ -35,6 +35,7 @@ import type { PreliminaryEol } from '../domain/eolPreliminary';
 import { gapShowsActivity, type ChargeInputs } from '../domain/socCharge';
 import { pointRuleZeroed } from '../domain/zeroState';
 import { noteLiveEngine, resetLiveEngine } from './liveEngine';
+import { engineOffHeardEvent } from '../lib/engineEvents';
 import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
 import { clearGapUnverified, loadPersistedSocState, markGapUnverified, persistSocState, unverifiedGapFrom } from './socPersist';
 import { vehicleHealth } from './fleetHealth';
@@ -2476,7 +2477,11 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     const dt = Math.min(60, (now - lastAt) / 1000);
     lastAt = now;
     if (elapsedS > 60) unobservedS += elapsedS - 60;
-    noteLiveEngine(info.deviceId, Math.floor(now / 1000), elapsedS, t.flags, t.volts);
+    // E47: a stop this phone heard and saw hold for 30 s is the board's engine off, written for every phone and for the
+    // drive's end (lib/engineEvents.ts). Here, not in the route recorder: a phone without location access records no
+    // route but hears the stop all the same.
+    const heldStop = noteLiveEngine(info.deviceId, Math.floor(now / 1000), elapsedS, t.flags, t.volts);
+    if (heldStop) logEvent({ ...engineOffHeardEvent(heldStop), deviceId: info.deviceId });
     // E45 (review B1): a non-quiet frame on this link (|I| >= 0.5 A, the engine, charging, or no current reading)
     // ends the board park clock's say for the parasitic point rule until the next link (alertInputs.pointRuleQuietS).
     if (t.amps == null || !(Math.abs(t.amps) < REST.currentThresholdA) || (t.flags & (TFlag.ENGINE_RUNNING | TFlag.CHARGING)) !== 0) {

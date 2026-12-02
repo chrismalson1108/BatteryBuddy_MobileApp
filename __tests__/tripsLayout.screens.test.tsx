@@ -252,3 +252,26 @@ describe('ui/driveVerdict: one verdict for the words and the colour', () => {
     expect(driveNetWords('lost')).toBe('Battery lost charge');
   });
 });
+
+describe('E47: a drive still going, on the list', () => {
+  it('its duration, battery words, net and starts read "so far"; a neutral "In progress"; its end line, no card', async () => {
+    // Last here: it adds a fifth drive. Its last reading is a minute old, so it is still going (domain/driveEnd.ts).
+    const now = Math.floor(Date.now() / 1000);
+    const tOpen = now - 14 * 60;
+    const rows: Row[] = [];
+    for (let s = 0; s <= 13 * 60; s += 10) rows.push({ epochS: tOpen + s, volts: 14.1, amps: 18, tempC: working(22, s), soc: null });
+    await DB.insertSamples(FIX.deviceId, rows as any);
+    const r = await mount();
+    const card = () => r.root.findAll((n) => n.props?.testID === 'trips-drive-details-toggle' && typeof n.props?.onPress === 'function')[0];
+    const text = flat(r);
+    expect(text).toContain('13 min so far');
+    expect(text).toMatch(/In progress .*Battery gained charge so far/);
+    expect(text).not.toContain('The rest of this drive is not here yet');
+    await act(async () => { card().props.onPress(); });
+    await settle();
+    const details = flat(r);
+    expect(details).toMatch(/Net charge so far \+ ?\d+\.\d+ Ah/);
+    expect(details).toMatch(/Starts so far —/);
+    expect(details).toMatch(/In progress · last reading [^.]+\. Open the drive for why\./);
+  });
+});

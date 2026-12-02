@@ -66,8 +66,11 @@ const BOARD = {
   // A and B were measured on an unzeroed board, C and D on a zeroed one: two calibrations, so the list's caveat names
   // the drives each covers ("Drives on ...") and those days are worded at render too.
   bandBy: { a: bands(false), b: bands(false), c: bands(true), d: bands(true) },
-  // E47: each drive's log shows the engine off 10 s after its last charging row, so every one has ended.
-  nextRowBy: Object.fromEntries([A, B, C, D].map((x) => [x.id, { epoch_s: x.endedAt + 10, volts: 12.7 }])),
+  // E47: each drive's log shows the engine off 10 s and 20 s after its last charging row, and goes on for hours: every
+  // one has ended, for good.
+  afterBy: Object.fromEntries([A, B, C, D].map((x) => [x.id, {
+    nextRows: [{ epoch_s: x.endedAt + 10, volts: 12.7 }, { epoch_s: x.endedAt + 20, volts: 12.7 }], logEndS: x.endedAt + 6 * 3600,
+  }])),
   cranks: [], annotations: [], annotationsFailed: false, tempValidAt: () => true, newest: null,
 };
 
