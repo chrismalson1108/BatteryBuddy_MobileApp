@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ScrollView, View, Text, Pressable, useWindowDimensions, ActivityIndicator } from 'react-native';
+import { ScrollView, View, Text, Pressable, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 
 import { useApp } from '../../state/store';
@@ -22,6 +22,8 @@ import { restOcvExclusion } from '../../domain/vehicleView';
 import { Body, Caption, Card, Divider, EmptyState, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { RestCurveChart } from '../../ui/charts';
 import { radius, space, type as T, useTheme } from '../../ui/theme';
+import { contentStyle, useLayout } from '../../ui/layout';
+import { MeasuredWidth } from '../../ui/measure';
 import { useRenderOnResume } from '../../lib/clock';
 
 /**
@@ -40,7 +42,8 @@ export default function RestDetailScreen() {
   const atS = at != null && at !== '' ? Number(at) : null;
   const t = useTheme();
   const nav = useNavigation();
-  const { width } = useWindowDimensions();
+  // E46 (spec A.8.12): the detail width; the curves measure their own cards instead of reading the window.
+  const L = useLayout();
   const fleet = useApp((s) => s.fleet);
   const summary = fleet.find((f) => f.vehicle.id === vehicle) ?? summaryForBoard(fleet, deviceId);
   const untilS = boardsOf(summary).find((b) => b.deviceId === deviceId)?.untilS ?? summary?.movedBoard?.lastCrankS ?? null;
@@ -83,7 +86,7 @@ export default function RestDetailScreen() {
     return <Screen><EmptyState title="Rest not found" body="It may be older than what this phone keeps. Go back and pick it from the list again." /></Screen>;
   }
 
-  const chartW = width - space.lg * 4;
+  const chartW = L.innerWidth('detail');
   const best = rest.best;
   // A reading whose temperature was not measured has no percentage (plan B1.6). The verdict is REQUIRED
   // (B3.3): every caller passes the real one - Best.tempValid, or loadRestsQualified's tempValidAt.
@@ -210,7 +213,7 @@ export default function RestDetailScreen() {
 
   return (
     <Screen>
-      <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}>
+      <ScrollView contentContainerStyle={[contentStyle(L, 'detail'), { paddingTop: L.pad, gap: space.md, paddingBottom: 60 }]}>
         {/* ---- the reading that counts -------------------------------- */}
         <Card>
           <Caption>{restSummaryLine(rest, restNowS)}</Caption>
@@ -318,20 +321,26 @@ export default function RestDetailScreen() {
           <>
             <SectionHeader title="The first 70 minutes" />
             <Card>
-              <RestCurveChart
-                points={first70}
-                width={chartW}
-                xMax={70}
-                xUnit="min"
-                rangeFromX={OCV_WINDOWS_MIN[0][0]}
-                bands={OCV_WINDOWS_MIN.map(([a, b], k) => ({
-                  x0: a, x1: b, v: main.windows ? main.windows[k] : null, label: `V${k}`,
-                }))}
-                lines={[
-                  ...(main.volts != null ? [{ v: main.volts, color: t.watch, label: '65-min reading', dashed: true }] : []),
-                  ...(best && best.kind === 'direct' ? [{ v: best.volts, color: t.good, label: 'The reading that counts' }] : []),
-                ]}
-              />
+              <MeasuredWidth estimate={chartW}>
+                {(w) => (
+                  <RestCurveChart
+                    points={first70}
+                    width={w}
+                    height={L.chart.restCurve}
+                    axisFont={L.chart.tickFont}
+                    xMax={70}
+                    xUnit="min"
+                    rangeFromX={OCV_WINDOWS_MIN[0][0]}
+                    bands={OCV_WINDOWS_MIN.map(([a, b], k) => ({
+                      x0: a, x1: b, v: main.windows ? main.windows[k] : null, label: `V${k}`,
+                    }))}
+                    lines={[
+                      ...(main.volts != null ? [{ v: main.volts, color: t.watch, label: '65-min reading', dashed: true }] : []),
+                      ...(best && best.kind === 'direct' ? [{ v: best.volts, color: t.good, label: 'The reading that counts' }] : []),
+                    ]}
+                  />
+                )}
+              </MeasuredWidth>
               <Caption style={{ marginTop: space.sm }}>
                 The shaded bands are the three 20-minute averages the board takes; the first five minutes are skipped
                 while the surface charge collapses. Minutes count from {clock(main.startS)}.
@@ -343,25 +352,31 @@ export default function RestDetailScreen() {
           <>
             <SectionHeader title="The whole rest" />
             <Card>
-              <RestCurveChart
-                points={whole}
-                width={chartW}
-                xMax={wholeSpanH}
-                xUnit="h"
-                rangeFromX={rest.engineOff ? 10 / 60 : 0}
-                marks={[
-                  ...rest.readings65.filter((r) => r.volts != null && r.aligned !== false)
-                    .map((r) => ({ x: (r.atS - rest.startS) / 3600, v: r.volts!, color: t.watch })),
-                  ...rest.direct.filter((d) => d.atS >= rest.startS)
-                    .map((d) => ({ x: (d.atS - rest.startS) / 3600, v: d.volts, color: t.good })),
-                ]}
-                ticks={rest.loads.map((l) => ({ x: (l.atS - rest.startS) / 3600, color: t.bad }))}
-                lines={[
-                  ...(main?.volts != null ? [{ v: main.volts, color: t.watch, label: '65-min reading', dashed: true }] : []),
-                  ...(ema ? [{ v: ema.volts, color: t.textDim, label: 'Tracking average', dashed: true }] : []),
-                  ...(best && best.kind === 'direct' ? [{ v: best.volts, color: t.good, label: 'The reading that counts' }] : []),
-                ]}
-              />
+              <MeasuredWidth estimate={chartW}>
+                {(w) => (
+                  <RestCurveChart
+                    points={whole}
+                    width={w}
+                    height={L.chart.restCurve}
+                    axisFont={L.chart.tickFont}
+                    xMax={wholeSpanH}
+                    xUnit="h"
+                    rangeFromX={rest.engineOff ? 10 / 60 : 0}
+                    marks={[
+                      ...rest.readings65.filter((r) => r.volts != null && r.aligned !== false)
+                        .map((r) => ({ x: (r.atS - rest.startS) / 3600, v: r.volts!, color: t.watch })),
+                      ...rest.direct.filter((d) => d.atS >= rest.startS)
+                        .map((d) => ({ x: (d.atS - rest.startS) / 3600, v: d.volts, color: t.good })),
+                    ]}
+                    ticks={rest.loads.map((l) => ({ x: (l.atS - rest.startS) / 3600, color: t.bad }))}
+                    lines={[
+                      ...(main?.volts != null ? [{ v: main.volts, color: t.watch, label: '65-min reading', dashed: true }] : []),
+                      ...(ema ? [{ v: ema.volts, color: t.textDim, label: 'Tracking average', dashed: true }] : []),
+                      ...(best && best.kind === 'direct' ? [{ v: best.volts, color: t.good, label: 'The reading that counts' }] : []),
+                    ]}
+                  />
+                )}
+              </MeasuredWidth>
               <Caption style={{ marginTop: space.sm }}>
                 Hours since the engine stopped{rest.engineOff ? '' : ' (the log on this phone starts partway through)'}.
                 Part of the slide is the battery settling, part the car's own draw, and part the engine bay cooling.

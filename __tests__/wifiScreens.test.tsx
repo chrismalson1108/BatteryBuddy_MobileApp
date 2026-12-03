@@ -173,7 +173,7 @@ describe('the WiFi setup screen', () => {
     expect(text).toContain('ImpulseLab');
     expect(text).toContain('Connected and sent a snapshot to the cloud.');
     expect(text).toContain('fair (-63 dBm)');
-    expect(text).toContain('What the monitor can hear');
+    expect(text).toContain('Networks the monitor can see');
     expect(text).toContain('Test again');
     expect(text).toContain('Forget WiFi');
     expect(text).toContain('every 15 minutes while parked');

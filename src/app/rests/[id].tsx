@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { movedBoardText } from '../../domain/vehicleView';
-import { FlatList, View, Text, useWindowDimensions, ActivityIndicator } from 'react-native';
+import { FlatList, View, Text, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { useRouter } from '../../ui/nav';
 
@@ -15,6 +15,8 @@ import { hoursAfterStopText, restChargeHint, restChargeText, restTierPill } from
 import { Body, Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader, MoreText } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { space, type as T, useTheme } from '../../ui/theme';
+import { contentStyle, useLayout } from '../../ui/layout';
+import { MeasuredWidth } from '../../ui/measure';
 import { useRenderOnResume } from '../../lib/clock';
 
 /**
@@ -34,7 +36,8 @@ export default function RestsScreen() {
   useRenderOnResume();
   const router = useRouter();
   const nav = useNavigation();
-  const { width } = useWindowDimensions();
+  // E46 (spec A.8.12): the detail width, and the chart measures its own card instead of reading the window.
+  const L = useLayout();
   const fleet = useApp((s) => s.fleet);
   const summary = fleet.find((f) => f.vehicle.id === id);
   const deviceId = boardOf(summary);
@@ -92,9 +95,10 @@ export default function RestsScreen() {
   // none for a temperature that was not measured (B1.6 - the qualifier refuses those too).
   const nowCharge = now ? restChargeText(now.best) : null;
   const nowHint = now ? restChargeHint(now.best) : null;
+  // A touched point reads as its row does: the volts to the millivolt and the reading's own label, never a charge.
   const trend: TrendPoint[] = listed
     .filter((r) => r.best)
-    .map((r) => ({ t: r.best!.atS, v: r.best!.volts }))
+    .map((r) => ({ t: r.best!.atS, v: r.best!.volts, detail: `${r.best!.volts.toFixed(3)} V · ${r.best!.label}` }))
     .sort((a, b) => a.t - b.t);
   // The 65-minute prediction against a reading at 12 hours: the board's own
   // accuracy, measured on this battery.
@@ -107,7 +111,7 @@ export default function RestsScreen() {
       <FlatList
         data={listed}
         keyExtractor={(r) => `${r.boardId ?? ''}:${r.id}`}
-        contentContainerStyle={{ padding: space.lg, gap: space.sm, paddingBottom: 60 }}
+        contentContainerStyle={[contentStyle(L, 'detail'), { paddingTop: L.pad, gap: space.sm, paddingBottom: 60 }]}
         ListHeaderComponent={
           <View style={{ marginBottom: space.md, gap: space.sm }}>
             {now ? (
@@ -152,7 +156,13 @@ export default function RestsScreen() {
             {trend.length >= 3 ? (
               <Card>
                 <Caption style={{ marginBottom: space.sm }}>The reading that counted, rest by rest</Caption>
-                <TrendChart data={trend} width={width - space.lg * 4} color={t.good} unit="V" />
+                <MeasuredWidth estimate={L.innerWidth('detail')}>
+                  {(w) => (
+                    <TrendChart testID="rests-chart" data={trend} width={w} height={L.chart.trend} color={t.good} unit="V"
+                      axisFont={L.chart.tickFont} labelFont={L.chart.labelFont} dateTicks="auto" minTickSpacing={L.chart.minTickSpacing}
+                      readout="top" interactive />
+                  )}
+                </MeasuredWidth>
               </Card>
             ) : null}
             <SectionHeader title={`${listed.length} rest${listed.length === 1 ? '' : 's'}`} />
@@ -196,9 +206,10 @@ export default function RestsScreen() {
                 {/* Plan B4.2 (OCV-1): the reading's own tier replaces "Settled" and "Rested 4 h+ - may read high". */}
                 {pill ? <Pill label={pill.label} color={pill.tone === 'good' ? t.good : pill.tone === 'watch' ? t.watch : t.unknown} filled={pill.filled} /> : null}
                 {b?.kind === 'prediction' ? <Pill label="65-min reading" color={t.watch} /> : null}
-                {fromBoard ? <Pill label="Board" color={t.textDim} filled={false} /> : null}
+                {/* E46 copy row 59: where the reading came from, in words. */}
+                {fromBoard ? <Pill label="From monitor" color={t.textDim} filled={false} /> : null}
                 {rebuilt ? <Pill label="Rebuilt" color={t.textDim} filled={false} /> : null}
-                {fromPhone ? <Pill label="Phone" color={t.textDim} filled={false} /> : null}
+                {fromPhone ? <Pill label="From phone" color={t.textDim} filled={false} /> : null}
               </Row>
             </Card>
           );

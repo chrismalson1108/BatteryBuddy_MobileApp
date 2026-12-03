@@ -22,6 +22,7 @@ import {
 import { Body, Button, Caption, Card, Heading, Row, Screen, SectionHeader } from '../ui/components';
 import { RecoverStarts } from '../ui/RecoverStarts';
 import { radius, space, type as T, useTheme } from '../ui/theme';
+import { CONTENT_MAX, useLayout } from '../ui/layout';
 import { DriveElsewhereNote } from '../ui/DriveElsewhereNote';
 import { setDeveloperOpen } from '../state/linkKeeper';
 import { recordCalibrationAfterCommand } from '../lib/calibrationSnapshot';
@@ -74,6 +75,10 @@ const TONE_COLOR: Record<LogEntry['tone'], string> = {
 
 export default function DeveloperScreen() {
   const t = useTheme();
+  // E46 (spec A.8.12): the status strip and the calibration panel keep to the detail width, centred; their bars
+  // still span the window. The terminal below them stays full width.
+  const L = useLayout();
+  const sidePad = Math.max(L.pad, Math.floor((L.width - CONTENT_MAX.detail) / 2));
   const router = useRouter();
   const insets = useSafeAreaInsets();
   // Telemetry is read by <LiveStrip> alone, so a 2 Hz tick re-renders the strip, not the transcript.
@@ -385,7 +390,7 @@ export default function DeveloperScreen() {
           <View style={{ flex: 1 }} onLayout={(e) => setColH(e.nativeEvent.layout.height)}>
 
             {/* 1. Fixed status strip: live numbers, the board, and the way to connect one. Never scrolls. */}
-            <View testID="dev-status" style={{ paddingHorizontal: space.lg, paddingVertical: space.sm, gap: 4,
+            <View testID="dev-status" style={{ paddingHorizontal: sidePad, paddingVertical: space.sm, gap: 4,
               borderBottomWidth: 1, borderBottomColor: t.border, backgroundColor: t.surface }}>
               <LiveStrip connected={connected} />
               <Row style={{ justifyContent: 'space-between', gap: space.sm }}>
@@ -428,7 +433,7 @@ export default function DeveloperScreen() {
 
             {/* 2. Calibration: a collapsible header over its own bounded scroll region. */}
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-              paddingHorizontal: space.lg, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: t.border }}>
+              paddingHorizontal: sidePad, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: t.border }}>
               <Pressable testID="dev-cal-toggle" accessibilityRole="button" accessibilityState={{ expanded: calShown }}
                 hitSlop={8} onPress={onCalHeader} style={{ flex: 1 }}>
                 <Text style={[T.label, { color: t.text }]}>
@@ -447,7 +452,7 @@ export default function DeveloperScreen() {
                 testID="dev-cal"
                 ref={calScroll}
                 style={{ flexGrow: 0, flexShrink: 1, maxHeight: calMax, borderBottomWidth: 1, borderBottomColor: t.border }}
-                contentContainerStyle={{ padding: space.lg, gap: space.md }}
+                contentContainerStyle={{ paddingHorizontal: sidePad, paddingVertical: space.lg, gap: space.md }}
                 keyboardShouldPersistTaps="handled"
                 keyboardDismissMode="on-drag"
               >

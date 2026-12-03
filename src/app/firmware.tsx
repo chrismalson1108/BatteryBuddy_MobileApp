@@ -14,6 +14,8 @@ import { knownBoardWifi, rememberBoardWifi } from '../state/boardWifi';
 import { OtaError } from '../domain/otaTransfer';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, ProgressBar, Row, Screen, SectionHeader } from '../ui/components';
 import { space, useTheme } from '../ui/theme';
+import { contentStyle, useLayout } from '../ui/layout';
+import { devModeUnlocked } from '../state/devMode';
 
 /**
  * Monitor firmware: what is on the board, what is published, what to do.
@@ -102,6 +104,8 @@ export function installRefusal(
 
 export default function FirmwareScreen() {
   const t = useTheme();
+  // E46 (spec A.8.12): the reading width, with the padding from the layout (it was 12 here, 16 everywhere else).
+  const L = useLayout();
   const nav = useNavigation();
   const { deviceId } = useLocalSearchParams<{ deviceId?: string }>();
   const [vehicleName, setVehicleName] = useState<string | null>(null);
@@ -319,7 +323,7 @@ export default function FirmwareScreen() {
 
   return (
     <Screen>
-      <ScrollView contentContainerStyle={{ padding: space.md, gap: space.md }}>
+      <ScrollView contentContainerStyle={[contentStyle(L, 'reading'), { paddingVertical: L.pad, gap: space.md }]}>
         <Card>
           <SectionHeader title="This monitor" />
           {/* ⚠️ NAME THE BOARD, ALWAYS. This card used to show a version and an
@@ -481,8 +485,16 @@ export default function FirmwareScreen() {
               // The board predates the OTA characteristic. Not an error.
               <>
                 <Body>This monitor's firmware is too old to update over the air.</Body>
-                <Caption>Flash it once over USB and later updates can go wirelessly:</Caption>
-                <Caption>  git pull && pio run -t upload</Caption>
+                {/* E46 (spec A.8.12): the build command is for whoever has the firmware repository, so it shows
+                    only in a development build or with Developer Mode unlocked. */}
+                {__DEV__ || devModeUnlocked() ? (
+                  <>
+                    <Caption>Flash it once over USB and later updates can go wirelessly:</Caption>
+                    <Caption>  git pull && pio run -t upload</Caption>
+                  </>
+                ) : (
+                  <Caption>Flash it once over USB and later updates can go wirelessly.</Caption>
+                )}
               </>
             ) : !live ? (
               <Body dim>Connect to the monitor to install this update.</Body>
