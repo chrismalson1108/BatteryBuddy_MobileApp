@@ -9,7 +9,7 @@
  * voltage. Never iPeak, which crankFormula falls back to when iAtVmin is null (crankShown.ts): on v1 firmware there is
  * no same-instant pair, and the summary then has no current at all.
  */
-import { fmtWhen } from './format';
+import { fmtWhen, HOURS_AXIS_BELOW_S, YEARS_AXIS_ABOVE_S } from './format';
 import type { StartVerdict } from './startVerdict';
 
 type Unit = '%' | 'V' | 'mΩ';
@@ -40,6 +40,8 @@ export function trendSummary(o: {
   const t1 = Math.max(...all.map((p) => p.t));
   const spanS = t1 - t0;
   const when = (t: number) => fmtWhen(t, 'axis', { spanS });
+  // The preposition the axis label takes: "at 1 PM" (an hours axis), "in Nov 2025" (a years axis), else "on Dec 2".
+  const prep = spanS < HOURS_AXIS_BELOW_S ? 'at' : spanS > YEARS_AXIS_ABOVE_S ? 'in' : 'on';
   const parts: string[] = [];
   parts.push(t0 === t1 ? `${o.title}, ${when(t0)}.` : `${o.title}, ${when(t0)} to ${when(t1)}.`);
   const latest = (ps: { t: number; v: number }[]) => ps.reduce((a, p) => (p.t >= a.t ? p : a), ps[0]);
@@ -50,12 +52,12 @@ export function trendSummary(o: {
     const range = fmtValue(lo, o.unit) === fmtValue(hi, o.unit)
       ? `at ${spoken(lo, o.unit)}`
       : `between ${fmtValue(lo, o.unit)} and ${spoken(hi, o.unit)}`;
-    parts.push(`${o.seriesName} ${range}, latest ${spoken(last.v, o.unit)} on ${when(last.t)}.`);
+    parts.push(`${o.seriesName} ${range}, latest ${spoken(last.v, o.unit)} ${prep} ${when(last.t)}.`);
   }
   if (marks.length) {
     const last = latest(marks);
     const name = o.marksName ?? 'marked readings';
-    parts.push(`${marks.length} ${name}, latest ${spoken(last.v, o.unit)} on ${when(last.t)}.`);
+    parts.push(`${marks.length} ${name}, latest ${spoken(last.v, o.unit)} ${prep} ${when(last.t)}.`);
   }
   for (const m of o.markers ?? []) {
     if (Number.isFinite(m.t) && m.label) parts.push(`${m.label} ${when(m.t)}.`);

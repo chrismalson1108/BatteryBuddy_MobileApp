@@ -163,7 +163,7 @@ export function Pill({ label, color, tone, filled = true, testID }: { label: str
   };
   return (
     <View testID={testID} style={{
-      paddingHorizontal: 10, paddingVertical: 3, borderRadius: lines > 1 ? 10 : radius.pill,
+      paddingHorizontal: 10, paddingVertical: 4, borderRadius: lines > 1 ? 10 : radius.pill,
       backgroundColor: filled ? tintOf(t, k) : 'transparent',
       borderWidth: filled ? 0 : 1, borderColor: fg,
     }}>

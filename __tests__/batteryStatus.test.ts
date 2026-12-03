@@ -467,6 +467,7 @@ const ui = () => ({
   theme: require('../src/ui/theme') as typeof import('../src/ui/theme'),
   vv: require('../src/domain/vehicleView') as typeof import('../src/domain/vehicleView'),
   status: require('../src/domain/batteryStatus').batteryStatus as typeof batteryStatus,
+  shown: require('../src/domain/shownCharge') as typeof import('../src/domain/shownCharge'),
 });
 
 describe('the ten A.7 fixtures, on real rows', () => {
@@ -476,9 +477,9 @@ describe('the ten A.7 fixtures, on real rows', () => {
 
   const luke = () => dec2.fleet.find((f) => f.vehicle.id === LUKE_ID);
   const corolla = () => dec2.fleet.find((f) => f.vehicle.id === COROLLA_ID);
-  const statusOf = (f: Summary, o: Partial<Parameters<ReturnType<typeof ui>['statusInputFor']>[2]> = {}, over: Partial<BatteryStatusInput> = {}) => {
+  const statusOf = (f: Summary, o: Partial<Parameters<ReturnType<typeof ui>['statusInputFor']>[2]> = {}) => {
     const { statusInputFor, theme, status } = ui();
-    const input = { ...statusInputFor(theme.lightTheme, f, { nowS: NOW, alerts: [], alertsCheckedAtS: null, ...o }), ...over };
+    const input = statusInputFor(theme.lightTheme, f, { nowS: NOW, alerts: [], alertsCheckedAtS: null, ...o });
     return { input, s: status(input) };
   };
 
@@ -529,8 +530,22 @@ describe('the ten A.7 fixtures, on real rows', () => {
   it('5. live 45 % beside a stored 80 % -> R7c (the status follows the dial the screen prints)', () => {
     const { input: stored } = statusOf(corolla());
     expect(Math.round(stored.charge01! * 100)).toBe(80);
-    // While live, the vehicle screen passes the figure its gauge prints: a firm count, no rest, no range.
-    const { s } = statusOf(corolla(), {}, { charge01: 0.45, chargeWide: false, chargeFromRest: false, chargeAgeHint: null });
+    // While live, the vehicle screen passes the figure its gauge prints (shownChargeFigure with the live inputs). Here:
+    // a live parked frame of 12.28 V at the Corolla's own last temperature, the phone watching since the log's end, so
+    // the stop is the logged one, 23 h back. Nothing else of the summary is changed.
+    const f = corolla();
+    const { shown, theme, vv } = ui();
+    const live = {
+      socState: null, board: null,
+      reading: { epochS: NOW - 30, volts: 12.28, amps: -0.03, tempC: f.lastSample.temp_c },
+      engine: { sinceS: f.chargeInputs.stop.asOfS, lastEngineS: null },
+    };
+    const charge = shown.shownChargeFigure(f, NOW, live);
+    expect(charge.kind).toBe('voltage');
+    const dial = vv.gaugeView(charge.q);
+    expect(theme.shownFraction(vv.plainFigure(dial.label), dial.value01)).toBe(0.45);
+    const { input, s } = statusOf(f, { charge });
+    expect(input).toMatchObject({ charge01: 0.45, chargeWide: false, chargeFromRest: false, chargeAgeHint: null });
     expect(s).toMatchObject({ rule: 'R7c', tone: 'bad', headline: 'Charge is low', detail: 'Drive or charge it soon' });
   });
 
@@ -543,9 +558,15 @@ describe('the ten A.7 fixtures, on real rows', () => {
   });
 
   it('7. a last rest 3 days ago at 40 %, driven since -> R7b, "Charge was low at the last rest"', () => {
-    const hint = 'last rest, 3 days ago · has been driven since';
-    const { s } = statusOf(luke(), {}, { charge01: 0.4, chargeWide: false, chargeFromRest: true, chargeAgeHint: hint });
-    expect(s).toMatchObject({ rule: 'R7b', tone: 'watch', headline: 'Charge was low at the last rest', detail: `Drive or charge it soon · ${hint}` });
+    // Luke's real summary with its last rest moved: 3 days back, 12.16 V at its own 18.7 °C (40 % on the flooded
+    // curve), driven since, and no older rest behind it. Its board count is already withheld and its newest row is a
+    // charging 14.1 V, so nothing outranks the rest; statusInputFor derives the rest, its hint and its tier.
+    const f = luke();
+    const moved = { ...f, lastRest: { ...f.lastRest, epochS: NOW - 3 * 86400, volts: 12.16, drivenSince: true, prior: null } };
+    const { input, s } = statusOf(moved);
+    expect(input).toMatchObject({ charge01: 0.4, chargeWide: false, chargeFromRest: true });
+    expect(input.chargeAgeHint).toMatch(/^last rest, 3 days ago · has been driven since/);
+    expect(s).toMatchObject({ rule: 'R7b', tone: 'watch', headline: 'Charge was low at the last rest', detail: `Drive or charge it soon · ${input.chargeAgeHint}` });
   });
 
   it('9. good health last measured 20 days ago, data from today -> R13b', () => {

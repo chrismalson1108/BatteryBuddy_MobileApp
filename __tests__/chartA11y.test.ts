@@ -75,6 +75,19 @@ describe('trendSummary', () => {
       .toBe('State of health: no reading firm enough to plot yet.');
   });
 
+  it('the latest point takes the preposition its axis label needs: "at 1 PM", "on Nov 3", "in Dec 2027"', () => {
+    const hours = trendSummary({ title: 'Live voltage', unit: 'V', points: [{ t: T0, v: 12.6 }, { t: T0 + 5 * 3600, v: 12.4 }], seriesName: 'Voltage', marks: [{ t: T0 + 1800, v: 12.55 }, { t: T0 + 3600, v: 12.5 }], marksName: 'checks' });
+    const h = (t: number) => fmtWhen(t, 'axis', { spanS: 5 * 3600 });
+    expect(h(T0 + 5 * 3600)).toMatch(/^\d{1,2} (AM|PM)$/);
+    expect(hours).toContain(`latest 12.40 volts at ${h(T0 + 5 * 3600)}.`);
+    expect(hours).toContain(`2 checks, latest 12.50 volts at ${h(T0 + 3600)}.`);
+    expect(hours).not.toMatch(/ on \d{1,2} (AM|PM)/);
+    const days = trendSummary({ title: 'State of charge', unit: '%', points: [{ t: T0, v: 80 }, { t: T0 + 2 * DAY, v: 79 }], seriesName: 'Estimate' });
+    expect(days).toContain(`latest 79 percent on ${fmtWhen(T0 + 2 * DAY, 'axis', { spanS: 2 * DAY })}.`);
+    const years = trendSummary({ title: 'Resistance', unit: 'mΩ', points: [{ t: T0, v: 4.9 }, { t: T0 + 400 * DAY, v: 5.3 }], seriesName: 'Resistance' });
+    expect(years).toContain(`latest 5.3 milliohms in ${fmtWhen(T0 + 400 * DAY, 'axis', { spanS: 400 * DAY })}.`);
+  });
+
   it('a flat series reads "at", not "between 80 and 80"', () => {
     const s = trendSummary({ title: 'State of charge', unit: '%', points: [{ t: T0, v: 80.2 }, { t: T0 + DAY, v: 79.8 }], seriesName: 'Estimate' });
     expect(s).toContain('Estimate at 80 percent, latest 80 percent');

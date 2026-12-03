@@ -11,9 +11,9 @@ export type WhenStyle = 'axis' | 'day' | 'dayTime' | 'full';
 
 const DAY_S = 86_400;
 /** Under this span an axis is labelled by the hour ("7 PM"). */
-const HOURS_AXIS_BELOW_S = 2 * DAY_S;
+export const HOURS_AXIS_BELOW_S = 2 * DAY_S;
 /** Over this span an axis is labelled by month and year ("Nov 2025"). */
-const YEARS_AXIS_ABOVE_S = 300 * DAY_S;
+export const YEARS_AXIS_ABOVE_S = 300 * DAY_S;
 
 /**
  * ICU puts a narrow no-break space (U+202F) before "AM"/"PM" in some runtimes and not in others (Node's ICU against

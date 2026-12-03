@@ -116,8 +116,9 @@ describe('Columns', () => {
 
 /* ------------------------------------------------------------------ StatusLine */
 
+const THEMES: readonly ['light' | 'dark', Theme][] = [['light', lightTheme], ['dark', darkTheme as unknown as Theme]];
+
 describe('StatusLine', () => {
-  const THEMES: readonly ['light' | 'dark', Theme][] = [['light', lightTheme], ['dark', darkTheme as unknown as Theme]];
 
   it.each(THEMES)('%s: tinted never uses textFaint; the strip is the tone\'s tint, radius 12, padding 12; the headline is the tone\'s text', async (mode, t) => {
     if (mode === 'dark') darkMode();
@@ -201,6 +202,8 @@ describe('Pill', () => {
     expect(box('Lost')).toMatchObject({ backgroundColor: 'transparent', borderWidth: 1, borderColor: lightTheme.badText });
     expect(label('Weak').props.numberOfLines).toBe(2);
     expect(box('Weak').borderRadius).toBe(999);
+    // B.3 does not change a pill's padding: today's 10 x 4.
+    expect(box('Weak')).toMatchObject({ paddingHorizontal: 10, paddingVertical: 4 });
     // Two lines: a tag, not a squashed capsule.
     await act(async () => { label('Weak').props.onTextLayout({ nativeEvent: { lines: [{}, {}] } }); });
     expect(box('Weak').borderRadius).toBe(10);
@@ -275,12 +278,15 @@ describe('Disclosure', () => {
 });
 
 describe('Notice', () => {
-  it.each(['good', 'watch', 'bad', 'neutral'] as const)('%s: the tone\'s tint, its text shade, a body in textDim, never textFaint', async (tone) => {
+  // Both themes: the documented contrast failure (textFaint on watchTint, 3.92:1) is a dark-mode one (spec A.4.2, B.2).
+  const CASES = (['good', 'watch', 'bad', 'neutral'] as const).flatMap((tone) => THEMES.map(([mode, t]) => [tone, mode, t] as const));
+  it.each(CASES)('%s, %s: the tone\'s tint, its text shade, a body in textDim, never textFaint', async (tone, mode, t) => {
+    if (mode === 'dark') darkMode();
     const r = await render(<Notice tone={tone} title="Resistance rose" testID="n">Check that the terminals are clean and tight.</Notice>);
-    expect(flat(host(r, 'n').props.style).backgroundColor).toBe(tintOf(lightTheme, tone));
+    expect(flat(host(r, 'n').props.style).backgroundColor).toBe(tintOf(t, tone));
     const colors = textNodes(r).map((n) => flat(n.props.style).color);
-    expect(colors).toEqual([toneText(lightTheme, tone), lightTheme.textDim]);
-    expect(colors).not.toContain(lightTheme.textFaint);
+    expect(colors).toEqual([toneText(t, tone), t.textDim]);
+    expect(colors).not.toContain(t.textFaint);
     expect(r.root.findByType(Glyph).props.name).toBe(GLYPH_FOR_TONE[tone]);
     expect(flat(textNodes(r)[1].props.style).maxWidth).toBe(MEASURE);
   });
