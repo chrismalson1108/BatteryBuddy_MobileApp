@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ScrollView, View, Text, TextInput, Pressable, Alert, KeyboardAvoidingView, Platform } from 'react-native';
-import { useLocalSearchParams } from 'expo-router';
+import { ScrollView, View, Text, TextInput, Pressable, Alert } from 'react-native';
+import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { useRouter } from '../ui/nav';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -20,10 +20,28 @@ import { SAME_RATING_TEXT, commissionInstalledAt, sameRatingAsOutgoing } from '.
 import { commissionOfferPath, wifiSetupOffer } from '../domain/wifiUplink';
 import { dismissWifiPrompt, rememberBoardWifi } from '../state/boardWifi';
 import type { WifiLink } from '../device/contract';
-import { Body, Button, Caption, Card, Divider, Heading, Pill, Row, Screen, SectionHeader, Title } from '../ui/components';
+import {
+  Body, Button, Caption, Card, ChoiceChips, Disclosure, Divider, Heading, MAX_FONT_SCALE, Row, Screen, SectionHeader, Title,
+} from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
+import { SetupSheet, useSheetColumn } from '../ui/setup/sheet';
+import { StepStrip } from '../ui/setup/StepStrip';
 
 type Step = 'vehicle' | 'battery' | 'details' | 'confirm';
+
+/** The step strip's word for each step (spec A.8.11: "Vehicle · Battery · Details"). */
+const STEP_LABEL: Record<Step, string> = { vehicle: 'Vehicle', battery: 'Battery', details: 'Details', confirm: 'Confirm' };
+
+const CHEMISTRY_CHOICES = [Chemistry.Flooded, Chemistry.AGM, Chemistry.EFB, Chemistry.Gel].map((c) => ({ value: c, label: CHEMISTRY_LABEL[c] }));
+const STANDARD_CHOICES: readonly { value: RatingStandard | 'none'; label: string }[] = [
+  { value: 'none', label: 'Not stated' }, ...RATING_STANDARD_CHOICES.map((sd) => ({ value: sd, label: sd })),
+];
+const CCA_SOURCE_CHOICES = [{ value: 'label', label: 'Read off the label' }, { value: 'own', label: 'My own figure' }] as const;
+/** A typed year, or null: "20l9" is not a year, and NaN must never reach the vehicles table. */
+const yearOrNull = (y: string): number | null => {
+  const n = Number(y.trim());
+  return y.trim() && Number.isInteger(n) ? n : null;
+};
 
 const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const THIS_YEAR = new Date().getFullYear();
@@ -43,22 +61,32 @@ function specNames(h: { groupSize: unknown; cca: unknown; ah: unknown; chemistry
 
 export default function CommissionScreen() {
   const t = useTheme();
+  // E46 (spec A.8.11): the discard guard sets this sheet's own options; nothing but setOptions is called on it.
+  const nav = useNavigation();
+  // The wifi step's column (the form's is SetupSheet's): content <= 560, measured from the sheet (spec A.3.1).
+  const sheet = useSheetColumn();
   const router = useRouter();
-  const params = useLocalSearchParams<{ vehicleId?: string; deviceId?: string; replace?: string }>();
+  // `step: 'vehicle'` with an existing vehicle opens its details, pre-filled, to edit (spec A.8.11).
+  const params = useLocalSearchParams<{ vehicleId?: string; deviceId?: string; replace?: string; step?: string }>();
   // ⚠️ A SELECTOR, NOT A BARE CALL. The bare form subscribes to the whole
   // store, and while connected the store changes twice a second (telemetry,
   // liveSoc) - so every frame re-rendered a form the user is typing into
   // (appA:APP-09 item 3). useShallow re-renders only when one of these four
   // actually changes.
-  const { fleet, transport, activeDeviceId, refreshFleet } = useApp(useShallow((s) => ({
+  const { fleet, transport, activeDeviceId, refreshFleet, pushToCloud } = useApp(useShallow((s) => ({
     fleet: s.fleet, transport: s.transport, activeDeviceId: s.activeDeviceId, refreshFleet: s.refreshFleet,
+    pushToCloud: s.pushToCloud,
   })));
 
   const existing = fleet.find((f) => f.vehicle.id === params.vehicleId);
   const isReplacing = params.replace === '1';
   const isEditing = !!existing && !isReplacing;
+  // Edit vehicle details: the vehicle step alone, for a vehicle this device holds. Replacing a battery still starts at
+  // Battery whatever the param says.
+  const editVehicle = isEditing && params.step === 'vehicle';
+  const flow: Step[] = editVehicle ? ['vehicle'] : existing ? ['battery', 'details'] : ['vehicle', 'battery', 'details'];
 
-  const [step, setStep] = useState<Step>(existing ? 'battery' : 'vehicle');
+  const [step, setStep] = useState<Step>(existing && !editVehicle ? 'battery' : 'vehicle');
   const [saving, setSaving] = useState(false);
   // Set once the save has landed and the connected board can take WiFi: the
   // optional last step (domain/wifiUplink.wifiSetupOffer). null = no offer.
@@ -250,12 +278,12 @@ export default function CommissionScreen() {
         vehicleId = await DB.createVehicle({
           name: name.trim() || 'My vehicle',
           make: make.trim() || null, model: model.trim() || null,
-          year: year ? Number(year) : null,
+          year: yearOrNull(year),
         });
       } else if (!isReplacing) {
         await DB.updateVehicle(vehicleId, {
           name: name.trim() || 'My vehicle', make: make.trim() || null,
-          model: model.trim() || null, year: year ? Number(year) : null,
+          model: model.trim() || null, year: yearOrNull(year),
         });
       }
 
@@ -406,6 +434,59 @@ export default function CommissionScreen() {
   };
 
   /**
+   * E46 (spec A.8.11): Edit vehicle details. The existing DB.updateVehicle (it stamps updated_at, so the next push
+   * carries the rename), then refreshFleet and a push, as Archive does. Nothing about the battery or the monitor is
+   * touched, and nothing is written to the board.
+   */
+  const saveVehicle = async () => {
+    if (!existing) return;
+    setSaving(true);
+    try {
+      await DB.updateVehicle(existing.vehicle.id, {
+        name: name.trim() || 'My vehicle', make: make.trim() || null, model: model.trim() || null, year: yearOrNull(year),
+      });
+      await refreshFleet();
+      void Promise.resolve(pushToCloud?.()).catch(() => {});
+      router.back();
+    } catch (e: any) {
+      Alert.alert('Could not save', e?.message ?? String(e));
+    } finally { setSaving(false); }
+  };
+
+  // ---- the discard guard (spec A.8.11) ------------------------------------------------------------------------- //
+  // "Unsaved input" is any field that differs from what the screen opened with (a scan counts). With none, the sheet
+  // swipes down as it always has. With some, the swipe is off and the header's Cancel asks first.
+  // ⚠️ setOptions ONLY: NOT usePreventRemove / beforeRemove. Most screen tests mock expo-router with nothing but
+  // setOptions on the navigation object, and both commission renderers would crash.
+  const [opened] = useState(() => ({
+    name, make, model, year, group: group?.group ?? null, chemistry, cca, fromLabel, standard, ah, brand, installedAt,
+  }));
+  const dirty = !!scan || name !== opened.name || make !== opened.make || model !== opened.model || year !== opened.year
+    || (group?.group ?? null) !== opened.group || chemistry !== opened.chemistry || cca !== opened.cca
+    || fromLabel !== opened.fromLabel || standard !== opened.standard || ah !== opened.ah || brand !== opened.brand
+    || installedAt !== opened.installedAt;
+  const guarded = dirty && !wifiOffer;
+  useEffect(() => {
+    const cancel = () => {
+      if (!guarded) { router.back(); return; }
+      Alert.alert(isEditing ? 'Discard changes?' : 'Discard setup?', undefined, [
+        { text: 'Keep editing', style: 'cancel' },
+        { text: 'Discard', style: 'destructive', onPress: () => router.back() },
+      ]);
+    };
+    nav?.setOptions?.({
+      gestureEnabled: !guarded,
+      ...(editVehicle ? { title: 'Edit vehicle' } : null),
+      headerLeft: wifiOffer ? undefined : () => (
+        <Pressable testID="commission-cancel" onPress={cancel} accessibilityRole="button" hitSlop={8}
+          style={{ minHeight: 44, justifyContent: 'center' }}>
+          <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={{ color: t.link, fontSize: 17 }}>Cancel</Text>
+        </Pressable>
+      ),
+    });
+  }, [nav, guarded, wifiOffer, editVehicle, isEditing, router, t]);
+
+  /**
    * "Set up WiFi": the vehicle screen REPLACES this one and the setup screen
    * goes on top of it, so finishing or backing out of setup lands on the
    * vehicle - never back on a form that has already saved.
@@ -426,7 +507,8 @@ export default function CommissionScreen() {
   if (wifiOffer) {
     return (
       <Screen>
-        <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 80 }}>
+        <ScrollView onLayout={sheet.onLayout}
+          contentContainerStyle={[sheet.style, { paddingTop: space.lg, gap: space.md, paddingBottom: 80 }]}>
           <Title>Saved</Title>
           <Card>
             <Heading>{wifiOffer.configured ? 'This monitor already reports over WiFi' : 'Report over WiFi too?'}</Heading>
@@ -447,35 +529,49 @@ export default function CommissionScreen() {
     );
   }
 
+  // ---- the action row, pinned above the keyboard (spec A.8.11) ---------------------------------------------------- //
+  // [Back] on every step after the first of this flow; every value stays in this screen's state, so going back and
+  // forward again keeps it all.
+  const at = Math.max(0, flow.indexOf(step));
+  const back = at > 0 ? flow[at - 1] : null;
+  const next = at < flow.length - 1 ? flow[at + 1] : null;
+  const footer = (
+    <>
+      {back ? <Button label="Back" variant="secondary" fullWidth={false} testID="commission-back" onPress={() => setStep(back)} /> : null}
+      {editVehicle ? (
+        <Button label="Save" testID="commission-save" style={{ flex: 1 }} onPress={() => void saveVehicle()} loading={saving} />
+      ) : next ? (
+        <Button label="Next" testID="commission-next" style={{ flex: 1 }} onPress={() => setStep(next)} />
+      ) : (
+        <Button label={isEditing ? 'Save' : 'Finish setup'} testID="commission-finish" style={{ flex: 1 }} onPress={save} loading={saving} />
+      )}
+    </>
+  );
+
   return (
     <Screen>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
-        <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 80 }} keyboardShouldPersistTaps="handled">
+      <SetupSheet footer={footer} testID="commission-sheet">
 
-          <StepDots step={step} skipVehicle={!!existing} />
+          {flow.length > 1 ? <StepStrip steps={flow.map((s) => STEP_LABEL[s])} current={at} testID="commission-steps" /> : null}
 
           {step === 'vehicle' ? (
             <>
-              <Title>Which vehicle?</Title>
+              <Title>{editVehicle ? 'Vehicle details' : 'Which vehicle?'}</Title>
               <Card>
-                <Field label="Name" value={name} onChange={setName} placeholder="Daily driver" autoFocus />
+                <Field label="Name" value={name} onChange={setName} placeholder="Daily driver" autoFocus={!editVehicle} />
                 <Field label="Make" value={make} onChange={setMake} placeholder="Honda" />
                 <Field label="Model" value={model} onChange={setModel} placeholder="Civic" />
                 <Field label="Year" value={year} onChange={setYear} placeholder="2019" keyboardType="number-pad" />
               </Card>
-              <Button label="Next" onPress={() => setStep('battery')} />
             </>
           ) : null}
 
           {step === 'battery' ? (
             <>
               <Title>{isReplacing ? 'New battery' : 'Which battery?'}</Title>
-              <Body dim>
-                The fastest route is the barcode. Be aware that most battery barcodes are retail product codes and
-                do not carry the specifications — so whatever it yields, check it against the label.
-              </Body>
-
               <Button label="Scan the battery label" onPress={openScanner} />
+              {/* E46 A.9 row 51. */}
+              <Caption>Scanning is quickest. Most barcodes only identify the product, so check what we read against the label.</Caption>
 
               {scan ? (
                 <Card>
@@ -487,7 +583,7 @@ export default function CommissionScreen() {
                       the label deserve different trust, and filling fields
                       silently would present the first as the second. */}
                   {recalled ? (
-                    <Caption style={{ marginTop: space.sm, color: t.good }}>
+                    <Caption style={{ marginTop: space.sm, color: t.goodText }}>
                       Filled in from {recalled} — you have scanned this code before. Check the values below; nothing
                       here was read off the label.
                     </Caption>
@@ -499,7 +595,7 @@ export default function CommissionScreen() {
                   {looking ? (
                     <Caption style={{ marginTop: space.sm }}>Looking this code up…</Caption>
                   ) : lookupNote ? (
-                    <Caption style={{ marginTop: space.sm, color: t.good }}>{lookupNote}</Caption>
+                    <Caption style={{ marginTop: space.sm, color: t.goodText }}>{lookupNote}</Caption>
                   ) : null}
                 </Card>
               ) : null}
@@ -515,34 +611,42 @@ export default function CommissionScreen() {
                   onChangeText={setGroupQuery}
                   placeholder="Search group size or car make"
                   placeholderTextColor={t.textFaint}
+                  maxFontSizeMultiplier={MAX_FONT_SCALE}
                   style={{
-                    backgroundColor: t.surfaceAlt, borderRadius: radius.md, padding: space.md,
-                    color: t.text, fontSize: 15, marginBottom: space.sm,
+                    backgroundColor: t.surfaceAlt, borderRadius: radius.md, padding: space.md, minHeight: 44,
+                    color: t.text, fontSize: 16, marginBottom: space.sm,
                   }}
                 />
-                {results.map((g) => (
-                  <Pressable
-                    key={g.group}
-                    onPress={() => { setGroup(g); applyGroup(g); }}
-                    style={{
-                      padding: space.md, borderRadius: radius.md, marginBottom: 6,
-                      backgroundColor: group?.group === g.group ? t.accent + '22' : 'transparent',
-                      borderWidth: 1, borderColor: group?.group === g.group ? t.accent : t.border,
-                    }}
-                  >
-                    <Row style={{ justifyContent: 'space-between' }}>
-                      <Text style={[T.heading, { color: t.text }]}>
-                        {g.group}{g.aka ? ` · ${g.aka.join('/')}` : ''}
-                      </Text>
-                      <Caption>{g.ccaMin}–{g.ccaMax} CCA</Caption>
-                    </Row>
-                    <Caption>{g.common}</Caption>
-                  </Pressable>
-                ))}
+                {results.map((g) => {
+                  const sel = group?.group === g.group;
+                  return (
+                    <Pressable
+                      key={g.group}
+                      testID={`commission-group-${g.group}`}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected: sel }}
+                      onPress={() => { setGroup(g); applyGroup(g); }}
+                      style={{
+                        minHeight: 44, padding: space.md, borderRadius: radius.md, marginBottom: 6,
+                        backgroundColor: sel ? t.goodTint : 'transparent',
+                        borderWidth: 1, borderColor: sel ? t.goodText : t.border,
+                      }}
+                    >
+                      <Row style={{ justifyContent: 'space-between' }}>
+                        <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.heading, { color: sel ? t.goodText : t.text }]}>
+                          {g.group}{g.aka ? ` · ${g.aka.join('/')}` : ''}
+                        </Text>
+                        <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.caption, { color: t.textDim }]}>{g.ccaMin}–{g.ccaMax} CCA</Text>
+                      </Row>
+                      <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.caption, { color: t.textDim }]}>{g.common}</Text>
+                    </Pressable>
+                  );
+                })}
               </Card>
 
-              <Button label="Next" onPress={() => setStep('details')} />
-              <Button label="Skip — enter details myself" variant="ghost" onPress={() => setStep('details')} />
+              {!group && !scan ? (
+                <Button label="Enter details myself" variant="ghost" onPress={() => setStep('details')} />
+              ) : null}
             </>
           ) : null}
 
@@ -554,28 +658,19 @@ export default function CommissionScreen() {
                 capacity is what the charge estimate counts into.
               </Body>
 
-              <Card>
+              <Card style={{ gap: space.sm }}>
                 <Caption>Type</Caption>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6, marginBottom: space.md }}>
-                  {[Chemistry.Flooded, Chemistry.AGM, Chemistry.EFB, Chemistry.Gel].map((c) => (
-                    <Pressable
-                      key={c}
-                      onPress={() => setChemistry(c)}
-                      style={{
-                        paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.pill,
-                        backgroundColor: chemistry === c ? t.accent : t.surfaceAlt,
-                      }}
-                    >
-                      <Text style={[T.caption, { color: chemistry === c ? '#fff' : t.textDim, fontWeight: '600' }]}>
-                        {CHEMISTRY_LABEL[c]}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-                <Caption style={{ marginBottom: space.md }}>
-                  This is not cosmetic — an AGM battery rests about 0.15 V higher than a flooded one at the same
-                  charge, so the wrong setting reads roughly 10–15% low all the time.
-                </Caption>
+                <ChoiceChips testID="commission-chem" accessibilityLabel="Battery type" options={CHEMISTRY_CHOICES}
+                  value={chemistry} onChange={(c) => setChemistry(c)} />
+                {/* E46 A.9 row 52. ⚠️ "OFF", NOT "LOW": a flooded battery set as AGM reads low, an AGM set as flooded
+                    reads HIGH. The original sentence (which says only "low") stays one tap away, verbatim. */}
+                <Caption>Pick the type printed on the battery. The wrong type can make the charge read about 10–15% off.</Caption>
+                <Disclosure testID="commission-type-why-toggle" title="Why this matters">
+                  <Caption>
+                    This is not cosmetic — an AGM battery rests about 0.15 V higher than a flooded one at the same
+                    charge, so the wrong setting reads roughly 10–15% low all the time.
+                  </Caption>
+                </Disclosure>
 
                 {/* ⚠️ CCA IS THE ONLY FIGURE THIS SCREEN ACTUALLY NEEDS, AND IT
                     IS THE ONE PRINTED LARGEST ON EVERY LABEL. Ah asked for a
@@ -586,89 +681,24 @@ export default function CommissionScreen() {
                     The CDR's own relation is C_Ah ~= CCA / 10, so it is derived
                     unless the label says otherwise. */}
                 <Field label="Cold cranking amps (CCA)" value={cca} onChange={(v) => setCcaField(typedCca(v, fromLabel))} placeholder="650" keyboardType="number-pad" />
-                <Caption style={{ marginTop: -space.xs, marginBottom: space.sm }}>
+                <Caption style={{ marginTop: -space.sm }}>
                   On the label, usually the biggest number. Everything else can be worked out from it.
                 </Caption>
-                {/* SOH-9: where the rating came from, said plainly, and the
-                    switch that records a typed figure as read off the label. */}
-                <Row gap={6} style={{ flexWrap: 'wrap', marginBottom: space.xs }}>
-                  {([[true, 'Read off the label'], [false, 'My own figure']] as const).map(([v, label]) => (
-                    <Pressable
-                      key={label}
-                      accessibilityRole="button"
-                      accessibilityLabel={label}
-                      onPress={() => { setFromLabel(v); setCcaField((f) => relabelTyped(f, v)); }}
-                      style={{
-                        paddingHorizontal: 12, paddingVertical: 6, borderRadius: radius.pill,
-                        backgroundColor: fromLabel === v ? t.accent : t.surfaceAlt,
-                      }}
-                    >
-                      <Text style={[T.caption, { color: fromLabel === v ? '#fff' : t.textDim, fontWeight: '600' }]}>{label}</Text>
-                    </Pressable>
-                  ))}
-                </Row>
+                {/* SOH-9: where the rating came from, said plainly, beside the figure (the switch that records a typed
+                    figure as read off the label is under More details). */}
                 {cca || group ? (
-                  <Caption style={{ marginBottom: space.sm }}>
-                    {ccaSourceText(cca ? ccaField.source : 'catalog-midpoint', group)}
-                  </Caption>
+                  <Caption>{ccaSourceText(cca ? ccaField.source : 'catalog-midpoint', group)}</Caption>
                 ) : null}
                 {/* E45 (f): a replacement typed with exactly the outgoing battery's rating was probably copied from it
                     (Luke's Camry, 2026-11-16). Said beside the field; the save is not blocked. */}
                 {sameAsOutgoing ? (
-                  <Caption style={{ marginBottom: space.sm, color: t.watch }}>{SAME_RATING_TEXT}</Caption>
-                ) : null}
-                <Caption>Rating standard on the label (optional)</Caption>
-                <Row gap={6} style={{ flexWrap: 'wrap', marginTop: 4, marginBottom: space.sm }}>
-                  {([null, ...RATING_STANDARD_CHOICES] as (RatingStandard | null)[]).map((sd) => (
-                    <Pressable
-                      key={sd ?? 'none'}
-                      accessibilityRole="button"
-                      accessibilityLabel={sd ?? 'Not stated'}
-                      onPress={() => setStandard(sd)}
-                      style={{
-                        paddingHorizontal: 12, paddingVertical: 6, borderRadius: radius.pill,
-                        backgroundColor: standard === sd ? t.accent : t.surfaceAlt,
-                      }}
-                    >
-                      <Text style={[T.caption, { color: standard === sd ? '#fff' : t.textDim, fontWeight: '600' }]}>{sd ?? 'Not stated'}</Text>
-                    </Pressable>
-                  ))}
-                </Row>
-                {standard && standard !== 'SAE' ? (
-                  <Caption style={{ marginBottom: space.sm }}>
-                    {standard} ratings are measured differently from SAE CCA; health compares them as if SAE, with no
-                    conversion, and says so.
-                  </Caption>
-                ) : null}
-
-                <Pressable onPress={() => setShowMore((v) => !v)} hitSlop={8} accessibilityRole="button">
-                  <Body style={{ color: t.accent, fontWeight: '600' }}>
-                    {showMore ? 'Hide extra details' : 'Add capacity, brand and more'}
-                  </Body>
-                </Pressable>
-
-                {showMore ? (
-                  <>
-                    <Field
-                      label="Capacity (Ah)"
-                      value={ah}
-                      onChange={setAh}
-                      placeholder={cca ? String(Math.round(Number(cca) / 10)) : '60'}
-                      keyboardType="number-pad"
-                    />
-                    <Caption style={{ marginTop: -space.xs, marginBottom: space.sm }}>
-                      {cca
-                        ? `Left blank we use ${Math.round(Number(cca) / 10)} Ah, worked out from the CCA. Only enter it if the label says different.`
-                        : 'Worked out from the CCA if you leave it blank.'}
-                    </Caption>
-                    <Field label="Brand (optional)" value={brand} onChange={setBrand} placeholder="Interstate" />
-                  </>
+                  <Caption style={{ color: t.watchText }}>{SAME_RATING_TEXT}</Caption>
                 ) : null}
               </Card>
 
               <SectionHeader title="When was it installed?" />
-              <Card>
-                <Body dim style={{ marginBottom: space.md }}>
+              <Card style={{ gap: space.sm }}>
+                <Body dim>
                   Age is a real input to the health estimate — heat wears lead-acid out whether the car is driven or
                   not. If you do not know, the date code on the label is a good approximation.
                 </Body>
@@ -678,60 +708,27 @@ export default function CommissionScreen() {
                     only expressible dates were six points on a sliding scale
                     and none of them was a date anybody could read off the
                     battery. Every date code decoder in this file already
-                    yields a month and a year; the picker could not accept one. */}
-                <Caption style={{ marginBottom: space.xs }}>Month</Caption>
-                <Row gap={space.xs} style={{ flexWrap: 'wrap', marginBottom: space.md }}>
-                  {MONTH_LABELS.map((label, m) => {
-                    const sel = selMonth === m;
-                    // A battery cannot have been installed in the future.
-                    const future = selYear === THIS_YEAR && m > THIS_MONTH;
-                    return (
-                      <Pressable
-                        key={label}
-                        disabled={future}
-                        onPress={() => setMonthYear(m, selYear)}
-                        style={{
-                          paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.pill,
-                          backgroundColor: sel ? t.accent : t.surfaceAlt,
-                          opacity: future ? 0.35 : 1,
-                        }}
-                      >
-                        <Text style={[T.caption, { color: sel ? '#fff' : t.textDim, fontWeight: '600' }]}>
-                          {label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </Row>
-                <Caption style={{ marginBottom: space.xs }}>Year</Caption>
-                <Row gap={space.xs} style={{ flexWrap: 'wrap' }}>
-                  {YEAR_CHOICES.map((y) => {
-                    const sel = selYear === y;
-                    return (
-                      <Pressable
-                        key={y}
-                        onPress={() => setMonthYear(Math.min(selMonth, y === THIS_YEAR ? THIS_MONTH : 11), y)}
-                        style={{
-                          paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.pill,
-                          backgroundColor: sel ? t.accent : t.surfaceAlt,
-                        }}
-                      >
-                        <Text style={[T.caption, { color: sel ? '#fff' : t.textDim, fontWeight: '600' }]}>
-                          {y}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </Row>
+                    yields a month and a year; the picker could not accept one.
+                    A battery cannot have been installed in the future: this
+                    year's later months are not offered. */}
+                <Caption>Month</Caption>
+                <ChoiceChips testID="commission-month" accessibilityLabel="Month installed"
+                  options={MONTH_LABELS.map((label, m) => ({ value: m, label }))
+                    .filter((o) => !(selYear === THIS_YEAR && o.value > THIS_MONTH))}
+                  value={selMonth} onChange={(m) => setMonthYear(m, selYear)} />
+                <Caption>Year</Caption>
+                <ChoiceChips testID="commission-year" accessibilityLabel="Year installed"
+                  options={YEAR_CHOICES.map((y) => ({ value: y, label: String(y) }))}
+                  value={selYear} onChange={(y) => setMonthYear(Math.min(selMonth, y === THIS_YEAR ? THIS_MONTH : 11), y)} />
                 {scan?.dateCodes.length ? (
                   <>
                     <Divider />
                     <Caption>From the scanned code</Caption>
                     {scan.dateCodes.slice(0, 2).map((d, i) => (
-                      <Pressable key={i} onPress={() => setInstalledAt(dateCodeToEpoch(d))} style={{ paddingVertical: 8 }}>
+                      <Pressable key={i} onPress={() => setInstalledAt(dateCodeToEpoch(d))} style={{ paddingVertical: 8, minHeight: 44 }}>
                         <Body>
                           {new Date(d.year, d.month - 1, 1).toLocaleString('en', { month: 'long', year: 'numeric' })}
-                          {' '}<Text style={{ color: t.accent }}>use this</Text>
+                          {' '}<Text style={{ color: t.link, fontWeight: '600' }}>use this</Text>
                         </Body>
                         <Caption>{d.explanation}</Caption>
                       </Pressable>
@@ -745,11 +742,46 @@ export default function CommissionScreen() {
                 </Caption>
               </Card>
 
-              <Button label={isEditing ? 'Save' : 'Finish setup'} onPress={save} loading={saving} />
+              {/* E46 A.8.11: closed for a fresh battery. ⚠️ OPEN WHEN THERE IS SOMETHING TO SEE (the effect above):
+                  collapsing a section that already holds the user's own values hides them behind a control they have
+                  no reason to press. */}
+              <Card>
+                <Disclosure testID="commission-more-toggle" title="More details" open={showMore} onToggle={setShowMore}>
+                  <View style={{ gap: space.sm, paddingTop: space.xs }}>
+                    <Caption>Rating standard on the label (optional)</Caption>
+                    <ChoiceChips testID="commission-standard" accessibilityLabel="Rating standard"
+                      options={STANDARD_CHOICES} value={standard ?? 'none'}
+                      onChange={(sd) => setStandard(sd === 'none' ? null : sd)} />
+                    {standard && standard !== 'SAE' ? (
+                      <Caption>
+                        {standard} ratings are measured differently from SAE CCA; health compares them as if SAE, with no
+                        conversion, and says so.
+                      </Caption>
+                    ) : null}
+                    {/* SOH-9: the switch that records a typed figure as read off the label. */}
+                    <Caption>Where the CCA figure came from</Caption>
+                    <ChoiceChips testID="commission-cca-source" accessibilityLabel="Where the CCA figure came from"
+                      options={CCA_SOURCE_CHOICES} value={fromLabel ? 'label' : 'own'}
+                      onChange={(v) => { const fl = v === 'label'; setFromLabel(fl); setCcaField((f) => relabelTyped(f, fl)); }} />
+                    <Field
+                      label="Capacity (Ah)"
+                      value={ah}
+                      onChange={setAh}
+                      placeholder={cca ? String(Math.round(Number(cca) / 10)) : '60'}
+                      keyboardType="number-pad"
+                    />
+                    <Caption style={{ marginTop: -space.sm }}>
+                      {cca
+                        ? `Left blank we use ${Math.round(Number(cca) / 10)} Ah, worked out from the CCA. Only enter it if the label says different.`
+                        : 'Worked out from the CCA if you leave it blank.'}
+                    </Caption>
+                    <Field label="Brand (optional)" value={brand} onChange={setBrand} placeholder="Interstate" />
+                  </View>
+                </Disclosure>
+              </Card>
             </>
           ) : null}
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </SetupSheet>
     </Screen>
   );
 }
@@ -771,27 +803,13 @@ function Field({
         placeholderTextColor={t.textFaint}
         keyboardType={keyboardType}
         autoFocus={autoFocus}
+        accessibilityLabel={label}
+        maxFontSizeMultiplier={MAX_FONT_SCALE}
         style={{
-          backgroundColor: t.surfaceAlt, borderRadius: radius.md, padding: space.md,
+          backgroundColor: t.surfaceAlt, borderRadius: radius.md, padding: space.md, minHeight: 44,
           color: t.text, fontSize: 16, marginTop: 4,
         }}
       />
     </View>
-  );
-}
-
-function StepDots({ step, skipVehicle }: { step: Step; skipVehicle: boolean }) {
-  const t = useTheme();
-  const steps: Step[] = skipVehicle ? ['battery', 'details'] : ['vehicle', 'battery', 'details'];
-  const idx = steps.indexOf(step);
-  return (
-    <Row gap={6} style={{ marginBottom: space.sm }}>
-      {steps.map((s, i) => (
-        <View key={s} style={{
-          flex: 1, height: 4, borderRadius: 2,
-          backgroundColor: i <= idx ? t.accent : t.surfaceAlt,
-        }} />
-      ))}
-    </Row>
   );
 }
