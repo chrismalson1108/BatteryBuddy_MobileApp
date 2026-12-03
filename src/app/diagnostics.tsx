@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { socStateForBattery } from '../domain/shownCharge';
-import { ScrollView, View, Text, TextInput, Pressable, Alert } from 'react-native';
+import { ScrollView, View, Text, TextInput, Pressable, Alert, type ViewStyle } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { useRouter } from '../ui/nav';
 
@@ -39,7 +39,7 @@ import { heapFragmentation, trimLabel } from '../domain/statusExt';
 import { recordCalibrationAfterCommand } from '../lib/calibrationSnapshot';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, SectionRow, Sparkline, Stat, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
-import { CONTENT_MAX, contentStyle, useLayout } from '../ui/layout';
+import { CONTENT_MAX, contentStyle, useLayout, type Layout } from '../ui/layout';
 import { MeasuredWidth } from '../ui/measure';
 import { DriveElsewhereNote } from '../ui/DriveElsewhereNote';
 
@@ -67,13 +67,23 @@ const RESET_CAPTION: Record<number, string> = {
     + 'connection at the terminal.',
 };
 
+/**
+ * A guard screen (no monitor, wrong monitor) is a reading column: today's 24 pt padding at compact, the layout's pad
+ * where that is wider, and a cap of 680 + 2 x that pad (spec D.1 item 5, A.8.12: padding from L).
+ */
+function guardStyle(L: Layout): ViewStyle {
+  const gp = Math.max(space.xl, L.pad);
+  return { width: '100%', maxWidth: CONTENT_MAX.reading + 2 * gp, alignSelf: 'center', padding: gp };
+}
+
 /** The Reboot confirmation (E46 spec A.8.12, copy row 58). */
 export const REBOOT_CONFIRM_TITLE = 'Restart the monitor?';
 export const REBOOT_CONFIRM_BODY = 'It drops the connection for about 15 seconds.';
 
 /**
- * Setup changes still open: not retracted, an interval with no end. Everything from their start on is left out of
- * the figures that depend on them, so the closed Research tools row says so.
+ * Setup changes still open: not retracted, an interval with no end. Current, charge and crank resistance from their
+ * start on are left out (DQ_POLICY's purposes for GROUND_TEST and INSTALL_CHANGE), so the closed Research tools row
+ * says so.
  */
 export function openSetupChanges(annotations: readonly DqAnnotation[] | null): number {
   return (annotations ?? []).filter((a) => SETUP_LIST_KINDS.includes(a.kind) && a.retracted_at == null && a.to_s == null
@@ -93,9 +103,14 @@ function ResearchTools({ openSetupChanges: openN, children }: { openSetupChanges
         testID="diagnostics-research-toggle"
         title="Research tools"
         summary={openN > 0
-          ? `${openN} setup change${openN === 1 ? '' : 's'} still open: everything from ${openN === 1 ? 'its' : 'each one\'s'} start on is left out until it is marked ended`
+          // Only GROUND_TEST and INSTALL_CHANGE can be open (a calibration step is a point), and DQ_POLICY gives both the
+          // same purposes: current, charge, crank resistance (and the trend boundary). Resting voltage, temperature and
+          // absolute voltage from that time are still used, so the row names only what is left out.
+          ? `${openN} setup change${openN === 1 ? '' : 's'} still open: current, charge and crank resistance from `
+            + `${openN === 1 ? 'its' : 'each one\'s'} start on are left out until ${openN === 1 ? 'it is' : 'they are'} marked ended`
           : 'Setup changes and reference temperatures'}
-        summaryColor={openN > 0 ? t.watch : undefined}
+        // Coloured text is always a *Text token (spec A.4.2): light-mode watch is a fill, 2.49:1 on white.
+        summaryColor={openN > 0 ? t.watchText : undefined}
         open={open}
         onToggle={() => setOpen((o) => !o)}
       />
@@ -321,7 +336,7 @@ export default function DiagnosticsScreen() {
   if (!transport) {
     return (
       <Screen>
-        <View style={{ width: '100%', maxWidth: CONTENT_MAX.reading + 2 * space.xl, alignSelf: 'center', padding: space.xl }}>
+        <View style={guardStyle(L)}>
           <Body dim>Not connected to a monitor. Connect from a vehicle screen to see live diagnostics.</Body>
         </View>
       </Screen>

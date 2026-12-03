@@ -47,10 +47,11 @@ jest.mock('expo-file-system', () => ({}));
 jest.mock('expo-sharing', () => ({}));
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 
-import { Alert } from 'react-native';
+import { Alert, StyleSheet } from 'react-native';
 import * as DB from '../src/db';
 import { Command } from '../src/device/contract';
 import { Pill } from '../src/ui/components';
+import { lightTheme } from '../src/ui/theme';
 import type { DqAnnotation } from '../src/domain/dataQuality';
 import { FIX, fixtureStore, resetFixture, seedDatabase } from '../test-utils/storeFixture';
 import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
@@ -148,6 +149,11 @@ describe('Reboot asks first (spec A.8.12, copy row 58)', () => {
   test('dismissing the dialog without a choice sends nothing', async () => {
     const { tree } = await render();
     await pressReboot(tree);
+    // The dialog is not dismissable from outside (Android back or a tap outside): no `cancelable: true`. And if it
+    // ever is, its onDismiss must not send the reboot.
+    const opts = alertSpy.mock.calls[0][3] as { cancelable?: boolean; onDismiss?: () => void } | undefined;
+    expect(opts?.cancelable).not.toBe(true);
+    if (opts?.onDismiss) await act(async () => { opts.onDismiss!(); });
     await settle();
     expect(rebootSent()).toBe(0);
   });
@@ -230,8 +236,16 @@ describe('Research tools (spec A.8.12, C.8)', () => {
       expect(await DB.upsertAnnotation(r as DqAnnotation)).toBe(true);
     }
     try {
-      const { text } = await render();
-      expect(text()).toContain('1 setup change still open: everything from its start on is left out until it is marked ended');
+      const { tree, text } = await render();
+      // Only what DQ_POLICY excludes for an open GROUND_TEST / INSTALL_CHANGE: current, charge, crank resistance.
+      expect(text()).toContain('1 setup change still open: current, charge and crank resistance from its start on are '
+        + 'left out until it is marked ended');
+      expect(text()).not.toContain('everything from its start on');
+      // Amber TEXT is the watchText token, never the watch fill (spec A.4.2; the test renders the light theme).
+      const summary = tree.root.findAll((n) => (n.type as unknown) === 'Text' && typeof n.props?.children === 'string'
+        && (n.props.children as string).startsWith('1 setup change still open'))[0];
+      expect(summary).toBeDefined();
+      expect(StyleSheet.flatten(summary.props.style).color).toBe(lightTheme.watchText);
     } finally {
       // Leave the shared database with nothing open, as the other tests expect it.
       // eslint-disable-next-line no-await-in-loop

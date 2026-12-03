@@ -216,10 +216,16 @@ describe('the caps at 1032 (the 13" iPad Pro, portrait)', () => {
   });
 
   test('Developer: the status strip and calibration panel keep to the detail width; the terminal is full width', async () => {
+    const DEV: ScreenCase = { name: 'Developer', kind: 'detail', route: '../src/app/developer' };
+    const at390 = testIDs(await renderAt(DEV, 390));
+    expect(at390.size).toBeGreaterThan(0);
     for (const w of QA_WIDTHS) {
       // eslint-disable-next-line no-await-in-loop
-      const tree = await renderAt({ name: 'Developer', kind: 'detail', route: '../src/app/developer' }, w);
+      const tree = await renderAt(DEV, w);
       const L = layoutFor(w, HEIGHT[w]);
+      // D.1 item 1: every testID it has at 390 is still there at this width.
+      const ids = testIDs(tree);
+      expect([w, [...at390].filter((id) => !ids.has(id))]).toEqual([w, []]);
       const strip = flat(tree.root.findAll((n) => n.props?.testID === 'dev-status')[0].props.style);
       // The strip's bar spans the window; its content is the detail column, centred.
       expect([w, w - 2 * strip.paddingHorizontal]).toEqual([w, L.contentWidth('detail')]);
@@ -245,7 +251,11 @@ describe('the caps at 1032 (the 13" iPad Pro, portrait)', () => {
       const S = require(route).default;
       // eslint-disable-next-line no-await-in-loop
       const tree = await render(<S />);
-      const capped = tree.root.findAll((n) => flat(n.props?.style).maxWidth === CONTENT_MAX.reading + 48);
+      // D.1 item 5: 680 + 2 x pad, with the pad never below today's 24 (so 744 at 1032, where the pad is 32).
+      const gp = Math.max(24, layoutFor(1032, 1376).pad);
+      expect(CONTENT_MAX.reading + 2 * gp).toBe(744);
+      const capped = tree.root.findAll((n) => flat(n.props?.style).maxWidth === CONTENT_MAX.reading + 2 * gp
+        && flat(n.props?.style).padding === gp);
       expect([route, capped.length > 0]).toEqual([route, true]);
     }
   });
@@ -322,5 +332,20 @@ describe('a disclosure stays open across a breakpoint (no remount)', () => {
     expect(tree.root.findAll((n) => n.props?.testID === 'setup-from').length).toBeGreaterThan(0);
     const toggle = tree.root.findAll((n) => n.props?.testID === 'diagnostics-research-toggle' && n.props?.accessibilityState)[0];
     expect(toggle.props.accessibilityState.expanded).toBe(true);
+  });
+
+  test('Rests: "How this works" opened at 744 is still open at 1032', async () => {
+    const tree = await renderAt(CASES[4], 744);
+    const toggle = () => tree.root.findAll((n) => n.props?.testID === 'rests-how-toggle' && n.props?.accessibilityState)[0];
+    expect(toggle()).toBeDefined();
+    expect(toggle().props.accessibilityState.expanded).toBe(false);
+    await act(async () => { toggle().props.onPress(); });
+    await settle();
+    expect(toggle().props.accessibilityState.expanded).toBe(true);
+    await act(async () => { setWindow(1032, 1376); });
+    await settle();
+    expect(container(tree).maxWidth).toBe(1024);
+    expect(toggle().props.accessibilityState.expanded).toBe(true);
+    expect(textOf(tree.toJSON())).toContain('The monitor predicts the resting voltage 65 minutes after the car stops.');
   });
 });

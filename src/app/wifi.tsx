@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, TextInput, View } from 'react-native';
+import { Alert, Pressable, ScrollView, TextInput, View, type ViewStyle } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -21,7 +21,7 @@ import {
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader } from '../ui/components';
 import { LockIcon } from '../ui/icons';
 import { radius, space, useTheme } from '../ui/theme';
-import { CONTENT_MAX, contentStyle, useLayout } from '../ui/layout';
+import { CONTENT_MAX, contentStyle, useLayout, type Layout } from '../ui/layout';
 
 /**
  * WiFi setup for a board running the wifi16 build (firmware 0.35.0+).
@@ -44,6 +44,15 @@ import { CONTENT_MAX, contentStyle, useLayout } from '../ui/layout';
  * Every rule a non-engineer needs is on the screen: what WiFi costs the
  * battery, when it pauses, and that the password crosses Bluetooth in clear.
  */
+/**
+ * A guard screen (no monitor, wrong monitor) is a reading column: today's 24 pt padding at compact, the layout's pad
+ * where that is wider, and a cap of 680 + 2 x that pad (spec D.1 item 5, A.8.12: padding from L).
+ */
+function guardStyle(L: Layout): ViewStyle {
+  const gp = Math.max(space.xl, L.pad);
+  return { width: '100%', maxWidth: CONTENT_MAX.reading + 2 * gp, alignSelf: 'center', padding: gp };
+}
+
 export default function WifiScreen() {
   const t = useTheme();
   // E46 (spec A.8.12): the reading width, with the padding from the layout (it was 12 here).
@@ -186,7 +195,7 @@ export default function WifiScreen() {
   if (!live) {
     return (
       <Screen>
-        <View style={{ width: '100%', maxWidth: CONTENT_MAX.reading + 2 * space.xl, alignSelf: 'center', padding: space.xl, gap: space.md }}>
+        <View style={[guardStyle(L), { gap: space.md }]}>
           <Heading>Connect to the monitor first</Heading>
           <Body dim>
             WiFi is set up over Bluetooth, so the phone has to be beside the car and connected. Open the vehicle,
@@ -199,7 +208,7 @@ export default function WifiScreen() {
   if (wrongBoard) {
     return (
       <Screen>
-        <View style={{ width: '100%', maxWidth: CONTENT_MAX.reading + 2 * space.xl, alignSelf: 'center', padding: space.xl, gap: space.md }}>
+        <View style={[guardStyle(L), { gap: space.md }]}>
           <Heading>A different monitor is connected</Heading>
           <Body dim>
             This page was opened for {deviceId}, but the phone is connected to {activeDeviceId}. Setting up WiFi now
