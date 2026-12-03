@@ -72,4 +72,18 @@ describe('zone labels go to the end that hides less data', () => {
     expect(zonePlacement('Wearing below 65 %', 10, 10 + 1.4 * 12 - 0.1, 34, right, lt, [])).toBeNull();
     expect(zonePlacement('Wearing below 65 %', 10, 60, 34, right, lt, [])?.boxW).toBeCloseTo(w);
   });
+
+  test('a marker line through the right-end box sends the label left; one at the left, or at neither end, does not', () => {
+    const lt = labelText(12, 1);
+    const at = (xs: number[]) => zonePlacement('Wearing below 65 %', 10, 60, 34, 318, lt, [], xs)?.side;
+    expect(at([300])).toBe('left');
+    expect(at([40])).toBe('right');
+    expect(at([170])).toBe('right');
+    // On the chart: nothing plotted in either box, a "New battery" marker near the right end.
+    const tree = render(
+      <TrendChart data={Array(20).fill(80).map((v, i) => ({ t: T0 + i * DAY, v }))} width={326} height={180} unit="%" yMin={0} yMax={100}
+        labelFont={12} bands={BANDS} markers={[{ t: T0 + 16 * DAY, label: 'New battery' }]} />);
+    expect(label(tree, 'Wearing below 65 %').props.textAnchor).toBe('start');
+    expect(label(tree, 'Replace below 46.2 %').props.textAnchor).toBe('start');
+  });
 });

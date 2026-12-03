@@ -299,12 +299,13 @@ export function trendGeometry(p: TrendInput): TrendGeometry | null {
   const winText = winEnd == null ? null
     : [`State of charge shown from ${winDay}`, `From ${winDay}`].find((s) => labelW(s, lt.charW) + 4 <= winRoom) ?? null;
 
-  // What a zone label could cover: the plotted points and the resting-reading dots.
+  // What a zone label could cover: the plotted points and the resting-reading dots; and the markers' lines, which cross it.
   const plotted = [...data.map((d) => [x(d.t), y(d.v)] as const), ...inMarks.map((m) => [x(m.t), y(m.v)] as const)];
+  const markerXs = shownMarkers.map((m) => x(m.t));
   const zones = (bands ?? []).map((b) => {
     const top = y(Math.min(b.to, hi));
     const bottom = y(Math.max(b.from, lo));
-    return { b, top, bottom, place: b.label ? zonePlacement(b.label, top, bottom, padL, padL + w, lt, plotted) : null };
+    return { b, top, bottom, place: b.label ? zonePlacement(b.label, top, bottom, padL, padL + w, lt, plotted, markerXs) : null };
   });
   const xLabels = p.dateTicks === 'auto'
     ? placeXLabels(dateTicksFor(t0, t1, w, p.minTickSpacing).map((k) => ({ x: x(k.t), label: k.label })), ax.fs, padL, padL + w)
@@ -319,17 +320,20 @@ export function trendGeometry(p: TrendInput): TrendGeometry | null {
 
 /**
  * Where a zone's label goes (A.5): at the left or the right end of the zone, whichever end's label box covers fewer
- * plotted points and marks; on a tie, the right. Null when the zone is shorter than 1.4 x the label font (hidden).
+ * plotted points and marks; on a tie, the right. A marker ("New battery") is a full-height line, so one whose x is in an
+ * end's box counts there too: its dashes ran through the label's words. Null when the zone is shorter than 1.4 x the
+ * label font (hidden).
  */
 export function zonePlacement(
   label: string, top: number, bottom: number, left: number, right: number, text: LabelText,
-  plotted: readonly (readonly [number, number])[],
+  plotted: readonly (readonly [number, number])[], markerXs: readonly number[] = [],
 ): ZonePlacement | null {
   if (bottom - top < 1.4 * text.fs) return null;
   const boxW = labelW(label, text.charW);
   const boxH = Math.min(Math.ceil(text.fs) + 4, bottom - top - 1);
   const boxY = top + 1;
-  const covered = (bx: number) => plotted.filter(([px, py]) => px >= bx && px <= bx + boxW && py >= boxY && py <= boxY + boxH).length;
+  const covered = (bx: number) => plotted.filter(([px, py]) => px >= bx && px <= bx + boxW && py >= boxY && py <= boxY + boxH).length
+    + markerXs.filter((mx) => mx >= bx && mx <= bx + boxW).length;
   const rightX = right - 2 - boxW;
   const leftX = left + 2;
   return covered(leftX) < covered(rightX)
