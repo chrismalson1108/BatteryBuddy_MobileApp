@@ -364,7 +364,8 @@ describe('NEW-2: the trips list does not call a fault or a 0.00 V capture a star
     const text = await render(<Tr />);
     expect(text).toContain('1 start with no drive');
     expect(text).toContain('They are full crank measurements either way.');
-    expect(text).toContain('2 events that were not a start');
+    // E46 A.8.5: the foot row is "records that were not a start" everywhere (was "events that were not a start").
+    expect(text).toContain('2 records that were not a start');
     expect(text).toContain('not a start - the current sensor read current flowing into the battery, a fault in the monitor');
     expect(text).toContain('not a start - the voltage fell to 0.00 V, which no battery does');
     expect(text).not.toContain('3 starts with no drive');

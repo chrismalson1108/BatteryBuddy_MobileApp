@@ -16,10 +16,12 @@ import { driveEndWords, type DriveEnd } from '../../domain/driveEnd';
 import { driveEndsFor } from '../../lib/driveEndData';
 import { looseCrankVerdict, looseStartsCaption, NOT_STARTS_CAPTION, type LooseVerdict } from '../../domain/looseStarts';
 import {
-  Body, Caption, Card, Chevron, DetailsToggle, Divider, Heading, MoreText, Pill, Row, Screen, SectionHeader, SectionRow,
+  Body, Button, Caption, Card, Chevron, DetailsToggle, Divider, GridRows, Heading, Pill, Row, Screen, SectionHeader, SectionRow, Skeleton,
 } from '../../ui/components';
+import { contentStyle, MEASURE, useLayout } from '../../ui/layout';
+import { animateLayout } from '../../ui/motion';
 import { driveExcludedText, driveNetColor, driveNetVerdict, driveNetWords } from '../../ui/driveVerdict';
-import { space, useTheme } from '../../ui/theme';
+import { space, textOn, useTheme } from '../../ui/theme';
 import { crankName } from '../../domain/crankKey';
 import { localDayKey, previousDayKey, useLocalDay } from '../../lib/clock';
 
@@ -48,6 +50,21 @@ export function whenLabel(epochS: number, today: string = localDayKey()): string
   return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${time}`;
 }
 
+/**
+ * The Drives list's day header (E46 spec A.8.5): "Today", "Yesterday", else "Mon, Nov 30" - the E36 day-relative rule
+ * whenLabel uses, from the same `today` key held as state, so a header can never say "Today" about yesterday either.
+ */
+export function dayLabel(epochS: number, today: string = localDayKey()): string {
+  const d = new Date(epochS * 1000);
+  const day = localDayKey(d.getTime());
+  if (day === today) return 'Today';
+  if (day === previousDayKey(today)) return 'Yesterday';
+  return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }).replace(/[\u202f\u00a0]/g, ' ');
+}
+
+/** "{n} odd reading(s) left out" (E46 A.9 row 37a): the count beside a drive's words, in plain words. */
+export const oddReadingsText = (n: number) => `${n} odd reading${n === 1 ? '' : 's'} left out`;
+
 type Loose = { crank: CrankEvent; deviceId: string; verdict: LooseVerdict };
 
 /**
@@ -72,6 +89,8 @@ type Loose = { crank: CrankEvent; deviceId: string; verdict: LooseVerdict };
  */
 export default function TripsScreen() {
   const t = useTheme();
+  // E46: the layout from the measured root; the list's width and its cards per row (L.listColumns) come from it.
+  const L = useLayout();
   const router = useRouter();
   const fleet = useApp((s) => s.fleet);
   // ⚠️ KEYED ON WHICH BOARDS, NOT ON THE ARRAY (W2-127, appA:APP-08 item 5).
@@ -109,7 +128,10 @@ export default function TripsScreen() {
   const endByRef = useRef<Record<string, DriveEnd>>({});
   // ⚠️ "NO DRIVES YET" ONLY ONCE A LOAD HAS SAID SO (perf/smooth-screens). Before the first load landed the empty
   // lists printed "No drives yet" over a board with 28 of them, for as long as the load took.
-  const [loaded, setLoaded] = useState(false);
+  // E46 A.6: 'failed' when the first load threw and none has landed since ("Couldn't load drives." + Try again); a
+  // reload that fails after a success keeps the list it had.
+  const [loadState, setLoaded] = useState<boolean | 'failed'>(false);
+  const loaded = loadState === true;
   // E30: the two sections below the drives start closed, as the car screen's do (E13). A closed section renders
   // nothing under its row, so up to 40 rows are not built until someone asks for them.
   const [openSections, setOpenSections] = useState<ReadonlySet<string>>(() => new Set());
@@ -182,6 +204,9 @@ export default function TripsScreen() {
       endByRef.current = endsBy;
       setEndBy(endsBy);
       setLoaded(true);
+    } catch {
+      // Only the newest load may say so, and never over a list that loaded before (stale-while-revalidate).
+      if (mine === generation.current) setLoaded((prev) => (prev === true ? prev : 'failed'));
     } finally {
       // A superseded pull still stops its spinner; the newer load's result follows.
       if (byUser) setPulling(false);
@@ -221,7 +246,7 @@ export default function TripsScreen() {
             : <Caption>{`${c.vMin.toFixed(2)} V ${verdict.start ? 'dip' : 'lowest'}  ›`}</Caption>}
         </Row>
         {/* ⚠️ THE REASON STAYS UNDER ITS ROW: the dip printed above is not a full measurement without it. */}
-        {verdict.why ? <Caption style={{ marginTop: 4, color: t.watch }}>{verdict.why}</Caption> : null}
+        {verdict.why ? <Caption style={{ marginTop: 4, color: textOn(t, t.watch) }}>{verdict.why}</Caption> : null}
       </Pressable>
     </View>
     );
@@ -229,21 +254,52 @@ export default function TripsScreen() {
   // The car screen's inset for what sits inside a drop-down (vehicle/[id].tsx, vehicle-technical): a rule down the left.
   const inset = { gap: space.md, marginLeft: space.xs, paddingLeft: space.md, borderLeftWidth: 2, borderLeftColor: t.border } as const;
 
+  // E46 A.8.5: pull-to-refresh reaches the cloud first, as on My vehicles (pushToCloud pulls as well as pushes, checks
+  // the network and never throws), then re-reads this device's log.
+  const onPull = async () => {
+    setPulling(true);
+    try { await useApp.getState().pushToCloud(); } catch { /* the re-read below still runs */ }
+    await load(true);
+  };
+  // E46 A.8.5: newest first, grouped by day under "Today" / "Yesterday" / "Mon, Nov 30"; at expanded each day's cards
+  // two per row, row-major (left then right is newer then older), so sight and VoiceOver both read in time order.
+  const days: { key: string; label: string; trips: Trip[] }[] = [];
+  for (const trip of trips) {
+    const key = localDayKey(trip.startedAt * 1000);
+    const last = days[days.length - 1];
+    if (last && last.key === key) last.trips.push(trip);
+    else days.push({ key, label: dayLabel(trip.startedAt, today), trips: [trip] });
+  }
+  const perRow = L.listColumns;
+
   return (
     <Screen>
       <ScrollView
-        contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}
-        refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => void load(true)} />}
+        contentContainerStyle={[contentStyle(L, 'dashboard'), { paddingTop: L.pad, gap: L.gap, paddingBottom: 60 }]}
+        refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => void onPull()} />}
       >
-        {!loaded ? (
-          <Card><Body dim>Loading drives…</Body></Card>
+        {loadState === false ? (
+          // E46 A.6: two static skeleton cards until the first load lands.
+          <View testID="trips-loading" style={{ gap: L.gap }}>
+            <Caption>Loading drives…</Caption>
+            <Card><Skeleton height={64} /></Card>
+            <Card><Skeleton height={64} /></Card>
+          </View>
+        ) : null}
+        {loadState === 'failed' ? (
+          <Card testID="trips-failed">
+            <Heading>Couldn't load drives.</Heading>
+            <View style={{ marginTop: space.md }}>
+              <Button label="Try again" variant="secondary" fullWidth={false} onPress={() => { void load(false); }} />
+            </View>
+          </Card>
         ) : null}
         {loaded && trips.length === 0 && loose.length === 0 ? (
           <Card>
             <Heading>No drives yet</Heading>
             <Body dim>
-              A trip appears once the monitor has seen the alternator running for a couple of
-              minutes. Bench cranks with the car going nowhere are listed separately, not as trips.
+              A drive appears after the engine has run for a couple of minutes with the monitor fitted. Engine starts
+              without a drive are listed at the bottom.
             </Body>
           </Card>
         ) : null}
@@ -253,9 +309,18 @@ export default function TripsScreen() {
             list shows no amp-hour figure; each drive's net is under its Details beside its band, with the
             calibration caveat one tap further as "About these numbers". The zeroing state and the instruction to
             zero with the vehicle cable off the busbar stay on the monitor's own screen (Diagnostics). */}
-        {trips.map((trip) => (
-          <DriveCard key={trip.id} trip={trip} bands={bandsBy[trip.id]} end={endBy[trip.id]} caveat={caveatBy[trip.id] ?? null}
-            name={names[trip.deviceId] ?? trip.deviceId} today={today} onOpen={openDrive} />
+        {days.map((d) => (
+          <View key={d.key} testID="trips-day" style={{ gap: L.gap }}>
+            <Caption testID="trips-day-header" style={{ color: t.textDim, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.7 }}>{d.label}</Caption>
+            <GridRows columns={perRow} gap={L.gap} rowTestID="trips-columns">
+              {d.trips.map((trip) => (
+                <DriveCard key={trip.id} trip={trip} bands={bandsBy[trip.id]} end={endBy[trip.id]} caveat={caveatBy[trip.id] ?? null}
+                  name={names[trip.deviceId] ?? trip.deviceId} today={today} onOpen={openDrive} fill={perRow > 1}
+                  detailsOpen={openSections.has(`drive:${trip.id}`)} caveatOpen={openSections.has(`caveat:${trip.id}`)}
+                  setOpenSections={setOpenSections} />
+              ))}
+            </GridRows>
+          </View>
         ))}
 
         {/* ⚠️ B5.5 (NEW-2): A FAULT IS NOT A START, AND THE CAPTION CLAIMS ONLY WHAT EVERY ROW BACKS. This list said
@@ -280,8 +345,8 @@ export default function TripsScreen() {
           <>
             {/* A CLOSED ROW STILL SAYS WHAT THESE ARE, in the colour each row's reason is printed in. */}
             <SectionRow testID="trips-not-starts-toggle"
-              title={`${looseNot.length} event${looseNot.length === 1 ? '' : 's'} that ${looseNot.length === 1 ? 'was' : 'were'} not a start`}
-              summary="Recorded as cranks, but not engine starts" summaryColor={t.watch}
+              title={`${looseNot.length} record${looseNot.length === 1 ? '' : 's'} that ${looseNot.length === 1 ? 'was' : 'were'} not a start`}
+              summary="Recorded by the monitor, but not engine starts" summaryColor={textOn(t, t.watch)}
               open={isOpen('notStarts')} onToggle={() => toggleSection('notStarts')} />
             {isOpen('notStarts') ? (
               <View testID="trips-not-starts" style={inset}>
@@ -308,12 +373,28 @@ export default function TripsScreen() {
  * ⚠️ Details IS NOT INSIDE THE CARD'S PRESSABLE (the fleet card's rule): a Pressable is one element to VoiceOver,
  * so a control nested in it cannot be reached. The top of the card opens the drive; the row under it opens Details.
  */
-const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name, today, onOpen }: {
+const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name, today, onOpen, fill = false, detailsOpen, caveatOpen, setOpenSections }: {
   trip: Trip; bands: TripBands | undefined; end: DriveEnd | undefined; caveat: string | null; name: string; today: string;
   onOpen: (id: string) => void;
+  /** In a row of two (expanded): fill the cell, so the cards in a row are the same height (A.8.5). */
+  fill?: boolean;
+  /**
+   * Whether this drive's Details is open, held by the screen (key `drive:{id}`). ⚠️ NOT THE CARD'S OWN STATE: the
+   * grid's rows regroup when the window crosses 900 pt, which remounts each card, and an open Details must survive a
+   * resize (E46 D.1 item 6). The setter is React's, so it is stable and the memo still holds.
+   */
+  detailsOpen: boolean;
+  /** Whether its nested "About these numbers" is open (key `caveat:{id}`), held by the screen for the same reason. */
+  caveatOpen: boolean;
+  setOpenSections: React.Dispatch<React.SetStateAction<ReadonlySet<string>>>;
 }) {
   const t = useTheme();
-  const [open, setOpen] = useState(false);
+  const open = detailsOpen;
+  const toggleKey = (key: string) => setOpenSections((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  });
   const verdict = driveNetVerdict(trip, bands);
   const color = driveNetColor(t, verdict);
   // E47: an open end's figures say so ("so far", "at least"); an ended drive's carry no label (domain/driveEnd.ts).
@@ -324,7 +405,7 @@ const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name
   const words = netWords ? `${netWords}${soFar}` : netWords;
   const excluded = driveExcludedText(bands);
   return (
-    <Card style={{ padding: 0, overflow: 'hidden' }}>
+    <Card style={fill ? { padding: 0, overflow: 'hidden', flex: 1 } : { padding: 0, overflow: 'hidden' }}>
       <Pressable onPress={() => onOpen(trip.id)}
         accessibilityRole="button"
         accessibilityLabel={`Drive on ${whenLabel(trip.startedAt, today)}, ${duration}${endWords?.status ? `, ${endWords.status.toLowerCase()}` : ''}`}
@@ -344,16 +425,17 @@ const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name
             <Row gap={space.sm} style={{ flexWrap: 'wrap' }}>
               {endWords?.status ? <Pill label={endWords.status} color={t.textDim} /> : null}
               {excluded
-                ? <Caption style={{ color: t.watch }}>{excluded}</Caption>
+                ? <Caption style={{ color: textOn(t, t.watch) }}>{excluded}</Caption>
                 : words ? <Pill label={words} color={color} /> : null}
             </Row>
           </View>
           <View style={{ paddingTop: 3 }}>
-            <DetailsToggle testID="trips-drive-details-toggle" title="Details" open={open} onPress={() => setOpen((o) => !o)} />
+            <DetailsToggle testID="trips-drive-details-toggle" title="Details" open={open} onPress={() => toggleKey(`drive:${trip.id}`)} />
           </View>
         </Row>
+        {/* E46 A.9 row 37a: the count in plain words; the Drive screen's Details say which guard refused them. */}
         {trip.flaggedSamples > 0 ? (
-          <Caption style={{ marginTop: 4 }}>{`${trip.flaggedSamples} implausible reading${trip.flaggedSamples === 1 ? '' : 's'} excluded`}</Caption>
+          <Caption style={{ marginTop: 4 }}>{oddReadingsText(trip.flaggedSamples)}</Caption>
         ) : null}
         {open ? (
           <View testID="trips-drive-details" style={{ marginTop: space.md, marginLeft: space.xs, paddingLeft: space.md, borderLeftWidth: 2, borderLeftColor: t.border }}>
@@ -381,11 +463,15 @@ const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name
                 {`${endWords.endLine(whenLabel(end.lastReadingS, today))}. Open the drive for why.`}
               </Caption>
             ) : null}
-            {/* E47: the calibration caveat that was the amber card over the list, for this drive, one tap away. */}
+            {/* E47: the calibration caveat that was the amber card over the list, for this drive, one tap away. MoreText's
+                look, but its open state is the screen's (caveatOpen), so it survives the grid regrouping at 900 pt (E46
+                A.3.1, D.1 item 6) as Details does. */}
             {caveat ? (
-              <MoreText testID="trips-drive-caveat-toggle" title="About these numbers" style={{ marginTop: space.sm }}>
-                <Caption>{caveat}</Caption>
-              </MoreText>
+              <View style={{ marginTop: space.sm }}>
+                <DetailsToggle testID="trips-drive-caveat-toggle" title="About these numbers" open={caveatOpen}
+                  onPress={() => { animateLayout(); toggleKey(`caveat:${trip.id}`); }} />
+                {caveatOpen ? <View testID="trips-drive-caveat" style={{ marginTop: space.xs, maxWidth: MEASURE }}><Caption>{caveat}</Caption></View> : null}
+              </View>
             ) : null}
           </View>
         ) : null}

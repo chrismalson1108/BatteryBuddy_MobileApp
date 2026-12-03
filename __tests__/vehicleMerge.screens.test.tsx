@@ -205,6 +205,7 @@ describe('the start history', () => {
     const text = await render(React.createElement(R('../src/app/history/[id]')));
     expect(text).toContain('These 5 starts');
     expect(text).not.toContain('not plotted');
+    expect(text).not.toMatch(/(isn't|aren't) on the chart because/);   // E46 row 38b: the Glance wording, duplicated (C.0)
   });
 
   it('a start refused on the earlier board is counted as refused, not lost', async () => {
@@ -214,6 +215,8 @@ describe('the start history', () => {
     await c.show();
     const text = await render(React.createElement(R('../src/app/history/[id]')));
     expect(text).toContain('1 start is not plotted');
+    // The positive control for the absence pins above: the Glance line is there when a start is left off.
+    expect(text).toMatch(/1 start isn't on the chart because it couldn't be measured cleanly/);
     expect(text).toContain('the health figure refuses it');
     expect(text).toContain('5 recorded starts');
   });
@@ -327,6 +330,7 @@ describe('the start history', () => {
       const text = await render(React.createElement(R('../src/app/history/[id]')));
       expect(text).toContain('These 5 starts');
       expect(text).not.toContain('not plotted');
+      expect(text).not.toMatch(/(isn't|aren't) on the chart because/);   // E46 row 38b: the Glance wording, duplicated (C.0)
     });
   });
 });

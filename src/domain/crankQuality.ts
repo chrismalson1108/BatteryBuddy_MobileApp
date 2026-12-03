@@ -113,3 +113,17 @@ export function crankVerdict(event: CrankEvent, wave: WaveformPoint[] | null | u
   const weak = isWeakCrank(event, wave);
   return { weak, sustained: weak == null ? null : crankQuality(event, wave).sustained };
 }
+
+/**
+ * The instantaneous dip that needs explaining beside a verdict already given: event.vMin when crankVerdict judged this
+ * start AND the dip went under the floor; null otherwise. The engine-start screen prints it as "The brief dip to ... is
+ * expected, and isn't judged" (E46 A.8.3), because its graph shows the dip under the 9.6 V line beside a Normal pill.
+ *
+ * ⚠️ NOT A VERDICT, AND IT CANNOT BE USED AS ONE. It is here because this file owns every comparison with
+ * CRANK_FLOOR_V (weakVerdictOneDefinition.test.ts). It returns the voltage to print, not a judgement, and it is null
+ * for every start with no verdict, so it can never stand in for a missing one - the fallback to vMin forbidden above.
+ */
+export function unjudgedDipV(event: CrankEvent, wave: WaveformPoint[] | null | undefined): number | null {
+  if (crankVerdict(event, wave).weak == null) return null;
+  return Number.isFinite(event.vMin) && event.vMin < CRANK_FLOOR_V ? event.vMin : null;
+}
