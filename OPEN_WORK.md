@@ -140,6 +140,21 @@ His screenshot: Silverback Corolla, today 2:06 PM, about 6.4 mi, 13 min, 1 start
   - End-of-life gives no verdict beside a withheld health figure (`eolGate`).
   - **Open:** the resting card's drive search stays at 14 days. Reaching the full 30 needs a log-gap rule first, or `rowsBackToLastDrive` counts a 480 h "rest" across a silent log (`screens.smoke` B4.1). For a 15-30-day rest, the card and the rests list can therefore differ.
 - **Cranking-voltage factor (D1, being built):** "Health evidence: Cranking voltage" warns on the inrush instant, which every healthy car fails, so it put an amber item on every vehicle. It is moving to the sustained voltage that `isWeakCrank` uses. This needs real-data proof that it hides no weak battery; its own PR, flagged for Chris.
+- **Build progress, 2026-12-02:**
+  - **Foundation done, each package built, adversarially reviewed and fixed:**
+    - F0, layout, theme and charts: PR #151;
+    - F1, components and status helpers: #155;
+    - P3, charts: #156;
+    - P6, expert screens: #154;
+    - D1, cranking-voltage factor: #152.
+  - **Release branch `batch/js-build-82` (4e6092a)** merges #149, F0, F1, P3, P6, D1 and E47 (#153).
+    - The `fastStartRefresh` golden was regenerated on the merged tree. Against main it changes only by the End-of-life gate and D1's factor.
+    - Gate green: 325 suites, 6,243 tests. Fingerprint 1bacf11d.
+  - **Decisions under Chris's delegation:**
+    - charts read by tap, keeping full-screen swipe-back;
+    - old v1 records keep their start verdicts;
+    - P6's prose cap and a chart's VoiceOver label go to P7.
+  - **Screen packages P1a, P1b, P2, P4 and P5** are building in parallel off the release branch.
 - **Needs Chris:**
   - delete the iPad app now;
   - decide on native build 12, so a fresh install never runs October code;
