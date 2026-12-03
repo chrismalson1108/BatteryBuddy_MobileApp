@@ -131,10 +131,12 @@ const SCREENS: { name: string; scroll: string; el: () => React.ReactElement; bef
   { name: 'Account (anonymous)', scroll: 'account-scroll', el: () => React.createElement(require('../src/app/account').default),
     before: () => { account.current = { kind: 'anonymous', userId: 'u' }; } },
   { name: 'Export', scroll: 'export-scroll', el: () => React.createElement(require('../src/app/export').default) },
+  { name: 'How', scroll: 'how-scroll', el: () => React.createElement(require('../src/app/how').default) },
 ];
 
 beforeAll(() => {
   require('../src/app/(tabs)/alerts'); require('../src/app/(tabs)/settings'); require('../src/app/account'); require('../src/app/export');
+  require('../src/app/how'); require('../src/ui/LoginScreen');
 }, 120_000);
 beforeEach(() => {
   resetFixture();
@@ -174,12 +176,61 @@ describe.each(SCREENS)('$name at the QA widths', ({ scroll, el, before }) => {
   });
 });
 
+/**
+ * Spec D.1 item 6: a disclosure opened at one width is still open after the window crosses a breakpoint. The screen is
+ * NOT unmounted between widths here, so a layout that remounted the card (a key or a parent that changes with the
+ * width) would close it.
+ */
+describe('a disclosure stays open across width changes (no remount)', () => {
+  const ORDER = [390, 744, 1032, 1376, 834, 390];
+  async function mountAt390(el: React.ReactElement): Promise<ReactTestRenderer> {
+    setWindow(390, HEIGHT[390]);
+    await act(async () => { tree = TestRenderer.create(el); });
+    await settle();
+    return tree!;
+  }
+  const toggle = (r: ReactTestRenderer, id: string) => r.root.findAll((n) => n.props?.testID === id
+    && typeof n.props?.onPress === 'function' && n.props?.accessibilityState != null)[0];
+  async function crossWidths(r: ReactTestRenderer, id: string, body: string, atWidth?: (w: number) => void) {
+    await act(async () => { toggle(r, id).props.onPress(); });
+    expect(toggle(r, id).props.accessibilityState.expanded).toBe(true);
+    for (const w of ORDER.slice(1)) {
+      // eslint-disable-next-line no-await-in-loop
+      await act(async () => { setWindow(w, HEIGHT[w]); });
+      // eslint-disable-next-line no-await-in-loop
+      await settle();
+      expect([w, toggle(r, id).props.accessibilityState.expanded]).toEqual([w, true]);
+      expect([w, r.root.findAll((n) => (n.type as unknown) === 'Text').some((n) => textOf(n).includes(body))]).toEqual([w, true]);
+      atWidth?.(w);
+    }
+  }
+
+  it('Alerts: a card\'s Details', async () => {
+    jest.spyOn(DB, 'listAlerts').mockImplementation(async () => ALERT_ROWS());
+    const r = await mountAt390(React.createElement(require('../src/app/(tabs)/alerts').default));
+    // The layout really re-rendered at each width (the buttons follow the reading width), and the card was kept.
+    const direction = () => flat(r.root.findAll((n) => n.props?.testID === 'alerts-w1-actions' && typeof n.type === 'string')[0].props.style).flexDirection ?? 'column';
+    expect(direction()).toBe('column');
+    await crossWidths(r, 'alerts-w1-body-toggle', 'A long body that explains', (w) => expect([w, direction()]).toEqual([w, w === 390 ? 'column' : 'row']));
+  });
+
+  it('Settings: Technical info and Advanced', async () => {
+    const r = await mountAt390(React.createElement(require('../src/app/(tabs)/settings').default));
+    await act(async () => { toggle(r, 'settings-advanced-toggle').props.onPress(); });
+    await crossWidths(r, 'settings-techinfo-toggle', 'simultaneous-sampling ADC');
+    expect(toggle(r, 'settings-advanced-toggle').props.accessibilityState.expanded).toBe(true);
+  });
+});
+
 describe('Login at the QA widths', () => {
-  it('its column is never wider than 440 and carries the value line; every sentence capped at 1032', async () => {
+  it('its column is never wider than 440 and carries the value line; every sentence capped at 1032; no testID lost', async () => {
+    let at390: Set<string> | null = null;
     for (const w of QA_WIDTHS) {
       setWindow(w, HEIGHT[w]);
       // eslint-disable-next-line no-await-in-loop
       const r = await render(React.createElement(require('../src/ui/LoginScreen').default));
+      const ids = testIDs(r);
+      if (w === 390) { at390 = ids; expect(ids.size).toBeGreaterThan(3); } else for (const id of at390!) expect([w, id, ids.has(id)]).toEqual([w, id, true]);
       const col = r.root.findAll((n) => n.props?.testID === 'login-column' && typeof n.type === 'string')[0];
       expect(flat(col.props.style).maxWidth).toBe(LOGIN_CARD_MAX);
       expect(LOGIN_CARD_MAX).toBeLessThanOrEqual(440);

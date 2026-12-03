@@ -6,7 +6,9 @@
  * ⚠️ NO FIXED CURRENT-OFFSET FIGURE. The spec's draft said "about ±0.2 A", which is the deprecated
  * CURRENT_OFFSET_WORST_CASE_A (domain/parasitic.ts, B3.4): the unzeroed band scales with the shunt and the temperature
  * (bands.ts currentOffsetBandA) and was 0.40-0.80 A on the unzeroed 733a. A page about what is not claimed must not
- * understate it, so it names no number; each live reading carries its own band (liveCurrentText).
+ * understate it, so it names no number; each live reading carries its own band (liveCurrentText). ⚠️ NOR DOES IT SAY
+ * ZEROING ENDS THE ERROR: a zeroed board keeps a band, (5.0 µV + s x |T - T0|) / R (bands.ts currentOffsetBandA), and
+ * currentCaveat zeroDriftCaveat tells its owner the channel still drifts with temperature.
  * Every sentence is pinned by __tests__/e46P4How.test.tsx.
  */
 import React, { useEffect } from 'react';
@@ -23,11 +25,12 @@ export const HOW_TITLE = 'How BatteryBuddy measures';
 export const HOW_ENGINE_START = 'Voltage and current are sampled at the same instant, so R = ΔV ÷ ΔI.';
 export const HOW_CHARGE = [
   'The resting voltage after the battery settles, and between rests the monitor\'s count of current in and out, which '
-    + 'drifts until the monitor is zeroed.',
+    + 'drifts over time, most of all before the monitor is zeroed.',
   'A resting reading is refused when the settling curve does not look like a battery\'s.',
 ] as const;
 export const HOW_NOT_CLAIMED = [
-  'Current readings can be off until the monitor is zeroed, by an amount that depends on the monitor and its temperature.',
+  'Current readings carry an offset that depends on the monitor and its temperature. Zeroing the monitor makes it '
+    + 'smaller; it does not remove it.',
   'A new battery\'s health starts as an early estimate, and the app says how sure it is each time.',
 ] as const;
 

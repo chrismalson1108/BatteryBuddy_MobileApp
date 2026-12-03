@@ -26,7 +26,7 @@ const PAGE = [
   'Engine start',
   'Voltage and current are sampled at the same instant, so R = ΔV ÷ ΔI.',
   'State of charge',
-  'The resting voltage after the battery settles, and between rests the monitor\'s count of current in and out, which drifts until the monitor is zeroed.',
+  'The resting voltage after the battery settles, and between rests the monitor\'s count of current in and out, which drifts over time, most of all before the monitor is zeroed.',
   'A resting reading is refused when the settling curve does not look like a battery\'s.',
   'How sure each number is',
   'Confirmed', 'Measured directly at its reference condition with every input calibrated.',
@@ -35,7 +35,7 @@ const PAGE = [
   'Rough', 'An indication only; the true value may lie outside the range on this battery.',
   'Withheld', 'No number.',
   'What we don\'t claim yet',
-  'Current readings can be off until the monitor is zeroed, by an amount that depends on the monitor and its temperature.',
+  'Current readings carry an offset that depends on the monitor and its temperature. Zeroing the monitor makes it smaller; it does not remove it.',
   'A new battery\'s health starts as an early estimate, and the app says how sure it is each time.',
 ];
 
@@ -62,6 +62,13 @@ describe('How BatteryBuddy measures', () => {
   it('no number on the page: not live, and no fixed current offset (bands.ts sizes it per monitor and temperature)', () => {
     expect(PAGE.join(' ').match(/\d/g)).toBeNull();
     expect(PAGE.join(' ')).not.toMatch(/±|\bmA\b/);
+  });
+
+  it('never says zeroing ends the current error: a zeroed board keeps a band (bands.ts) and a drift (zeroDriftCaveat)', () => {
+    const { HOW_CHARGE, HOW_NOT_CLAIMED } = require('../src/app/how');
+    const all = [...HOW_CHARGE, ...HOW_NOT_CLAIMED].join(' ');
+    expect(all).not.toMatch(/until the monitor is zeroed/);
+    expect(all).toContain('it does not remove it');
   });
 
   it('the reading column, every sentence capped at MEASURE, at 1032', async () => {

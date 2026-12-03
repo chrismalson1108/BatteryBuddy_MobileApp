@@ -113,6 +113,8 @@ export default function SettingsScreen() {
       .then(([list, seen]) => setProblems({ total: list.length, fresh: countNew(list, seen) }))
       .catch(() => setProblems(null));
   }, []));
+  // Advanced is controlled so its closed row can still say when a problem is new (spec A.2.3).
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const doExport = async () => {
     setBusy(true);
@@ -354,21 +356,23 @@ export default function SettingsScreen() {
           {/* E46: the binary this OTA runs on, by its runtime (lib/versionInfo): build 11's first session runs the
               October bundle built into it, so "which TestFlight build" is half of "which code". */}
           <KeyValue k="TestFlight build" v={testflightLine(versionInfo())} />
-          <KeyValue
-            k="Update"
-            v={Updates.isEmbeddedLaunch
-              ? 'built in (no OTA yet)'
-              : (Updates.updateId ?? 'unknown').slice(0, 8)}
-          />
           <UpdatePendingNotice style={{ marginTop: space.sm }} />
-          {Updates.createdAt ? (
-            <KeyValue k="Update published" v={Updates.createdAt.toLocaleString()} />
-          ) : null}
           <KeyValue k="Vehicles tracked" v={String(fleet.length)} />
           <Divider />
           {/* E46 (spec A.9 row 42): what it does, in plain words. The hardware sentence is under Technical info. */}
           <Body dim style={{ maxWidth: MEASURE }}>{ABOUT_TEXT}</Body>
+          {/* E46 (spec A.8.8 item 6): the update id and its date are under Technical info, moved unedited: "OTA" and
+              an 8-hex id are not words for the default view. UpdatePendingNotice stays above, in About. */}
           <Disclosure testID="settings-techinfo-toggle" title="Technical info">
+            <KeyValue
+              k="Update"
+              v={Updates.isEmbeddedLaunch
+                ? 'built in (no OTA yet)'
+                : (Updates.updateId ?? 'unknown').slice(0, 8)}
+            />
+            {Updates.createdAt ? (
+              <KeyValue k="Update published" v={Updates.createdAt.toLocaleString()} />
+            ) : null}
             <KeyValue k="Device contract" v={`v${CONTRACT_VERSION}`} />
             <Body dim>
               BatteryBuddy estimates the charge and health of a 12 V lead-acid starter battery from three measured
@@ -379,9 +383,9 @@ export default function SettingsScreen() {
         </Card>
 
         {/* E46 (spec A.8.8): where to look when something went wrong, one tap down. A closed row still says when
-            something is new. */}
+            something is new (spec A.2.3): the count sits under it, calm (textDim), until Advanced is opened. */}
         <Card>
-          <Disclosure testID="settings-advanced-toggle" title="Advanced">
+          <Disclosure testID="settings-advanced-toggle" title="Advanced" open={advancedOpen} onToggle={setAdvancedOpen}>
             <Heading style={{ marginTop: space.xs }}>Problems & events</Heading>
             <Body dim>
               Board restarts and crashes, connection drops, failed downloads and uploads, firmware updates and app
@@ -399,6 +403,11 @@ export default function SettingsScreen() {
             <Button testID="settings-how-link" label="How BatteryBuddy measures" variant="link" chevron fullWidth={false}
               style={{ marginTop: space.sm }} onPress={() => router.push('/how')} />
           </Disclosure>
+          {!advancedOpen && problems && problems.fresh > 0 ? (
+            <Caption testID="settings-advanced-new" style={{ color: t.textDim, maxWidth: MEASURE }}>
+              {problems.fresh} new problem{problems.fresh === 1 ? '' : 's'} since you last looked.
+            </Caption>
+          ) : null}
         </Card>
 
         {devMode ? (

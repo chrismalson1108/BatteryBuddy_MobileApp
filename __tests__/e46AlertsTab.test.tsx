@@ -87,6 +87,9 @@ describe('Alerts tab: the open view agrees with the badge', () => {
     expect(all).toContain('Bat test: engine bay hot');
     expect(all.some((t) => t.startsWith('Bat test (archived)'))).toBe(true);
     expect(all.some((t) => t.startsWith('Unknown vehicle'))).toBe(false);
+    // E46 (spec A.8.7): the placeholder is now "No vehicle" (alerts.tsx), so the old check above can no longer fail on
+    // its own. Every row here has a vehicle, so an archived vehicle's alert must not fall back to it.
+    expect(all).not.toContain('No vehicle');
     act(() => r.unmount());
     expect(fixtureStore.getState().refreshFleet).toHaveBeenCalled();
   });

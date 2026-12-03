@@ -172,7 +172,14 @@ describe('Problems & events (JS build 40)', () => {
     await settle();
     // E46 (spec A.8.8 item 7): Problems & events is under Advanced, closed by default, after About.
     expect(textOf(tree!.toJSON())).not.toContain('Problems & events');
+    // ... but the closed row still says something is new (spec A.2.3), calm, in textDim (decision 5, row 43).
+    const closedNew = tree!.root.findAll((n) => n.props?.testID === 'settings-advanced-new' && typeof n.type === 'string')[0];
+    expect(closedNew).toBeDefined();
+    expect(textOf(closedNew.children as any).replace(/\s+/g, ' ')).toContain('1 new problem since you last looked');
+    expect(require('react-native').StyleSheet.flatten(closedNew.props.style).color).toBe(require('../src/ui/theme').lightTheme.textDim);
     await openVehicleDisclosures(tree!);
+    // Opened, the count is said once, inside.
+    expect(tree!.root.findAll((n) => n.props?.testID === 'settings-advanced-new')).toHaveLength(0);
     // textOf joins JSX pieces with spaces ("1  new problem  since"), so collapse them.
     const text = textOf(tree!.toJSON()).replace(/\s+/g, ' ');
     expect(text).toContain('Problems & events');

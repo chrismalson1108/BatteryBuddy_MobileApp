@@ -194,6 +194,21 @@ describe('Settings: Permissions collapse only when nothing needs attention', () 
     expect(flat(r)).toContain('Turn on everything');
   });
 
+  it('the permission values are coloured with the *Text tokens, never the green / amber fills (spec A.4.2)', async () => {
+    const { lightTheme } = require('../src/ui/theme');
+    const r = await mount({ ...ALL_ON, location: 'while-using' });
+    const value = (title: string) => r.root.findAll((n) => n.props?.k === title && n.props?.v != null)[0];
+    expect(value('Bluetooth').props.color).toBe(lightTheme.goodText);
+    expect(value('Camera').props.color).toBe(lightTheme.goodText);
+    expect(value('Location').props.color).toBe(lightTheme.watchText);
+    for (const k of ['Bluetooth', 'Camera', 'Location']) expect([lightTheme.good, lightTheme.watch]).not.toContain(value(k).props.color);
+  });
+
+  it('the collapsed row says "allowed", not "on": a granted Bluetooth may have its radio switched off', () => {
+    expect(PERMISSIONS_ON_TEXT).toBe('Bluetooth, Location and Camera are allowed');
+    expect(P.accessLabel('bluetooth', 'granted')).toBe('Allowed');
+  });
+
   it('not read yet: the whole card (it never claims "on" before it knows)', async () => {
     read.mockImplementation(() => new Promise(() => {}));
     const S = require('../src/app/(tabs)/settings').default;
@@ -208,8 +223,13 @@ describe('Settings: About, Technical info, Advanced', () => {
   it('the version rows in their order; the plain paragraph at Glance; the hardware sentence and contract under Technical info', async () => {
     const r = await mount();
     let text = flat(r);
-    const order = ['App version', 'TestFlight build', 'Update', 'Vehicles tracked'].map((k) => text.indexOf(k));
+    // Spec A.8.8 item 6: the update id ("built in (no OTA yet)") and Update published are under Technical info.
+    const order = ['App version', 'TestFlight build', 'Vehicles tracked'].map((k) => text.indexOf(k));
+    expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(r.root.findAll((n) => n.props?.k === 'Update')).toHaveLength(0);
+    expect(text).not.toContain('no OTA yet');
+    expect(text).not.toMatch(/\bOTA\b/);
     expect(text).toContain('BatteryBuddy measures your battery\'s voltage and current at the same instant, with its temperature, and estimates how charged and how healthy it is, and how sure it is of each.');
     expect(text).not.toContain('simultaneous-sampling ADC');
     expect(text).not.toContain('Device contract');
@@ -220,6 +240,11 @@ describe('Settings: About, Technical info, Advanced', () => {
     text = flat(r);
     expect(text).toContain('Device contract');
     expect(text).toContain('captured by an ESP32 with a 24-bit simultaneous-sampling ADC.');
+    // The update row, unedited, inside Technical info, above Device contract.
+    const upd = r.root.findAll((n) => n.props?.k === 'Update')[0];
+    expect(upd.props.v).toBe('built in (no OTA yet)');
+    expect(text.indexOf('no OTA yet')).toBeGreaterThan(text.indexOf('Technical info'));
+    expect(text.indexOf('no OTA yet')).toBeLessThan(text.indexOf('Device contract'));
     expect(text).toContain('Problems & events');
     expect(r.root.findAll((n) => n.props?.label === 'Open problems & events' && typeof n.props?.onPress === 'function')).toHaveLength(1);
     // How BatteryBuddy measures (spec C.6), from Advanced.

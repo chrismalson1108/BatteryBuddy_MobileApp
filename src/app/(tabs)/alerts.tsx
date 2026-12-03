@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { ScrollView, View, Pressable, RefreshControl, Alert as RNAlert } from 'react-native';
+import { ScrollView, Text, View, Pressable, RefreshControl, Alert as RNAlert } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useRouter } from '../../ui/nav';
 import { useShallow } from 'zustand/react/shallow';
@@ -7,8 +7,9 @@ import { useShallow } from 'zustand/react/shallow';
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import {
-  Body, Button, Caption, Card, Chevron, Disclosure, EmptyState, Heading, Pill, Row, Screen, SectionHeader, Skeleton,
+  Body, Button, Caption, Card, Chevron, EmptyState, Heading, MAX_FONT_SCALE, Pill, Row, Screen, SectionHeader, Skeleton,
 } from '../../ui/components';
+import { animateLayout } from '../../ui/motion';
 import { space, toneText, type as T, useTheme, type Theme, type Tone } from '../../ui/theme';
 import { contentStyle, MEASURE, useLayout } from '../../ui/layout';
 import { useNowS } from '../../ui/clock';
@@ -29,6 +30,24 @@ const SEV_RANK: Readonly<Record<string, number>> = { critical: 3, warn: 2, info:
 function severityFill(t: Theme, tone: Tone): string {
   return tone === 'bad' ? t.bad : tone === 'watch' ? t.watch : tone === 'good' ? t.good : t.unknown;
 }
+
+/**
+ * ⚠️ E45: A NEW BATTERY GRADED ON ITS RATING IS NOT "WEARING". domain/alerts.ts newBatteryWording raises soh_watch /
+ * soh_replace for a battery fitted within NEW_BATTERY_DAYS and graded on the resistance its CCA rating implies, with its
+ * own title ("{v}: new battery reads (far) weaker than its rating") and a body that says to check the rating on the
+ * label, never to plan a replacement (e45Alerts.test.ts, the E44 Camry). GLANCE_TITLE.soh_watch ("Battery is wearing")
+ * and WHAT_TO_DO's soh_watch / soh_replace lines ("plan to replace it") would undo that at Glance, so such a row keeps
+ * its domain title as its headline and gets the label check as its What to do. The domain carries no marker for it
+ * (src/domain is not P4's), so its title is the marker: the durable fix is a field on the alert.
+ */
+const NEW_BATTERY_RATED = /: new battery reads (far )?weaker than its rating$/;
+export const NEW_BATTERY_WHAT_TO_DO = 'Check the CCA rating on the battery\'s label against the one entered. If they match, have the battery load-tested.';
+export function isNewBatteryRatedAlert(a: { kind: string; title: string }): boolean {
+  return (a.kind === 'soh_watch' || a.kind === 'soh_replace') && NEW_BATTERY_RATED.test(a.title ?? '');
+}
+
+/** An alert no longer open (cleared by the alert pass, or dismissed with Got it): listed only in the dismissed view. */
+const isClosedAlert = (a: { acknowledged_at: number | null; resolved_at: number | null }) => a.acknowledged_at != null || a.resolved_at != null;
 
 /** The closed "Other vehicles" row names its worst news, because a closed row still shows bad news (spec A.8.7). */
 export function otherVehiclesSummary(worst: AlertSeverity | null, items: readonly { row: { severity: string } }[]): string | null {
@@ -62,10 +81,21 @@ export default function AlertsScreen() {
   const [loaded, setLoaded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [otherOpen, setOtherOpen] = useState(false);
+  // ⚠️ A FAILED READ IS NOT AN EMPTY LIST (spec A.6, honesty): it says so, with Try again, never "No open alerts".
+  const [failed, setFailed] = useState(false);
+  // Each card's Details, by alert id: the toggle sits at the end of the date line (spec A.8.7 wireframe), its body
+  // below, so the screen holds which are open.
+  const [detailsOpen, setDetailsOpen] = useState<ReadonlySet<string>>(() => new Set());
 
   const load = useCallback(async () => {
-    setRows(await DB.listAlerts(showAll));
-    setLoaded(true);
+    try {
+      setRows(await DB.listAlerts(showAll));
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    } finally {
+      setLoaded(true);
+    }
     // Every vehicle's name, archived ones included: "Show alerts you've dismissed" lists their alerts.
     try {
       setNames(new Map((await DB.listAllVehicles()).map((v) => [v.id, { name: v.name, archived: v.archived_at != null }])));
@@ -152,31 +182,64 @@ export default function AlertsScreen() {
   const sideBySide = L.contentWidth('reading') >= ALERT_BUTTONS_SIDE_BY_SIDE_FROM;
   const toggleLabel = showAll ? 'Show open only' : 'Show alerts you\'ve dismissed';
 
+  const toggleDetails = (id: string) => {
+    animateLayout();
+    setDetailsOpen((open) => {
+      const next = new Set(open);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
   const card = (a: DB.AlertRow, earlier: number, inOther: boolean) => {
-    const tone = severityTone(a.severity);
+    // ⚠️ A CLEARED OR DISMISSED ROW (the dismissed view) MAKES NO PRESENT-TENSE CLAIM: its pill says what became of it
+    // and the date line what it was. "Needs attention" on an alert the pass has cleared would be false.
+    const closed = isClosedAlert(a);
+    const tone: Tone = closed ? 'neutral' : severityTone(a.severity);
     const acked = a.acknowledged_at != null;
     const name = heldName(a.vehicle_id);
-    const todo = whatToDo(a.kind) ?? WHAT_TO_DO_FALLBACK;
-    const when = [fmtWhen(a.created_at, 'day', { nowS }), othersText(a, earlier)].filter(Boolean).join(' · ');
+    const newBattery = isNewBatteryRatedAlert(a);
+    const headline = alertHeadline(newBattery ? { title: a.title, kind: '' } : a, name);
+    const todo = newBattery ? NEW_BATTERY_WHAT_TO_DO : (whatToDo(a.kind) ?? WHAT_TO_DO_FALLBACK);
+    const when = [
+      fmtWhen(a.created_at, 'day', { nowS }), othersText(a, earlier), closed ? `Was: ${SEVERITY_WORDS[a.severity]}` : null,
+    ].filter(Boolean).join(' · ');
+    const pill = closed ? (a.resolved_at != null ? 'Cleared' : 'Dismissed') : SEVERITY_WORDS[a.severity];
+    const open = detailsOpen.has(a.id);
     const flex = sideBySide ? { flex: 1 } : undefined;
     return (
       <Card key={a.id} testID={`alerts-${a.id}`}
         style={{ opacity: acked ? 0.55 : 1, borderLeftWidth: 4, borderLeftColor: severityFill(t, tone) }}>
         <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Heading>{alertHeadline(a, name)}</Heading>
+            <Heading>{headline}</Heading>
             {inOther ? <Caption testID={`alerts-${a.id}-vehicle`}>{name ?? 'No vehicle'}</Caption> : null}
           </View>
-          <Pill label={SEVERITY_WORDS[a.severity]} tone={tone} testID={`alerts-${a.id}-severity`} />
+          <Pill label={pill} tone={tone} testID={`alerts-${a.id}-severity`} />
         </Row>
         <Body dim style={{ marginTop: space.sm, maxWidth: MEASURE }}>{todo}</Body>
-        <Caption testID={`alerts-${a.id}-when`} style={{ marginTop: space.sm }}>{when}</Caption>
         {/* ⚠️ DETAILS IS CLOSED FOR EVERY KIND (spec A.8.7): the domain title, verbatim, is its first line, then the
-            full body, unchanged. Open by default, an agm_undercharge body put 90 words at Glance. */}
-        <Disclosure testID={`alerts-${a.id}-body-toggle`} title="Details">
-          <Body>{a.title}</Body>
-          {a.body ? <Body dim>{a.body}</Body> : null}
-        </Disclosure>
+            full body, unchanged. Open by default, an agm_undercharge body put 90 words at Glance. The toggle ends the
+            date line, as in the wireframe, so it adds no row of its own. */}
+        <Row style={{ justifyContent: 'space-between', alignItems: 'center', columnGap: space.sm, marginTop: space.xs }}>
+          <Caption testID={`alerts-${a.id}-when`} style={{ flex: 1, minWidth: 0 }}>{when}</Caption>
+          <Pressable
+            testID={`alerts-${a.id}-body-toggle`}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: open }}
+            onPress={() => toggleDetails(a.id)}
+            style={({ pressed }) => ({ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, opacity: pressed ? 0.7 : 1 })}
+          >
+            <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.label, { color: t.link, fontSize: 15, lineHeight: 20 }]}>Details</Text>
+            <Chevron open={open} color={t.link} size={11} />
+          </Pressable>
+        </Row>
+        {open ? (
+          <View style={{ maxWidth: MEASURE, gap: space.xs }}>
+            <Body>{a.title}</Body>
+            {a.body ? <Body dim>{a.body}</Body> : null}
+          </View>
+        ) : null}
 
         {!acked ? (
           <View testID={`alerts-${a.id}-actions`}
@@ -205,6 +268,13 @@ export default function AlertsScreen() {
         ))}
       </View>
     );
+  } else if (failed && !rows.length) {
+    body = (
+      <View testID="alerts-failed" style={{ gap: space.sm }}>
+        <Caption style={{ maxWidth: MEASURE }}>Couldn't read the alerts on this device.</Caption>
+        <Button label="Try again" variant="secondary" fullWidth={false} onPress={() => { void load(); }} />
+      </View>
+    );
   } else if (!alerts.length) {
     body = (
       <EmptyState
@@ -225,9 +295,16 @@ export default function AlertsScreen() {
               </View>
             );
           }
-          // Rows whose vehicle is not in the fleet: a last group, closed, that still names its worst news.
-          const summary = otherVehiclesSummary(g.worst, g.items);
-          const tone = severityTone(g.worst ?? 'info');
+          // Rows whose vehicle is not in the fleet: a last group, closed, that still names its worst news. ⚠️ ONLY OPEN
+          // ROWS COUNT: the dismissed view lists cleared and dismissed rows too, and "1 needs attention" for a cleared
+          // critical would be false.
+          const openItems = g.items.filter((i) => !isClosedAlert(i.row));
+          const worstOpen = openItems.reduce<AlertSeverity | null>((w, i) => {
+            const s = i.row.severity as AlertSeverity;
+            return w == null || (SEV_RANK[s] ?? 0) > (SEV_RANK[w] ?? 0) ? s : w;
+          }, null);
+          const summary = otherVehiclesSummary(worstOpen, openItems);
+          const tone = severityTone(worstOpen ?? 'info');
           const title = `${OTHER_VEHICLES} (${g.items.length})`;
           return (
             <View key="other" testID="alerts-group-other" style={{ gap: L.gap }}>

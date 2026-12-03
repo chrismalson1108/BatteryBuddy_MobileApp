@@ -277,3 +277,116 @@ describe('Alerts: loading, empty, refresh, buttons', () => {
     expect(StyleSheet.flatten(line.props.style).maxWidth).toBeLessThanOrEqual(MEASURE);
   });
 });
+
+describe('Alerts: review fixes', () => {
+  it('a failed first read says so with Try again, never skeletons forever and never "No open alerts"', async () => {
+    const spy = jest.spyOn(DB, 'listAlerts').mockRejectedValue(new Error('disk I/O error'));
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const Screen = require('../src/app/(tabs)/alerts').default;
+    await act(async () => { tree = TestRenderer.create(<Screen />); });
+    await settle();
+    expect(byID(tree!, 'alerts-loading')).toHaveLength(0);
+    expect(byID(tree!, 'alerts-failed')).toHaveLength(1);
+    const all = texts(tree!);
+    expect(all).toContain('Couldn\'t read the alerts on this device.');
+    expect(all).not.toContain('No open alerts');
+    expect(all).not.toContain('No alerts recorded');
+    // Try again reads again; this time it works.
+    spy.mockResolvedValue([row({ id: 't1', kind: 'soc_low', severity: 'warn' })]);
+    const again = tree!.root.findAll((n) => n.props?.label === 'Try again' && typeof n.props?.onPress === 'function')[0];
+    await act(async () => { again.props.onPress(); });
+    await settle();
+    expect(byID(tree!, 'alerts-failed')).toHaveLength(0);
+    expect(byID(tree!, 'alerts-t1')).toHaveLength(1);
+  });
+
+  it('E45: a new battery graded on its rating keeps its own headline and the label check, never "wearing" or "replace"', async () => {
+    // The rows as E45 raises them (e45Alerts.test.ts #6, the E44 Camry), through the real evaluateAlerts.
+    const { evaluateAlerts } = require('../src/domain/alerts');
+    const { isReplacementInstall } = require('../src/domain/alertInputs');
+    const N = require('./fixtures/e45Alerts_2026-11.json').camry_new_battery_soh_watch;
+    const sohOf = (legacy: Record<string, unknown>) => ({
+      soh: NaN, sohByArrhenius: null, confidence: 0, resistance: 0.0047, estimatedCca: null, basis: 'insufficient-data', band: 'unknown',
+      factors: [], cranksSeen: 6, cranksUsable: 4, monthsRemaining: null, legacy,
+    });
+    const ctx = (soh: unknown) => ({
+      vehicleName: FIX.vehicleName, telemetry: null, socState: null, recentCranks: [], lastSeenAt: null, soh,
+      installedAt: N.battery.installed_at, now: N.alert.created_at, ratedCca: N.battery.rated_cca, chemistry: N.battery.chemistry,
+      replacedRecently: isReplacementInstall(N.battery.installed_at, N.vehicle_batteries, N.battery.id),
+    });
+    const watch = evaluateAlerts(ctx(sohOf({ soh: N.legacy_soh, band: 'watch', confidence: 0.5, n: 4, basis: 'rated' })))
+      .find((c: { kind: string }) => c.kind === 'soh_watch');
+    const replace = evaluateAlerts(ctx(sohOf({ soh: 0.3, band: 'replace', confidence: 0.6, n: 5, basis: 'rated' })))
+      .find((c: { kind: string }) => c.kind === 'soh_replace');
+    expect(watch.title).toBe(`${FIX.vehicleName}: new battery reads weaker than its rating`);
+    expect(replace.title).toBe(`${FIX.vehicleName}: new battery reads far weaker than its rating`);
+    const { NEW_BATTERY_WHAT_TO_DO } = require('../src/app/(tabs)/alerts');
+    const r = await mount([
+      row({ id: 'nw', kind: 'soh_watch', severity: watch.severity, title: watch.title, body: watch.body }),
+      row({ id: 'nr', vehicle_id: 'veh-x', kind: 'soh_replace', severity: replace.severity, title: replace.title, body: replace.body }),
+    ]);
+    // veh-x is not in the fleet: the dismissed view lists it under Other vehicles; open everything to read both cards.
+    await act(async () => { r.root.findAll((n) => n.props?.label === 'Show alerts you\'ve dismissed' && typeof n.props?.onPress === 'function')[0].props.onPress(); });
+    await settle();
+    await act(async () => { vehicleToggle(r, 'alerts-other-toggle').props.onPress(); });
+    for (const id of ['nw', 'nr']) {
+      const closed = textsIn(byID(r, `alerts-${id}`)[0]);
+      expect(closed).toContain(NEW_BATTERY_WHAT_TO_DO);
+      expect(closed.join(' ')).not.toMatch(/Battery is wearing|No action needed yet|plan to replace|plan a replacement|may need replacing/i);
+    }
+    expect(textsIn(byID(r, 'alerts-nw')[0])).toContain('New battery reads weaker than its rating');
+    expect(textsIn(byID(r, 'alerts-nr')[0])).toContain('New battery reads far weaker than its rating');
+    // Severity is the domain's, unchanged: the alert is not suppressed or softened, only not misworded.
+    expect(textsIn(byID(r, 'alerts-nw')[0])).toContain(SEVERITY_WORDS.warn);
+    expect(textsIn(byID(r, 'alerts-nr')[0])).toContain(SEVERITY_WORDS.critical);
+    // An ordinary soh_watch still reads GLANCE_TITLE (the first describe pins it); the exception is the title only.
+    const { isNewBatteryRatedAlert } = require('../src/app/(tabs)/alerts');
+    expect(isNewBatteryRatedAlert({ kind: 'soh_watch', title: 'Car: battery is weakening' })).toBe(false);
+    expect(isNewBatteryRatedAlert({ kind: 'soc_low', title: 'Car: new battery reads weaker than its rating' })).toBe(false);
+  });
+
+  it('the dismissed view: a cleared or dismissed row says so, "Was:" its severity, and Other vehicles counts only open rows', async () => {
+    const r = await mount([
+      row({ id: 'gone-crit', vehicle_id: 'gone', kind: 'soh_replace', severity: 'critical', title: 'Gone car: replace the battery', resolved_at: NOW - 60 }),
+      row({ id: 'acked', kind: 'soc_low', severity: 'warn', title: `${FIX.vehicleName}: charge is low`, acknowledged_at: NOW - 30 }),
+      row({ id: 'live', kind: 'rin_jump', severity: 'warn', title: `${FIX.vehicleName}: resistance jumped` }),
+    ]);
+    await act(async () => { r.root.findAll((n) => n.props?.label === 'Show alerts you\'ve dismissed' && typeof n.props?.onPress === 'function')[0].props.onPress(); });
+    await settle();
+    // The only row outside the fleet is cleared: the closed group names no present news.
+    expect(texts(r)).toContain('Other vehicles (1)');
+    expect(byID(r, 'alerts-other-summary')).toHaveLength(0);
+    expect(texts(r)).not.toContain('1 needs attention');
+    await act(async () => { vehicleToggle(r, 'alerts-other-toggle').props.onPress(); });
+    const cleared = textsIn(byID(r, 'alerts-gone-crit')[0]);
+    expect(cleared).toContain('Cleared');
+    expect(cleared).not.toContain(SEVERITY_WORDS.critical);
+    expect(textsIn(byID(r, 'alerts-gone-crit-when')[0]).join('')).toMatch(new RegExp(` · Was: ${SEVERITY_WORDS.critical}$`));
+    const dismissed = textsIn(byID(r, 'alerts-acked')[0]);
+    expect(dismissed).toContain('Dismissed');
+    expect(dismissed).not.toContain(SEVERITY_WORDS.warn);
+    expect(textsIn(byID(r, 'alerts-acked-when')[0]).join('')).toMatch(new RegExp(` · Was: ${SEVERITY_WORDS.warn}$`));
+    // An open row in the same view keeps its present-tense word.
+    expect(textsIn(byID(r, 'alerts-live')[0])).toContain(SEVERITY_WORDS.warn);
+    expect(textsIn(byID(r, 'alerts-live-when')[0]).join('')).not.toMatch(/Was:/);
+  });
+
+  it('Details ends the date line (spec A.8.7 wireframe): one row with the date, its body below, closed', async () => {
+    const r = await mount([row({ id: 'd1', kind: 'soc_low', severity: 'warn', title: `${FIX.vehicleName}: charge is low`, body: 'Body d1.' })]);
+    const when = byID(r, 'alerts-d1-when')[0];
+    const toggle = vehicleToggle(r, 'alerts-d1-body-toggle');
+    expect(toggle.props.accessibilityRole).toBe('button');
+    expect(toggle.props.accessibilityState).toEqual({ expanded: false });
+    expect(StyleSheet.flatten(toggle.props.style({ pressed: false })).minHeight).toBeGreaterThanOrEqual(44);
+    // The date and the toggle share the nearest row.
+    let rowNode: TestRenderer.ReactTestInstance | null = when.parent;
+    while (rowNode && !(typeof rowNode.type === 'string' && StyleSheet.flatten(rowNode.props.style)?.flexDirection === 'row')) rowNode = rowNode.parent;
+    expect(rowNode).not.toBeNull();
+    expect(rowNode!.findAll((n) => n.props?.testID === 'alerts-d1-body-toggle').length).toBeGreaterThan(0);
+    expect(textsIn(byID(r, 'alerts-d1')[0])).not.toContain('Body d1.');
+    await act(async () => { toggle.props.onPress(); });
+    expect(vehicleToggle(r, 'alerts-d1-body-toggle').props.accessibilityState).toEqual({ expanded: true });
+    const inCard = textsIn(byID(r, 'alerts-d1')[0]);
+    expect(inCard.slice(inCard.indexOf('Details') + 1, inCard.indexOf('Details') + 3)).toEqual([`${FIX.vehicleName}: charge is low`, 'Body d1.']);
+  });
+});

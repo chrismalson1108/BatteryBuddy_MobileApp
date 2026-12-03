@@ -33,8 +33,13 @@ export function permissionsAllOn(snap: PermissionSnapshot | null): boolean {
   return snap.bluetooth === 'granted' && snap.camera === 'granted' && snap.location === 'always' && snap.precise !== false;
 }
 
-/** The collapsed row's words: only ever said when permissionsAllOn. */
-export const PERMISSIONS_ON_TEXT = 'Bluetooth, Location and Camera are on';
+/**
+ * The collapsed row's words: only ever said when permissionsAllOn. ⚠️ "ALLOWED", NOT "ON" (spec A.8.8 item 1 said
+ * "on"): lib/permissions bleAccess reads a phone with its Bluetooth radio switched off as 'granted' (the permission is
+ * allowed; the radio is the connect screen's business), so "Bluetooth ... are on" would be a claim the snapshot cannot
+ * make. "Allowed" is the full card's own word for that state (accessLabel).
+ */
+export const PERMISSIONS_ON_TEXT = 'Bluetooth, Location and Camera are allowed';
 
 /** The button under one permission, or none when there is nothing left the app can do for it. */
 export function permissionAction(key: PermissionKey, a: Access, precise: boolean | null): string | null {
@@ -70,8 +75,9 @@ function permissionNote(key: PermissionKey, a: Access, precise: boolean | null):
 
 /**
  * `collapsible` (Settings): when every needed permission is on, the card is one row, "Bluetooth, Location and Camera are
- * on", with Review (settings-permissions-toggle) opening the full card. ⚠️ ONLY THEN: anything that needs attention -
- * not asked, refused, "While Using", Precise Location off, or not read yet - shows the whole card open, as before.
+ * allowed" (PERMISSIONS_ON_TEXT), with Review (settings-permissions-toggle) opening the full card. ⚠️ ONLY THEN:
+ * anything that needs attention - not asked, refused, "While Using", Precise Location off, or not read yet - shows the
+ * whole card open, as before.
  */
 export function PermissionsCard({ collapsible = false }: { collapsible?: boolean } = {}) {
   const t = useTheme();
@@ -101,10 +107,11 @@ export function PermissionsCard({ collapsible = false }: { collapsible?: boolean
     }
   };
 
+  // Coloured TEXT takes the *Text tokens (spec A.4.2): the good / watch fills are 2.3-2.5:1 on a light surface.
   const colorOf = (a: Access, precise: boolean | null) =>
-    (a === 'always' || a === 'granted') && precise !== false ? t.good
+    (a === 'always' || a === 'granted') && precise !== false ? t.goodText
       : a === 'unavailable' ? undefined
-        : t.watch;
+        : t.watchText;
 
   const collapsed = collapsible && permissionsAllOn(snap);
   const summaryRow = collapsed ? (

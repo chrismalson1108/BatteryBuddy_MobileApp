@@ -204,7 +204,7 @@ export default function ExportScreen() {
           <Card>
             <Heading>Exported</Heading>
             <Body>{done.files} files, {(done.bytes / 1024 / 1024).toFixed(1)} MB.</Body>
-            <Caption>If the share sheet closed before you picked somewhere, run it again.</Caption>
+            <Caption style={{ maxWidth: MEASURE }}>If the share sheet closed before you picked somewhere, run it again.</Caption>
           </Card>
         ) : null}
 
@@ -214,7 +214,7 @@ export default function ExportScreen() {
           loading={busy}
           disabled={busy || sel.kinds.length === 0}
         />
-        {sel.kinds.length === 0 ? <Caption>Pick at least one thing to include.</Caption> : null}
+        {sel.kinds.length === 0 ? <Caption style={{ maxWidth: MEASURE }}>Pick at least one thing to include.</Caption> : null}
       </ScrollView>
     </Screen>
   );
