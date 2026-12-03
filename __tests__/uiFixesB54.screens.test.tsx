@@ -563,7 +563,10 @@ describe('review round 1: the methods panels refuse the resistance the crank car
     const b = text.indexOf('so no curve is applied to it.');
     expect(a).toBeGreaterThanOrEqual(0);
     expect(b).toBeGreaterThan(a);
-    return text.slice(a, b);
+    // E46 P1a (A.9 row 7, spec A.5): the charge chart's About opens with the legend's tier mapping ("Measured directly
+    // means the Confirmed or Good tier; ..."), which sits between the gauge and the panels and gives no figure a tier.
+    const { SOC_ABOUT_LEAD } = require('../src/ui/vehicle/HistoryCard');
+    return text.slice(a, b).split(SOC_ABOUT_LEAD).join(' ');
   };
   const TIER_WORD = /\b(Confirmed|Good|Estimated|Rough)\b/;
 

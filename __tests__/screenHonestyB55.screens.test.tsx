@@ -336,7 +336,8 @@ describe('round 6: 733a\'s newest settled rest (inside GROUND_TEST, at the froze
     const newerAgo = chargeAgoText(NOW - car.summary.lastRest.epochS);
     const priorAgo = chargeAgoText(NOW - car.summary.lastRest.prior.epochS);
     expect(text).toContain(`A newer rest, ${newerAgo}, gives no number: it is ${GT}, and its temperature was not a measurement.`);
-    expect(text).toMatch(new RegExp(`State of charge\\s+\\d+%\\s+last rest, ${priorAgo} · has been driven since`));
+    // E46 P1a (spec A.8.2: chargeWords first, then the age hint): the plain words sit between the number and its age.
+    expect(text).toMatch(new RegExp(`State of charge\\s+\\d+%\\s+(Well charged|Partly charged|Low - drive or charge it soon)\\s+last rest, ${priorAgo} · has been driven since`));
     expect(text).toContain(`withheld - ${GT}; the temperature was not measured either`);
     expect(text).toMatch(/To improve: [^]*Fix or replace the temperature sensor\./);
     expect(text).not.toMatch(/Implies\s+\d/);

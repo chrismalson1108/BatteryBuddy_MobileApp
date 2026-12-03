@@ -43,6 +43,8 @@ const RATCHET: readonly string[] = [
   'src/ui/TrendPlot.tsx',
   'src/ui/CrankStackedChart.tsx',
   'src/ui/chartScrub.ts',
+  // P1a (spec B.3a): every component moved out of the vehicle screen (src/ui/vehicle/*.tsx), whatever is added there.
+  ...fs.readdirSync(path.join(ROOT, 'src/ui/vehicle')).filter((f) => f.endsWith('.tsx')).sort().map((f) => `src/ui/vehicle/${f}`),
 ];
 
 const errorsOf = (events: { kind: string; fnName?: string | null; detail?: unknown }[]) => events

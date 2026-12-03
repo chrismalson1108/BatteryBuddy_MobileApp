@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
-import { RefreshControl, ScrollView, View, Text, useWindowDimensions, Pressable, Alert } from 'react-native';
+import { RefreshControl, ScrollView, View, Text, Pressable, Alert } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
 import { useRouter } from '../../ui/nav';
 import { useShallow } from 'zustand/react/shallow';
@@ -12,18 +12,18 @@ import { chargeFigureArgs, shownRests, socStateForBattery } from '../../domain/s
 import { phoneCountQualified, snapshotZeroed, snapshotZeroForced, voltsCalibratedAt, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
 import { historyAnchors } from '../../lib/crankAnchors';
 import { markCrankContext, markFrozenAnchors, markFrozenTemps, markStartGaps, tempInvalidAtFor } from '../../lib/tempHealth';
-import { CHARGING_VOLTS, CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
+import { CHARGING_VOLTS, Chemistry, TFlag } from '../../device/contract';
 import { tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { exclusionIndex, type DqAnnotation } from '../../domain/dataQuality';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { chargeFigure, displaySoh, headlineWindow, internalResistance, notAStart, partlyRecorded, PARTLY_RECORDED_TEXT, resistanceTrendPoints, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
+import { chargeFigure, displaySoh, headlineWindow, internalResistance, notAStart, partlyRecorded, PARTLY_RECORDED_TEXT, resistanceTrendPoints, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
 import { ALTERNATOR_OK, isChemistry, ocvSlopeHint } from '../../domain/chemistry';
 import { AGM_ADVISORY, alternatorLowFloorV } from '../../domain/alerts';
 import { parkedDraw, type ParkedDraw, type ParkTempRow } from '../../domain/parasitic';
 import { currentOffsetBandA, type OffsetCal } from '../../domain/bands';
 import { lastReportedRestart } from '../../domain/lastRestart';
-import { ago, lastUpdatedAt, staleSyncLine } from '../../domain/syncHealth';
+import { lastUpdatedAt, staleSyncLine } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { FROZEN_LOOK_S } from '../../domain/frozenTemp';
@@ -42,7 +42,7 @@ import { ocvEma, restEma } from '../../domain/ocvEma';
 import {
   batteryChartNote, batteryMarkers, batterySohInput, batterySpans, breakAtMarkers, clipSocHistory, inSpan, joinBoardPoints, joinSocHistory,
   rebootSpansFrom, resistanceAcrossBatteries, resistanceChartSeries, socAcrossBatteries, socAnchorsFrom, socHistoryForSpan,
-  restedPointText, socHomeSpan, socPointText, sohAcrossBatteries, sohPointText, sohHistory, socHistory, socHistoryCaption, socHistoryHours, sohHistoryCaption, sohTempGaps,
+  socHomeSpan, sohAcrossBatteries, sohHistory, socHistory, socHistoryHours, sohTempGaps,
   type BatteryCount, type BatterySpan, type ChartBattery, type SocAnchorRead, type SocHour,
 } from '../../domain/history';
 import { deviceTimeline, earlierBoardsMarked, isPooledFromEarlierBoard, POOLED_SEQ_STEP } from '../../state/fleetHealth';
@@ -56,9 +56,27 @@ import {
   type ReanchorRead,
 } from '../../domain/vehicleView';
 import { eolAboutText, eolHeading, eolStrengthText, eolTrendText } from '../../domain/eolPreliminary';
-import { ArcGauge, Body, Button, Caption, Card, DetailsToggle, Divider, Heading, KeyValue, MoreText, SectionRow, Pill, ProgressBar, Row, Screen, SectionHeader, Stat } from '../../ui/components';
+import { Body, Button, Caption, Card, Columns, Divider, Heading, KeyValue, MoreText, SectionRow, Pill, ProgressBar, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
-import { chargeColor, chargeWords, healthColor, healthFigureColor, healthFigureWords, healthLabel, shownFraction, radius, space, type as T, useTheme } from '../../ui/theme';
+import { chargeColor, chargeWords, healthColor, healthLabel, shownFraction, radius, space, textOn, toneText, type as T, useTheme } from '../../ui/theme';
+import { contentStyle, MEASURE, useLayout, type Layout } from '../../ui/layout';
+import { fmtAgo } from '../../ui/format';
+import { useNowS } from '../../ui/clock';
+import { batteryStatus } from '../../domain/batteryStatus';
+import { chargeHintWords, healthDialWords, healthFigureShade, parkedWords, statusInputFor } from '../../ui/statusWords';
+import { startVerdict } from '../../ui/startVerdict';
+import { alertHeadline } from '../../ui/alertDisplay';
+import { logError } from '../../lib/eventLog';
+import { openAppSettings } from '../../lib/permissions';
+import { fmtMilliamps } from '../../domain/parasitic';
+import { HistoryCard, type HistoryState } from '../../ui/vehicle/HistoryCard';
+import { VehicleHero } from '../../ui/vehicle/VehicleHero';
+import { ConnectionRow } from '../../ui/vehicle/ConnectionRow';
+import { RinRiseLine, WarningNotices } from '../../ui/vehicle/WarningNotices';
+import { BatteryAndMonitor } from '../../ui/vehicle/BatteryAndMonitor';
+import { LiveActions } from '../../ui/vehicle/LiveActions';
+import { GettingStarted } from '../../ui/vehicle/GettingStarted';
+import { LiveTrace } from '../../ui/vehicle/LiveTrace';
 import { checkForUpdate, firmwareChannelFor, type UpdateCheck } from '../../lib/firmwareUpdate';
 import { loadEarlierHistory, type EarlierHistory } from '../../lib/earlierBoardHistory';
 import { loadPastBatteries, type BatteryHistoryRead } from '../../lib/pastBatteries';
@@ -103,7 +121,10 @@ export default function VehicleScreen() {
   useRenderOnResume();
   const router = useRouter();
   const nav = useNavigation();
-  const { width } = useWindowDimensions();
+  // E46 (spec A.3, B.1): the layout from the window's measured width, never the device; replaces useWindowDimensions in place.
+  const L = useLayout();
+  // E46 (spec B.3a): the clock as state, so the screen renders again each minute and on resume ("Updated X ago", R13).
+  const clockS = useNowS();
   // The Technical details group's inset: marginLeft + paddingLeft + its 2 px rule.
   const techInset = space.xs + space.md + 2;
 
@@ -116,7 +137,7 @@ export default function VehicleScreen() {
   const {
     fleet, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, autoSyncError,
     connectTo, disconnectByUser, reconnectIfIdle, reconnecting, reconnectAttempts, stopReconnecting,
-    refreshFleet, archiveVehicle, fleetCachedAt, fleetRefreshError,
+    refreshFleet, archiveVehicle, fleetCachedAt, fleetRefreshError, lastError, alerts, alertsCheckedAt,
   } = useApp(useShallow((s) => ({
     fleet: s.fleet, connection: s.connection, telemetry: s.telemetry, liveSoc: s.liveSoc,
     activeDeviceId: s.activeDeviceId, sync: s.sync, syncProgress: s.syncProgress,
@@ -125,6 +146,8 @@ export default function VehicleScreen() {
     reconnectAttempts: s.reconnectAttempts, stopReconnecting: s.stopReconnecting,
     refreshFleet: s.refreshFleet, archiveVehicle: s.archiveVehicle,
     fleetCachedAt: s.fleetCachedAt, fleetRefreshError: s.fleetRefreshError,
+    // E46: the connection row's reason, and the status line's alerts (spec A.7, A.8.2).
+    lastError: s.lastError, alerts: s.alerts, alertsCheckedAt: s.alertsCheckedAt,
   })));
   const summary = fleet.find((f) => f.vehicle.id === id);
 
@@ -194,6 +217,11 @@ export default function VehicleScreen() {
   const [fwUpdate, setFwUpdate] = useState<UpdateCheck | null>(null);
   // Chris, 2026-11-04: the two gauges are the default view; their explanations and the workings are opt-in.
   const [gaugeDetailsOpen, setGaugeDetailsOpen] = useState(false);
+  // E46 (spec A.6): stale-while-revalidate. 'loading' only until the first successful load() for this board and battery,
+  // so a sync (which rebuilds the fleet and re-runs load) never flashes the charts to skeletons. Each run takes a number;
+  // only the newest may set the history or its state. `okKey` is the board and battery of the last success.
+  const [historyState, setHistoryState] = useState<HistoryState>('loading');
+  const historyRun = useRef<{ n: number; okKey: string | null }>({ n: 0, okKey: null });
   const [howCalculatedOpen, setHowCalculatedOpen] = useState(false);
   // Every section starts closed (E13): this screen was seven screens of text. Nothing is lost, it is one tap away,
   // and a section's body is not rendered or computed until then.
@@ -319,7 +347,13 @@ export default function VehicleScreen() {
   earlierRef.current = summary?.earlierBoards;
   const earlierKey = (summary?.earlierBoards ?? []).map((b) => `${b.deviceId}@${b.untilS}@${b.lastCrankS}`).join('|');
   const load = useCallback(async () => {
-    if (!deviceId) return;
+    // E46 (spec A.6): a run number for this load; only the newest run sets the history or its state.
+    const run = ++historyRun.current.n;
+    const stale = () => run !== historyRun.current.n;
+    const key = `${deviceId ?? ''}|${summary?.battery?.id ?? ''}`;
+    if (!deviceId) { historyRun.current.okKey = key; setHistoryState('ready'); return; }
+    if (historyRun.current.okKey !== key) setHistoryState('loading');
+    try {
     const batteryCranks = (limit: number) => (untilS != null && summary?.battery
       ? DB.listCranksForBattery(deviceId, summary.battery.id, limit)
       : DB.listCranks(deviceId, limit, summary?.battery?.id ?? null));
@@ -332,11 +366,15 @@ export default function VehicleScreen() {
     // E34: the gap to the board's previous crank, from every crank of the board, so a loaded start's R shows here as it
     // does one tap away (crankShown.loaded). Only that mark: the rest class above stays as it was.
     rows = await markStartGaps(deviceId, rows);
+    if (stale()) return;
     // B5.4 (D6): an unmarked crank has no dqKinds and would pass every window check; the card fails closed.
     setCranksMarksFailed(marksFailed);
     setCranks(rows);
-    setLastWave(rows.length ? await DB.getWaveform(deviceId, rows[0].seq) : null);
+    const wave = rows.length ? await DB.getWaveform(deviceId, rows[0].seq) : null;
+    if (stale()) return;
+    setLastWave(wave);
     const startS = summary?.battery ? await DB.attributionStart(summary.battery.id, summary.battery.vehicle_id) : null;
+    if (stale()) return;
     setBatteryStartS(startS);
     const ocvRows = await restOcvRows(deviceId, untilS);
     // A park is reported by the read after the start that ends it, so a few minutes past the last start still belong here.
@@ -376,6 +414,7 @@ export default function VehicleScreen() {
           .map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })) : null;
       }
     } catch { parkLog = null; closedSpan = null; }
+    if (stale()) return;
     // ⚠️ THE ESTIMATOR READ AND EVERYTHING THAT JUDGES ITS PARK LAND IN ONE RENDER (B4.1 review round 3, the
     // B1.6 round 2 rule). setRawState used to run before the annotations, the calibration, the reads and the
     // park's log rows were fetched, so for a render or two parkedDraw judged the new park by the previous
@@ -396,6 +435,7 @@ export default function VehicleScreen() {
     // verdict on the readings this screen can quote - read by the one loader the fleet refresh also uses
     // (state/restInputs.ts), so My Vehicles and this screen build the same rest from the same rows.
     const { restRows, boardRows, readRows, invalidAt } = await loadRestInputs(deviceId, { nowS: loadNowS, untilS, ocvRows });
+    if (stale()) return;
     // ⚠️ THE READINGS AND THEIR VERDICT LAND IN ONE RENDER (B1.6 review round
     // 2). setOcv used to run before the verdict was computed, so for the
     // renders in between a stored reading from a frozen sensor was judged by
@@ -408,13 +448,15 @@ export default function VehicleScreen() {
     setTempInvalidAt(() => invalidAt);
     const earlierBoards = (earlierRef.current ?? []).filter((b) => b.deviceId !== deviceId);
     const since = Math.min(loadNowS - 30 * 86400, ...earlierBoards.map((b) => b.firstCrankS - 86400));
-    setChartSinceS(since);
     const rollups = (await DB.listRollups(deviceId, since)).filter((r) => untilS == null || r.hour_s <= untilS);
     // B5.4 (D8): the rollups alone until the raw log below is read (then the recent hours join them).
     let trendHours: TrendPoint[] = rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max }));
     let trendRaw = false;
+    const hourly = (await DB.listHourlySoc(deviceId, since)).filter((r) => untilS == null || r.hour_s <= untilS);
+    if (stale()) return;
+    setChartSinceS(since);
     setSocRollups(rollups);
-    setHourlySoc((await DB.listHourlySoc(deviceId, since)).filter((r) => untilS == null || r.hour_s <= untilS));
+    setHourlySoc(hourly);
     // ⚠️ THE COUNT'S BAND NEEDS THE LOG ITSELF (history.socHistoryHours; B4.2 hand-off). Each row carries the
     // B1.6 verdict on its temperature (only a positive verdict is a measurement: an unreachable verdict refuses
     // every row) and whether a live annotation excludes it for 'charge'. Any failure leaves no summary, so no
@@ -433,7 +475,7 @@ export default function VehicleScreen() {
       const th = terminalTrend(rollups, histLog, { nowS: loadNowS, sinceS: since, annotations: annRows, deviceId });
       trendHours = th.map((h) => ({ t: h.t, v: h.v, lo: h.lo, hi: h.hi }));
       trendRaw = true;
-      setTrendRecent(th.some((h) => h.fromRaw) ? 'raw' : 'none');
+      if (!stale()) setTrendRecent(th.some((h) => h.fromRaw) ? 'raw' : 'none');
       const judge = await tempInvalidAtFor(deviceId, histLog);
       histInvalid = (e, tc) => {
         if (tc == null || !Number.isFinite(tc)) return true;
@@ -445,6 +487,7 @@ export default function VehicleScreen() {
         tempValid: !histInvalid(r.epoch_s, r.temp_c), excluded: chargeExcluded(r.epoch_s, r.epoch_s),
       })), rollups, { shuntMicroOhm: histCal?.shuntMicroOhm ?? null });
     } catch { hoursSummary = null; histInvalid = () => true; }
+    if (stale()) return;
     if (!trendRaw) setTrendRecent('unread');
     setTrend(trendHours);
     // ⚠️ EVERY CRANK ON THIS BATTERY, AND ANCHORS FOR ALL OF THEM. A count
@@ -464,6 +507,7 @@ export default function VehicleScreen() {
     // must not be corrected with it (the 10-19 12-hour row on 733a).
     const anchorRows = await markFrozenAnchors(deviceId, (await historyAnchors(deviceId, all,
       (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry, startS)).filter((a) => untilS == null || a.epochS <= untilS));
+    if (stale()) return;
     // One synchronous block (the B1.6 round 2 rule): the band's inputs land together.
     setSocHours(hoursSummary);
     setHistoryCal(histCal);
@@ -481,11 +525,13 @@ export default function VehicleScreen() {
         pooledAnchors = [...anchorRows, ...e.anchors];
       } catch { pastFailed = true; }
     }
+    if (stale()) return;
     setPooledAnchorRows(pooledAnchors);
     setHistoryCranks(pooledCranks);
     for (const b of earlierBoards) {
       try { past.push(await loadEarlierHistory(b, Math.floor(Date.now() / 1000))); } catch { pastFailed = true; }
     }
+    if (stale()) return;
     setEarlierHistory(past);
     setEarlierHistoryFailed(pastFailed);
     // ⚠️ E45 A3: EVERY BATTERY OF THE VEHICLE, EACH WITH ITS OWN STARTS. The charts above stopped at the current battery's
@@ -501,8 +547,19 @@ export default function VehicleScreen() {
         });
       } catch { readB = null; pastBFailed = true; }
     }
+    if (stale()) return;
     setBatteryRead(readB);
     setPastBatteriesFailed(pastBFailed);
+    historyRun.current.okKey = key;
+    setHistoryState('ready');
+    } catch (e) {
+      // ⚠️ E46 (spec A.6): A FAILED LOAD IS SAID, AND LOGGED. It used to be `void load()`, which swallowed it: the charts
+      // said "not enough history yet" about a vehicle whose history could not be read. A failure after a success keeps
+      // the charts (with an amber caption and Try again); only a load that never succeeded replaces them.
+      if (stale()) return;
+      setHistoryState(historyRun.current.okKey === key ? 'refreshFailed' : 'failed');
+      logError(e, { category: 'app', severity: 'warning', code: 'vehicle.history_load_failed', message: "Couldn't load this vehicle's history", deviceId });
+    }
   }, [deviceId, summary?.battery?.id, untilS, earlierKey]);
 
   // ⚠️ RELOAD WHEN THE STORE CHANGES, NOT ONLY ON MOUNT. `load` only changes
@@ -750,7 +807,15 @@ export default function VehicleScreen() {
     ? ` Readings up to ${new Date(earlierLastS * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })} came from this car's earlier monitor.` : '';
 
   if (!summary) {
-    return <Screen><View style={{ padding: space.xl }}><Body dim>Vehicle not found.</Body></View></Screen>;
+    // A.9 row 27: say what is probably true, and the way back.
+    return (
+      <Screen>
+        <View style={[contentStyle(L, 'reading'), { paddingTop: space.xl, gap: space.md }]}>
+          <Body dim>This vehicle isn&apos;t on this device. It may have been archived.</Body>
+          <Button label="Back to My vehicles" variant="secondary" fullWidth={false} onPress={() => router.replace('/')} />
+        </View>
+      </Screen>
+    );
   }
 
   const { vehicle, battery, soh, device } = summary;
@@ -763,7 +828,6 @@ export default function VehicleScreen() {
   // colour and label come from its FULL interval (theme.ts), never its point.
   const hq = displaySoh(soh) != null ? soh?.q ?? null : null;
   const hv = gaugeView(hq);
-  const hc = healthColor(t, hq);
   // The stuck-sensor card (frozenTemp.ts): the board's own flag (0.33.0+), or
   // the newest crank marked frozen AND the newest logged temperature still at
   // that value - so the card clears once a power-cycle brings the sensor back
@@ -785,7 +849,11 @@ export default function VehicleScreen() {
   // Build 45: the two gauges always carry a figure and say what it is - see
   // chargeFigure / provisionalSoh. Live telemetry when connected, else the
   // newest log row; the last SETTLED rest from the full OCV list.
-  const nowS = Math.floor(Date.now() / 1000);
+  // E46 (spec B.3a): one clock for the whole render. useNowS() (clockS) re-renders the screen each minute and on resume;
+  // the render reads the clock once, here, and every component below gets it as a prop and reads none itself.
+  const nowS = Math.max(clockS, Math.floor(Date.now() / 1000));
+  // The history card's clock moves once a minute, so a telemetry frame never breaks its memo.
+  const nowMinS = Math.floor(nowS / 60) * 60;
   const newestRow = restSamples.length ? restSamples[restSamples.length - 1] : summary.lastSample;
   // ⚠️ E35: THE SAME FIGURE MY VEHICLES SHOWS, FROM THE SAME FUNCTION ON THE SAME SUMMARY (domain/shownCharge.ts
   // chargeFigureArgs). The card read its last rest from a different day of the log and said "no reading yet" beside
@@ -1051,11 +1119,6 @@ export default function VehicleScreen() {
   // the window) the newest one, labelled 'still settling' by its own hint.
   // A newer rest still settling is named under it, not hidden.
   const staleSync = staleSyncLine(summary?.syncHealth, nowS, summary?.lastSample?.epoch_s ?? null);
-  // The same "Updated" as the fleet card (lastUpdatedAt): the newest data here, from whichever phone took it.
-  const updatedAtS = summary ? lastUpdatedAt(summary, nowS) : null;
-  const updatedText = updatedAtS != null ? `Updated ${ago(updatedAtS, nowS)}` : null;
-  // The two gauges share one card's width: never wider than half of it, whatever the phone.
-  const gaugeSize = Math.min(150, Math.floor((width - space.lg * 4 - space.md) / 2));
   // A board holding starts this phone has not downloaded offers the download: that stays in view, not behind a tap.
   const crankingOpen = isOpen('cranking') || (!lastCrank && isLive && (telemetry?.crankCount ?? 0) > 0);
   const cacheLine = fleetCacheLine({ fleetCachedAt, fleetRefreshError }, Date.now());
@@ -1165,499 +1228,369 @@ export default function VehicleScreen() {
     } finally { setBusy(false); }
   };
 
-  return (
-    <Screen>
-      <ScrollView
-        contentContainerStyle={{ padding: space.lg, paddingBottom: 60, gap: space.md }}
-        refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => { void onPull(); }} />}
-      >
+  // ---------------- E46: what the hero, the rows and the live block show ----------------
+  // ⚠️ THE STATUS FROM THE FIGURES THIS SCREEN PRINTS (spec A.7): the live charge when this device holds the link, so the
+  // status is never softer than the dial beneath it. The same derivation as the fleet card (statusInputFor).
+  const hLabel = healthLabel(hq);
+  // ⚠️ A LIVE FRAME IS A READING. Samples are written only at a board sync, so on a car not synced for a day the stored
+  // newest reading is old while the monitor streams: the status said "No recent readings · Last data 2 days ago" beside
+  // a "Live" chip. While this device holds the link, the frame's receipt stamp is the newest reading, for the status and
+  // for "Updated" alike (lastUpdatedAt reads only its epoch_s). ⚠️ ONLY A FRAME WITH A VOLTAGE: a board whose ADC does not
+  // answer streams frames that measure nothing, and they must not make old data current.
+  const liveS = isLive && telemetry && telemetry.volts != null && Number.isFinite(telemetry.volts)
+    ? Math.floor(telemetry.receivedAt / 1000) : null;
+  const freshSummary = liveS != null && Number.isFinite(liveS) && liveS > (summary.lastSample?.epoch_s ?? -Infinity)
+    ? {
+      ...summary,
+      lastSample: {
+        epoch_s: liveS, volts: telemetry!.volts!, amps: telemetry!.amps ?? Number.NaN, temp_c: liveTempC, soc: null,
+      },
+    }
+    : summary;
+  // The same "Updated" as the fleet card (lastUpdatedAt: the newest data here, from whichever phone took it), in the one
+  // relative format (fmtAgo, spec B.4), so it reads the same number as "Why this status" below it.
+  const updatedAtS = lastUpdatedAt(freshSummary, nowS);
+  const updatedText = updatedAtS != null ? `Updated ${fmtAgo(updatedAtS, nowS)}` : null;
+  const status = batteryStatus(statusInputFor(t, freshSummary, {
+    nowS, alerts, alertsCheckedAtS: alertsCheckedAt != null ? Math.floor(alertsCheckedAt / 1000) : null,
+    charge, rinRise: rinJump?.state === 'rise',
+  }));
+  const noteText = status.note ? alertHeadline(status.note, vehicle.name) : null;
+  // A.9 row 12a: chargeClosedHint's no-number words at Glance; the domain string stays the status's input.
+  const chargeHintText = chargeHintWords(chargeHint);
+  const chargePrinted = plainFigure(cgv.label);
+  const chargeA11y = ['State of charge', cgv.value01 == null ? 'no number yet' : chargePrinted.replace(/\s*%/g, ' percent'),
+    chargeWordsText?.toLowerCase(), chargeHintText].filter(Boolean).join(', ');
+  // ⚠️ ONE PLAIN LINE UNDER THE HEALTH DIAL, ONLY IN ITS CONDITIONS (spec A.8.2, A.9 rows 11-13): "No health reading yet"
+  // only with no figure and no provisional, or a wide figure would print a number beside it.
+  const healthPlain = prov ? 'Early estimate'
+    : hq && hv.value01 == null ? 'No number yet'
+      : !hq ? (soh?.cranksSeen ? 'No health reading yet' : 'Needs a few engine starts') : null;
+  // A.9 row 14: the Glance form; noHealthFigureLine itself is in "How sure is this?", verbatim.
+  const seenStarts = soh?.cranksSeen ?? 0;
+  const healthWhy = noHealthLine ? `${seenStarts} engine start${seenStarts === 1 ? '' : 's'} so far; none could be measured yet` : null;
+  // ⚠️ NEVER "Healthy" UNLESS THE LABEL IS Good (spec A.7): the words follow the interval, in the pill's own colour.
+  // No estimate at all (no figure, no provisional): no words, as before - the plain line already says why.
+  const healthWords = hq || prov ? healthDialWords(hLabel, healthPrinted01, healthEarly) : null;
+  const healthA11y = ['State of health', healthShownText === '—' ? 'no number yet' : healthShownText.replace(/\s*%/g, ' percent'),
+    healthWords?.toLowerCase()].filter(Boolean).join(', ');
 
-        {/* ---------------- connection banner ---------------- */}
-        {movedBoard ? (
-          <Card testID="vehicle-moved-board">
-            <Text style={[T.label, { color: t.text }]}>History only</Text>
-            <Caption style={{ marginTop: 2 }}>{movedBoardText(movedBoard)}</Caption>
-          </Card>
+  // The connection row (spec A.8.2): lastError is said in plain words; the row itself is never pressable.
+  // ⚠️ THE MONITOR'S LABEL, NEVER ITS HARDWARE ID: a monitor nobody named has no label, and "Live from {12 hex digits}"
+  // was the first line a visitor read. Without a label the row says "Live from the monitor"; the ID is under Technical
+  // details > For testers > Monitor ID.
+  const connInput = {
+    isLive, phase: connection.phase, reconnecting, hasMonitor: !!device, lastError,
+    monitorLabel: device?.label ?? null,
+  };
+  /** Resolves to whether the attempt failed (the connection row says "Couldn't connect" only about its own). */
+  const onConnect = (): Promise<boolean> | void => {
+    // ⚠️ RECONNECT, do not re-pair. This used to push straight to the scan screen, so a banner that names the paired
+    // monitor sent you to a generic device list to find it again. The peripheral id is already stored, so use it.
+    if (device?.peripheral_id) {
+      return connectTo({
+        id: device.peripheral_id,
+        deviceId: device.device_id,
+        name: device.label ?? device.device_id,
+        rssi: null,
+        kind: (device.transport as 'ble' | 'sim' | 'wifi') ?? 'ble',
+      }, vehicle.id).then(() => false, () => true); // connectTo puts the reason in lastError; the connection row says it.
+    }
+    router.push({ pathname: '/connect', params: { vehicleId: vehicle.id } });
+    return undefined;
+  };
+  const onConnectionAction = (a: 'stop' | 'open-settings' | 'try-again' | 'connect' | 'add-monitor'): Promise<boolean> | void => {
+    if (a === 'connect' || a === 'try-again') return onConnect();
+    if (a === 'stop') stopReconnecting();
+    else if (a === 'open-settings') void openAppSettings();
+    else router.push({ pathname: '/connect', params: { vehicleId: vehicle.id } });
+    return undefined;
+  };
+
+  // Last start (spec A.8.2): the one verdict precedence (startVerdict), so a NO_START start is never "Normal". The figure
+  // and its words stay exactly today's ("dipped to"); a partly recorded record's lowest voltage is not the start's dip.
+  const lastVerdict = lastCrank ? startVerdict(lastCrank, lastWave) : null;
+  const lastWhen = lastCrank?.epochS ? clock(lastCrank.epochS) : null;
+  const lastNoDip = lastCrank ? notAStart(lastCrank) || partlyRecorded(lastCrank) : false;
+  // ⚠️ A PARTLY RECORDED START THE ENGINE NEVER CAUGHT SAYS BOTH (startVerdict's alsoNoStart), in red: the engine-start
+  // screen keeps a red "No start" beside "Partly recorded", and once its critical alert is acknowledged this row is the
+  // only place on the default view that says the engine did not catch.
+  const lastStartSummary = !lastCrank ? 'No starts recorded yet'
+    : [lastVerdict?.word, lastVerdict?.alsoNoStart ? 'No start' : null, lastWhen,
+      lastNoDip ? null : `dipped to ${lastCrank.vMin.toFixed(2)} V`].filter(Boolean).join(' · ');
+  const lastStartColor = lastVerdict?.alsoNoStart ? t.badText
+    : lastVerdict && lastVerdict.tone !== 'good' && lastVerdict.tone !== 'neutral' ? toneText(t, lastVerdict.tone) : undefined;
+
+  // Parked current (spec A.8.2 table): the pill's words; the figure and its ± are inside the open card, unchanged.
+  const parkedView = parkedCard(parked);
+  const parkedSummaryText = parkedView.pill ? parkedWords(parkedView.pill.label as Parameters<typeof parkedWords>[0]) : 'Not judged';
+  const parkedColor = parkedView.pill?.band === 'high' ? t.badText : parkedView.pill?.band === 'elevated' ? t.watchText : undefined;
+
+  // ⚠️ TECHNICAL DETAILS STILL SAYS THE BAD NEWS WHEN CLOSED (spec A.8.2): the wear heading verbatim when the battery may
+  // be at the line (it must not hide behind a generic word), else how many health-evidence items to review.
+  const watchFactorCount = soh?.factors.filter((f) => factorMark(f).tone === 'watch').length ?? 0;
+  const evidenceItems = (staleLine ? 1 : 0) + watchFactorCount;
+  const technicalSummary = wear?.atLine ? wear.heading
+    : evidenceItems > 0 ? `Health evidence: ${evidenceItems} item${evidenceItems === 1 ? '' : 's'} to review`
+      : 'Resting voltage, health evidence, charts, method';
+  // Technical details' charts: full width at expanded, less the group's inset (902 at 1032, 308 at 390).
+  const techChartW = L.innerWidth('dashboard', 1, techInset);
+
+  /* ---------------- "How sure is this?" (Explain): today's Details content, unchanged, in two groups ---------------- */
+  // Prose is capped at MEASURE at every width (spec A.8.2, A.3.1): below heroRow a group would otherwise run 656-798 pt.
+  const chargeGroup = (
+    <View testID="vehicle-gauge-details-charge" style={{ flex: L.heroRow ? 1 : undefined, minWidth: 0, maxWidth: MEASURE }}>
+      <Row style={{ justifyContent: 'space-between' }}>
+        <Text style={[T.label, { color: t.text }]}>State of charge</Text>
+        <Pill label={TIER_LABEL[cgv.tier]} color={tierColor(t, cgv.tier)} />
+      </Row>
+      {cgv.range ? <Caption style={{ marginTop: 2 }}>{`Range ${cgv.range}`}</Caption> : null}
+      <Caption style={{ marginTop: 2 }}>{movedBoard ? movedBoardText(movedBoard) : charge.label}</Caption>
+      {movedBoard ? null : <Caption style={{ marginTop: 2 }}>{chargeDetailText}</Caption>}
+      {/* E40: an older rest is on the dial because the newer one gives no number; why, as on My Vehicles. */}
+      {!movedBoard && charge.newerRest ? <Caption testID="gauge-charge-newer-rest" style={{ marginTop: 2 }}>{charge.newerRest}</Caption> : null}
+      {!movedBoard && charge.newerRest && newerRestUnlocks.length ? (
+        <Caption style={{ marginTop: 2, color: t.text }}>{`To improve: ${newerRestUnlocks.join(' ')}`}</Caption>
+      ) : null}
+      {movedBoard ? null : (
+        <Caption style={{ marginTop: 2, color: cgv.tier === 'withheld' ? t.watchText : t.textFaint }}>
+          {cgv.tierSentence}
+        </Caption>
+      )}
+      {chargeReason ? <Caption style={{ marginTop: 2, color: t.textFaint }}>{chargeReason}</Caption> : null}
+      {!movedBoard && cgv.tier === 'withheld' && chargeUnlocks.length ? (
+        <Caption style={{ marginTop: 2, color: t.text }}>{`To improve: ${chargeUnlocks.join(' ')}`}</Caption>
+      ) : null}
+    </View>
+  );
+  const healthGroup = (
+    <View testID="vehicle-gauge-details-health" style={{ flex: L.heroRow ? 1 : undefined, minWidth: 0, maxWidth: MEASURE }}>
+      <Row style={{ justifyContent: 'space-between' }}>
+        <Text style={[T.label, { color: t.text }]}>State of health</Text>
+        {shownHv ? <Pill label={TIER_LABEL[shownHv.tier]} color={tierColor(t, shownHv.tier)} /> : null}
+      </Row>
+      {/* The exact label (the hero carries its plain words; E21: never a health range here). */}
+      {hq && hLabel !== 'Unknown' ? <Caption testID="gauge-health-label" style={{ marginTop: 2, color: t.text }}>{hLabel}</Caption> : null}
+      {prov ? <Caption style={{ marginTop: 2, color: t.text }}>Provisional</Caption> : null}
+      <Caption style={{ marginTop: 2 }}>
+        {prov ? prov.reason
+          : hq ? [headlineCcaRangeText(soh), soh?.caption].filter(Boolean).join(' · ') || hv.tierSentence
+            : soh?.cranksSeen ? 'No health reading yet' : 'Needs a few engine starts'}
+      </Caption>
+      {shownHv && shownHv.tier === 'withheld' ? (
+        <Caption style={{ marginTop: 2, color: t.watchText }}>{shownHv.tierSentence}</Caption>
+      ) : healthReason ? (
+        <Caption style={{ marginTop: 2, color: t.textFaint }}>{healthReason}</Caption>
+      ) : null}
+      {/* A.9 row 15: moved here from under the dial, verbatim. */}
+      {untieredProvisionalLine(prov) ? (
+        <Caption style={{ marginTop: 2, color: t.watchText }}>{`Provisional, ${untieredProvisionalLine(prov)}.`}</Caption>
+      ) : null}
+      {/* A.9 row 14: the sentence itself, verbatim (the dial carries its Glance form). */}
+      {noHealthLine ? <Caption testID="gauge-health-why-detail" style={{ marginTop: 2 }}>{noHealthLine}</Caption> : null}
+    </View>
+  );
+  const gaugeDetails = (
+    <View testID="vehicle-gauge-details" style={{ marginTop: space.sm, gap: space.md }}>
+      <View style={L.heroRow ? { flexDirection: 'row', alignItems: 'flex-start', gap: L.gap } : { gap: space.md }}>
+        {chargeGroup}
+        {healthGroup}
+      </View>
+      {/* Why this status (spec A.7): the inputs that decided it, in plain words. */}
+      <View testID="vehicle-status-why" style={{ maxWidth: MEASURE }}>
+        <Text style={[T.label, { color: t.text }]}>Why this status</Text>
+        {status.why.map((w, i) => <Caption key={i} style={{ marginTop: 2 }}>{w}</Caption>)}
+        {reconnecting && !isLive && reconnectAttempts > 0 ? (
+          <Caption style={{ marginTop: 2 }}>{`Looking for the monitor: attempt ${reconnectAttempts + 1}`}</Caption>
         ) : null}
-        <ConnectionBanner
-          isLive={isLive}
-          phase={connection.phase}
-          deviceLabel={device?.label ?? device?.device_id ?? null}
-          updatedText={updatedText}
-          onConnect={() => {
-            // ⚠️ RECONNECT, do not re-pair. This used to push straight to the
-            // scan screen, so a banner that names the paired monitor - "Tap to
-            // connect to 96AE" - sent you to a generic device list to find it
-            // again. There was no reconnect path at all: the only way back to a
-            // monitor you had already set up was to walk the pairing flow every
-            // time, which reads as the device having silently unpaired itself.
-            // The peripheral id is already stored, so use it.
-            if (device?.peripheral_id) {
-              void connectTo({
-                id: device.peripheral_id,
-                deviceId: device.device_id,
-                name: device.label ?? device.device_id,
-                rssi: null,
-                kind: (device.transport as 'ble' | 'sim' | 'wifi') ?? 'ble',
-              }, vehicle.id).catch(() => {
-                // connectTo already puts the reason in lastError and the banner
-                // renders it; swallowing here only stops an unhandled rejection.
-              });
-            } else {
-              router.push({ pathname: '/connect', params: { vehicleId: vehicle.id } });
-            }
-          }}
-          onDisconnect={() => void disconnectByUser()}
-          reconnecting={reconnecting}
-          attempts={reconnectAttempts}
-          onStopRetrying={stopReconnecting}
-          lastRestart={lastRestart}
-        />
+      </View>
+      {/* Charge vs health is the single most confused pair in this domain,
+          so the distinction is stated here rather than assumed. */}
+      <View style={{ padding: space.md, backgroundColor: t.surfaceAlt, borderRadius: radius.md, maxWidth: MEASURE }}>
+        <Text style={[T.caption, { color: t.textDim }]}>
+          <Text style={{ fontWeight: '700', color: t.textDim }}>State of charge</Text> is how full the battery is right now — it goes back up when you drive.{'  '}
+          <Text style={{ fontWeight: '700', color: t.textDim }}>State of health</Text> is read from internal resistance: 100 % at a new battery&apos;s, 0 % at twice that — it only goes down.
+        </Text>
+      </View>
 
-        {syncProgress ? (
-          <Card>
-            <Caption>{syncProgress.label}</Caption>
-            <View style={{ marginTop: space.sm }}><ProgressBar fraction={syncProgress.fraction} /></View>
-          </Card>
-        ) : null}
-
-        {/* ⚠️ A FAILED SYNC IS SAID HERE, NOT ONLY IN THE ZERO-CRANKS EMPTY STATE
-            (Luke-feedback audit #26). With older cranks on the phone and every
-            automatic sync failing, nothing on this screen used to differ from
-            a healthy one. */}
-        {!syncProgress && staleSync ? (
-          <Caption style={{ color: t.watch }}>
-            {staleSync}{autoSyncError && activeDeviceId === deviceId ? ` (${autoSyncError})` : ''}
-          </Caption>
-        ) : null}
-
-        {/* F1: the figures below are the fleet kept from the last launch until this launch's refresh lands,
-            and the screen says how old they are (or that the refresh failed). */}
-        {cacheLine ? <Caption style={{ color: fleetRefreshError ? t.watch : t.textDim }}>{cacheLine}</Caption> : null}
-
-        {/* ---------------- the two gauges ---------------- */}
-        <Card>
-          <Row style={{ justifyContent: 'space-around', alignItems: 'flex-start' }}>
-            <View style={{ alignItems: 'center', flex: 1 }}>
-              {/* B4.1 (PRE-3): the qualifier's text and band; withheld is '—'. ⚠️ ONLY THE NUMBER HERE (Chris,
-                  2026-11-04: "It should just show the charge and show the health. We obviously know it's rough.").
-                  The approximate sign stays on the number; its tier, range and reason are in Details below. */}
-              <Text style={[T.label, { color: t.textDim, marginBottom: space.sm }]}>State of charge</Text>
-              <ArcGauge
-                testID="gauge-charge"
-                value={cgv.value01}
-                band={cgv.band ?? undefined}
-                showBandEdges={false}
-                // E24 (Chris, 2026-11-05): coloured by the number, a last rest too. Its age stays printed under it.
-                color={chargeColor(t, chargeShown01)}
-                label={plainFigure(cgv.label)}
-                size={gaugeSize}
-              />
-              {chargeHint ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{chargeHint}</Caption> : null}
-              {/* Chris, 2026-11-05: one plain line a customer can read, on the same lines as the number's colour, under the
-                  existing pill and captions (which keep their place). E40: "(wide range)" beside a figure past the Rough bar. */}
-              {chargeWordsText ? (
-                <Caption testID="gauge-charge-words" style={{ textAlign: 'center', marginTop: space.xs, color: t.textDim }}>{chargeWordsText}</Caption>
-              ) : null}
-            </View>
-
-            <View style={{ alignItems: 'center', flex: 1 }}>
-              {/* B4.1 (PRE-4, SOH-8): the health figure; the label from the whole interval, never a side of a line
-                  it spans. No verdict when the interval cannot give one. */}
-              <Text style={[T.label, { color: t.textDim, marginBottom: space.sm }]}>State of health</Text>
-              <ArcGauge
-                testID="gauge-health"
-                value={healthShown01}
-                showBandEdges={false}
-                // E24: by the number on the replace and watch lines; the pill below still judges the whole interval.
-                color={healthFigureColor(t, healthPrinted01)}
-                label={healthShownText}
-                size={gaugeSize}
-              />
-              {hq && healthLabel(hq) !== 'Unknown' ? <View style={{ marginTop: 4 }}><Pill label={healthLabel(hq)} color={hc} /></View> : null}
-              {prov ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>Provisional</Caption> : null}
-              {hq && hv.value01 == null ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>withheld</Caption> : null}
-              {/* With nothing on the dial these short lines are all that says why. */}
-              {!hq && !prov ? (
-                <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>
-                  {soh?.cranksSeen ? 'no health figure yet' : 'needs crank data'}
-                </Caption>
-              ) : null}
-              {noHealthLine ? (
-                <Caption testID="gauge-health-why" style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>{noHealthLine}</Caption>
-              ) : null}
-              {untieredProvisionalLine(prov) ? (
-                <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.watch }}>{`Provisional, ${untieredProvisionalLine(prov)}.`}</Caption>
-              ) : null}
-              {healthFigureWords(healthPrinted01, healthEarly) ? (
-                <Caption testID="gauge-health-words" style={{ textAlign: 'center', marginTop: space.xs, color: t.textDim }}>{healthFigureWords(healthPrinted01, healthEarly)}</Caption>
-              ) : null}
-            </View>
+      {/* ⚠️ SOH-3 PHASE A: "NO SHARP RISE" ONLY WHEN THE CHECK RAN. A clear
+          bit is not a clean result while the board's own health gate has
+          admitted no start since it restarted (TFlag.SOH_VALID clear): on
+          733a every start since #14 carries SAMPLES_LOST, which the board's
+          gate refuses, so its jump check has not run at all. */}
+      {rinJump && rinJump.state !== 'rise' ? (
+        <View style={{ maxWidth: MEASURE }}>
+          <Row style={{ justifyContent: 'space-between' }}>
+            <Text style={[T.label, { color: t.text }]}>Resistance-jump check</Text>
+            <Pill label={rinJump.state === 'none-reported' ? 'Checked' : 'Not evaluated'} color={rinJump.state === 'none-reported' ? t.good : t.unknown} />
           </Row>
+          <Caption style={{ marginTop: space.xs }}>{rinJump.text}</Caption>
+        </View>
+      ) : null}
+    </View>
+  );
 
-          <Divider />
-          <View style={{ alignItems: 'center', paddingVertical: 2 }}>
-            <DetailsToggle testID="vehicle-gauge-details-toggle" title="Details" open={gaugeDetailsOpen}
-              onPress={() => setGaugeDetailsOpen((o) => !o)} />
-          </View>
-          {gaugeDetailsOpen ? (
-            <View testID="vehicle-gauge-details" style={{ marginTop: space.sm, gap: space.md }}>
-              <View>
-                <Row style={{ justifyContent: 'space-between' }}>
-                  <Text style={[T.label, { color: t.text }]}>State of charge</Text>
-                  <Pill label={TIER_LABEL[cgv.tier]} color={tierColor(t, cgv.tier)} />
-                </Row>
-                {cgv.range ? <Caption style={{ marginTop: 2 }}>{`Range ${cgv.range}`}</Caption> : null}
-                <Caption style={{ marginTop: 2 }}>{movedBoard ? movedBoardText(movedBoard) : charge.label}</Caption>
-                {movedBoard ? null : <Caption style={{ marginTop: 2 }}>{chargeDetailText}</Caption>}
-                {/* E40: an older rest is on the dial because the newer one gives no number; why, as on My Vehicles. */}
-                {!movedBoard && charge.newerRest ? <Caption testID="gauge-charge-newer-rest" style={{ marginTop: 2 }}>{charge.newerRest}</Caption> : null}
-                {!movedBoard && charge.newerRest && newerRestUnlocks.length ? (
-                  <Caption style={{ marginTop: 2, color: t.accent }}>{`To improve: ${newerRestUnlocks.join(' ')}`}</Caption>
-                ) : null}
-                {movedBoard ? null : (
-                <Caption style={{ marginTop: 2, color: cgv.tier === 'withheld' ? t.watch : t.textFaint }}>
-                  {cgv.tierSentence}
-                </Caption>
-                )}
-                {chargeReason ? (
-                  <Caption style={{ marginTop: 2, color: t.textFaint }}>{chargeReason}</Caption>
-                ) : null}
-                {!movedBoard && cgv.tier === 'withheld' && chargeUnlocks.length ? (
-                  <Caption style={{ marginTop: 2, color: t.accent }}>
-                    {`To improve: ${chargeUnlocks.join(' ')}`}
-                  </Caption>
-                ) : null}
+  /* ---------------- the live block (spec A.8.2): Right now / WiFi offer / Via WiFi ---------------- */
+  const liveBlock = (
+    <>
+      {isLive && telemetry ? (
+        <LiveCard telemetry={telemetry} zeroed={device?.zeroed} cal={offsetCal} tempC={liveTempC} ratedAh={battery?.rated_ah ?? null} chemistry={chemOk ? chem : null} L={L} />
+      ) : null}
+      {/* A board commissioned before it got the wifi16 firmware: offer setup once, dismissibly
+          (domain/wifiUplink.showWifiPromptCard). Never for a 4 MB board, never once configured. */}
+      {showWifiPromptCard({ bleLive: isLive, hasWifi: boardWifi.hasWifi, configured: boardWifi.configured, dismissed: wifiPromptOff }) ? (
+        <Card>
+          <Heading>WiFi reporting is available for this monitor</Heading>
+          <Caption style={{ marginTop: space.xs }}>
+            Set it up and the monitor posts a reading while your phone isn&apos;t near the car.
+          </Caption>
+          <Row style={{ marginTop: space.sm, gap: space.sm }}>
+            <Button label="Set up" fullWidth={false} onPress={() => router.push({ pathname: '/wifi', params: { deviceId: deviceId ?? '' } })} />
+            <Button label="Not now" variant="ghost" fullWidth={false} onPress={() => {
+              setWifiPromptOff(true);
+              if (deviceId) void dismissWifiPrompt(deviceId).catch(() => {});
+            }} />
+          </Row>
+        </Card>
+      ) : null}
+      {/* The board's newest WiFi snapshot, only with no BLE link (viaWifiView). Never "Right now". */}
+      <ViaWifiCard view={viaWifiView({ bleLive: isLive, snapshot: wifiSnap, nowMs: Date.now() })}
+        refreshError={wifiSnapError} cal={offsetCal} tempStuck={stuckByBoard || stuckByLog} L={L} />
+    </>
+  );
+
+  /* ---------------- the closed rows: Last start, Parked current, End of life ---------------- */
+  const rowsLeft = (
+    <View style={{ gap: L.gap }}>
+      {/* ---------------- last crank ---------------- */}
+      {/* ⚠️ A CLOSED ROW STILL SAYS THE BAD NEWS. Closing a section hides the explanation, never the verdict: the card's
+          own "Not a start", "Partly recorded", "No start" and "Weak" are repeated here, first, in their colours. A partly
+          recorded record's lowest voltage is not the start's dip (partlyRecorded), so it is not printed as one. */}
+      <SectionRow testID="vehicle-cranking-toggle" title="Last start"
+        summary={lastStartSummary}
+        summaryColor={lastStartColor}
+        open={crankingOpen} onToggle={() => toggleSection('cranking')} />
+      {crankingOpen ? (
+      <>
+      {/* ⚠️ NOT `> 1`. With a single stored crank the only way into the history was absent, so a board holding
+          one event looked like a board with no history at all. */}
+      {cranks.length > 0 || summary?.earlierBoards?.length ? (
+        <View style={{ alignSelf: 'flex-end' }}>
+          {/* ⚠️ THE LIST IS CAPPED AT 40 BY THE QUERY, so this printed "See all 40" on a device with 200 stored -
+              the one number on the row is the limit, not the count. */}
+          <Button variant="link" chevron fullWidth={false}
+            label={cranks.length >= 40 || summary?.earlierBoards?.length ? 'See all' : `See all ${cranks.length}`}
+            onPress={() => router.push(`/history/${vehicle.id}`)} />
+        </View>
+      ) : null}
+      {lastCrank ? (
+        <CrankCard event={lastCrank} deviceId={deviceId!} wave={lastWave} marksFailed={cranksMarksFailed} onPress={() => router.push(`/crank/${deviceId}:${lastCrank.seq}?vehicle=${vehicle.id}`)} />
+      ) : (
+        <Card>
+          <Body dim>
+            No engine starts recorded yet. A start recorded by the monitor shows here once it reaches this device.
+          </Body>
+          {/* ⚠️ THE DEVICE'S OWN COUNT, SHOWN WHENEVER IT DISAGREES WITH US.
+              "No crank events recorded" and "the board has one we failed to
+              fetch" are completely different situations and looked identical
+              — which is exactly the state Chris hit. */}
+          {isLive && (telemetry?.crankCount ?? 0) > 0 ? (
+            <>
+              <Caption style={{ marginTop: space.sm, color: t.watchText }}>
+                The monitor reports {telemetry!.crankCount} recorded but none have been downloaded
+                {autoSyncError ? ` — the last attempt failed: ${autoSyncError}` : ' yet'}.
+              </Caption>
+              <View style={{ marginTop: space.md }}>
+                <Button
+                  label={syncProgress ? (syncProgress.label ?? 'Downloading…') : 'Download from monitor'}
+                  variant="secondary"
+                  loading={!!syncProgress}
+                  onPress={doSync}
+                />
               </View>
-
-              <View>
-                <Row style={{ justifyContent: 'space-between' }}>
-                  <Text style={[T.label, { color: t.text }]}>State of health</Text>
-                  {shownHv ? <Pill label={TIER_LABEL[shownHv.tier]} color={tierColor(t, shownHv.tier)} /> : null}
-                </Row>
-                <Caption style={{ marginTop: 2 }}>
-                  {prov ? prov.reason
-                    : hq ? [headlineCcaRangeText(soh), soh?.caption].filter(Boolean).join(' · ') || hv.tierSentence
-                      : soh?.cranksSeen ? 'no health figure yet' : 'needs crank data'}
-                </Caption>
-                {shownHv && shownHv.tier === 'withheld' ? (
-                  <Caption style={{ marginTop: 2, color: t.watch }}>{shownHv.tierSentence}</Caption>
-                ) : healthReason ? (
-                  <Caption style={{ marginTop: 2, color: t.textFaint }}>{healthReason}</Caption>
-                ) : null}
-              </View>
-
-              {/* Charge vs health is the single most confused pair in this domain,
-                  so the distinction is stated here rather than assumed. */}
-              <View style={{ padding: space.md, backgroundColor: t.surfaceAlt, borderRadius: radius.md }}>
-                <Caption>
-                  <Text style={{ fontWeight: '700', color: t.textDim }}>State of charge</Text> is how full the battery is right now — it goes back up when you drive.{'  '}
-                  <Text style={{ fontWeight: '700', color: t.textDim }}>State of health</Text> is read from internal resistance: 100 % at a new battery&apos;s, 0 % at twice that — it only goes down.
-                </Caption>
-              </View>
-
-              {/* ⚠️ SOH-3 PHASE A: "NO SHARP RISE" ONLY WHEN THE CHECK RAN. A clear
-                  bit is not a clean result while the board's own health gate has
-                  admitted no start since it restarted (TFlag.SOH_VALID clear): on
-                  733a every start since #14 carries SAMPLES_LOST, which the board's
-                  gate refuses, so its jump check has not run at all. */}
-              {rinJump && rinJump.state !== 'rise' ? (
-                <View>
-                  <Row style={{ justifyContent: 'space-between' }}>
-                    <Text style={[T.label, { color: t.text }]}>Resistance-jump check</Text>
-                    <Pill label={rinJump.state === 'none-reported' ? 'Checked' : 'Not evaluated'} color={rinJump.state === 'none-reported' ? t.good : t.unknown} />
-                  </Row>
-                  <Caption style={{ marginTop: space.xs }}>{rinJump.text}</Caption>
-                </View>
-              ) : null}
-            </View>
+            </>
           ) : null}
         </Card>
+      )}
+      </>
+      ) : null}
 
-        {/* ---------------- sharp internal-resistance rise ---------------- */}
-        {/* Firmware 0.31.0+ (RawFlag.RIN_JUMP), the same verdict the rin_jump
-            alert raises, shown beside the health figure it bears on. ⚠️ ONLY
-            WITH A CRANK ON THIS BATTERY: 0.31.0 latches the bit until its next
-            gated crank, so after a swap it is still the old battery's. 0.31.1
-            clears it when the new battery's install date reaches the board.
-            ⚠️ A WARNING, SO NOT BEHIND Details: only the check's routine states moved there. */}
-        {rinJump?.state === 'rise' ? (
-          <Card>
-            <Row style={{ justifyContent: 'space-between' }}>
-              <Heading>Sharp internal-resistance rise</Heading>
-              <Pill label="Watch" color={t.watch} />
-            </Row>
-            <Caption style={{ marginTop: space.sm }}>
-              The last qualifying start measured internal resistance more than 20% above this battery's own baseline,
-              after correcting for temperature. A sudden rise is an early sign of a failing cell or a loose or corroded
-              connection, often before the health figure moves. Check the terminals and clamps, and watch the next
-              few starts; this clears by itself if the next qualifying start reads normally.
-            </Caption>
-          </Card>
-        ) : null}
+      {/* ---------------- what it draws while parked ---------------- *
+       * ⚠️ READ FROM THE STORED ROW, NOT FROM A LIVE CONNECTION. The whole
+       * point of this number is checking it while you are away from the car;
+       * a card that only works with the monitor in range answers the
+       * question at the one moment you do not need to ask it. */}
+      <SectionRow testID="vehicle-parked-toggle" title="Parked current" summary={parkedSummaryText}
+        summaryColor={parkedColor}
+        open={isOpen('parked')} onToggle={() => toggleSection('parked')} />
+      {isOpen('parked') ? <ParkedDrawCard parked={parked} raw={rawState} zeroed={offsetCal.zeroed} cal={offsetCal} /> : null}
 
-        {/* ⚠️ A STUCK TEMPERATURE SENSOR, SAID WHERE THE HEALTH FIGURE IS (data
-            review 2026-10-20 5.1). Either the board says so (0.33.0+,
-            RawFlag.TEMP_STUCK) or the app's own log check marked the newest
-            crank (frozenTemp.ts) - which works on every firmware, and found
-            733a's sensor at 19.625 C from 10-18 onward. */}
-        {stuckByBoard || stuckByLog ? (
-          <Card>
-            <Row style={{ justifyContent: 'space-between' }}>
-              <Heading>Temperature sensor stuck</Heading>
-              <Pill label="Fault" color={t.bad} />
-            </Row>
-            <Caption style={{ marginTop: space.sm }}>
-              {stuckByLog
-                ? "The monitor's temperature reading has held one value for hours, through drives, so it is not measuring. "
-                : 'The monitor reports its temperature sensor stuck and is withholding temperature. '}
-              Starts taken while it is stuck are left out of the health figure, because they cannot be corrected to 25 °C.
-              Disconnect the monitor from the battery for a few seconds to power-cycle the sensor; if it comes back
-              stuck, the sensor needs looking at.
-            </Caption>
-          </Card>
-        ) : null}
-
-        {/* ---------------- live readings ---------------- */}
-        {/* ⚠️ A MONITOR WITH NO SENSOR BOARD LOOKS IDENTICAL TO A BROKEN ONE.
-            Running the ESP32 on USB without the analog PCB is a normal thing to
-            do while developing, and the firmware already handles it correctly -
-            AdcSense does not come online, the Sampler never starts, and
-            Store.poll returns on a non-finite voltage, so nothing is logged and
-            no reading is corrupted. But the app showed a connected monitor with
-            dashes everywhere and no reason, which reads as a fault. Voltage
-            arriving as null IS the signal: the firmware sends INT32_MIN when
-            there is no ADC, and the codec maps exactly that to null. */}
-        {isLive && telemetry && telemetry.volts == null ? (
-          <Card>
-            <Body style={{ fontWeight: '600' }}>Monitor connected, no sensor board</Body>
-            <Caption style={{ marginTop: space.xs }}>
-              The ESP32 is answering but its measurement board is not attached, so there is nothing to read.
-              Nothing is being recorded and none of this vehicle&apos;s history is affected.
-            </Caption>
-          </Card>
-        ) : null}
-        {isLive && telemetry ? (
-          <LiveCard telemetry={telemetry} zeroed={device?.zeroed} cal={offsetCal} tempC={liveTempC} ratedAh={battery?.rated_ah ?? null} chemistry={chemOk ? chem : null} />
-        ) : null}
-        {/* A board commissioned before it got the wifi16 firmware: offer setup once, dismissibly
-            (domain/wifiUplink.showWifiPromptCard). Never for a 4 MB board, never once configured. */}
-        {showWifiPromptCard({ bleLive: isLive, hasWifi: boardWifi.hasWifi, configured: boardWifi.configured, dismissed: wifiPromptOff }) ? (
-          <Card>
-            <Heading>WiFi reporting is available for this monitor</Heading>
-            <Caption style={{ marginTop: space.xs }}>
-              Set it up and the monitor posts a reading while your phone isn&apos;t near the car.
-            </Caption>
-            <Row style={{ marginTop: space.sm, gap: space.sm }}>
-              <Button label="Set up" onPress={() => router.push({ pathname: '/wifi', params: { deviceId: deviceId ?? '' } })} />
-              <Button label="Not now" variant="ghost" onPress={() => {
-                setWifiPromptOff(true);
-                if (deviceId) void dismissWifiPrompt(deviceId).catch(() => {});
-              }} />
-            </Row>
-          </Card>
-        ) : null}
-        {/* The board's newest WiFi snapshot, only with no BLE link (viaWifiView). Never "Right now". */}
-        <ViaWifiCard view={viaWifiView({ bleLive: isLive, snapshot: wifiSnap, nowMs: Date.now() })}
-          refreshError={wifiSnapError} cal={offsetCal} tempStuck={stuckByBoard || stuckByLog} />
-
-        {/* ---------------- charge and health over time (history.ts) ------- *
-         * ⚠️ RE-RUNS OF THE FIGURES ABOVE, NOT NEW ONES. The health line is
-         * computeSoh as it stood after each usable crank, drawn only where it
-         * would have given a band; the charge line is the board's own count,
-         * with the settled resting readings as separate dots - the check on a
-         * count that drifts with the unzeroed current channel. */}
-        {/* Chris, 2026-11-05: "what do you think is the best graphs ... clean and easy to read for customers that know
-            nothing about batteries". These two answer the questions a customer has (how full, how worn) and are open by
-            default; the testers' charts and every method sit under Technical details below. Each chart keeps its
-            "About this chart" note, and a chart with too few points says so in the chart's own empty words. */}
-        <Card testID="vehicle-history-card">
-          <Heading>Charge and health over time</Heading>
-          {earlierHistoryFailed ? <Caption style={{ color: t.watch, marginTop: space.xs }}>The earlier monitor's history could not be read, so these charts show this monitor only.</Caption> : null}
-          {pastNote ? <Caption testID="vehicle-history-past-batteries-failed" style={{ color: t.watch, marginTop: space.xs }}>{pastNote}</Caption> : null}
-          <View testID="vehicle-soc-history" style={{ marginTop: space.md }}>
-            {socShown.counted.length + socShown.rested.length >= 2 ? (
-              <>
-                <Text style={[T.label, { color: t.text }]}>State of charge over time</Text>
-                <Caption style={{ marginTop: 2, marginBottom: space.sm }}>How full the battery has been, day by day.</Caption>
-                <TrendChart
-                  testID="vehicle-soc-chart"
-                  data={socShown.counted.map((p) => ({ ...p, detail: socPointText(p), ...(p.batteryId != null ? { label: spanLabel(p.batteryId) } : {}) }))}
-                  width={width - space.lg * 2 - space.lg * 2}
-                  color={t.accent}
-                  unit="%"
-                  yMin={0}
-                  yMax={100}
-                  gapS={3 * 3600}
-                  marks={socShown.rested.map((r) => ({
-                    t: r.t, v: r.v, color: t.text, ...(r.settled ? { fill: t.text } : {}),
-                    detail: restedPointText(r), ...(r.batteryId != null ? { label: spanLabel(r.batteryId) } : {}),
-                  }))}
-                  markers={markers}
-                />
-                <Row gap={space.md} style={{ marginTop: space.xs, flexWrap: 'wrap' }}>
-                  <Row gap={6} style={{ alignItems: 'center' }}>
-                    <View style={{ width: 14, height: 3, borderRadius: 2, backgroundColor: t.accent }} />
-                    <Caption>monitor's count (estimate)</Caption>
-                  </Row>
-                  <Row gap={6} style={{ alignItems: 'center' }}>
-                    <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: t.text }} />
-                    <Caption>resting reading, Good or better</Caption>
-                  </Row>
-                  <Row gap={6} style={{ alignItems: 'center' }}>
-                    <View style={{ width: 9, height: 9, borderRadius: 5, borderWidth: 2, borderColor: t.text }} />
-                    <Caption>resting reading, Estimated or Rough</Caption>
-                  </Row>
-                </Row>
-                <MoreText testID="vehicle-soc-history-about-toggle" style={{ marginTop: space.sm }}>
-                  <Caption>{socHistoryCaption(socShown, zeroedFlag) + earlierNote + (socNote ? ` ${socNote}` : '')}</Caption>
-                </MoreText>
-              </>
-            ) : <Caption>State of charge: not enough history yet</Caption>}
-          </View>
-          <Divider />
-          <View testID="vehicle-soh-history">
-            {sohShown.length >= 2 ? (
-              <>
-                <Text style={[T.label, { color: t.text }]}>State of health over time</Text>
-                <Caption style={{ marginTop: 2, marginBottom: space.sm }}>How healthy the battery measured at each engine start.</Caption>
-                <TrendChart
-                  testID="vehicle-soh-chart"
-                  markers={markers}
-                  // Review N2: the battery fitted now with no health figure yet - run the axis to today, so its empty
-                  // stretch is as long as it has really been fitted.
-                  untilS={sohAcross?.counts.some((c) => c.span.current && c.n === 0) ? Math.floor(Date.now() / 1000) : undefined}
-                  data={sohShown.map((p) => ({
-                    t: p.t, v: p.soh * 100,
-                    detail: sohPointText(p), ...(p.batteryId != null ? { label: spanLabel(p.batteryId) } : {}),
-                    // The median's own precision - what the band is judged on - as the ribbon, and the line broken. The
-                    // full interval's lighter ribbon drew the health range, which is off the screen (E21). The line is broken
-                    // where the capture segment changes. The caption describes exactly these.
-                    ...(p.precisionLo != null && p.precisionHi != null ? { ilo: p.precisionLo * 100, ihi: p.precisionHi * 100 } : {}),
-                    ...(p.breakBefore ? { breakBefore: true } : {}),
-                  }))}
-                  width={width - space.lg * 2 - space.lg * 2}
-                  color={hc}
-                  unit="%"
-                  yMin={0}
-                  yMax={Math.max(100, ...sohShown.map((p) => Math.max(p.soh, p.hi ?? 0, p.precisionHi ?? 0) * 100))}
-                  bands={[
-                    { from: 0, to: SOH_REPLACE_BELOW * 100, color: t.bad },
-                    { from: SOH_REPLACE_BELOW * 100, to: SOH_WATCH_BELOW * 100, color: t.watch },
-                  ]}
-                />
-                <MoreText testID="vehicle-soh-history-about-toggle" style={{ marginTop: space.sm }}>
-                  <Caption>{sohHistoryCaption(sohShown, { frozenLeftOut, gaps: sohGaps }) + earlierNote + (sohNote ? ` ${sohNote}` : '')}</Caption>
-                </MoreText>
-              </>
-            ) : <Caption>State of health: not enough history yet</Caption>}
-          </View>
-        </Card>
-
-        {/* ---------------- last crank ---------------- */}
-        {/* ⚠️ A CLOSED ROW STILL SAYS THE BAD NEWS. Closing a section hides the explanation, never the verdict: the
-            card's own "Not a start", "Partly recorded" and "Weak" pills are repeated here, in their colours. A partly
-            recorded record's lowest voltage is not the start's dip (partlyRecorded), so it is not printed as one. */}
-        <SectionRow testID="vehicle-cranking-toggle" title="Last start"
-          summary={lastCrank
-            ? `${lastCrank.epochS ? `${clock(lastCrank.epochS)} · ` : ''}${notAStart(lastCrank) ? 'Not a start'
-              : partlyRecorded(lastCrank) ? 'Partly recorded'
-              : `dipped to ${lastCrank.vMin.toFixed(2)} V${isWeakCrank(lastCrank, lastWave) ? ' · Weak' : ''}`}`
-            : 'No starts recorded yet'}
-          summaryColor={lastCrank && notAStart(lastCrank) ? t.bad
-            : lastCrank && (partlyRecorded(lastCrank) || isWeakCrank(lastCrank, lastWave)) ? t.watch : undefined}
-          open={crankingOpen} onToggle={() => toggleSection('cranking')} />
-        {crankingOpen ? (
+      {/* E19: end of life to the best of the data, without a date the data cannot support. */}
+      {summary.eol ? (
         <>
-        {/* ⚠️ NOT `> 1`. With a single stored crank the only way into the history was absent, so a board holding
-            one event looked like a board with no history at all. */}
-        {cranks.length > 0 || summary?.earlierBoards?.length ? (
-          <Pressable onPress={() => router.push(`/history/${vehicle.id}`)} hitSlop={8} accessibilityRole="button" style={{ alignSelf: 'flex-end' }}>
-            {/* ⚠️ THE LIST IS CAPPED AT 40 BY THE QUERY, so this printed "See all 40" on a device with 200 stored -
-                the one number on the row is the limit, not the count. */}
-            <Caption style={{ color: t.accent, fontWeight: '600' }}>{cranks.length >= 40 || summary?.earlierBoards?.length ? 'See all' : `See all ${cranks.length}`}</Caption>
-          </Pressable>
-        ) : null}
-        {lastCrank ? (
-          <CrankCard event={lastCrank} deviceId={deviceId!} wave={lastWave} marksFailed={cranksMarksFailed} onPress={() => router.push(`/crank/${deviceId}:${lastCrank.seq}?vehicle=${vehicle.id}`)} />
-        ) : (
-          <Card>
-            <Body dim>
-              No crank events recorded yet. Start the engine with the monitor connected and the event will appear here.
-            </Body>
-            {/* ⚠️ THE DEVICE'S OWN COUNT, SHOWN WHENEVER IT DISAGREES WITH US.
-                "No crank events recorded" and "the board has one we failed to
-                fetch" are completely different situations and looked identical
-                — which is exactly the state Chris hit. */}
-            {isLive && (telemetry?.crankCount ?? 0) > 0 ? (
-              <>
-                <Caption style={{ marginTop: space.sm, color: t.watch }}>
-                  The monitor reports {telemetry!.crankCount} recorded but none have been downloaded
-                  {autoSyncError ? ` — the last attempt failed: ${autoSyncError}` : ' yet'}.
-                </Caption>
-                <View style={{ marginTop: space.md }}>
-                  <Button
-                    label={syncProgress ? (syncProgress.label ?? 'Downloading…') : 'Download from monitor'}
-                    variant="secondary"
-                    loading={!!syncProgress}
-                    onPress={doSync}
-                  />
-                </View>
-              </>
-            ) : null}
-          </Card>
-        )}
+          <SectionRow testID="vehicle-eol-toggle" title="End of life"
+            summary={`${eolHeading(summary.eol)} · Preliminary`}
+            summaryColor={summary.eol.position === 'below' ? undefined : summary.eol.position === 'at' ? t.watchText : t.badText}
+            open={isOpen('eol')} onToggle={() => toggleSection('eol')} />
+          {isOpen('eol') ? (
+            <Card>
+              <Row style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={[T.body, { color: t.text, fontWeight: '600', flexShrink: 1 }]}>{eolHeading(summary.eol)}</Text>
+                <Pill label="Preliminary" color={t.watch} />
+              </Row>
+              <ReplaceLineBar eol={summary.eol} />
+              <Caption>{eolStrengthText(summary.eol)}</Caption>
+              <Caption style={{ marginTop: space.xs }}>{eolTrendText(summary.eol.trend, summary.wear?.status === 'published')}</Caption>
+              <MoreText testID="vehicle-eol-about-toggle" title="What the replace line means" style={{ marginTop: space.sm }}>
+                <Caption>{eolAboutText(summary.eol) + earlierNote}</Caption>
+              </MoreText>
+            </Card>
+          ) : null}
         </>
-        ) : null}
+      ) : summary.eolWithheld ? (
+        <>
+          {/* E45 (d): health on the learned basis has no end-of-life card yet; the row says why. */}
+          <SectionRow testID="vehicle-eol-toggle" title="End of life" summary="Not enough history yet"
+            open={isOpen('eol')} onToggle={() => toggleSection('eol')} />
+          {isOpen('eol') ? <Card><Caption>{summary.eolWithheld}</Caption></Card> : null}
+        </>
+      ) : null}
+    </View>
+  );
 
-        {/* ---------------- what it draws while parked ---------------- *
-         * ⚠️ READ FROM THE STORED ROW, NOT FROM A LIVE CONNECTION. The whole
-         * point of this number is checking it while you are away from the car;
-         * a card that only works with the monitor in range answers the
-         * question at the one moment you do not need to ask it. */}
-        <SectionRow testID="vehicle-parked-toggle" title="Parked current" summary={parkedSummary(parked)}
-          summaryColor={parkedCard(parked).pill?.band === 'high' ? t.bad : parkedCard(parked).pill?.band === 'elevated' ? t.watch : undefined}
-          open={isOpen('parked')} onToggle={() => toggleSection('parked')} />
-        {isOpen('parked') ? <ParkedDrawCard parked={parked} raw={rawState} zeroed={offsetCal.zeroed} cal={offsetCal} /> : null}
+  /* ---------------- Battery and monitor, then the actions while live ---------------- */
+  const rowsRight = (
+    <View style={{ gap: L.gap }}>
+      <BatteryAndMonitor
+        t={t}
+        battery={battery ?? null}
+        firmware={device?.firmware ?? null}
+        updateVersion={fwUpdate?.state === 'available' ? fwUpdate.latest.version : null}
+        isLive={isLive}
+        nowS={nowS}
+        onEdit={() => router.push({ pathname: '/commission', params: { vehicleId: vehicle.id } })}
+        // ⚠️ AND IT MUST CARRY THE DEVICE: a bare push fell back to devices[0], the OLDEST board ever paired.
+        onFirmware={() => router.push({ pathname: '/firmware', params: { deviceId: device?.device_id ?? '' } })}
+        onDisconnect={() => { void disconnectByUser(); }}
+        atColumnTop={L.twoColumn}
+      />
+      {isLive ? (
+        <LiveActions busy={busy} onDownload={doSync} showWifi={boardWifi.hasWifi}
+          onWifi={() => router.push({ pathname: '/wifi', params: { deviceId: deviceId ?? '' } })} />
+      ) : null}
+    </View>
+  );
 
-        {/* E19: end of life to the best of the data, without a date the data cannot support. */}
-        {summary.eol ? (
-          <>
-            <SectionRow testID="vehicle-eol-toggle" title="End of life"
-              summary={`${eolHeading(summary.eol)} · Preliminary`}
-              summaryColor={summary.eol.position === 'below' ? undefined : summary.eol.position === 'at' ? t.watch : t.bad}
-              open={isOpen('eol')} onToggle={() => toggleSection('eol')} />
-            {isOpen('eol') ? (
-              <Card>
-                <Row style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text style={[T.body, { color: t.text, fontWeight: '600', flexShrink: 1 }]}>{eolHeading(summary.eol)}</Text>
-                  <Pill label="Preliminary" color={t.watch} />
-                </Row>
-                <ReplaceLineBar eol={summary.eol} />
-                <Caption>{eolStrengthText(summary.eol)}</Caption>
-                <Caption style={{ marginTop: space.xs }}>{eolTrendText(summary.eol.trend, summary.wear?.status === 'published')}</Caption>
-                <MoreText testID="vehicle-eol-about-toggle" title="What the replace line means" style={{ marginTop: space.sm }}>
-                  <Caption>{eolAboutText(summary.eol) + earlierNote}</Caption>
-                </MoreText>
-              </Card>
-            ) : null}
-          </>
-        ) : summary.eolWithheld ? (
-          <>
-            {/* E45 (d): health on the learned basis has no end-of-life card yet; the row says why. */}
-            <SectionRow testID="vehicle-eol-toggle" title="End of life" summary="Not enough history yet"
-              open={isOpen('eol')} onToggle={() => toggleSection('eol')} />
-            {isOpen('eol') ? <Card><Caption>{summary.eolWithheld}</Caption></Card> : null}
-          </>
-        ) : null}
-
+  /* ---------------- technical details ---------------- */
+  const technical = (
+    <>
         {/* ---------------- technical details ---------------- *
          * Chris, 2026-11-05: "allow for detail that is for us testers". Everything that was its own row here is still
          * here, each with its own toggle, one tap further in. ⚠️ A CLOSED ROW STILL SAYS THE BAD NEWS: the Health
          * evidence warnings ride on this group's summary in their colour, so closing the group hides none of them. */}
         <SectionRow testID="vehicle-technical-toggle" title="Technical details"
-          summary={healthWarnings[0] ?? 'Resting voltage, health evidence, charts, method'}
-          summaryColor={healthWarnings.length ? t.watch : undefined}
+          summary={technicalSummary}
+          summaryColor={wear?.atLine || evidenceItems > 0 ? t.watchText : undefined}
           open={isOpen('technical')} onToggle={() => toggleSection('technical')} />
         {isOpen('technical') ? (
           // Inset with a rule so the rows read as inside Technical details; its charts lose the same width (techInset).
@@ -1794,10 +1727,13 @@ export default function VehicleScreen() {
               // ⚠️ THE WARNINGS FIRST, THEN THE ONE LINE: at the threshold, no new start, a factor marked for checking. Each
               // was on the default view until this row closed over it.
               summary={healthWarnings.join(' · ') || (hq ? wear?.heading ?? '' : wear?.heading ?? 'No health figure yet')}
-              summaryColor={healthWarned ? t.watch : undefined}
+              summaryColor={healthWarned ? t.watchText : undefined}
               open={isOpen('health')} onToggle={() => toggleSection('health')} />
             {isOpen('health') ? (
             <>
+            {/* E46 (spec A.8.2): the sentences the closed Technical details row now counts, first, in full. */}
+            {staleLine ? <Caption testID="vehicle-health-stale" style={{ color: t.watchText }}>{staleLine}</Caption> : null}
+            {watchFactor?.label != null ? <Caption style={{ color: t.watchText }}>{`${watchFactor.label}: check`}</Caption> : null}
             {/* ---------------- projected life (SOH-11) ---------------- */}
             {/* ⚠️ A RANGE OF A MEASURED TREND, OR WHY THERE IS NONE - NEVER A DATE.
                 The old card printed "About N months of service left" from a
@@ -1879,7 +1815,7 @@ export default function VehicleScreen() {
                 <SectionRow testID="vehicle-resistance-history-toggle" title="Internal resistance over time" open={isOpen('resistanceHistory')} onToggle={() => toggleSection('resistanceHistory')} />
                 {isOpen('resistanceHistory') ? (
                 <Card>
-                  <ResistanceChart points={resistanceChart.points} width={width - space.lg * 2 - space.lg * 2 - techInset} color={t.watch} markers={markers} />
+                  <ResistanceChart points={resistanceChart.points} width={techChartW} height={L.chart.resistance} axisFont={L.chart.tickFont} labelFont={L.chart.labelFont} dateTicks="auto" color={t.chartSeries} markers={markers} />
                   <MoreText testID="vehicle-resistance-history-about-toggle" style={{ marginTop: space.sm }}>
                     <Caption>{'Each point is one start that passes the health checks, normalised to 25 °C. Filled points follow 8 h or more of rest. '
                       + `The line breaks where the monitor's crank capture changed.${earlierNote}${rNote ? ` ${rNote}` : ''}`}</Caption>
@@ -1907,8 +1843,10 @@ export default function VehicleScreen() {
                 <Card>
                   <TrendChart
                     data={trendShown}
-                    width={width - space.lg * 2 - space.lg * 2 - techInset}
-                    color={t.accent}
+                    width={techChartW}
+                    height={L.chart.trend}
+                    axisFont={L.chart.tickFont} labelFont={L.chart.labelFont} dateTicks="auto"
+                    color={t.chartSeries}
                     // Hourly points: a longer hole is hours nobody logged, not a straight line between its ends.
                     gapS={3 * 3600}
                     markers={markers}
@@ -2110,118 +2048,41 @@ export default function VehicleScreen() {
             />
             </>
             ) : null}
+
+            {/* ---------------- for testers (spec A.8.2) ---------------- *
+             * Moved here from Battery and monitor and the live actions: a customer never needs them, a tester does. */}
+            <View testID="vehicle-testers" style={{ gap: space.sm }}>
+              <SectionHeader title="For testers" />
+              {/* ⚠️ A MONITOR WITH NO SENSOR BOARD LOOKS IDENTICAL TO A BROKEN ONE. Running the ESP32 on USB without the
+                  analog PCB is a normal thing to do while developing; voltage arriving as null IS the signal (the firmware
+                  sends INT32_MIN with no ADC, and the codec maps exactly that to null). */}
+              {isLive && telemetry && telemetry.volts == null ? (
+                <Card>
+                  <Body style={{ fontWeight: '600' }}>Monitor connected, no sensor board</Body>
+                  <Caption style={{ marginTop: space.xs }}>
+                    The ESP32 is answering but its measurement board is not attached, so there is nothing to read.
+                    Nothing is being recorded and none of this vehicle&apos;s history is affected.
+                  </Caption>
+                </Card>
+              ) : null}
+              <Card>
+                {device?.device_id ? <KeyValue k="Monitor ID" v={device.label ?? device.device_id} /> : null}
+                {battery?.baseline_resistance ? (
+                  <KeyValue k="Baseline resistance" v={`${(battery.baseline_resistance * 1000).toFixed(1)} mΩ`} />
+                ) : null}
+                {device?.device_id ? <RecoverStarts deviceId={device.device_id} /> : null}
+                {!device?.device_id && !battery?.baseline_resistance ? <Caption>No monitor on this vehicle.</Caption> : null}
+              </Card>
+              {isLive ? <Button label="Live diagnostics" variant="secondary" onPress={() => router.push('/diagnostics')} /> : null}
+            </View>
           </View>
         ) : null}
+    </>
+  );
 
-        {/* ---------------- battery and monitor ---------------- *
-         * E32, Chris 2026-11-10: "Under all the drop downs, it should have the battery and monitor part not as a drop
-         * down and there all the time. Then a manage this vehicle as a drop down at the very bottom." So it sits below
-         * the drop-downs, shown in full, with no toggle; Manage this vehicle stays the last drop-down. */}
-        <View testID="vehicle-battery">
-        <SectionHeader title="Battery and monitor" action={(
-          <Pressable onPress={() => router.push({ pathname: '/commission', params: { vehicleId: vehicle.id } })} hitSlop={8} accessibilityRole="button">
-            <Caption style={{ color: t.accent, fontWeight: '600' }}>Edit</Caption>
-          </Pressable>
-        )} />
-        <Card>
-          {battery ? (
-            <>
-              <KeyValue k="Type" v={CHEMISTRY_LABEL[(battery.chemistry ?? 0) as Chemistry]} />
-              <KeyValue k="Rated cold cranking amps" v={battery.rated_cca ? `${battery.rated_cca} CCA` : '—'} />
-              <KeyValue k="Capacity" v={battery.rated_ah ? `${battery.rated_ah} Ah` : '—'} />
-              {battery.group_size ? <KeyValue k="Group size" v={battery.group_size} /> : null}
-              {battery.brand ? <KeyValue k="Brand" v={battery.brand} /> : null}
-              <KeyValue k="Installed" v={battery.installed_at ? new Date(battery.installed_at * 1000).toLocaleDateString() : '—'} />
-              {/* ⚠️ THE FIRMWARE VERSION BELONGS HERE, NOT ONLY IN LIVE
-                  DIAGNOSTICS. Diagnostics requires an active BLE connection,
-                  so the one place it was shown is the one place you cannot
-                  look when the car is not in front of you - and "which
-                  firmware is on that board" is exactly the question asked
-                  afterwards. It is stored on the device row at every sync and
-                  is readable from anywhere. */}
-              {/* ⚠️ ALWAYS TAPPABLE, NOT ONLY WHEN AN UPDATE IS WAITING. The
-                  firmware screen was reachable exclusively through the
-                  "Update available" pill below, so the moment you were up to
-                  date there was no way back to it — no way to see what version
-                  you are on, when it was published, or to re-check. A route
-                  nothing navigates to is a feature that only exists when the
-                  app feels like it.
-
-                  ⚠️ AND IT MUST CARRY THE DEVICE. Both pushes here were bare,
-                  so /firmware fell back to devices[0] - ordered created_at ASC,
-                  i.e. the OLDEST board ever paired, whatever vehicle you came
-                  from. Measured 2026-09-26: this row read v0.15.0 for
-                  Millennium Falcon while the screen behind it read v0.14.0,
-                  because it was describing the Toyota's monitor. That screen is
-                  where Update is pressed, so it is not a cosmetic mismatch. */}
-              {device?.firmware ? (
-                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device.device_id } })}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Monitor firmware v${device.firmware}, tap to check for updates`}>
-                  <KeyValue k="Monitor firmware" v={`v${device.firmware}  ›`} />
-                </Pressable>
-              ) : null}
-              {/* Only 'available' says anything. up_to_date, no_releases and a
-                  failed check are all deliberately SILENT here - this is a
-                  battery screen, and a permanent "firmware OK" line is noise
-                  that trains people to stop reading the section. The failure
-                  state is not hidden, it is just not shouted from here: the
-                  update screen reports it plainly when opened. */}
-              {fwUpdate?.state === 'available' ? (
-                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device?.device_id ?? '' } })}>
-                  <Row style={{ marginTop: space.sm, alignItems: 'center', gap: space.xs }}>
-                    <Pill label="Update" color={t.accent} />
-                    <Caption>v{fwUpdate.latest.version} is available</Caption>
-                  </Row>
-                </Pressable>
-              ) : null}
-              {battery.installed_at ? (
-                <KeyValue k="Age" v={`${((Math.floor(Date.now() / 1000) - battery.installed_at) / (365.25 * 86400)).toFixed(1)} years`} />
-              ) : null}
-              {battery.baseline_resistance ? (
-                <KeyValue k="Baseline resistance" v={`${(battery.baseline_resistance * 1000).toFixed(1)} mΩ`} />
-              ) : null}
-            </>
-          ) : (
-            <>
-              <Body dim>No battery configured for this vehicle.</Body>
-              {/* With no battery set up, the way to the firmware screen is here too, and so is the update notice (E32: the
-                  closed row that said "Monitor update available", battery or not, is gone). */}
-              {device?.firmware ? (
-                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device.device_id } })}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Monitor firmware v${device.firmware}, tap to check for updates`}>
-                  <KeyValue k="Monitor firmware" v={`v${device.firmware}  ›`} />
-                </Pressable>
-              ) : null}
-              {fwUpdate?.state === 'available' ? (
-                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device?.device_id ?? '' } })}>
-                  <Row style={{ marginTop: space.sm, alignItems: 'center', gap: space.xs }}>
-                    <Pill label="Update" color={t.accent} />
-                    <Caption>v{fwUpdate.latest.version} is available</Caption>
-                  </Row>
-                </Pressable>
-              ) : null}
-            </>
-          )}
-          {device?.device_id ? <KeyValue k="Monitor ID" v={device.label ?? device.device_id} /> : null}
-          {device?.device_id ? <RecoverStarts deviceId={device.device_id} /> : null}
-        </Card>
-        </View>
-
-        {/* ---------------- actions ---------------- */}
-        {isLive ? (
-          <View style={{ gap: space.sm }}>
-            <Button label="Sync now" onPress={doSync} loading={busy} />
-            <Button label="Live diagnostics" variant="secondary" onPress={() => router.push('/diagnostics')} />
-            {/* Only for a board that runs the wifi16 build (it publishes GATT.WIFI) - a 4 MB board has no radio code. */}
-            {boardWifi.hasWifi ? (
-              <Button label="WiFi setup" variant="secondary"
-                onPress={() => router.push({ pathname: '/wifi', params: { deviceId: deviceId ?? '' } })} />
-            ) : null}
-          </View>
-        ) : null}
-
+  /* ---------------- manage this vehicle (last, E32) ---------------- */
+  const manage = (
+    <>
         <SectionRow testID="vehicle-manage-toggle" title="Manage this vehicle" summary="Replace the battery or monitor, or archive"
           open={isOpen('manage')} onToggle={() => toggleSection('manage')} />
         {isOpen('manage') ? (
@@ -2256,6 +2117,116 @@ export default function VehicleScreen() {
             </Card>
           </>
         ) : null}
+    </>
+  );
+
+  return (
+    <Screen>
+      <ScrollView
+        contentContainerStyle={[contentStyle(L, 'dashboard'), { paddingTop: L.pad, paddingBottom: 60, gap: L.gap }]}
+        refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => { void onPull(); }} />}
+      >
+
+        {/* ---------------- a vehicle whose monitor moved on ---------------- */}
+        {movedBoard ? (
+          <Card testID="vehicle-moved-board">
+            <Text style={[T.label, { color: t.text }]}>History only</Text>
+            <Caption style={{ marginTop: 2 }}>{movedBoardText(movedBoard)}</Caption>
+          </Card>
+        ) : null}
+
+        {/* ---------------- the status hero (spec A.7, A.8.2) ---------------- */}
+        <VehicleHero
+          L={L} t={t}
+          status={status}
+          updatedText={updatedText}
+          // The sharp resistance rise: a calm line under the status, whatever rule decided it (WarningNotices.tsx).
+          flag={rinJump?.state === 'rise' ? <RinRiseLine t={t} /> : null}
+          note={noteText}
+          onNote={() => router.push('/alerts')}
+          connection={(
+            <>
+              <ConnectionRow key={vehicle.id} input={connInput} onAction={onConnectionAction} lastRestart={lastRestart} />
+              {syncProgress ? (
+                <View>
+                  <Caption>{syncProgress.label}</Caption>
+                  <View style={{ marginTop: space.sm }}><ProgressBar fraction={syncProgress.fraction} /></View>
+                </View>
+              ) : null}
+              {/* ⚠️ A FAILED SYNC IS SAID HERE, NOT ONLY IN THE ZERO-CRANKS EMPTY STATE
+                  (Luke-feedback audit #26). With older cranks on the phone and every
+                  automatic sync failing, nothing on this screen used to differ from
+                  a healthy one. */}
+              {!syncProgress && staleSync ? (
+                <Caption style={{ color: t.watchText }}>
+                  {staleSync}{autoSyncError && activeDeviceId === deviceId ? ` (${autoSyncError})` : ''}
+                </Caption>
+              ) : null}
+              {/* F1: the figures below are the fleet kept from the last launch until this launch's refresh lands,
+                  and the screen says how old they are (or that the refresh failed). */}
+              {cacheLine ? <Caption style={{ color: fleetRefreshError ? t.watchText : t.textDim }}>{cacheLine}</Caption> : null}
+            </>
+          )}
+          charge={{
+            // B4.1 (PRE-3): the qualifier's text and band; withheld is '—'. Its tier, range and reason are one tap away.
+            value01: cgv.value01, band: cgv.band ?? undefined,
+            // E24 (Chris, 2026-11-05): coloured by the number, a last rest too. Its age stays printed under it.
+            color: chargeColor(t, chargeShown01), label: chargePrinted,
+            words: chargeWordsText, hint: chargeHintText, a11y: chargeA11y,
+          }}
+          health={{
+            value01: healthShown01,
+            // E24 by the number, with the one narrowing (spec A.4.2): never green while the label is Unknown.
+            color: healthFigureShade(t, healthPrinted01, hLabel), label: healthShownText,
+            plain: healthPlain, why: healthWhy,
+            words: healthWords, wordsColor: textOn(t, healthColor(t, hq)), a11y: healthA11y,
+          }}
+          detailsOpen={gaugeDetailsOpen}
+          onToggleDetails={() => setGaugeDetailsOpen((o) => !o)}
+          details={gaugeDetails}
+        />
+
+        {/* ---------------- warnings beside the health figure ---------------- */}
+        <WarningNotices L={L} stuckByBoard={stuckByBoard} stuckByLog={stuckByLog} />
+
+        {/* ---------------- what happens next: only while there is no data at all (R2) ---------------- */}
+        {status.rule === 'R2' ? (
+          <GettingStarted t={t} connected={isLive} chargeKnown={cgv.value01 != null} healthKnown={hLabel !== 'Unknown'} onConnect={onConnect} />
+        ) : null}
+
+        {/* ---------------- charge and health over time (history.ts) ------- *
+         * ⚠️ RE-RUNS OF THE FIGURES ABOVE, NOT NEW ONES. The health line is computeSoh as it stood after each usable
+         * crank, drawn only where it would have given a band; the charge line is the board's own count, with the
+         * settled resting readings as separate dots - the check on a count that drifts with the unzeroed current
+         * channel. ⚠️ HistoryCard is a React.memo fed only stable values: a telemetry frame renders nothing in it. */}
+        <HistoryCard
+          socShown={socShown} sohShown={sohShown} markers={markers} spanLabel={spanLabel}
+          sohCounts={sohAcross?.counts ?? null}
+          socNote={socNote} sohNote={sohNote} earlierNote={earlierNote}
+          zeroedFlag={zeroedFlag} frozenLeftOut={frozenLeftOut} sohGaps={sohGaps}
+          earlierHistoryFailed={earlierHistoryFailed} pastNote={pastNote}
+          provisionalHealth={!!prov}
+          windowStartS={chartSinceS}
+          historyState={historyState} onRetry={load}
+          t={t} L={L} nowMinS={nowMinS}
+        />
+
+        {/* ---------------- live readings: full width at every size ---------------- */}
+        {liveBlock}
+
+        {/* ---------------- the rows, then Battery and monitor (E32) ----------------
+            At expanded: Last start, Parked current and End of life beside Battery and monitor and the actions; Technical
+            details full width below them. Below 900 one column in today's order. Columns renders the same tree at every
+            width, so nothing in the rows is remounted by a resize. */}
+        <Columns gap={L.twoColumn ? L.gap : 0} splitTestID="vehicle-columns"
+          left={rowsLeft}
+          right={L.twoColumn ? rowsRight : null} />
+
+        {technical}
+
+        {L.twoColumn ? null : rowsRight}
+
+        {manage}
       </ScrollView>
     </Screen>
   );
@@ -2328,67 +2299,16 @@ function fmtParked(seconds: number): string {
   return `${(seconds / 86400).toFixed(1)} d`;
 }
 
-/** An inline disclosure header, the same caret, role and expanded state as developer.tsx's Calibration toggle. */
-/** The parked card's own heading and pill in one line, for its closed row. */
-function parkedSummary(parked: ParkedDraw): string {
-  const v = parkedCard(parked);
-  return v.pill ? `${v.heading} · ${v.pill.label}` : v.heading;
+/**
+ * A row of live tiles (spec A.8.2, B.3 Stat): it wraps rather than overflows, so three tiles fit a 320-pt window and
+ * Dynamic Type wraps a tile instead of clipping it.
+ */
+function tileRow(L: Layout) {
+  return { flexDirection: 'row' as const, flexWrap: 'wrap' as const, columnGap: L.width < 360 ? space.md : space.lg, rowGap: space.md };
 }
-
-function ConnectionBanner({
-  isLive, phase, deviceLabel, updatedText, onConnect, onDisconnect, reconnecting, attempts, onStopRetrying, lastRestart,
-}: {
-  isLive: boolean; phase: string; deviceLabel: string | null;
-  /** "Updated 12m ago": how old the figures below are, whichever phone they came from. */
-  updatedText: string | null;
-  onConnect: () => void; onDisconnect: () => void;
-  reconnecting: boolean; attempts: number; onStopRetrying: () => void;
-  /** A reported fault reset cause ('task watchdog'), shown while reconnecting; null otherwise. */
-  lastRestart: string | null;
-}) {
-  const t = useTheme();
-  const connecting = ['connecting', 'discovering', 'scanning'].includes(phase);
-  const busy = connecting || reconnecting;
-  const color = isLive ? t.good : busy ? t.watch : t.textFaint;
-
-  const title = isLive ? 'Live'
-    : connecting ? 'Connecting…'
-    : reconnecting ? `Reconnecting…${attempts > 0 ? ` (attempt ${attempts + 1})` : ''}`
-    : deviceLabel ? 'Not connected'
-    : 'No monitor paired';
-
-  const detail = isLive ? 'Streaming from the monitor'
-    : reconnecting ? 'Lost the monitor — retrying automatically'
-    : deviceLabel ? `${updatedText ? `${updatedText} · ` : ''}Tap to connect`
-    : 'Tap to pair a BatteryBuddy';
-
-  return (
-    <View style={{
-      flexDirection: 'row', alignItems: 'center', gap: space.md,
-      padding: space.md, borderRadius: radius.md,
-      backgroundColor: color + '15', borderWidth: 1, borderColor: color + '35',
-    }}>
-      <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: color }} />
-      <Pressable style={{ flex: 1 }} onPress={isLive ? onDisconnect : onConnect}>
-        <Text style={[T.label, { color }]}>{title}</Text>
-        <Caption>{detail}</Caption>
-        {lastRestart && reconnecting && !isLive ? (
-          <Caption style={{ color: t.watch }}>{lastRestart}</Caption>
-        ) : null}
-      </Pressable>
-      {reconnecting && !isLive ? (
-        <Pressable
-          onPress={onStopRetrying}
-          accessibilityRole="button"
-          accessibilityLabel="Stop trying to reconnect"
-          hitSlop={8}
-          style={{ paddingHorizontal: space.md, paddingVertical: 6, borderRadius: radius.sm, borderWidth: 1, borderColor: color + '55' }}
-        >
-          <Text style={[T.label, { color }]}>Stop</Text>
-        </Pressable>
-      ) : null}
-    </View>
-  );
+/** The live tiles' figure: 22 on a phone (Stat's default), the figure size from medium up. */
+function tileSize(L: Layout) {
+  return L.sizeClass === 'compact' ? 22 : L.type.figure;
 }
 
 /**
@@ -2401,8 +2321,8 @@ function ConnectionBanner({
  * and the temperature is withheld whenever this screen already knows the
  * sensor is stuck - the snapshot cannot vouch for a sensor the log has caught.
  */
-function ViaWifiCard({ view, refreshError, cal, tempStuck }: {
-  view: ViaWifiView; refreshError: string | null; cal: OffsetCal; tempStuck: boolean;
+function ViaWifiCard({ view, refreshError, cal, tempStuck, L }: {
+  view: ViaWifiView; refreshError: string | null; cal: OffsetCal; tempStuck: boolean; L: Layout;
 }) {
   const t = useTheme();
   if (view.kind === 'hidden') return null;
@@ -2430,23 +2350,26 @@ function ViaWifiCard({ view, refreshError, cal, tempStuck }: {
         </View>
         <Pill label={view.stale ? 'Old' : 'Via WiFi'} color={view.stale ? t.watch : t.textDim} />
       </Row>
-      <Row gap={space.lg}>
-        <Stat label="Voltage" value={s.volts?.toFixed(2) ?? '—'} unit="V" />
+      <View style={tileRow(L)}>
+        <Stat label="Voltage" value={s.volts?.toFixed(2) ?? '—'} unit="V" size={tileSize(L)} />
         <Stat
           label="Current"
           value={amps == null ? '—' : Math.abs(amps) >= 1 ? amps.toFixed(1) : (amps * 1000).toFixed(0)}
           unit={amps != null && Math.abs(amps) < 1 ? 'mA' : 'A'}
           hint={amps == null ? 'no reading' : amps > 0 ? 'charging' : 'discharging'}
+          size={tileSize(L)}
         />
+        {/* A.9 row 26b: the board's own sensor, which runs warmer than the air (alerts.ts, E45). */}
         <Stat
-          label="Temperature"
+          label="Monitor temp"
           value={tempC != null ? tempC.toFixed(1) : '—'}
           unit="°C"
           hint={tempStuck && s.tempC != null ? 'sensor stuck, not shown' : undefined}
+          size={tileSize(L)}
         />
-      </Row>
+      </View>
       {instant ? <Caption style={{ marginTop: space.sm }}>{instant}</Caption> : null}
-      {view.staleText ? <Caption style={{ marginTop: space.sm, color: t.watch }}>{view.staleText}</Caption> : null}
+      {view.staleText ? <Caption style={{ marginTop: space.sm, color: t.watchText }}>{view.staleText}</Caption> : null}
       {refreshError ? (
         <Caption style={{ marginTop: space.sm }}>Could not check for a newer snapshot just now ({refreshError}).</Caption>
       ) : null}
@@ -2467,7 +2390,7 @@ function ViaWifiCard({ view, refreshError, cal, tempStuck }: {
  * band and the alternator floor then take their unknown-temperature forms,
  * never a stuck sensor's value.
  */
-function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh, chemistry }: {
+function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh, chemistry, L }: {
   telemetry: NonNullable<ReturnType<typeof useApp.getState>['telemetry']>;
   zeroed: number | null | undefined;
   cal: OffsetCal;
@@ -2475,6 +2398,7 @@ function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh, chemistry }: {
   ratedAh: number | null;
   /** E45: the battery's chemistry; an AGM gets a note that the healthy band shown is not an AGM's charging target. */
   chemistry?: Chemistry | null;
+  L: Layout;
 }) {
   const t = useTheme();
   const running = (telemetry.flags & TFlag.ENGINE_RUNNING) !== 0;
@@ -2488,11 +2412,17 @@ function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh, chemistry }: {
   const amps = telemetry.amps;
   const band = currentOffsetBandA(cal, tempC).a;
   const instant = liveCurrentText(amps, band);
+  // B4.1 review: the newest calibration decides (the band's own source); the device row only when the
+  // calibration does not say. A Config 'unzeroed' is never overridden by a stale devices.zeroed = 1.
+  const zeroFlag = cal.zeroed != null ? (cal.zeroed ? 1 : 0) : zeroed;
+  // ⚠️ E46 (spec A.8.2, A.9 row 26d): THE CURRENT IS NEVER SHOWN WITHOUT ITS UNCERTAINTY. While the channel is not
+  // zeroed (or the zero was forced), one plain line says how far off it can be, with the same band liveCurrentText
+  // prints; the verbatim caveats, which end in an instruction a driver cannot carry out, are one tap away.
+  const unzeroed = amps != null ? currentCaveat(zeroFlag, { cal, tempC, ratedAh }) : null;
   const caveat = atRest && amps != null
-    // B4.1 review: the newest calibration decides (the band's own source); the device row only when the
-    // calibration does not say. A Config 'unzeroed' is never overridden by a stale devices.zeroed = 1.
-    ? currentCaveat(cal.zeroed != null ? (cal.zeroed ? 1 : 0) : zeroed, { cal, tempC, ratedAh }) ?? zeroDriftCaveat(cal, tempC)
+    ? currentCaveat(zeroFlag, { cal, tempC, ratedAh }) ?? zeroDriftCaveat(cal, tempC)
     : null;
+  const about = [unzeroed && unzeroed !== caveat ? unzeroed : null, caveat].filter((x): x is string => !!x);
   // R4 (field data 2026-10-06): the same temperature compensation the
   // alternator_low alert uses (domain/alerts.ts alternatorLowFloorV), on the
   // gated temperature: a stuck high reading must not lower the floor.
@@ -2501,32 +2431,46 @@ function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh, chemistry }: {
     && (volts < lowFloor || volts > ALTERNATOR_OK.max);
 
   return (
-    <Card>
-      <Row style={{ justifyContent: 'space-between', marginBottom: space.md }}>
-        <Heading>Right now</Heading>
+    <Card testID="vehicle-live">
+      <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: space.md }}>
+        <Heading style={{ flex: 1 }}>Right now · live from the monitor</Heading>
+        {/* A.9 row 26a: "Starting" (one word per concept), not "Cranking". */}
         <Pill
-          label={cranking ? 'Cranking' : running ? (charging ? 'Running · charging' : 'Running') : atRest ? 'Parked' : 'Idle'}
+          label={cranking ? 'Starting' : running ? (charging ? 'Running · charging' : 'Running') : atRest ? 'Parked' : 'Idle'}
           color={cranking ? t.watch : running ? t.good : t.textDim}
         />
       </Row>
-      <Row gap={space.lg}>
-        <Stat label="Voltage" value={volts?.toFixed(2) ?? '—'} unit="V" color={altBad ? t.watch : undefined} />
+      <View style={tileRow(L)}>
+        <Stat label="Voltage" value={volts?.toFixed(2) ?? '—'} unit="V" color={altBad ? t.watchText : undefined} size={tileSize(L)} />
         <Stat
           label="Current"
           value={amps == null ? '—' : Math.abs(amps) >= 1 ? amps.toFixed(1) : (amps * 1000).toFixed(0)}
           unit={amps != null && Math.abs(amps) < 1 ? 'mA' : 'A'}
           hint={amps == null ? 'no reading' : amps > 0 ? 'charging' : 'discharging'}
+          size={tileSize(L)}
         />
+        {/* A.9 row 26b: the board's own sensor, which runs 6-7 °C above the air (alerts.ts, E45). Through the B1.6 gate. */}
         <Stat
-          label="Temperature"
+          label="Monitor temp"
           value={tempC != null ? tempC.toFixed(1) : '—'}
           unit="°C"
           hint={tempC == null && telemetry.tempC != null ? 'not a measurement right now' : undefined}
+          size={tileSize(L)}
         />
-      </Row>
+      </View>
       {instant ? <Caption style={{ marginTop: space.sm }}>{instant}</Caption> : null}
+      {unzeroed && band != null && Number.isFinite(band) ? (
+        <Caption testID="vehicle-live-band" style={{ marginTop: space.xs }}>
+          {`Current readings can be off by up to ± ${fmtMilliamps(band)} until the monitor's current sensor is zeroed.`}
+        </Caption>
+      ) : null}
+      {/* E46 (spec A.8.2): the last 60 s of voltage, from medium up. LiveTrace owns its buffer (by the phone's receipt
+          stamp, never a clock read), so this file gains no hook for it. Mounted at every width, so the buffer survives a
+          resize (spec A.3.1); on a compact window it draws nothing. */}
+      <LiveTrace t={t} receivedAt={telemetry.receivedAt} volts={telemetry.volts} width={L.innerWidth('dashboard')}
+        height={L.sizeClass !== 'compact' ? L.chart.liveTrace : null} style={{ marginTop: space.md }} />
       {altBad ? (
-        <Caption style={{ marginTop: space.sm, color: t.watch }}>
+        <Caption style={{ marginTop: space.sm, color: t.watchText }}>
           Charging voltage is outside the healthy {lowFloor.toFixed(2)}–{ALTERNATOR_OK.max} V band.
         </Caption>
       ) : null}
@@ -2536,7 +2480,11 @@ function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh, chemistry }: {
           {`An AGM battery is normally charged at ${AGM_ADVISORY.chargeV.toFixed(1)} V or more when the monitor is ${AGM_ADVISORY.coolMaxC} °C or cooler; ${volts.toFixed(2)} V keeps it running but may not bring it to full.`}
         </Caption>
       ) : null}
-      {caveat ? <Caption style={{ marginTop: space.sm }}>{caveat}</Caption> : null}
+      {about.length ? (
+        <MoreText testID="vehicle-live-about-toggle" title="About this reading" style={{ marginTop: space.sm }}>
+          {about.map((c, i) => <Caption key={i} style={i ? { marginTop: space.xs } : undefined}>{c}</Caption>)}
+        </MoreText>
+      ) : null}
     </Card>
   );
 }
@@ -2555,6 +2503,10 @@ export function CrankCard({ event, deviceId, onPress, wave, marksFailed }: {
   // ⚠️ See the note in app/history/[id].tsx - vMin is not the test. null means
   // we hold no waveform for this crank and therefore have no verdict.
   const weak = isWeakCrank(event, wave);
+  // ⚠️ E46 (spec A.8.2): THE ONE VERDICT PRECEDENCE (startVerdict). isWeakCrank never reads NO_START, so a start the
+  // monitor saw fail whose voltage held up read a green "Normal" here while the engine-start screen said "No start".
+  const verdict = startVerdict(event, wave);
+  const verdictFill = (tone: 'good' | 'watch' | 'bad' | 'neutral') => (tone === 'bad' ? t.bad : tone === 'watch' ? t.watch : tone === 'good' ? t.good : t.unknown);
   return (
     <Card onPress={onPress}>
       <Row style={{ justifyContent: 'space-between', marginBottom: space.md }}>
@@ -2564,9 +2516,12 @@ export function CrankCard({ event, deviceId, onPress, wave, marksFailed }: {
               screen's "Total recorded"). */}
           <Caption>{shown.tempText ? `${shown.tempText} · ` : ''}{event.durationMs}{shown.partlyRecorded ? ' ms recorded' : ' ms crank'}</Caption>
         </View>
-        {notAStart(event) ? <Pill label="Not a start" color={t.bad} />
-          : shown.partlyRecorded ? <Pill label="Partly recorded" color={t.watch} />
-          : weak == null ? null : <Pill label={weak ? 'Weak' : 'Normal'} color={weak ? t.watch : t.good} />}
+        {verdict ? (
+          <View style={{ alignItems: 'flex-end', gap: space.xs }}>
+            <Pill label={verdict.word} color={verdictFill(verdict.tone)} />
+            {verdict.alsoNoStart ? <Pill label="No start" color={t.bad} /> : null}
+          </View>
+        ) : null}
       </Row>
       <Row gap={space.lg}>
         {/* A partly recorded record's lowest voltage is not the start's dip (crankShown.partlyRecorded). */}

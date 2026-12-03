@@ -103,6 +103,13 @@ async function mount(el: React.ReactElement): Promise<ReactTestRenderer> {
   return r;
 }
 const flat = (r: ReactTestRenderer) => textOf(r.toJSON()).replace(/\s+/g, ' ');
+/** E46 P1a (A.9 row 26d): the live card's verbatim caveats sit behind "About this reading"; open it as a person would. */
+async function withLiveAbout(r: ReactTestRenderer): Promise<ReactTestRenderer> {
+  const toggle = r.root.findAll((n) => n.props?.testID === 'vehicle-live-about-toggle' && typeof n.props?.onPress === 'function' && n.props?.accessibilityState != null)[0];
+  expect(toggle).toBeDefined();
+  await act(async () => { toggle.props.onPress(); });
+  return r;
+}
 
 /** cfae as a phone that never connected to it holds it (devices.zeroed NULL), under `dev`. */
 async function seedBoard(dev: string): Promise<void> {
@@ -224,13 +231,13 @@ describe('the vehicle screen\'s "Right now" card, from the fleet\'s calibration 
     setParams({ id: FIX.vehicleId });
 
     await withCal({ deviceId: FIX.deviceId, shuntMicroOhm: 100, zeroed: false, zeroForced: true, zeroTempC: 16, zeroForcedAtS: 1 });
-    const forced = flat(await mount(<V />));
+    const forced = flat(await withLiveAbout(await mount(<V />)));
     expect(forced).toContain('Right now');
     expect(forced).toContain(FORCED);
     expect(forced).not.toContain(NEVER);
 
     await withCal({ deviceId: FIX.deviceId, shuntMicroOhm: 100, zeroed: false });
-    const plain = flat(await mount(<V />));
+    const plain = flat(await withLiveAbout(await mount(<V />)));
     expect(plain).toContain(NEVER);
     expect(plain).not.toContain(FORCED);
   });
@@ -246,7 +253,7 @@ describe('the vehicle screen with no charge inputs in the fleet: the newest snap
     await DB.insertCloudCalibrations(CFAE.calibration.map((c) => ({ ...c, device_id: FIX.deviceId })));
     setParams({ id: FIX.vehicleId });
     const V = require('../src/app/vehicle/[id]').default;
-    const text = flat(await mount(<V />));
+    const text = flat(await withLiveAbout(await mount(<V />)));
     expect(text).toContain('Right now');
     // devices.zeroed is 1 (written from the raw cfg.zeroed), but the newest snapshot's zero is forced: not zeroed, and said so.
     expect(text).toContain(FORCED);

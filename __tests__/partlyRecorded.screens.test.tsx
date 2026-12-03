@@ -193,9 +193,12 @@ describe('the vehicle screen', () => {
     // Closed first: the section row's summary is what shows without opening anything.
     const closed = await mount(<V />, false);
     const row = closed.root.findAll((n) => n.props?.title === 'Last start' && 'summary' in n.props)[0];
-    expect(row.props.summary).toMatch(/Partly recorded$/);
+    // E46 P1a (spec A.8.2 "Last start"): the summary LEADS with the verdict word, then the date; still no dip. Its colour
+    // is the verdict's text shade (spec A.4.2: coloured text uses the *Text token of the same verdict).
+    expect(row.props.summary).toMatch(/^Partly recorded( · |$)/);
     expect(row.props.summary).not.toContain('11.38');
-    expect(row.props.summaryColor).toBe(lightTheme.watch);
+    expect(row.props.summary).not.toContain('dipped to');
+    expect(row.props.summaryColor).toBe(lightTheme.watchText);
 
     const r = await mount(<V />);
     const text = flat(r);
