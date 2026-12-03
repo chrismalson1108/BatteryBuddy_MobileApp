@@ -739,7 +739,7 @@ export function newBatteryGradedOnRating(o: {
  * The new-battery alert's own title, after "{vehicle}: ". ⚠️ THE TITLE IS THE MARKER, AND IT IS WRITTEN AND READ FROM
  * HERE ALONE. An alert row keeps its kind, severity, title and body (SQLite and the cloud mirror); a new column would
  * need a migration on both, and the rows older builds raised would not carry it. So newBatteryWording writes these, and
- * isNewBatteryRatedAlert reads them back, for the status line, the fleet card, the Alerts tab and a notification alike
+ * isNewBatteryRatedAlert reads them back, for the status line, the fleet card and the Alerts tab alike
  * (E46 P7: the status line said "Battery is wearing" about a battery fitted days before).
  */
 const NEW_BATTERY_TITLE: Readonly<Record<'soh_watch' | 'soh_replace', (v: string) => string>> = {
