@@ -83,3 +83,33 @@ export function isWeakCrank(
   if (q.sustained == null) return null;
   return q.sustained < CRANK_FLOOR_V;
 }
+
+/** The Weak / Normal verdict on one crank, with the sustained voltage it was reached on. */
+export interface CrankVerdict {
+  /** true weak, false not weak, null no verdict (no trace, a partly recorded record, or no phase timing). */
+  weak: boolean | null;
+  /** crankQuality's sustained mean; null whenever `weak` is null (a figure with no verdict is not shown). */
+  sustained: number | null;
+}
+
+/**
+ * The verdict the health factor "Cranking voltage" (sohEstimation.computeSoh) reads for each start of its window.
+ * isWeakCrank decides; this only carries the number it decided on, so on every start with phase timing the factor and
+ * that start's own Weak / Normal pill give the same verdict. The factor judges every start of the last
+ * HEADLINE_WINDOW_DAYS except a no-start and a record that is not a start (which carry their own pills), so a weak
+ * start the health figure itself leaves out - too cold, under the SOC gate, a restart - still makes it "check".
+ *
+ * ⚠️ NO VERDICT ON A RECORD WITHOUT PHASE TIMING (tVminMs or tCatchMs null). A v1 record carries neither
+ * (contract.ts), so crankQuality cannot start the window after the dip or end it at the catch: it averages from
+ * 50 ms after the trigger to the end of the trace, alternator charge included. 441d645096ae #1 (2026-09-25) read
+ * 11.54 V that way, with 1985 of its 5779 averaged points (34 %) after the current first turned to charge, at up to
+ * 14.14 V; the points before that averaged 10.76 V (its trace as getWaveform rebuilds it, read 2026-12-02). A v2
+ * record with no tCatchMs is one whose engine never caught (contract.ts), so it gets no verdict here either. The
+ * factor is coarser for it, never firmer: "not judged" or "(n of m ...)". isWeakCrank itself (the pill, crank_weak) is
+ * unchanged, so on such a record the pill can show a verdict the factor withholds - never the other way round.
+ */
+export function crankVerdict(event: CrankEvent, wave: WaveformPoint[] | null | undefined): CrankVerdict {
+  if (event.tVminMs == null || event.tCatchMs == null) return { weak: null, sustained: null };
+  const weak = isWeakCrank(event, wave);
+  return { weak, sustained: weak == null ? null : crankQuality(event, wave).sustained };
+}

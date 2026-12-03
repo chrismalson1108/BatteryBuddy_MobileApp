@@ -435,15 +435,18 @@ describe('D5 / D2 / D1-D3 on the vehicle screen', () => {
     };
   });
 
-  it('D5: "check", not a green "ok", beside "dips to 7.65 V — below the 9.6 V floor"', async () => {
-    const s = computeSoh({ cranks: restedLow(), ratedCca: 625, chemistry: Chemistry.Flooded, now: NOW });
+  // E46 D1: the factor now judges isWeakCrank's sustained voltage (crankVerdictOf), not the 7.65 V inrush dip, so the
+  // reported failure here is a weak sustained start; D5's subject, "check" and never "ok" beside it, is unchanged.
+  it('D5: "check", not a green "ok", beside "averaged 9.20 V ... — below the 9.6 V floor"', async () => {
+    const s = computeSoh({ cranks: restedLow(), ratedCca: 625, chemistry: Chemistry.Flooded, now: NOW,
+      crankVerdictOf: () => ({ weak: true, sustained: 9.2 }) });
     expect(s.q).not.toBeNull();
     const base = fixtureStore.getState().fleet[0];
     fixtureStore.setState({ fleet: [{ ...base, soh: s }] });
     setParams({ id: FIX.vehicleId });
     const Vs = V();
     const text = await render(<Vs />);
-    expect(text).toMatch(/Cranking voltage dips to 7\.65 V — below the 9\.6 V floor check/);
+    expect(text).toMatch(/Cranking voltage weakest start in the last 45 days averaged 9\.20 V once the starter was turning — below the 9\.6 V floor check/);
     expect(text).not.toMatch(/below the 9\.6 V floor ok/);
   });
 

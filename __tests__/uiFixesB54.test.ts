@@ -356,6 +356,9 @@ describe('D5: a factor whose own text reports a failure never renders "ok"', () 
     expect(factorMark({ impact: 0, state: 'context' })).toEqual({ text: 'context', tone: 'neutral' });
     expect(factorMark({ impact: 0 })).toEqual({ text: 'ok', tone: 'good' });
   });
+  // E46 D1: the factor is judged on isWeakCrank's sustained voltage (crankVerdictOf), not on vMin, which is 7.65 V in
+  // both cases below - every healthy car's inrush dips under the floor (crankQuality.ts). D5's subject, the mark beside a
+  // reported failure, is unchanged; only the failure is now a sustained one.
   it('computeSoh marks the cranking voltage below the 9.6 V floor as a warning, above it as nothing wrong', () => {
     const mk = (vMin: number) => Array.from({ length: 10 }, (_, i) => {
       const r = (expectedNewResistance(640) / 0.64) * cdrTempFactor(30);
@@ -365,11 +368,13 @@ describe('D5: a factor whose own text reports a failure never renders "ok"', () 
         tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null, restClass: 'rested' as const, captureRev: 3,
       };
     });
-    const low = computeSoh({ cranks: mk(7.65), ratedCca: 640, chemistry: Chemistry.Flooded, now: 1_790_000_000 + 12 * 86400 });
+    const low = computeSoh({ cranks: mk(7.65), ratedCca: 640, chemistry: Chemistry.Flooded, now: 1_790_000_000 + 12 * 86400,
+      crankVerdictOf: () => ({ weak: true, sustained: 9.2 }) });
     const f = low.factors.find((x) => x.label === 'Cranking voltage')!;
     expect(f.value).toMatch(/below the 9\.6 V floor/);
     expect(factorMark(f).text).toBe('check');
-    const ok = computeSoh({ cranks: mk(10.1), ratedCca: 640, chemistry: Chemistry.Flooded, now: 1_790_000_000 + 12 * 86400 });
+    const ok = computeSoh({ cranks: mk(7.65), ratedCca: 640, chemistry: Chemistry.Flooded, now: 1_790_000_000 + 12 * 86400,
+      crankVerdictOf: () => ({ weak: false, sustained: 10.1 }) });
     expect(factorMark(ok.factors.find((x) => x.label === 'Cranking voltage')!).text).toBe('ok');
   });
 });

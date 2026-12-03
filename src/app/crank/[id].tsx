@@ -16,7 +16,7 @@ import { CFlag, Chemistry, type CrankEvent, type WaveformPoint } from '../../dev
 import {
   CDR_CHECKED_MIN_C, CRANK_R_UNCERTAINTY, displaySoh, internalResistance, loadedStart, measurementRefusal, measurementRefusalHint, notAStart, NOT_A_START_TEXT,
   partlyRecorded, PARTLY_RECORDED_TEXT, resistanceAt25C_Cdr, restedAnchorBefore, type GradedCrank, type MeasurementRefusal } from '../../domain/estimation';
-import { isWeakCrank } from '../../domain/crankQuality';
+import { crankQuality, isWeakCrank } from '../../domain/crankQuality';
 import { CRANK_FLOOR_V } from '../../domain/chemistry';
 import { crankRTerms, impliedCcaRange } from '../../domain/bands';
 import { CCA_DERATE } from '../../domain/sohReference';
@@ -227,15 +227,13 @@ export default function CrankDetailScreen() {
   // milliseconds during locked-rotor inrush - one real crank here touched
   // 6.15 V while averaging 9.77 V once the starter was turning. Judging a
   // battery on the instantaneous minimum condemns good ones.
-  const cranking = (wave ?? []).filter(
-    (p) => p.tMs >= 0 && (event.tCatchMs == null || p.tMs < event.tCatchMs),
-  );
-  const afterInrush = cranking.filter((p) => p.tMs >= (event.tVminMs ?? 0) + 50);
+  // crankQuality's window (INRUSH_MS after the dip, up to the catch), the one isWeakCrank and the health factor
+  // "Cranking voltage" judge, so the figure the factor quotes is the one this screen shows (E46 D1 review: this was
+  // an inline copy with its own literal 50 ms).
   // Not from a partly recorded record: its trace starts part-way through the event (isWeakCrank gives no verdict).
-  const sustained = afterInrush.length && !partial
-    ? afterInrush.reduce((a, p) => a + p.volts, 0) / afterInrush.length
-    : null;
-  const crankTrough = afterInrush.length && !partial ? Math.min(...afterInrush.map((p) => p.volts)) : null;
+  const quality = partial ? null : crankQuality(event, wave);
+  const sustained = quality?.sustained ?? null;
+  const crankTrough = quality?.trough ?? null;
   // ⚠️ THE FLOOR IS A SUSTAINED CRITERION AND vMin IS AN INSTANT. Judging on the
   // instantaneous minimum condemns healthy batteries: locked-rotor inrush lasts
   // ~16 ms and takes every vehicle below 9.6 V.
