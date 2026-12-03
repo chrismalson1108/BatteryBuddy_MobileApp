@@ -6,7 +6,7 @@
  * TrendChart would lose its 172 memo slots without any test or build noticing. This is the logger method of
  * design/scratch/eng/compile-check.js.
  *
- * The list only grows: F1 adds components.tsx's new siblings (ChartFrame.tsx), P3 its chart files, P1a src/ui/vehicle/*.
+ * The list only grows: F1 adds components.tsx's new siblings (ChartFrame.tsx), P3 its chart files (added), P1a src/ui/vehicle/*.
  */
 /* eslint-disable @typescript-eslint/no-require-imports */
 import fs from 'fs';
@@ -39,6 +39,10 @@ const RATCHET: readonly string[] = [
   'src/ui/ResistanceChart.tsx',
   'src/ui/components.tsx',
   'src/ui/ChartFrame.tsx',
+  // P3 (spec C.5): the plot layer, the stacked engine-start graph and the scrub hook.
+  'src/ui/TrendPlot.tsx',
+  'src/ui/CrankStackedChart.tsx',
+  'src/ui/chartScrub.ts',
 ];
 
 const errorsOf = (events: { kind: string; fnName?: string | null; detail?: unknown }[]) => events
@@ -58,7 +62,20 @@ describe('the shared UI compiles under the React Compiler', () => {
   it('keeps TrendChart compiled (its memo slots are the reason this test exists)', () => {
     const { events } = compile(path.join(ROOT, 'src/ui/charts.tsx'));
     const names = events.filter((e) => e.kind === 'CompileSuccess').map((e) => e.fnName);
-    expect(names).toEqual(expect.arrayContaining(['TrendChart', 'CrankWaveformChart', 'RestCurveChart', 'MarkerLines']));
+    expect(names).toEqual(expect.arrayContaining(['TrendChart', 'CrankWaveformChart', 'RestCurveChart']));
+  }, 60_000);
+
+  // P3 moved MarkerLines into the plot layer (TrendPlot.tsx, spec C.5 item 1); it is pinned there, with the plots and the
+  // scrub hook. A component that held its PanResponder in useRef(...).current, or wrote a ref in render, would drop out.
+  it.each([
+    ['src/ui/TrendPlot.tsx', ['TrendPlot', 'MarkerLines', 'ZoneLabel']],
+    ['src/ui/CrankStackedChart.tsx', ['CrankStackedChart', 'CrankStackedPlot']],
+    ['src/ui/ResistanceChart.tsx', ['ResistanceChart', 'ResistancePlot']],
+    ['src/ui/chartScrub.ts', ['useChartScrub']],
+  ] as const)('%s keeps %j compiled', (rel, expected) => {
+    const { events } = compile(path.join(ROOT, rel));
+    const names = events.filter((e) => e.kind === 'CompileSuccess').map((e) => e.fnName);
+    expect(names).toEqual(expect.arrayContaining([...expected]));
   }, 60_000);
 
   it('the check sees a skipped component (a render-time ref read)', () => {

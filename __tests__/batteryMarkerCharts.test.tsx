@@ -8,7 +8,7 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 
-import { TrendChart, type TrendPoint } from '../src/ui/charts';
+import { CHART_TOUCH_PROMPT, TrendChart, type TrendPoint } from '../src/ui/charts';
 import { ResistanceChart } from '../src/ui/ResistanceChart';
 import type { ResistanceChartPoint } from '../src/domain/history';
 
@@ -75,7 +75,7 @@ describe('TrendChart across a battery change', () => {
     const tree = render(<TrendChart testID="c" data={[...old, ...fresh]} width={300} color="#00f" markers={[MARKER]} />);
     const plot = tree.root.findAll((n) => n.props.testID === 'c-plot' && typeof n.props.onPress === 'function')[0];
     const said = () => textOf(tree.root.findAll((n) => n.props.testID === 'c-selected')[0].props.children);
-    expect(said()).toContain('Touch and drag to read the chart.');
+    expect(said()).toContain('Tap the chart to see a point and which battery it belongs to.');
     act(() => { plot.props.onPress({ nativeEvent: { locationX: 34 } }); });
     expect(said()).toMatch(/· Count 77 % \(70–90 %, Rough\) · Battery 1 \(tap here to clear\)$/);
     act(() => { plot.props.onPress({ nativeEvent: { locationX: 292 } }); });
@@ -83,7 +83,7 @@ describe('TrendChart across a battery change', () => {
     // Tapping the line clears it (review N7).
     const line = tree.root.findAll((n) => n.props.testID === 'c-selected' && typeof n.props.onPress === 'function')[0];
     act(() => { line.props.onPress(); });
-    expect(said()).toContain('Touch and drag to read the chart.');
+    expect(said()).toContain('Tap the chart to see a point and which battery it belongs to.');
   });
 
   test('a resting-reading dot wins a tap over the count line at nearly the same place (review N7)', () => {
@@ -123,6 +123,20 @@ describe('TrendChart across a battery change', () => {
     expect(tree.root.findAll((n) => typeof n.props.onPress === 'function')).toHaveLength(0);
     expect(textOf(tree.toJSON())).not.toContain('Tap the chart');
     expect(textOf(tree.toJSON())).not.toContain('Touch and drag');
+    expect(textOf(tree.toJSON())).not.toContain(CHART_TOUCH_PROMPT);
+  });
+
+  // A.5 / A.9 row 29: the touch prompt "only when `interactive`". A chart selectable by today's rule (markers or labels)
+  // but not interactive has no scrub, so it keeps 3f57e5b's tap line and never offers a drag.
+  test('a labelled chart without interactive keeps the tap line; only an interactive one shows the touch prompt', () => {
+    const tapOnly = render(<TrendChart testID="c" data={[...old, ...fresh]} width={300} color="#00f" markers={[MARKER]} />);
+    expect(textOf(tapOnly.toJSON())).toContain('Tap the chart to see a point and which battery it belongs to.');
+    expect(textOf(tapOnly.toJSON())).not.toMatch(/drag/i);
+    expect(textOf(tapOnly.toJSON())).not.toContain(CHART_TOUCH_PROMPT);
+    const scrubs = render(<TrendChart testID="c" data={[...old, ...fresh]} width={300} color="#00f" markers={[MARKER]} interactive />);
+    expect(textOf(scrubs.root.findAll((n) => n.props.testID === 'c-selected')[0].props.children)).toBe(CHART_TOUCH_PROMPT);
+    expect(textOf(scrubs.toJSON())).not.toContain('Tap the chart');
+    expect(textOf(scrubs.toJSON())).not.toMatch(/drag/i);
   });
 });
 
@@ -155,5 +169,15 @@ describe('ResistanceChart across a battery change', () => {
     const said = textOf(tree.root.findAll((n) => n.props.testID === 'resistance-chart-selected')[0].props.children);
     // With the whisker the chart draws (review S6).
     expect(said).toMatch(/4\.72 ± 0\.13 mΩ at 25 °C · Current battery \(tap here to clear\)$/);
+  });
+
+  test('without interactive it keeps the tap line and never offers a drag (A.5, A.9 row 30); interactive shows the touch prompt', () => {
+    const tapOnly = render(<ResistanceChart points={pts} width={300} markers={[MARKER]} />);
+    expect(textOf(tapOnly.toJSON())).toContain('Tap the chart to see a start and which battery it belongs to.');
+    expect(textOf(tapOnly.toJSON())).not.toMatch(/drag/i);
+    expect(textOf(tapOnly.toJSON())).not.toContain(CHART_TOUCH_PROMPT);
+    const scrubs = render(<ResistanceChart points={pts} width={300} markers={[MARKER]} interactive />);
+    expect(textOf(scrubs.root.findAll((n) => n.props.testID === 'resistance-chart-selected')[0].props.children)).toBe(CHART_TOUCH_PROMPT);
+    expect(textOf(scrubs.toJSON())).not.toMatch(/drag/i);
   });
 });
