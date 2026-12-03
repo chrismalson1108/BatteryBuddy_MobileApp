@@ -164,8 +164,8 @@ function clockReadsInMemoBlocks(compiled: string): ClockRead[] {
  * (so a fixed file leaves the list in the same PR).
  */
 const EXPECTED_FAILURES: readonly string[] = [
-  // P4 (spec C.6): alertsEmptyBody(alertsCheckedAt, Date.now()) is cached on [alertsCheckedAt, showAll].
-  'src/app/(tabs)/alerts.tsx',
+  // (empty) P4 removed the last one, 'src/app/(tabs)/alerts.tsx' (spec C.6): its alertsEmptyBody(alertsCheckedAt,
+  // Date.now()) was cached on [alertsCheckedAt, showAll]; the screen now reads nowS from useNowS().
 ];
 
 describe('no clock read inside a memo-guarded block of compiled code', () => {
@@ -189,6 +189,33 @@ describe('no clock read inside a memo-guarded block of compiled code', () => {
     if (EXPECTED_FAILURES.includes('src/app/(tabs)/alerts.tsx')) {
       expect((findings.get('src/app/(tabs)/alerts.tsx') ?? []).map((r) => r.text).join('\n')).toMatch(/Date\.now\(\)/);
     }
+    // ⚠️ THE REAL FILE IS FIXED (P4), SO THE SHAPE OF ITS OLD BUG IS PROBED INSTEAD: a screen with local state that
+    // passes Date.now() to a module function in its render. Fixed, it reads nowS from state (useNowS): not a finding.
+    const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'e46clock-alerts-'));
+    const f = path.join(dir, 'OldAlerts.tsx');
+    fs.writeFileSync(f, [
+      "import React, { useState } from 'react';",
+      "import { Text } from 'react-native';",
+      'export function emptyBody(atMs: number | null, nowMs: number): string {',
+      "  return atMs == null ? 'Not checked yet' : `Last checked ${Math.round((nowMs - atMs) / 60000)} min ago`;",
+      '}',
+      'export function OldAlerts({ checkedAt }: { checkedAt: number | null }) {',
+      '  const [showAll] = useState(false);',
+      "  return <Text>{showAll ? 'All' : emptyBody(checkedAt, Date.now())}</Text>;",
+      '}',
+      'export function NewAlerts({ checkedAt, nowS }: { checkedAt: number | null; nowS: number }) {',
+      '  const [showAll] = useState(false);',
+      "  return <Text>{showAll ? 'All' : emptyBody(checkedAt, nowS * 1000)}</Text>;",
+      '}',
+    ].join('\n'));
+    try {
+      const reads = clockReadsInMemoBlocks(compile(f).code);
+      expect(reads.map((r) => r.text).join('\n')).toMatch(/emptyBody\(checkedAt, Date\.now\(\)\)/);
+      expect(reads).toHaveLength(1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    expect(findings.has('src/app/(tabs)/alerts.tsx')).toBe(false);
   });
 
   it('has exactly the expected failures', () => {

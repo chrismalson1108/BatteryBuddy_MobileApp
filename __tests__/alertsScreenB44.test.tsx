@@ -22,6 +22,7 @@ jest.mock('expo-router', () => {
 import * as DB from '../src/db';
 import { evaluateAlerts, type AlertContext } from '../src/domain/alerts';
 import { resetFixture } from '../test-utils/storeFixture';
+import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 
 const NOW = 1_800_000_000;
 const ctx = (over: Partial<AlertContext>): AlertContext => ({
@@ -67,6 +68,10 @@ describe('Alerts tab with the B4.4 alerts (rendered)', () => {
     let r!: ReactTestRenderer;
     await act(async () => { r = TestRenderer.create(<Screen />); });
     await settle();
+    // E46 (spec A.8.7): each title and body sits under its card's Details, closed for every kind, and these rows (no
+    // vehicle) under the closed "Other vehicles" group: read on the opened screen.
+    await openVehicleDisclosures(r);
+    await settle();
     const all = texts(r);
     for (const row of rows) {
       expect(all).toContain(row.title);
@@ -78,9 +83,12 @@ describe('Alerts tab with the B4.4 alerts (rendered)', () => {
     expect(all.some((t) => t.startsWith('The charge count is too uncertain to show a figure, but the whole of its range is below 35 %.'))).toBe(true);
     expect(all.some((t) => t.startsWith('200 mA ± 62 mA averaged over the park.'))).toBe(true);
     expect(all).toContain('Truck: battery is at the replace threshold');
-    // Severity pills: warn and critical both shown.
-    expect(all).toContain('critical');
-    expect(all).toContain('warn');
+    // Severity pills: warn and critical both shown, in words (E46 spec A.9 row 47: "critical" / "warn" became
+    // "Needs attention" / "Check soon"; the raw severity is never a pill).
+    expect(all).toContain('Needs attention');
+    expect(all).toContain('Check soon');
+    expect(all).not.toContain('critical');
+    expect(all).not.toContain('warn');
     act(() => r.unmount());
   });
 
@@ -99,6 +107,10 @@ describe('Alerts tab with the B4.4 alerts (rendered)', () => {
     const Screen = require('../src/app/(tabs)/alerts').default;
     let r!: ReactTestRenderer;
     await act(async () => { r = TestRenderer.create(<Screen />); });
+    await settle();
+    // E46 (spec A.8.7): each title and body sits under its card's Details, closed for every kind, and these rows (no
+    // vehicle) under the closed "Other vehicles" group: read on the opened screen.
+    await openVehicleDisclosures(r);
     await settle();
     const all = texts(r);
     for (const row of rows) {
