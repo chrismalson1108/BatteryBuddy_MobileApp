@@ -33,8 +33,9 @@ import { Body, Caption, Card, Columns, Divider, KeyValue, MoreText, Pill, Row, S
 import { contentStyle, useLayout } from '../../ui/layout';
 import { MeasuredWidth } from '../../ui/measure';
 import { chartFontScale, tickTextW } from '../../ui/charts';
+import { ChartLegend } from '../../ui/ChartFrame';
 import { driveExcludedText, driveNetColor, driveNetVerdict, driveSummaryWords } from '../../ui/driveVerdict';
-import { space, useTheme } from '../../ui/theme';
+import { space, textOn, useTheme } from '../../ui/theme';
 import { crankName, crankRef } from '../../domain/crankKey';
 import { partlyRecorded, PARTLY_RECORDED_TEXT } from '../../domain/sohEstimation';
 
@@ -112,11 +113,6 @@ function durationParts(s: number): { value: string; unit: string } {
   const text = humanDuration(s);
   const cut = text.lastIndexOf(' ');
   return { value: text.slice(0, cut), unit: text.slice(cut + 1) };
-}
-
-/** A short stroke in a route colour, for the map's legend. */
-function Swatch({ color }: { color: string }) {
-  return <View style={{ width: 14, height: 4, borderRadius: 2, backgroundColor: color }} />;
 }
 
 /**
@@ -282,8 +278,8 @@ const CurrentTrace = React.memo(function CurrentTrace({ points, t0, t1, width, h
         <SvgText x={2} y={Math.ceil(fs) + 2} fontSize={fs} fill={t.textDim}>A</SvgText>
       </Svg>
       <Row style={{ justifyContent: 'space-between' }}>
-        <Caption style={{ color: t.good }}>▲ charging  {hi.toFixed(0)} A</Caption>
-        <Caption style={{ color: t.bad }}>▼ drawing  {lo.toFixed(0)} A</Caption>
+        <Caption style={{ color: textOn(t, t.good) }}>▲ charging  {hi.toFixed(0)} A</Caption>
+        <Caption style={{ color: textOn(t, t.bad) }}>▼ drawing  {lo.toFixed(0)} A</Caption>
       </Row>
     </View>
   );
@@ -592,6 +588,31 @@ export default function TripScreen() {
   const hasRoute = mapsAvailable() && (route.length >= 2 || startPins.length > 0);
   const side = L.twoColumn && hasRoute;
 
+  // ---------------- current through the drive ----------------
+  // ⚠️ ONE ELEMENT, TWO PLACES, ONE OPEN STATE: under Started in the single column (the E37 phone order: charge,
+  // started, current, route, ...) and full width below the columns at expanded (A.8.6). Its open state is the screen's
+  // openSections ('current'), so crossing the breakpoint moves it without closing it.
+  const currentSection = (
+    <>
+      <SectionRow testID="trip-current-toggle" title="Current through the drive"
+        summary={`${points.length} readings`}
+        open={isOpen('current')} onToggle={() => toggleSection('current')} />
+      {isOpen('current') ? (
+      <View testID="trip-current" style={inset}>
+      <Card>
+        {/* Measured: the estimate is exact for this full-width card inside its inset (A.8.6, L.innerWidth). */}
+        <MeasuredWidth estimate={L.innerWidth('detail', 1, insetW)}>
+          {(w) => <CurrentTrace points={points} t0={trip.startedAt} t1={trip.endedAt} width={w} height={L.chart.driveTrace} tickFont={L.chart.tickFont} />}
+        </MeasuredWidth>
+        <Caption>
+          {points.length} readings. Green is charge going in, red is current being drawn.
+        </Caption>
+      </Card>
+      </View>
+      ) : null}
+    </>
+  );
+
   return (
     <Screen>
       <ScrollView contentContainerStyle={[contentStyle(L, 'detail'), { paddingTop: L.pad, gap: L.gap, paddingBottom: 60 }]}>
@@ -668,10 +689,14 @@ export default function TripScreen() {
         <Card testID="trip-map" style={{ padding: 0, overflow: 'hidden' }}>
           {/* key: RouteMap fits the route once (initialRegion), so a size-class change remounts it once to refit. */}
           <DriveMap key={L.sizeClass} points={route} starts={startPins} height={L.map.drive} />
-          {route.length >= 2 ? (
-            <View testID="trip-map-legend" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.lg, paddingHorizontal: space.lg, paddingVertical: space.md }}>
-              <Row gap={6}><Swatch color={t.good} /><Caption>Alternator charging</Caption></Row>
-              <Row gap={6}><Swatch color={t.bad} /><Caption>Battery drawn down</Caption></Row>
+          {route.length >= 2 && mapsAvailable() ? (
+            // E46 A.5: the one ChartLegend, its swatches drawn as the route's own line. The direction colours stay (A.4.2).
+            // None on a build that cannot draw the map: a legend for lines nobody can see.
+            <View style={{ paddingHorizontal: space.lg, paddingVertical: space.md }}>
+              <ChartLegend testID="trip-map-legend" items={[
+                { kind: 'line', color: t.good, label: 'Alternator charging' },
+                { kind: 'line', color: t.bad, label: 'Battery drawn down' },
+              ]} />
             </View>
           ) : null}
         </Card>
@@ -686,13 +711,14 @@ export default function TripScreen() {
          * alternator caution ride on their row's summary in the watch colour. */}
         <SectionHeader title="Details" />
         {/* E46 A.8.6: the detail rows in two columns at expanded (left Charge in and out, Started; right Route, Ended,
-            Electrical, Starts), one column otherwise; "Current through the drive" full width below them. */}
+            Electrical, Starts) with "Current through the drive" full width below them; one column otherwise, in the
+            shipped E37 order (current after Started). */}
         <Columns testID="trip-details" splitTestID="trip-columns"
           left={(
             <>
             <SectionRow testID="trip-charge-toggle" title="Charge in and out"
               summary={excludedText ?? (bands ? 'Net, put in and taken out, each with its band' : 'Net, put in and taken out')}
-              summaryColor={excludedText ? t.watch : undefined}
+              summaryColor={excludedText ? textOn(t, t.watch) : undefined}
               open={isOpen('charge')} onToggle={() => toggleSection('charge')} />
             {isOpen('charge') ? (
               <View testID="trip-charge" style={inset}>
@@ -700,7 +726,7 @@ export default function TripScreen() {
                   <Row style={{ justifyContent: 'space-between' }}>
                     {/* The net in the words' colour (driveNetColor): the same verdict, so the two never disagree. */}
                     <Stat label={`Net charge${soFar}`} value={`${trip.netAh >= 0 ? '+' : ''}${fmtChargeAh(trip.netAh, zeroed)}`} unit="Ah"
-                      color={netColor}
+                      color={textOn(t, netColor)}
                       hint={bands ? bandText(bands.net, 'Ah') : undefined} />
                     <Stat label={`Put in${soFar}`} value={fmtChargeAh(trip.chargeAs / 3600, zeroed)} unit="Ah"
                       hint={bands ? bandText(bands.charge, 'Ah') : undefined} />
@@ -710,7 +736,7 @@ export default function TripScreen() {
                   {/* D20: a drive inside a window excluded for current (the 10-18 ground test) is from another setup. Its
                       refusal in full, beside the figures it refuses; the summary says only "Charge not judged". */}
                   {bands && bands.currentExcludedBy.length ? (
-                    <Caption style={{ marginTop: space.sm, color: t.watch }}>{`This drive falls in a window excluded for current (${bands.currentExcludedBy.map((k) => k.toLowerCase().replace(/_/g, ' ')).join(', ')}): its amps and amp-hours come from a different measurement setup and are not comparable with other drives.`}</Caption>
+                    <Caption style={{ marginTop: space.sm, color: textOn(t, t.watch) }}>{`This drive falls in a window excluded for current (${bands.currentExcludedBy.map((k) => k.toLowerCase().replace(/_/g, ' ')).join(', ')}): its amps and amp-hours come from a different measurement setup and are not comparable with other drives.`}</Caption>
                   ) : null}
                   {/* SOC-8: a refused row's current is left out of every amp-hour, and the drive says how many. */}
                   {trip.flaggedSamples > 0 ? (
@@ -746,7 +772,7 @@ export default function TripScreen() {
             {story ? (
               <>
               <SectionRow testID="trip-started-toggle" title="Started" summary={startedText}
-                summaryColor={startPartial ? t.watch : undefined}
+                summaryColor={startPartial ? textOn(t, t.watch) : undefined}
                 open={isOpen('started')} onToggle={() => toggleSection('started')} />
               {isOpen('started') ? (
               <View testID="trip-started" style={inset}>
@@ -769,6 +795,7 @@ export default function TripScreen() {
               </>
             ) : null}
 
+            {L.twoColumn ? null : currentSection}
             </>
           )}
           right={(
@@ -779,7 +806,7 @@ export default function TripScreen() {
             <SectionRow testID="trip-route-toggle" title="Route"
               summary={locWords ? locWords.summary
                 : route.length >= 2 ? `${route.length} location fixes` : 'No route recorded'}
-              summaryColor={locWords ? t.watch : undefined}
+              summaryColor={locWords ? textOn(t, t.watch) : undefined}
               open={isOpen('route')} onToggle={() => toggleSection('route')} />
             {isOpen('route') ? (
             <View testID="trip-route" style={inset}>
@@ -790,7 +817,7 @@ export default function TripScreen() {
               {locWords ? (
                 <Pressable testID="trip-route-location" onPress={() => { void enablePermission('location').then(setPerm).catch(() => {}); }}
                   accessibilityRole="button" accessibilityLabel={locWords.a11y} style={{ marginBottom: space.sm }}>
-                  <Caption style={{ color: t.watch }}>{locWords.caption}</Caption>
+                  <Caption style={{ color: textOn(t, t.watch) }}>{locWords.caption}</Caption>
                 </Pressable>
               ) : null}
               <Caption>
@@ -872,7 +899,7 @@ export default function TripScreen() {
                 : trip.meanChargingVolts != null
                   ? `Alternator, average ${trip.meanChargingVolts.toFixed(2)} V`
                   : 'Highest and lowest voltage, peak charge current'}
-              summaryColor={altLow ? t.watch : undefined}
+              summaryColor={altLow ? textOn(t, t.watch) : undefined}
               open={isOpen('electrical')} onToggle={() => toggleSection('electrical')} />
             {isOpen('electrical') ? (
             <View testID="trip-electrical" style={inset}>
@@ -883,7 +910,7 @@ export default function TripScreen() {
               <KeyValue k="Peak charge current" v={`${trip.peakChargeA.toFixed(0)} A${bands?.peakCharge ? ` ${bandText(bands.peakCharge, 'A')}` : ''}`} />
               {/* B4.4 hand-off: the mean current is judged with its offset band (altLow, above). */}
               {altLow ? (
-                <Caption style={{ color: t.watch }}>
+                <Caption style={{ color: textOn(t, t.watch) }}>
                   The alternator averaged below {tripAlternatorWatchV(chgTempC).toFixed(2)} V
                   {chgTempC != null && chgTempC > 25 ? ` (the floor for ${chgTempC.toFixed(0)} °C)` : ''}
                   {' '}{altCurrentClause(trip.meanChargingAmps, bands?.chargingOffsetA ?? null)} That is low for a running engine
@@ -902,7 +929,7 @@ export default function TripScreen() {
               summary={cranks.length === 0 ? 'No crank was recorded for this drive'
                 : partialStarts ? `${partialStarts} of ${cranks.length} partly recorded`
                 : 'Each start\'s dip, draw, length and temperature'}
-              summaryColor={partialStarts ? t.watch : undefined}
+              summaryColor={partialStarts ? textOn(t, t.watch) : undefined}
               open={isOpen('starts')} onToggle={() => toggleSection('starts')} />
             {isOpen('starts') ? (
             <View testID="trip-starts" style={inset}>
@@ -933,7 +960,7 @@ export default function TripScreen() {
                     <Caption>{c.durationMs}{partial ? ' ms recorded' : ' ms'}</Caption>
                     <Caption>{crankTemps.get(`${trip.deviceId}:${c.seq}`) ?? '—'}</Caption>
                   </Row>
-                  {partial ? <Caption style={{ marginTop: 4, color: t.watch }}>{PARTLY_RECORDED_TEXT}</Caption> : null}
+                  {partial ? <Caption style={{ marginTop: 4, color: textOn(t, t.watch) }}>{PARTLY_RECORDED_TEXT}</Caption> : null}
                 </Card>
               </Pressable>
               );
@@ -944,23 +971,8 @@ export default function TripScreen() {
           )}
         />
 
-        {/* ---------------- current through the drive ---------------- */}
-        <SectionRow testID="trip-current-toggle" title="Current through the drive"
-          summary={`${points.length} readings`}
-          open={isOpen('current')} onToggle={() => toggleSection('current')} />
-        {isOpen('current') ? (
-        <View testID="trip-current" style={inset}>
-        <Card>
-          {/* Measured: the estimate is exact for this full-width card inside its inset (A.8.6, L.innerWidth). */}
-          <MeasuredWidth estimate={L.innerWidth('detail', 1, insetW)}>
-            {(w) => <CurrentTrace points={points} t0={trip.startedAt} t1={trip.endedAt} width={w} height={L.chart.driveTrace} tickFont={L.chart.tickFont} />}
-          </MeasuredWidth>
-          <Caption>
-            {points.length} readings. Green is charge going in, red is current being drawn.
-          </Caption>
-        </Card>
-        </View>
-        ) : null}
+        {/* At expanded, "Current through the drive" runs full width below the two columns (A.8.6). */}
+        {L.twoColumn ? currentSection : null}
 
       </ScrollView>
     </Screen>

@@ -257,9 +257,10 @@ describe('the crank screen', () => {
     expect(pillsIn(headerCard(r), 'No start')).toEqual([]);
     expect(text).not.toContain('The waveform has not been downloaded yet');
     // The recorded figures stay, each marked: never read as the start's rest, dip or draw.
+    // E46 A.4.2 (P2): a figure's colour is coloured text, so the amber is watchText (light watch is 2.49:1 on surface).
     for (const label of ['Rest, before', 'Lowest', 'Sag', 'Peak draw', 'At the dip']) {
       const s = statOf(r, label);
-      expect([label, s.hint, s.color]).toEqual([label, 'not this start\'s - partly recorded', lightTheme.watch]);
+      expect([label, s.hint, s.color]).toEqual([label, 'not this start\'s - partly recorded', lightTheme.watchText]);
     }
     expect(statOf(r, 'Lowest').value).toBe('11.380');
     expect(text).toMatch(/Lowest 11\.380 V not this start's - partly recorded/);

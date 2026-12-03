@@ -20,7 +20,7 @@ import { recordIsNotAStart } from '../../domain/looseStarts';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
 import { Caption, Card, DetailsToggle, EmptyState, MAX_FONT_SCALE, Pill, Row, Screen, SectionHeader, Skeleton } from '../../ui/components';
 import { ResistanceChart } from '../../ui/ResistanceChart';
-import { space, type as T, useTheme } from '../../ui/theme';
+import { space, textOn, type as T, useTheme } from '../../ui/theme';
 import { contentStyle, useLayout } from '../../ui/layout';
 import { ChartFrame } from '../../ui/ChartFrame';
 import { fmtWhen } from '../../ui/format';
@@ -432,7 +432,7 @@ export default function HistoryScreen() {
                       })} />
                   )}
                 </ChartFrame>
-                {pastFailed ? <Caption style={{ marginTop: space.sm, color: t.watch }}>This car's earlier batteries could not be read, so this shows the current battery only.</Caption> : null}
+                {pastFailed ? <Caption style={{ marginTop: space.sm, color: textOn(t, t.watch) }}>This car's earlier batteries could not be read, so this shows the current battery only.</Caption> : null}
                 {/* ⚠️ NOT BEHIND THE TOGGLE: a start missing from the chart is not something the line can say. */}
                 {notPlottedGlance ? (
                   <Caption testID="history-not-plotted" style={{ marginTop: space.sm }}>{notPlottedGlance}</Caption>
@@ -444,7 +444,7 @@ export default function HistoryScreen() {
             <View>
               {marksFailed ? (
                 <Card style={{ marginBottom: space.md }}>
-                  <Caption style={{ color: t.watch }}>{HISTORY_MARKS_FAILED_TEXT}</Caption>
+                  <Caption style={{ color: textOn(t, t.watch) }}>{HISTORY_MARKS_FAILED_TEXT}</Caption>
                 </Card>
               ) : null}
               {listHeading}
@@ -508,7 +508,7 @@ export default function HistoryScreen() {
           );
           const resistance = (
             <>
-              <Text style={[T.label, { color: weak === true ? t.watch : t.textDim, fontVariant: ['tabular-nums'], textAlign: 'right' }]}>
+              <Text style={[T.label, { color: weak === true ? textOn(t, t.watch) : t.textDim, fontVariant: ['tabular-nums'], textAlign: 'right' }]}>
                 {r ? `${(r * 1000).toFixed(1)} mΩ` : fault ? 'not a start' : '—'}
               </Text>
               {!r && !fault && !partial && !rExcluded.length && !marksFailed && shown.rWhy ? <Caption style={{ textAlign: 'right' }}>{shown.rWhy}</Caption> : null}

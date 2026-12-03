@@ -16,11 +16,12 @@ import { driveEndWords, type DriveEnd } from '../../domain/driveEnd';
 import { driveEndsFor } from '../../lib/driveEndData';
 import { looseCrankVerdict, looseStartsCaption, NOT_STARTS_CAPTION, type LooseVerdict } from '../../domain/looseStarts';
 import {
-  Body, Button, Caption, Card, Chevron, DetailsToggle, Divider, GridRows, Heading, MoreText, Pill, Row, Screen, SectionHeader, SectionRow, Skeleton,
+  Body, Button, Caption, Card, Chevron, DetailsToggle, Divider, GridRows, Heading, Pill, Row, Screen, SectionHeader, SectionRow, Skeleton,
 } from '../../ui/components';
-import { contentStyle, useLayout } from '../../ui/layout';
+import { contentStyle, MEASURE, useLayout } from '../../ui/layout';
+import { animateLayout } from '../../ui/motion';
 import { driveExcludedText, driveNetColor, driveNetVerdict, driveNetWords } from '../../ui/driveVerdict';
-import { space, useTheme } from '../../ui/theme';
+import { space, textOn, useTheme } from '../../ui/theme';
 import { crankName } from '../../domain/crankKey';
 import { localDayKey, previousDayKey, useLocalDay } from '../../lib/clock';
 
@@ -245,7 +246,7 @@ export default function TripsScreen() {
             : <Caption>{`${c.vMin.toFixed(2)} V ${verdict.start ? 'dip' : 'lowest'}  ›`}</Caption>}
         </Row>
         {/* ⚠️ THE REASON STAYS UNDER ITS ROW: the dip printed above is not a full measurement without it. */}
-        {verdict.why ? <Caption style={{ marginTop: 4, color: t.watch }}>{verdict.why}</Caption> : null}
+        {verdict.why ? <Caption style={{ marginTop: 4, color: textOn(t, t.watch) }}>{verdict.why}</Caption> : null}
       </Pressable>
     </View>
     );
@@ -315,7 +316,8 @@ export default function TripsScreen() {
               {d.trips.map((trip) => (
                 <DriveCard key={trip.id} trip={trip} bands={bandsBy[trip.id]} end={endBy[trip.id]} caveat={caveatBy[trip.id] ?? null}
                   name={names[trip.deviceId] ?? trip.deviceId} today={today} onOpen={openDrive} fill={perRow > 1}
-                  detailsOpen={openSections.has(`drive:${trip.id}`)} setOpenSections={setOpenSections} />
+                  detailsOpen={openSections.has(`drive:${trip.id}`)} caveatOpen={openSections.has(`caveat:${trip.id}`)}
+                  setOpenSections={setOpenSections} />
               ))}
             </GridRows>
           </View>
@@ -344,7 +346,7 @@ export default function TripsScreen() {
             {/* A CLOSED ROW STILL SAYS WHAT THESE ARE, in the colour each row's reason is printed in. */}
             <SectionRow testID="trips-not-starts-toggle"
               title={`${looseNot.length} record${looseNot.length === 1 ? '' : 's'} that ${looseNot.length === 1 ? 'was' : 'were'} not a start`}
-              summary="Recorded by the monitor, but not engine starts" summaryColor={t.watch}
+              summary="Recorded by the monitor, but not engine starts" summaryColor={textOn(t, t.watch)}
               open={isOpen('notStarts')} onToggle={() => toggleSection('notStarts')} />
             {isOpen('notStarts') ? (
               <View testID="trips-not-starts" style={inset}>
@@ -371,7 +373,7 @@ export default function TripsScreen() {
  * ⚠️ Details IS NOT INSIDE THE CARD'S PRESSABLE (the fleet card's rule): a Pressable is one element to VoiceOver,
  * so a control nested in it cannot be reached. The top of the card opens the drive; the row under it opens Details.
  */
-const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name, today, onOpen, fill = false, detailsOpen, setOpenSections }: {
+const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name, today, onOpen, fill = false, detailsOpen, caveatOpen, setOpenSections }: {
   trip: Trip; bands: TripBands | undefined; end: DriveEnd | undefined; caveat: string | null; name: string; today: string;
   onOpen: (id: string) => void;
   /** In a row of two (expanded): fill the cell, so the cards in a row are the same height (A.8.5). */
@@ -382,14 +384,15 @@ const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name
    * resize (E46 D.1 item 6). The setter is React's, so it is stable and the memo still holds.
    */
   detailsOpen: boolean;
+  /** Whether its nested "About these numbers" is open (key `caveat:{id}`), held by the screen for the same reason. */
+  caveatOpen: boolean;
   setOpenSections: React.Dispatch<React.SetStateAction<ReadonlySet<string>>>;
 }) {
   const t = useTheme();
   const open = detailsOpen;
-  const setOpen = (f: (o: boolean) => boolean) => setOpenSections((prev) => {
-    const key = `drive:${trip.id}`;
+  const toggleKey = (key: string) => setOpenSections((prev) => {
     const next = new Set(prev);
-    if (f(prev.has(key))) next.add(key); else next.delete(key);
+    if (next.has(key)) next.delete(key); else next.add(key);
     return next;
   });
   const verdict = driveNetVerdict(trip, bands);
@@ -422,12 +425,12 @@ const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name
             <Row gap={space.sm} style={{ flexWrap: 'wrap' }}>
               {endWords?.status ? <Pill label={endWords.status} color={t.textDim} /> : null}
               {excluded
-                ? <Caption style={{ color: t.watch }}>{excluded}</Caption>
+                ? <Caption style={{ color: textOn(t, t.watch) }}>{excluded}</Caption>
                 : words ? <Pill label={words} color={color} /> : null}
             </Row>
           </View>
           <View style={{ paddingTop: 3 }}>
-            <DetailsToggle testID="trips-drive-details-toggle" title="Details" open={open} onPress={() => setOpen((o) => !o)} />
+            <DetailsToggle testID="trips-drive-details-toggle" title="Details" open={open} onPress={() => toggleKey(`drive:${trip.id}`)} />
           </View>
         </Row>
         {/* E46 A.9 row 37a: the count in plain words; the Drive screen's Details say which guard refused them. */}
@@ -460,11 +463,15 @@ const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name
                 {`${endWords.endLine(whenLabel(end.lastReadingS, today))}. Open the drive for why.`}
               </Caption>
             ) : null}
-            {/* E47: the calibration caveat that was the amber card over the list, for this drive, one tap away. */}
+            {/* E47: the calibration caveat that was the amber card over the list, for this drive, one tap away. MoreText's
+                look, but its open state is the screen's (caveatOpen), so it survives the grid regrouping at 900 pt (E46
+                A.3.1, D.1 item 6) as Details does. */}
             {caveat ? (
-              <MoreText testID="trips-drive-caveat-toggle" title="About these numbers" style={{ marginTop: space.sm }}>
-                <Caption>{caveat}</Caption>
-              </MoreText>
+              <View style={{ marginTop: space.sm }}>
+                <DetailsToggle testID="trips-drive-caveat-toggle" title="About these numbers" open={caveatOpen}
+                  onPress={() => { animateLayout(); toggleKey(`caveat:${trip.id}`); }} />
+                {caveatOpen ? <View testID="trips-drive-caveat" style={{ marginTop: space.xs, maxWidth: MEASURE }}><Caption>{caveat}</Caption></View> : null}
+              </View>
             ) : null}
           </View>
         ) : null}

@@ -83,6 +83,7 @@ import { FIX, resetFixture, seedDatabase } from '../test-utils/storeFixture';
 import { openVehicleDisclosures, vehicleToggle } from '../test-utils/vehicleDisclosures';
 import { lightTheme } from '../src/ui/theme';
 import { Stat } from '../src/ui/components';
+import { ChartLegend } from '../src/ui/ChartFrame';
 import { driveNetWords, driveSummaryWords, type DriveNetVerdict } from '../src/ui/driveVerdict';
 import { whenLabel } from '../src/app/(tabs)/trips';
 import type { CrankEvent } from '../src/device/contract';
@@ -249,8 +250,11 @@ describe('E37: the drive screen, collapsed', () => {
     const mapCard = r.root.findAll((n) => n.props?.testID === 'trip-map' && (n.type as unknown) === 'View')[0];
     const legend = mapCard.findAll((n) => n.props?.testID === 'trip-map-legend' && (n.type as unknown) === 'View')[0];
     expect(legend.findAll((n) => (n.type as unknown) === 'Text').map(hostText)).toEqual(['Alternator charging', 'Battery drawn down']);
-    const swatches = legend.findAll((n) => (n.type as unknown) === 'View' && StyleSheet.flatten(n.props.style)?.width === 14);
-    expect(swatches.map((n) => StyleSheet.flatten(n.props.style).backgroundColor)).toEqual([lightTheme.good, lightTheme.bad]);
+    // E46 A.5 / C.1.2 (P2): the hand-built swatches became the one ChartLegend; its items carry the direction colours
+    // (A.4.2), drawn as the route's own line.
+    const chartLegend = mapCard.findAllByType(ChartLegend)[0];
+    expect(chartLegend.props.items.map((i: any) => [i.kind, i.color, i.label])).toEqual([
+      ['line', lightTheme.good, 'Alternator charging'], ['line', lightTheme.bad, 'Battery drawn down']]);
     expect(flat(r)).not.toContain('location fixes · about');
     // The Distance tile is the caption's figure.
     await open(r, 'trip-route-toggle');
@@ -277,7 +281,8 @@ describe('E37: the drive screen, collapsed', () => {
 
   it('a closed row still says the bad news: the alternator caution, in its colour', async () => {
     const r = await mount(tLow);
-    expect(summaryOf(r, 'trip-electrical-toggle')).toEqual({ text: expect.stringMatching(/^The alternator averaged below 13\.\d\d V$/), color: lightTheme.watch });
+    // E46 A.4.2 (P2): a closed row's warning summary is coloured text, so it is watchText (light watch is 2.49:1).
+    expect(summaryOf(r, 'trip-electrical-toggle')).toEqual({ text: expect.stringMatching(/^The alternator averaged below 13\.\d\d V$/), color: lightTheme.watchText });
     expect(flat(r)).not.toContain('That is low for a running engine');
   });
 
@@ -307,7 +312,7 @@ describe('E37: the drive screen, collapsed', () => {
   it('a location setting that cuts the route short is the Route row\'s closed summary, in the watch colour', async () => {
     Object.assign(require('expo-location').__perm, { bg: 'denied' });
     const r = await mount(tGained);
-    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location is set to "While Using"', color: lightTheme.watch });
+    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location is set to "While Using"', color: lightTheme.watchText });
     expect(flat(r)).not.toContain('so the route stops whenever the phone is locked');
     await open(r, 'trip-route-toggle');
     expect(flat(r)).toContain('Location is set to "While Using", so the route stops whenever the phone is locked. Allow "Always" for BatteryBuddy to record whole drives - tap here.');
@@ -336,7 +341,7 @@ describe('E37: the drive screen, collapsed', () => {
   it('E41: location never asked - the Route row says so, and offers to allow it, rather than calling it off', async () => {
     Object.assign(require('expo-location').__perm, { fg: 'undetermined', bg: 'undetermined' });
     const r = await mount(tGained);
-    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location not allowed yet', color: lightTheme.watch });
+    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location not allowed yet', color: lightTheme.watchText });
     await open(r, 'trip-route-toggle');
     expect(flat(r)).toContain('BatteryBuddy has not asked for location on this phone yet, so no route can be recorded. Tap here to allow it.');
   });
@@ -348,7 +353,7 @@ describe('E37: the drive screen, collapsed', () => {
     Location.requestForegroundPermissionsAsync.mockClear();
     Linking.openSettings.mockClear();
     const r = await mount(tGained);
-    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location is off for BatteryBuddy', color: lightTheme.watch });
+    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location is off for BatteryBuddy', color: lightTheme.watchText });
     await open(r, 'trip-route-toggle');
     expect(flat(r)).toContain('Location is off for BatteryBuddy, so no route can be recorded. Allow it in Settings - tap here.');
     await act(async () => { routeControl(r).props.onPress(); });
@@ -359,8 +364,8 @@ describe('E37: the drive screen, collapsed', () => {
 
   it('a closed row still says the bad news: a partly recorded start, in the pill\'s colour', async () => {
     const r = await mount(tPartial);
-    expect(summaryOf(r, 'trip-started-toggle')).toEqual({ text: 'crank #13, partly recorded - no dip measured', color: lightTheme.watch });
-    expect(summaryOf(r, 'trip-starts-toggle')).toEqual({ text: '1 of 1 partly recorded', color: lightTheme.watch });
+    expect(summaryOf(r, 'trip-started-toggle')).toEqual({ text: 'crank #13, partly recorded - no dip measured', color: lightTheme.watchText });
+    expect(summaryOf(r, 'trip-starts-toggle')).toEqual({ text: '1 of 1 partly recorded', color: lightTheme.watchText });
     expect(tiles(r)[2]).toEqual({ label: 'Starts', prefix: undefined, value: '1', unit: undefined, hint: undefined });
     expect(flat(r)).toContain('1 start');
     expect(flat(r)).not.toContain('dipped to 11.38');
@@ -373,7 +378,7 @@ describe('E37: the drive screen, collapsed', () => {
     expect(summaryText(r)).not.toMatch(/gained|lost|gain or loss/);
     expect(flat(r)).not.toContain('This drive falls in a window excluded for current');
     // Closed, its row names the window in the watch colour (the Trips tab's line).
-    expect(summaryOf(r, 'trip-charge-toggle')).toEqual({ text: 'In a window excluded for current (ground test) - not comparable', color: lightTheme.watch });
+    expect(summaryOf(r, 'trip-charge-toggle')).toEqual({ text: 'In a window excluded for current (ground test) - not comparable', color: lightTheme.watchText });
     await open(r, 'trip-charge-toggle');
     const text = flat(r);
     expect(text).toContain('This drive falls in a window excluded for current (ground test): its amps and amp-hours come from a different measurement setup and are not comparable with other drives.');
@@ -399,7 +404,9 @@ describe('E37: the drive screen, opened', () => {
     expect(text).toMatch(/Peak charge current 18 A ± \d+\.\d\d A/);
     const charge = r.root.findAll((n) => n.props?.testID === 'trip-charge' && (n.type as unknown) === 'View')[0];
     const net = charge.findAll((n) => (n.type as unknown) === 'Text' && /^\+\d+\.\d$/.test(hostText(n)))[0];
-    expect(StyleSheet.flatten(net.props.style).color).toBe(lightTheme.good);
+    // E46 A.4.2 / C.1.2 (P2): coloured text is the *Text shade (light-mode good is 2.32:1 on surface); the verdict
+    // still picks green.
+    expect(StyleSheet.flatten(net.props.style).color).toBe(lightTheme.goodText);
     // The words' sentence and the calibration caveat, beside the figures they explain.
     expect(text).toContain('The alternator replaced more than the drive used, which is what a healthy charging system does.');
     expect(text).toMatch(/About these numbers This monitor's current channel has never been zeroed.*either way/);   // E47: renamed from the amber "Amp-hours are approximate"
@@ -414,6 +421,7 @@ describe('E37: the drive screen, opened', () => {
     expect(flat(r)).toContain('About these numbers');
     expect(flat(r)).not.toContain('Amp-hours are approximate');
     expect(caveat.props.color).not.toBe(lightTheme.watch);
+    expect(caveat.props.color).not.toBe(lightTheme.watchText);
     expect(flat(r)).not.toContain('either way');
     await act(async () => { caveat.props.onPress(); });
     expect(flat(r)).toMatch(/This monitor's current channel has never been zeroed.*either way/);

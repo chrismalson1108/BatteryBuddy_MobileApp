@@ -8,7 +8,10 @@
  *   4. Drives: cards row-major in date order, two per row only at expanded; pull-to-refresh reaches the cloud first;
  *   5. Drive: the E37 order at 390; no trip-top-row and no empty map box without a route (E48's refused route lands
  *      as exactly that: a drive with no fixes);
- *   6. a disclosure opened at one width is still open after the window crosses a breakpoint.
+ *   6. a disclosure opened at one width is still open after the window crosses a breakpoint (Drives' nested About
+ *      these numbers included);
+ *   D.1 item 4: at every width a v1 start prints no "same instant" and no cranking average, and NO_START is never
+ *      Normal; item 5: every opened About / caveat body is capped at MEASURE; C.4: without maps, no trip-top-row.
  */
 import React from 'react';
 import { RefreshControl, StyleSheet } from 'react-native';
@@ -48,13 +51,18 @@ jest.mock('expo-location', () => ({
 }));
 jest.mock('react-native-maps', () => {
   const R = require('react');
-  return {
+  const MapView = ({ children }: any) => R.createElement('MapView', null, children);
+  // `__available = false` is a build without the native module: RouteMap reads `default` at call time
+  // (mapsAvailable), so one flag stands in for an older install without re-requiring the screen and its database.
+  const m: any = {
     __esModule: true,
-    default: ({ children }: any) => R.createElement('MapView', null, children),
+    __available: true,
     Polyline: (p: any) => R.createElement('Polyline', { coordinates: p.coordinates, strokeColor: p.strokeColor }),
     Marker: (p: any) => R.createElement('Marker', { title: p.title }),
     PROVIDER_DEFAULT: null,
   };
+  Object.defineProperty(m, 'default', { enumerable: true, get: () => (m.__available ? MapView : undefined) });
+  return m;
 });
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 
@@ -67,6 +75,8 @@ import { CrankWaveformChart } from '../src/ui/charts';
 import { ResistanceChart } from '../src/ui/ResistanceChart';
 import { RouteMap } from '../src/ui/RouteMap';
 import { Pill } from '../src/ui/components';
+import { CFlag } from '../src/device/contract';
+import { NO_PAIR_FORMULA_CAPTION, NO_START_SENTENCE } from '../src/ui/start/startGraph';
 
 const NOW = Math.floor(Date.now() / 1000);
 const HEIGHT: Record<number, number> = { 390: 844, 744: 1133, 834: 1194, 1032: 1376, 1376: 1032 };
@@ -283,17 +293,25 @@ describe('the size-class layouts', () => {
     } finally { spy.mockRestore(); }
   });
 
-  it('Drives: an open Details stays open when the window crosses 900 (the grid regroups; the state does not reset)', async () => {
+  it('Drives: an open Details and its About these numbers stay open when the window crosses 900 (the grid regroups; the state does not reset)', async () => {
     await withWindow(1032, 1376, async () => {
       const r = await mount(TRIPS, {});
       const first = r.root.findAll((n) => n.props?.testID === 'trips-drive-details-toggle' && typeof n.props?.onPress === 'function' && n.props?.accessibilityState != null)[0];
       await act(async () => { first.props.onPress(); });
       await settle();
       expect(hosts(r, 'trips-drive-details')).toHaveLength(1);
+      // And its nested "About these numbers" (E47), opened too: it is the screen's state as well, so it survives.
+      const caveatToggle = () => r.root.findAll((n) => n.props?.testID === 'trips-drive-caveat-toggle' && typeof n.props?.onPress === 'function' && n.props?.accessibilityState != null)[0];
+      expect(caveatToggle().props.accessibilityState.expanded).toBe(false);
+      await act(async () => { caveatToggle().props.onPress(); });
+      await settle();
+      expect(hosts(r, 'trips-drive-caveat')).toHaveLength(1);
       await act(async () => { setWindow(834, 1194); });
       await settle();
       expect(hosts(r, 'trips-columns')).toHaveLength(0);
       expect(hosts(r, 'trips-drive-details')).toHaveLength(1);
+      expect(caveatToggle().props.accessibilityState.expanded).toBe(true);
+      expect(hosts(r, 'trips-drive-caveat')).toHaveLength(1);
     });
   });
 
@@ -344,12 +362,19 @@ describe('the size-class layouts', () => {
     }
   });
 
-  it('Drive at 390: the E37 order - summary, map, then the closed details', async () => {
+  const DRIVE_ORDER_IDS = ['trip-summary', 'trip-map', 'trip-charge-toggle', 'trip-started-toggle', 'trip-current-toggle',
+    'trip-route-toggle', 'trip-ended-toggle', 'trip-electrical-toggle', 'trip-starts-toggle'];
+  const driveOrder = (r: ReactTestRenderer) => {
+    const order = r.root.findAll((n) => typeof n.type === 'string' && DRIVE_ORDER_IDS.includes(n.props?.testID))
+      .map((n) => n.props.testID as string);
+    return order.filter((x, i) => order.indexOf(x) === i);
+  };
+
+  it('Drive at 390: the shipped E37 order - summary, map, then the closed details with Current after Started', async () => {
     const r = await mount(TRIP, { id: encodeURIComponent(`${FIX.deviceId}:${tRoute}`) });
-    const order = r.root.findAll((n) => typeof n.type === 'string'
-      && ['trip-summary', 'trip-map', 'trip-charge-toggle', 'trip-route-toggle', 'trip-current-toggle'].includes(n.props?.testID))
-      .map((n) => n.props.testID);
-    expect(order.filter((x, i) => order.indexOf(x) === i)).toEqual(['trip-summary', 'trip-map', 'trip-charge-toggle', 'trip-route-toggle', 'trip-current-toggle']);
+    // A.3.1 "Compact keeps today's geometry": the order at base 4e6092a (charge, started, current, route, ended,
+    // electrical, starts).
+    expect(driveOrder(r)).toEqual(DRIVE_ORDER_IDS);
     for (const id of ['trip-charge-toggle', 'trip-current-toggle', 'trip-route-toggle']) {
       expect(vehicleToggle(r, id).props.accessibilityState.expanded).toBe(false);
     }
@@ -358,13 +383,135 @@ describe('the size-class layouts', () => {
   it('Drive: an open row stays open across 900, and only the map remounts', async () => {
     await withWindow(1032, 1376, async () => {
       const r = await mount(TRIP, { id: encodeURIComponent(`${FIX.deviceId}:${tRoute}`) });
+      // At expanded, Current through the drive is full width below the two columns.
+      expect(driveOrder(r).slice(-1)).toEqual(['trip-current-toggle']);
       await act(async () => { vehicleToggle(r, 'trip-route-toggle').props.onPress(); });
+      await act(async () => { vehicleToggle(r, 'trip-current-toggle').props.onPress(); });
       await settle();
       await act(async () => { setWindow(834, 1194); });
       await settle();
       expect(hosts(r, 'trip-top-row')).toHaveLength(0);
       expect(vehicleToggle(r, 'trip-route-toggle').props.accessibilityState.expanded).toBe(true);
+      // One column again: Current moves back under Started, still open.
+      expect(driveOrder(r)).toEqual(DRIVE_ORDER_IDS);
+      expect(vehicleToggle(r, 'trip-current-toggle').props.accessibilityState.expanded).toBe(true);
+      expect(hosts(r, 'trip-current')).toHaveLength(1);
       expect(r.root.findAllByType(RouteMap)[0].props.height).toBe(layoutFor(834, 1194).map.drive);
     });
+  });
+});
+
+/* ------------------------------------------------------------------ D.1 items 4 and 5, and a build without maps */
+
+describe('at every QA width: the measure cap, the honesty invariants, and a build without maps', () => {
+  const V1 = 90;
+  const NOSTART = 91;
+  beforeAll(async () => {
+    // Twenty days back: outside every drive above, so no drive and no list count here changes.
+    const base = { ...FIXTURE_CRANKS[1], bucketMs: null, prePoints: null, vRest: 12.5, vMin: 8, iPeak: -800 };
+    await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null }, [
+      // v1: no current at the dip, no phase times.
+      { ...base, seq: V1, epochS: NOW - 20 * 86400, iAtVmin: null, tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null },
+      // NO_START whose sustained voltage holds up (isWeakCrank false).
+      { ...base, seq: NOSTART, epochS: NOW - 20 * 86400 + 600, iAtVmin: -700, tVminMs: 12, tCatchMs: null, flags: CFlag.NO_START },
+    ] as any);
+    const trace = [
+      { tMs: -20, volts: 12.5, amps: -1 }, { tMs: 0, volts: 11.2, amps: -300 }, { tMs: 12, volts: 8, amps: -700 },
+      { tMs: 60, volts: 9.9, amps: -600 }, { tMs: 200, volts: 10.3, amps: -350 }, { tMs: 500, volts: 10.4, amps: -300 },
+      { tMs: 900, volts: 13.9, amps: 20 },
+    ];
+    for (const seq of [V1, NOSTART]) await DB.saveWaveform(FIX.deviceId, seq, trace);
+  });
+
+  const toggle = (r: ReactTestRenderer, id: string) => r.root.findAll((n) => n.props?.testID === id
+    && typeof n.props?.onPress === 'function' && n.props?.accessibilityState != null)[0];
+  const hostTexts = (r: ReactTestRenderer) => r.root.findAll((n) => (n.type as unknown) === 'Text');
+  /** The nearest numeric maxWidth above a host node: the measure its text wraps to. */
+  const capOf = (n: ReactTestInstance): number | null => {
+    for (let p: ReactTestInstance | null = n.parent; p; p = p.parent) {
+      if (typeof p.type !== 'string') continue;
+      const mw = StyleSheet.flatten(p.props.style)?.maxWidth;
+      if (typeof mw === 'number') return mw;
+    }
+    return null;
+  };
+  /** Open `id` and return the measure cap of every text it revealed. */
+  const openedCaps = async (r: ReactTestRenderer, id: string) => {
+    const before = new Set(hostTexts(r).map((n) => textOf(n.props.children)));
+    const tg = toggle(r, id);
+    expect([id, tg != null]).toEqual([id, true]);
+    expect(tg.props.accessibilityState.expanded).toBe(false);
+    await act(async () => { tg.props.onPress(); });
+    await settle();
+    const added = hostTexts(r).filter((n) => !before.has(textOf(n.props.children)));
+    expect([id, added.length > 0]).toEqual([id, true]);
+    return added.map((n) => [textOf(n.props.children).slice(0, 30), capOf(n)] as const);
+  };
+  const allCapped = (caps: readonly (readonly [string, number | null])[]) =>
+    caps.filter(([, mw]) => mw == null || mw > 560);
+
+  it('item 5: every opened About / caveat body is capped at the measure (maxWidth <= 560)', async () => {
+    for (const w of QA_WIDTHS) {
+      // eslint-disable-next-line no-await-in-loop
+      await withWindow(w, HEIGHT[w], async () => {
+        const drive = await mount(TRIP, { id: encodeURIComponent(`${FIX.deviceId}:${tRoute}`) });
+        await act(async () => { toggle(drive, 'trip-charge-toggle').props.onPress(); });
+        await settle();
+        expect([w, 'trip-caveat-toggle', allCapped(await openedCaps(drive, 'trip-caveat-toggle'))]).toEqual([w, 'trip-caveat-toggle', []]);
+
+        const drives = await mount(TRIPS, {});
+        await act(async () => { toggle(drives, 'trips-drive-details-toggle').props.onPress(); });
+        await settle();
+        expect([w, 'trips-drive-caveat-toggle', allCapped(await openedCaps(drives, 'trips-drive-caveat-toggle'))]).toEqual([w, 'trips-drive-caveat-toggle', []]);
+
+        const starts = await mount(HISTORY, { id: FIX.vehicleId });
+        expect([w, 'history-chart-about-toggle', allCapped(await openedCaps(starts, 'history-chart-about-toggle'))]).toEqual([w, 'history-chart-about-toggle', []]);
+      });
+    }
+  });
+
+  it('item 4: a v1 start never says "same instant" or gives a cranking average, and NO_START is never Normal', async () => {
+    for (const w of QA_WIDTHS) {
+      // eslint-disable-next-line no-await-in-loop
+      await withWindow(w, HEIGHT[w], async () => {
+        const v1 = await mount(CRANK, { id: `${FIX.deviceId}:${V1}` });
+        await openVehicleDisclosures(v1);
+        await settle();
+        const t1 = flat(v1);
+        expect([w, t1.includes('R = ΔV / ΔI'), t1.includes(NO_PAIR_FORMULA_CAPTION)]).toEqual([w, true, true]);
+        expect([w, /same instant/i.test(t1), /While the starter turned/.test(t1)]).toEqual([w, false, false]);
+        const p = v1.root.findAllByType(CrankWaveformChart)[0].props;
+        expect([w, p.sameInstant, p.judged]).toEqual([w, null, null]);
+
+        const ns = await mount(CRANK, { id: `${FIX.deviceId}:${NOSTART}` });
+        await openVehicleDisclosures(ns);
+        await settle();
+        const t2 = flat(ns);
+        expect([w, t2.includes(NO_START_SENTENCE), t2.includes('Normal start')]).toEqual([w, true, false]);
+        expect([w, ns.root.findAll((n) => n.props?.label === 'Normal').length]).toEqual([w, 0]);
+      });
+    }
+  });
+
+  it('C.4: without maps, a drive with a route has no trip-top-row and no map, at expanded too', async () => {
+    const maps = require('react-native-maps');
+    // The positive control: with maps, the same drive at 1032 has the top row.
+    await withWindow(1032, 1376, async () => {
+      const r = await mount(TRIP, { id: encodeURIComponent(`${FIX.deviceId}:${tRoute}`) });
+      expect(hosts(r, 'trip-top-row')).toHaveLength(1);
+      expect(hosts(r, 'trip-map-legend')).toHaveLength(1);
+    });
+    maps.__available = false;
+    try {
+      await withWindow(1032, 1376, async () => {
+        const r = await mount(TRIP, { id: encodeURIComponent(`${FIX.deviceId}:${tRoute}`) });
+        expect(hosts(r, 'trip-top-row')).toHaveLength(0);
+        expect(r.root.findAll((n) => (n.type as unknown) === 'MapView')).toHaveLength(0);
+        expect(hosts(r, 'trip-summary').length).toBeGreaterThan(0);
+        // RouteMap says why there is no map, and there is no legend for lines that are not drawn.
+        expect(flat(r)).toContain('This build cannot draw maps');
+        expect(hosts(r, 'trip-map-legend')).toHaveLength(0);
+      });
+    } finally { maps.__available = true; }
   });
 });

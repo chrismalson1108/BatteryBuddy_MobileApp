@@ -42,7 +42,7 @@ import * as DB from '../src/db';
 import { CFlag, type CrankEvent, type WaveformPoint } from '../src/device/contract';
 import { CRANK_FLOOR_V } from '../src/domain/chemistry';
 import { crankFormula } from '../src/domain/crankShown';
-import { INRUSH_MS } from '../src/domain/crankQuality';
+import { crankVerdict, INRUSH_MS, isWeakCrank, unjudgedDipV } from '../src/domain/crankQuality';
 import { FIX, FIXTURE_CRANKS, fixtureStore, resetFixture, seedDatabase } from '../test-utils/storeFixture';
 import { openVehicleDisclosures, vehicleToggle } from '../test-utils/vehicleDisclosures';
 import { withWindow } from '../test-utils/window';
@@ -84,11 +84,11 @@ describe('the summary sentence (A.8.3 precedence)', () => {
     expect(startSentence(facts())).toContain(`${CRANK_FLOOR_V.toFixed(1)} V minimum`);
   });
 
-  it('the dip line: only beside a Normal or Weak sentence, and only when vMin is under the minimum', () => {
+  it('the dip line: only beside a Normal or Weak sentence, and only when there is an unjudged dip to explain', () => {
     const under = CRANK_FLOOR_V - 1.93;
     expect(dipLine(facts(), under)).toBe(`The brief dip to ${under.toFixed(2)} V as the starter kicked in is expected, and isn't judged.`);
     expect(dipLine(facts({ weak: true, sustained: 9.1 }), under)).not.toBeNull();
-    expect(dipLine(facts(), CRANK_FLOOR_V + 0.2)).toBeNull();
+    expect(dipLine(facts(), null)).toBeNull();
     expect(dipLine(facts({ noStart: true }), under)).toBeNull();
     expect(dipLine(facts({ partial: true, weak: null, sustained: null }), under)).toBeNull();
     expect(dipLine(facts({ notAStart: true }), under)).toBeNull();
@@ -141,11 +141,57 @@ describe('sameInstant and judged (A.5)', () => {
 
   it('judged: from INRUSH_MS after the dip to the catch, with the sustained mean; null in every no-verdict case', () => {
     expect(judgedFor(V2, TRACE, facts())).toEqual({ fromMs: 12 + INRUSH_MS, toMs: 850, avgV: 10.21 });
-    expect(judgedFor({ ...V2, tCatchMs: null }, TRACE, facts())).toEqual({ fromMs: 12 + INRUSH_MS, toMs: 900, avgV: 10.21 });
+    // No catch time (or no dip time): crankQuality's window would run to the end of the trace, the 900 ms charge sample
+    // included, so there is no judged bracket whatever mean is passed (crankVerdict; E46 P2 review).
+    expect(judgedFor({ ...V2, tCatchMs: null }, TRACE, facts())).toBeNull();
+    expect(judgedFor({ ...V2, tVminMs: null }, TRACE, facts())).toBeNull();
     for (const f of [facts({ partial: true }), facts({ notAStart: true }), facts({ noStart: true }), facts({ weak: null, sustained: null })]) {
       expect(judgedFor(V2, TRACE, f)).toBeNull();
     }
     expect(judgedFor(V2, null, facts())).toBeNull();
+  });
+});
+
+describe('unjudgedDipV (crankQuality.ts owns the floor comparison)', () => {
+  const ev = (over: object = {}) => ({ ...FIXTURE_CRANKS[1], flags: 0, ...V2, ...over }) as unknown as CrankEvent;
+  it('the dip under the minimum of a start crankVerdict judged, Normal or Weak', () => {
+    expect(crankVerdict(ev(), TRACE).weak).toBe(false);
+    expect(unjudgedDipV(ev(), TRACE)).toBe(V2.vMin);
+    const low = TRACE.map((p) => ({ ...p, volts: Math.min(p.volts, CRANK_FLOOR_V - 0.5) }));
+    expect(crankVerdict(ev(), low).weak).toBe(true);
+    expect(unjudgedDipV(ev(), low)).toBe(V2.vMin);
+  });
+  it('null when the dip is at or over the minimum, or is not a number', () => {
+    for (const vMin of [CRANK_FLOOR_V, CRANK_FLOOR_V + 0.2, NaN]) expect(unjudgedDipV(ev({ vMin }), TRACE)).toBeNull();
+  });
+  it('null for every start with no verdict, so it never stands in for one: no trace, no phase timing, partly recorded', () => {
+    expect(unjudgedDipV(ev(), null)).toBeNull();
+    expect(unjudgedDipV(ev({ tVminMs: null }), TRACE)).toBeNull();
+    expect(unjudgedDipV(ev({ tCatchMs: null }), TRACE)).toBeNull();
+    // isWeakCrank does answer for that last one (the pill); the dip line follows crankVerdict, as the sentence does.
+    expect(isWeakCrank(ev({ tCatchMs: null }), TRACE)).not.toBeNull();
+  });
+});
+
+describe('no phase timing: no "while the starter turned" figure (crankVerdict, D1)', () => {
+  // The v1 record the screen tests use: no current at the dip, no phase times. Its whole-trace mean (11.13 V) includes
+  // the 900 ms charge sample at 13.9 V; the cranking samples (60, 200, 500 ms) average 10.20 V.
+  const v1 = { ...FIXTURE_CRANKS[1], vRest: 12.5, vMin: 8, iPeak: -800, iAtVmin: null, tVminMs: null, tCatchMs: null, flags: 0 } as unknown as CrankEvent;
+  it('crankVerdict withholds, so the sentence, the dip line and the judged bracket are all absent', () => {
+    expect(crankVerdict(v1, TRACE)).toEqual({ weak: null, sustained: null });
+    const cv = crankVerdict(v1, TRACE);
+    const f = facts({ weak: cv.weak, sustained: cv.sustained });
+    expect(startSentence(f)).toBeNull();
+    expect(unjudgedDipV(v1, TRACE)).toBeNull();
+    expect(dipLine(f, v1.vMin)).toBeNull();
+    expect(judgedFor(v1, TRACE, f)).toBeNull();
+  });
+  it('a v2 start with no catch (not flagged NO_START) gets no sentence either; NO_START still gets its own', () => {
+    const noCatch = { ...v1, iAtVmin: -700, tVminMs: 12, tCatchMs: null } as CrankEvent;
+    const cv = crankVerdict(noCatch, TRACE);
+    expect(cv).toEqual({ weak: null, sustained: null });
+    expect(startSentence(facts({ weak: cv.weak, sustained: cv.sustained }))).toBeNull();
+    expect(startSentence(facts({ noStart: true, weak: cv.weak, sustained: cv.sustained }))).toBe(NO_START_SENTENCE);
   });
 });
 
@@ -224,11 +270,22 @@ describe('the engine-start screen', () => {
     const text = flat(r);
     expect(text).toContain('7.67 V · 871 A at the same instant');
     expect(text).toMatch(/Normal start\. While the starter turned the engine, the voltage averaged \d+\.\d\d V, above the 9\.6 V minimum\. The brief dip to 7\.67 V as the starter kicked in is expected, and isn't judged\./);
-    expect(text).not.toContain(NO_PAIR_FORMULA_CAPTION);
+    // C.0, no vacuous absence: the caption lives in "How this was measured", closed on a phone, so open it first and
+    // prove it is open (the formula box) before asserting the v1 caption is not there.
+    await openVehicleDisclosures(r);
+    await settle();
+    const opened = flat(r);
+    expect(opened).toContain('R = ΔV / ΔI');
+    expect(opened).not.toContain(NO_PAIR_FORMULA_CAPTION);
+    expect(opened).toContain('mean while cranking');
   });
 
   it('a v1-shaped start: no "same instant" anywhere on the screen, opened, and the firmware caption under the formula box', async () => {
     const r = await mount(`${FIX.deviceId}:${V1_SEQ}`);
+    // The closed Voltage row says the lowest voltage only: no whole-trace "sustained" figure (crankVerdict).
+    const closed = flat(r);
+    expect(closed).toContain('Lowest 7.67 V');
+    expect(closed).not.toMatch(/· sustained/);
     await openVehicleDisclosures(r);
     await settle();
     const text = flat(r);
@@ -239,6 +296,15 @@ describe('the engine-start screen', () => {
     const p = chartProps(r);
     expect(p.sameInstant).toBeNull();
     expect(p.noLineReason).toBe(NO_LINE_FIRMWARE);
+    // No phase timing: crankVerdict withholds, so no "averaged" sentence, no judged bracket and no figure in the chart's
+    // spoken label (its whole-trace mean, 11.13 V, includes the alternator charge at 900 ms).
+    expect(text).not.toContain('While the starter turned');
+    expect(text).not.toMatch(/averaged/);
+    expect(p.judged).toBeNull();
+    expect(String(p.accessibilityLabel ?? '')).not.toMatch(/averaged|11\.1\d/);
+    // Opened, the Sustained figure (the mean the pill was reached on) does not call itself a cranking mean.
+    expect(text).toContain('mean to the end of the trace, not only cranking');
+    expect(text).not.toContain('mean while cranking');
     // The caption sits under the formula box, inside "How this was measured".
     const at = (s: string) => text.indexOf(s);
     expect(at(NO_PAIR_FORMULA_CAPTION)).toBeGreaterThan(at('R = ΔV / ΔI'));
@@ -256,6 +322,21 @@ describe('the engine-start screen', () => {
     const p = chartProps(r);
     expect(p.sameInstant).toBeNull();
     expect(p.judged).toBeNull();
+  });
+
+  it('a read that throws says "Couldn\'t load this start." (A.6), never "not found"', async () => {
+    const spy = jest.spyOn(DB, 'getCrank').mockRejectedValueOnce(new Error('database is locked'));
+    try {
+      const r = await mount(`${FIX.deviceId}:${V2_SEQ}`);
+      const text = flat(r);
+      expect(text).toContain("Couldn't load this start.");
+      expect(text).not.toContain('not found');
+      expect(r.root.findAll((n) => typeof n.type === 'string' && n.props?.testID === 'crank-failed')).toHaveLength(1);
+    } finally { spy.mockRestore(); }
+    // A start that is really missing still says so: the failed state is only for a read that threw.
+    const missing = await mount(`${FIX.deviceId}:9999`);
+    expect(flat(missing)).toContain('Crank event not found.');
+    expect(flat(missing)).not.toContain("Couldn't load");
   });
 
   it('on a phone the four sections are closed rows; their content is there once opened', async () => {

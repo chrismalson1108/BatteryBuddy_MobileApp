@@ -2,9 +2,14 @@
  * The engine-start screen's Glance sentence and the two things it hands the start graph (E46 spec A.8.3, A.5):
  * pure functions of the event, its trace and the verdicts the screen already computed, so a test can feed any start.
  *
- * ⚠️ ONE INPUT, ONE VERDICT. The sentence reads crankQuality(event, wave).sustained - the same mean isWeakCrank judges
- * (crankQuality.ts) - and the screen's own weak / NO_START / partial / not-a-start flags. Nothing here judges a start
- * a second way, and the numbers come from the constants (CRANK_FLOOR_V, INRUSH_MS), never from literals.
+ * ⚠️ ONE INPUT, ONE VERDICT. The sentence reads crankVerdict(event, wave) (crankQuality.ts, D1) - isWeakCrank's own
+ * verdict and the mean it judged, withheld on a record with no phase timing - and the screen's NO_START / partial /
+ * not-a-start flags. Nothing here judges a start a second way, and the numbers come from the constants (CRANK_FLOOR_V,
+ * INRUSH_MS), never from literals.
+ *
+ * ⚠️ NO PHASE TIMING, NO "WHILE THE STARTER TURNED" FIGURE. Without tVminMs and tCatchMs, crankQuality's window runs to
+ * the end of the trace, alternator charge included (crankQuality.ts, crankVerdict), so judgedFor refuses on its own and
+ * the screen feeds the sentence crankVerdict's null.
  *
  * ⚠️ THE SAME-INSTANT PAIR IS THE MONITOR'S OWN, OR NOTHING. sameInstant is { event.vMin, |event.iAtVmin|,
  * event.tVminMs }, only when the firmware saved iAtVmin (contract v2+) and the trace agrees with it. NEVER
@@ -44,9 +49,9 @@ export interface StartFacts {
   partial: boolean;
   /** The NO_START flag. */
   noStart: boolean;
-  /** isWeakCrank(event, wave): null = no verdict. */
+  /** crankVerdict(event, wave).weak: null = no verdict (no trace, partly recorded, or no phase timing). */
   weak: boolean | null;
-  /** crankQuality(event, wave).sustained (null for a partly recorded record). */
+  /** crankVerdict(event, wave).sustained: null whenever weak is null. */
   sustained: number | null;
 }
 
@@ -68,17 +73,13 @@ export function startSentence(f: StartFacts): string | null {
 /**
  * The dip line, only beside a Normal or Weak sentence and only when the instantaneous dip went under the floor: the
  * graph shows it under the red line beside a "Normal" pill, and this says why that is not the verdict.
+ * ⚠️ NO COMPARISON HERE. `dipV` is crankQuality.unjudgedDipV(event, wave): whether a dip is under the floor is asked of
+ * the file that owns the floor comparison, which answers only for a start crankVerdict judged.
  */
-export function dipLine(f: StartFacts, vMin: number): string | null {
+export function dipLine(f: StartFacts, dipV: number | null): string | null {
   const s = startSentence(f);
-  if (!s || s === NO_START_SENTENCE || !Number.isFinite(vMin)) return null;
-  // ⚠️ NOT A VERDICT. weakVerdictOneDefinition.test.ts forbids judging a start on vMin against the floor, and this does
-  // not: it runs only beside a verdict isWeakCrank already gave (the sentence above), changes no pill, word or colour,
-  // and says the opposite of a verdict - that the dip under the line is expected and isn't judged (spec A.8.3). It is
-  // written as a difference so that guard's text scan stays meaningful for real verdicts; flagged in the E46 P2 PR.
-  const dipBelowLine = CRANK_FLOOR_V - vMin > 0;
-  if (!dipBelowLine) return null;
-  return `The brief dip to ${vMin.toFixed(2)} V as the starter kicked in is expected, and isn't judged.`;
+  if (!s || s === NO_START_SENTENCE || dipV == null || !Number.isFinite(dipV)) return null;
+  return `The brief dip to ${dipV.toFixed(2)} V as the starter kicked in is expected, and isn't judged.`;
 }
 
 /** Why there is no same-instant pair beyond the start's kind, from the screen's own current verdicts. */
@@ -119,16 +120,19 @@ export function sameInstantFor(
 }
 
 /**
- * The window isWeakCrank judged and its mean (A.5): from INRUSH_MS after the lowest point until the engine caught (or
- * the end of the trace), exactly crankQuality's window. None for a start with no verdict of that kind.
+ * The window isWeakCrank judged and its mean (A.5): from INRUSH_MS after the lowest point until the engine caught,
+ * exactly crankQuality's window. None for a start with no verdict of that kind, or with no phase timing.
  */
 export function judgedFor(
   event: Pick<CrankEvent, 'tVminMs' | 'tCatchMs'>, wave: readonly WaveformPoint[] | null | undefined, f: StartFacts,
 ): Judged | null {
   if (f.notAStart || f.partial || f.noStart || f.sustained == null || !Number.isFinite(f.sustained)) return null;
   if (!wave || wave.length < 2) return null;
-  const fromMs = Math.max(0, (event.tVminMs ?? 0) + INRUSH_MS);
-  const toMs = event.tCatchMs ?? wave[wave.length - 1].tMs;
+  // A window that would run to the end of the trace (no catch) or start at the trigger (no dip time) is not the
+  // cranking window, whatever mean the caller passes (crankVerdict).
+  if (event.tVminMs == null || event.tCatchMs == null) return null;
+  const fromMs = Math.max(0, event.tVminMs + INRUSH_MS);
+  const toMs = event.tCatchMs;
   if (!Number.isFinite(toMs) || !(toMs > fromMs)) return null;
   return { fromMs, toMs, avgV: f.sustained };
 }

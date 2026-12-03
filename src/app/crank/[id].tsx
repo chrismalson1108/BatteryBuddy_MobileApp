@@ -12,11 +12,12 @@ import { summaryForBoard } from '../../state/fleetSort';
 import { loadPastBatteries } from '../../lib/pastBatteries';
 import type { RestedAnchor } from '../../domain/sohEstimation';
 import { exportCrank } from '../../lib/export';
+import { logError } from '../../lib/eventLog';
 import { CFlag, Chemistry, type CrankEvent, type WaveformPoint } from '../../device/contract';
 import {
   CDR_CHECKED_MIN_C, CRANK_R_UNCERTAINTY, displaySoh, internalResistance, loadedStart, measurementRefusal, measurementRefusalHint, notAStart, NOT_A_START_TEXT,
   partlyRecorded, PARTLY_RECORDED_TEXT, resistanceAt25C_Cdr, restedAnchorBefore, type GradedCrank, type MeasurementRefusal } from '../../domain/estimation';
-import { crankQuality, isWeakCrank } from '../../domain/crankQuality';
+import { crankQuality, crankVerdict, isWeakCrank, unjudgedDipV } from '../../domain/crankQuality';
 import { CRANK_FLOOR_V } from '../../domain/chemistry';
 import { crankRTerms, impliedCcaRange } from '../../domain/bands';
 import { CCA_DERATE } from '../../domain/sohReference';
@@ -30,7 +31,7 @@ import { crankCcaShown, crankDqExcludedBy, crankRExcludedBy, crankRExclusionText
 import { LAG_MIN_HISTORY_S, LAG_RESTART_GAP_S, LAG_TEMP_CAPTION, LAG_TEMP_LABEL, lagTempDetail, type LagResult } from '../../domain/batteryTemp';
 import { Body, Button, Caption, Card, Columns, Divider, Heading, KeyValue, Pill, Row, Screen, Skeleton, Stat } from '../../ui/components';
 import { CrankWaveformChart } from '../../ui/charts';
-import { space, type as T, useTheme } from '../../ui/theme';
+import { space, textOn, type as T, useTheme } from '../../ui/theme';
 import { contentStyle, MEASURE, useLayout } from '../../ui/layout';
 import { MeasuredWidth } from '../../ui/measure';
 import { fmtWhen } from '../../ui/format';
@@ -95,7 +96,8 @@ export default function CrankDetailScreen() {
   const [refusal, setRefusal] = useState<MeasurementRefusal | null | undefined>(undefined);
   const [lag, setLag] = useState<LagResult | null>(null);
   const [wave, setWave] = useState<WaveformPoint[] | null>(null);
-  const [loading, setLoading] = useState(true);
+  // true while the first read runs; 'failed' when a read threw (E46 A.6). No new hook: the failed state widens this one.
+  const [loading, setLoading] = useState<boolean | 'failed'>(true);
   const [exporting, setExporting] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   // The data-quality marks could not be read (markCrankContext threw): fail closed - no R, R tier or CCA.
@@ -125,6 +127,7 @@ export default function CrankDetailScreen() {
     (async () => {
       setNote(null);
       if (!event) setLoading(true);
+      let failed = false;
       try {
         const raw = await DB.getCrank(deviceId, seq);
         // The same frozen-sensor check every other surface applies (tempHealth.ts):
@@ -133,7 +136,7 @@ export default function CrankDetailScreen() {
         // And the marks the health gate reads (data quality, the pre-crank
         // temperature, the rest class), so the refusal shown is the gate's own.
         let e: GradedCrank | null = frozen ?? null;
-        let failed = false;
+        let marksUnread = false;
         if (frozen) {
           // With the device's timeline and EVERY crank of the device as the rest evidence, exactly as
           // fleetHealth marks it (B4.2 review): the verdict is cached for the session and the headline reuses it.
@@ -141,12 +144,12 @@ export default function CrankDetailScreen() {
             const timeline = await deviceTimeline(deviceId, Math.floor(Date.now() / 1000));
             const deviceCranks = (await DB.listCranks(deviceId, 100_000)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
             e = (await markCrankContext(deviceId, [frozen], { timeline, deviceCranks }))[0];
-          } catch { e = frozen; failed = true; }
+          } catch { e = frozen; marksUnread = true; }
         }
         if (cancelled) return;
         // ⚠️ AN UNMARKED CRANK HAS NO dqKinds, SO IT WOULD PASS EVERY WINDOW CHECK (B4.2 review round 5):
         // the crank_r exclusion and the gate's dq refusal both failed open on a marking failure.
-        setMarksFailed(failed);
+        setMarksFailed(marksUnread);
         setEvent(e);
         const r = await resolveCrankTrace({
           seq,
@@ -165,8 +168,13 @@ export default function CrankDetailScreen() {
         if (cancelled) return;
         setWave(r.wave);
         setNote(r.note);
+      } catch (e) {
+        // ⚠️ A READ THAT THREW IS NOT A START THAT DOES NOT EXIST (E46 A.6). It used to fall through to "not found".
+        // A start already on screen stays there; 'failed' only replaces the screen when nothing was ever read.
+        failed = true;
+        logError(e, { category: 'app', severity: 'warning', code: 'crank.load_failed', deviceId, message: 'An engine start could not be loaded' });
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setLoading(failed ? 'failed' : false);
       }
     })();
     return () => { cancelled = true; };
@@ -201,7 +209,7 @@ export default function CrankDetailScreen() {
     return () => { cancelled = true; };
   }, [lagEpochS, seq, deviceId]);
 
-  if (loading) {
+  if (loading === true) {
     // E46 A.6: the frame at once, with a static placeholder where the summary and the graph will be.
     return (
       <Screen>
@@ -217,6 +225,9 @@ export default function CrankDetailScreen() {
     );
   }
   if (!event) {
+    if (loading === 'failed') {
+      return <Screen><View testID="crank-failed" style={{ padding: space.xl }}><Body dim>{"Couldn't load this start."}</Body></View></Screen>;
+    }
     return <Screen><View style={{ padding: space.xl }}><Body dim>Crank event not found.</Body></View></Screen>;
   }
 
@@ -372,10 +383,16 @@ export default function CrankDetailScreen() {
   // Why R25 alone is not given: R's own reasons above when R is not shown, else the temperature's (118-1).
   const r25Why = rShown ? r25Temp.why ?? derivedWhy : derivedWhy;
   // E46 spec A.8.3 / A.5: the summary's sentence, and the start graph's same-instant pair and judged window, from the
-  // verdicts above (the same `weak`, `sustained` and flags this screen prints) - never a second judgement.
-  const facts: StartFacts = { notAStart: notAStart(event), partial, noStart, weak, sustained };
+  // verdicts above - never a second judgement. The pill stays on isWeakCrank (`weak`); every figure that SAYS what the
+  // voltage averaged "while the starter turned the engine" comes from D1's crankVerdict, which is the same isWeakCrank
+  // verdict but withholds it on a record with no phase timing.
+  // ⚠️ WITHOUT tVminMs AND tCatchMs THE MEAN RUNS TO THE END OF THE TRACE, ALTERNATOR CHARGE INCLUDED (crankQuality.ts,
+  // crankVerdict). Printing it as the cranking voltage would be a wrong number that looks right, so the sentence, the
+  // judged bracket, the chart's spoken label and the closed Voltage row all read cv.sustained, which is null there.
+  const cv = crankVerdict(event, wave);
+  const facts: StartFacts = { notAStart: notAStart(event), partial, noStart, weak: cv.weak, sustained: cv.sustained };
   const sentence = startSentence(facts);
-  const dip = dipLine(facts, event.vMin);
+  const dip = dipLine(facts, unjudgedDipV(event, wave));
   // ⚠️ NEVER crankFormula(event).atDipA for the pair: with iAtVmin null it is the PEAK current (crankShown.ts).
   const pair = sameInstantFor(event, wave, facts, { formulaRefused: formula == null, currentMark, clipped });
   const judged = judgedFor(event, wave, facts);
@@ -384,13 +401,13 @@ export default function CrankDetailScreen() {
     epochS: event.epochS ?? null, vRest: event.vRest, vMin: event.vMin,
     // |iAtVmin| only where the pair is drawn: a current the screen marks "not a measurement" is not spoken as one.
     ampsAtMin: pair.sameInstant ? pair.sameInstant.amps : null,
-    sustained: verdict?.word === 'Normal' || verdict?.word === 'Weak' ? sustained : null, verdict: verdict?.word ?? null,
+    sustained: verdict?.word === 'Normal' || verdict?.word === 'Weak' ? cv.sustained : null, verdict: verdict?.word ?? null,
   });
   // Open by default where the sections sit in two columns (expanded); closed rows on a phone and a medium iPad.
   const sectionsOpen = L.twoColumn;
   // A closed row still says the bad news (A.2.3), in the colour its figures carry.
   const voltageSummary = partial ? 'Not this start\'s - partly recorded'
-    : `Lowest ${event.vMin.toFixed(2)} V${sustained != null ? ` · sustained ${sustained.toFixed(2)} V` : ''}`;
+    : `Lowest ${event.vMin.toFixed(2)} V${cv.sustained != null ? ` · sustained ${cv.sustained.toFixed(2)} V` : ''}`;
   const currentSummary = currentMark ? `Not a measurement here: ${currentMark}`
     : partial ? 'Not this start\'s - partly recorded'
     : clipped ? 'Clipped - the peak is a lower bound'
@@ -419,8 +436,8 @@ export default function CrankDetailScreen() {
                 </Text>
               ) : null}
               <Caption>{crankIdentityText(event)}{event.tempFrozen ? ' · temperature stuck' : tempExcluded.length ? ' · temperature not a measurement' : marksFailed ? '' : event.tempC != null ? ` · ${event.tempC.toFixed(1)} °C` : ''}{rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}</Caption>
-              {notAStart(event) ? <Caption style={{ marginTop: 4, color: t.bad }}>{NOT_A_START_TEXT}</Caption>
-                : partial ? <Caption style={{ marginTop: 4, color: t.watch }}>{PARTLY_RECORDED_TEXT}</Caption> : null}
+              {notAStart(event) ? <Caption style={{ marginTop: 4, color: textOn(t, t.bad) }}>{NOT_A_START_TEXT}</Caption>
+                : partial ? <Caption style={{ marginTop: 4, color: textOn(t, t.watch) }}>{PARTLY_RECORDED_TEXT}</Caption> : null}
             </View>
             {/* A partly recorded NO_START keeps its red "No start" beside the pill: the board saw no catch, and
                 the alert still raises "failed to start" for it. */}
@@ -491,7 +508,7 @@ export default function CrankDetailScreen() {
             // The measurement, explained. This screen is where a design-review
             // panel will ask "how do you actually know that", so it answers.
             <StartSection testID="crank-measured-toggle" title="How this was measured" summary={measuredSummary}
-              summaryColor={measuredWarn ? t.watch : undefined} defaultOpen={sectionsOpen}>
+              summaryColor={measuredWarn ? textOn(t, t.watch) : undefined} defaultOpen={sectionsOpen}>
             <Card>
               {/* ⚠️ E46 A.5 / C.4: A START WHOSE FIRMWARE SAVED NO CURRENT AT THE DIP (iAtVmin null, contract v1) PRINTS NO
                   "SAME INSTANT" ANYWHERE: its R divides by the largest current of the start, a different moment from the
@@ -512,13 +529,13 @@ export default function CrankDetailScreen() {
                 </Body>
               )}
               {partial && !notAStart(event) ? (
-                <Caption style={{ marginVertical: space.md, color: t.watch }}>
+                <Caption style={{ marginVertical: space.md, color: textOn(t, t.watch) }}>
                   Not applicable here: the monitor missed part of this event, so the voltage it recorded before and at the
                   lowest point, and the current there, are not this start's. Dividing them would not give this battery's
                   resistance, so none is taken.
                 </Caption>
               ) : notAStart(event) ? (
-                <Caption style={{ marginVertical: space.md, color: t.bad }}>
+                <Caption style={{ marginVertical: space.md, color: textOn(t, t.bad) }}>
                   {currentMark
                     ? `Not applicable here: at the lowest voltage the current sensor read current flowing INTO the battery (the value is ${currentMark}), which no starter does. Dividing by it would give a resistance a fraction of any real battery's, so none is taken.`
                     : `Not applicable here: at the lowest voltage the current was flowing INTO the battery (${(event.iAtVmin ?? event.iPeak).toFixed(0)} A), which no starter does. Dividing by it would give a resistance a fraction of any real battery's, so none is taken.`}
@@ -537,7 +554,7 @@ export default function CrankDetailScreen() {
               {/* E46 A.8.3: a start whose firmware did not save the current at the lowest voltage (contract v1: iAtVmin
                   null) divides by the largest current of the start instead, and the formula box says so. */}
               {event.iAtVmin == null && !noR ? (
-                <Caption testID="crank-no-pair-caption" style={{ marginBottom: space.sm, color: t.watch }}>{NO_PAIR_FORMULA_CAPTION}</Caption>
+                <Caption testID="crank-no-pair-caption" style={{ marginBottom: space.sm, color: textOn(t, t.watch) }}>{NO_PAIR_FORMULA_CAPTION}</Caption>
               ) : null}
               {/* E34: a loaded start - ΔI is the change from the current already flowing (the board's r_int). */}
               {loadedText && formula?.fromPreload && formula.preloadA != null && !currentMark && !noR ? (
@@ -553,18 +570,18 @@ export default function CrankDetailScreen() {
                 </Caption>
               ) : null}
               {rExclusionText && !noR ? (
-                <Caption style={{ marginBottom: space.sm, color: t.watch }}>{rExclusionText}</Caption>
+                <Caption style={{ marginBottom: space.sm, color: textOn(t, t.watch) }}>{rExclusionText}</Caption>
               ) : null}
               {marksFailed && !noR ? (
-                <Caption style={{ marginBottom: space.sm, color: t.watch }}>{MARKS_FAILED_TEXT}</Caption>
+                <Caption style={{ marginBottom: space.sm, color: textOn(t, t.watch) }}>{MARKS_FAILED_TEXT}</Caption>
               ) : null}
               {rCurrentExcluded && sound && !marksFailed && !noR ? (
-                <Caption style={{ marginBottom: space.sm, color: t.watch }}>
+                <Caption style={{ marginBottom: space.sm, color: textOn(t, t.watch) }}>
                   {`No resistance from this start: R divides by the current, and its current is not a measurement inside the ${dqWindowWords(currentExcluded)} window.`}
                 </Caption>
               ) : null}
               {clipped && sound && !rExcluded.length && !rCurrentExcluded && !noR ? (
-                <Caption style={{ marginBottom: space.sm, color: t.watch }}>{CLIPPED_R_TEXT}</Caption>
+                <Caption style={{ marginBottom: space.sm, color: textOn(t, t.watch) }}>{CLIPPED_R_TEXT}</Caption>
               ) : null}
               {/* D49: the "± 5 %" stays until the shunt is checked against a reference; the tier says why it is not narrower.
                   Chris, 2026-10-22: the shunt caveat itself is hidden on the crank screens (crankShown.SHOW_SHUNT_CAVEAT). */}
@@ -581,7 +598,7 @@ export default function CrankDetailScreen() {
               </Caption>
 
               {!sound && !noR ? (
-                <Caption style={{ marginTop: space.sm, color: t.watch }}>
+                <Caption style={{ marginTop: space.sm, color: textOn(t, t.watch) }}>
                   No resistance is shown for this start.{' '}
                   {restUncertain
                     ? (restText
@@ -619,7 +636,7 @@ export default function CrankDetailScreen() {
                   ) : event.tempC != null ? (
                     <KeyValue k="Board temperature" v={`${event.tempC.toFixed(1)} °C (engine-bay air at the monitor)`} />
                   ) : (
-                    <Caption style={{ marginTop: space.sm, color: t.watch }}>
+                    <Caption style={{ marginTop: space.sm, color: textOn(t, t.watch) }}>
                       The board recorded no temperature for this start, so the resistance cannot be normalised to 25 °C and
                       no CCA is implied. Assuming room temperature could be out by half again in the cold.
                     </Caption>
@@ -639,7 +656,7 @@ export default function CrankDetailScreen() {
                 </>
               ) : null}
               {refusalText && !notAStart(event) && (sound || partial) ? (
-                <Caption style={{ marginTop: space.sm, color: t.watch }}>
+                <Caption style={{ marginTop: space.sm, color: textOn(t, t.watch) }}>
                   {`Not a health measurement: ${refusalText} ${healthUse}`}
                 </Caption>
               ) : null}
@@ -649,17 +666,17 @@ export default function CrankDetailScreen() {
           right={(
             <>
             <StartSection testID="crank-voltage-toggle" title="Voltage" summary={voltageSummary}
-              summaryColor={partial ? t.watch : undefined} defaultOpen={sectionsOpen}>
+              summaryColor={partial ? textOn(t, t.watch) : undefined} defaultOpen={sectionsOpen}>
             <Card>
               <Row gap={space.lg}>
                 <Stat label="Rest, before" value={event.vRest.toFixed(3)} unit="V"
-                      hint={partialMark ?? undefined} color={partial ? t.watch : undefined} />
+                      hint={partialMark ?? undefined} color={partial ? textOn(t, t.watch) : undefined} />
                 {/* B5.5 (m1, D5's rule): green only for a verdict that passed; no waveform, no verdict, the neutral colour. */}
                 <Stat label="Lowest" value={event.vMin.toFixed(3)} unit="V" hint={partialMark ?? undefined}
-                      color={partial ? t.watch : weak == null ? undefined : weak ? t.watch : t.good} />
+                      color={partial ? textOn(t, t.watch) : weak == null ? undefined : weak ? textOn(t, t.watch) : textOn(t, t.good)} />
                 <Stat label="Sag" value={(event.vRest - event.vMin).toFixed(3)} unit="V"
                       hint={partialMark ?? `${((event.vRest - event.vMin) / event.vRest * 100).toFixed(0)}%`}
-                      color={partial ? t.watch : undefined} />
+                      color={partial ? textOn(t, t.watch) : undefined} />
               </Row>
               <Divider />
               <Row gap={space.lg}>
@@ -667,34 +684,36 @@ export default function CrankDetailScreen() {
                     0.000 V would read as a measurement rather than as absent. */}
                 <Stat label="Highest" value={event.vMax != null ? event.vMax.toFixed(3) : '—'} unit="V"
                       hint={event.vMax != null && event.vMax > event.vRest + 0.5 ? 'alternator' : undefined} />
+                {/* The figure the pill was reached on. Without phase timing it is not a cranking mean (cv, above), and says so. */}
                 <Stat label="Sustained" value={sustained != null ? sustained.toFixed(2) : '—'} unit="V"
-                      hint={sustained != null ? 'mean while cranking' : partial ? 'partly recorded' : undefined} />
+                      hint={cv.sustained != null ? 'mean while cranking' : sustained != null ? 'mean to the end of the trace, not only cranking'
+                        : partial ? 'partly recorded' : undefined} />
                 <Stat label="Held above" value={crankTrough != null ? crankTrough.toFixed(2) : '—'} unit="V"
                       hint={crankTrough != null ? 'worst compression' : partial ? 'partly recorded' : undefined} />
               </Row>
             </Card>
             </StartSection>
             <StartSection testID="crank-current-toggle" title="Current" summary={currentSummary}
-              summaryColor={currentMark || partial || clipped ? t.watch : undefined} defaultOpen={sectionsOpen}>
+              summaryColor={currentMark || partial || clipped ? textOn(t, t.watch) : undefined} defaultOpen={sectionsOpen}>
             <Card>
               <Row gap={space.lg}>
                 <Stat label="Peak draw" value={Math.abs(event.iPeak).toFixed(0)} unit="A"
                       hint={currentMark ?? partialMark ?? (clipped ? 'clipped — a lower bound' : undefined)}
-                      color={currentMark || partial ? t.watch : undefined} />
+                      color={currentMark || partial ? textOn(t, t.watch) : undefined} />
                 <Stat label="At the dip" value={event.iAtVmin != null ? Math.abs(event.iAtVmin).toFixed(0) : '—'} unit="A"
                       hint={event.iAtVmin == null ? undefined
                         : currentMark ?? partialMark ?? (event.iAtVmin > 0 ? 'INTO the battery - a fault, not a draw' : 'same instant as Vmin')}
-                      color={(currentMark || partial) && event.iAtVmin != null ? t.watch : undefined} />
+                      color={(currentMark || partial) && event.iAtVmin != null ? textOn(t, t.watch) : undefined} />
                 <Stat label="Peak charge" value={event.iMax != null ? event.iMax.toFixed(0) : '—'} unit="A"
                       hint={event.iMax != null ? (currentMark ?? 'alternator') : undefined}
-                      color={currentMark && event.iMax != null ? t.watch : undefined} />
+                      color={currentMark && event.iMax != null ? textOn(t, t.watch) : undefined} />
               </Row>
               {/* B5.5 (m1): the tier the vehicle card and the history list give the same current (crankShown), here too. */}
               {currentTierLine ? <Caption style={{ marginTop: space.sm }}>{currentTierLine}</Caption> : null}
             </Card>
             </StartSection>
             <StartSection testID="crank-timing-toggle" title="What happened, and when" summary={timingSummary}
-              summaryColor={partial ? t.watch : undefined} defaultOpen={sectionsOpen}>
+              summaryColor={partial ? textOn(t, t.watch) : undefined} defaultOpen={sectionsOpen}>
             <Card>
               {event.tVminMs != null ? (
                 <>
@@ -724,7 +743,7 @@ export default function CrankDetailScreen() {
                       ~80 ms of fall before it fires, so the pre-trigger history can
                       hold the deepest point of a sharp dip. */}
                   {partial ? (
-                    <Caption style={{ marginTop: space.sm, color: t.watch }}>
+                    <Caption style={{ marginTop: space.sm, color: textOn(t, t.watch) }}>
                       The monitor missed part of this event, so these are the times of what it did record, not of the
                       start's own dip and peak draw.
                     </Caption>
