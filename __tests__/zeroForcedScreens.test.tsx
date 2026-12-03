@@ -152,13 +152,21 @@ async function press(node: ReactTestInstance, testID: string) {
   await act(async () => { c.props.onPress(); });
   await settle();
 }
-/** The Trips tab with its caveat open: the text that is the caveat for the board's drives, each with the drives it covers. */
-async function tripsTabText(): Promise<string> {
+/**
+ * The Trips tab with one drive's Details and its caveat open (E47: the caveat that was a card over the list is under
+ * each drive's own Details, "About these numbers"): the text of that drive's card.
+ */
+async function tripsCardText(dev: string, startedAt: number): Promise<string> {
+  const t = await driveOf(dev, startedAt);
   clearBoardTripsCache();
   const T = require('../src/app/(tabs)/trips').default;
   const r = await mount(<T />);
-  await press(r.root, 'trips-caveat-toggle');
-  return flat(r);
+  expect(flat(r)).not.toContain('Amp-hours are approximate');
+  const card = r.root.findAll((n) => n.props?.trip?.id === t.id && 'bands' in n.props)[0];
+  if (!card) throw new Error(`no card for ${t.id}`);
+  await press(card, 'trips-drive-details-toggle');
+  await press(card, 'trips-drive-caveat-toggle');
+  return textOf(card).replace(/\s+/g, ' ');
 }
 
 beforeAll(async () => {
@@ -190,15 +198,17 @@ describe('the drive screen and the Trips tab on cfae\'s real drives', () => {
     expect(text).not.toContain(FORCED);
   });
 
-  it('the Trips tab: one caveat per calibration the drives were measured under - the forced one for those after, the plain one for the drive before', async () => {
+  it('the Trips tab: each drive\'s own caveat - the forced one for a drive after, the plain one for the drive before', async () => {
+    // RE-PINNED by E47: the list-level card named the drives each caveat covered ("Drives on ...: ..."); each drive now
+    // carries the caveat of the calibration it was measured under, under its own Details.
     const dev = '1c8f5733f003';
     await seedBoard(dev);
-    const text = await tripsTabText();
-    expect(text).toContain(FORCED);
-    expect(text).toContain(NEVER);
-    // Each says which drives it covers (the board has drives either side of the forced zero).
-    expect(text).toMatch(/Drives (on|from) [A-Za-z0-9 :]+: This monitor was zeroed with the force option/);
-    expect(text).toMatch(/Drives on [A-Za-z0-9 :]+?: This monitor's current channel has never been zeroed/);
+    const after = await tripsCardText(dev, AFTER_S);
+    expect(after).toContain(FORCED);
+    expect(after).not.toContain(NEVER);
+    const before = await tripsCardText(dev, BEFORE_S);
+    expect(before).toContain(NEVER);
+    expect(before).not.toContain(FORCED);
   });
 });
 

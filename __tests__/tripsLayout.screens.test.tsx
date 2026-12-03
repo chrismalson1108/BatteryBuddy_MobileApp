@@ -140,8 +140,12 @@ describe('E30: the Trips tab, collapsed', () => {
     expect(text).not.toMatch(/\d Ah/);
     expect(text).not.toContain('±');
     expect(text).not.toContain('Alternator');
-    // The list's caveat is still named on the simple view.
-    expect(text).toContain('Amp-hours are approximate');
+    // RE-PINNED by E47 (Chris, 2026-12-02: "Can you also remove this"): no amber caveat card over the list. Each
+    // drive's caveat is under its own Details (the opened test below).
+    expect(text).not.toContain('Amp-hours are approximate');
+    expect(text).not.toContain('About these numbers');
+    // Every drive here has its engine-off row: no end label on any of them (domain/driveEnd.ts).
+    expect(text).not.toMatch(/at least|so far|In progress|Last reading/);
     // Four drives, four closed Details, each reachable by its testID.
     const toggles = r.root.findAll((n) => typeof n.type === 'string' && n.props?.testID === 'trips-drive-details-toggle');
     expect(toggles).toHaveLength(4);
@@ -203,6 +207,12 @@ describe('E30: the Trips tab, everything open', () => {
       return StyleSheet.flatten(fig.props.style).color;
     }).sort();
     expect(shown).toEqual([lightTheme.bad, lightTheme.good, lightTheme.textDim, lightTheme.textDim].sort());
+    // E47: the calibration caveat that was the list's amber card is one tap into each drive's Details, in plain text.
+    expect(text.match(/About these numbers This monitor's current channel has never been zeroed/g)).toHaveLength(4);
+    expect(text).not.toContain('Amp-hours are approximate');
+    for (const c of r.root.findAll((n) => n.props?.testID === 'trips-drive-caveat-toggle' && typeof n.props?.color === 'string')) {
+      expect(c.props.color).not.toBe(lightTheme.watch);
+    }
   });
 });
 
@@ -240,5 +250,28 @@ describe('ui/driveVerdict: one verdict for the words and the colour', () => {
     expect(driveNetColor(lightTheme, 'lost')).toBe(lightTheme.bad);
     expect(driveNetWords('gained')).toBe('Battery gained charge');
     expect(driveNetWords('lost')).toBe('Battery lost charge');
+  });
+});
+
+describe('E47: a drive still going, on the list', () => {
+  it('its duration, battery words, net and starts read "so far"; a neutral "In progress"; its end line, no card', async () => {
+    // Last here: it adds a fifth drive. Its last reading is a minute old, so it is still going (domain/driveEnd.ts).
+    const now = Math.floor(Date.now() / 1000);
+    const tOpen = now - 14 * 60;
+    const rows: Row[] = [];
+    for (let s = 0; s <= 13 * 60; s += 10) rows.push({ epochS: tOpen + s, volts: 14.1, amps: 18, tempC: working(22, s), soc: null });
+    await DB.insertSamples(FIX.deviceId, rows as any);
+    const r = await mount();
+    const card = () => r.root.findAll((n) => n.props?.testID === 'trips-drive-details-toggle' && typeof n.props?.onPress === 'function')[0];
+    const text = flat(r);
+    expect(text).toContain('13 min so far');
+    expect(text).toMatch(/In progress .*Battery gained charge so far/);
+    expect(text).not.toContain('The rest of this drive is not here yet');
+    await act(async () => { card().props.onPress(); });
+    await settle();
+    const details = flat(r);
+    expect(details).toMatch(/Net charge so far \+ ?\d+\.\d+ Ah/);
+    expect(details).toMatch(/Starts so far —/);
+    expect(details).toMatch(/In progress · last reading [^.]+\. Open the drive for why\./);
   });
 });
