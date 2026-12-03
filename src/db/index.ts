@@ -16,6 +16,7 @@ import { PLAUSIBLE_EPOCH_FLOOR, MIN_PLAUSIBLE_VOLTS, hourFloor } from '../domain
 import { SAMPLE_PUSH_OVERLAP_S, SAMPLE_RETENTION_S } from '../domain/syncWindows';
 import { EVALUATED_ALERT_KINDS } from '../domain/alertKinds';
 import { DQ_SOURCES, annotationProblem, expectedAnnotationId, type DqAnnotation } from '../domain/dataQuality';
+import { ROUTE_REFUSAL_DETECTOR, ROUTE_REFUSAL_KIND } from '../domain/routeAttribution';
 import { REKEY_SEQ_SPAN, boardSeqOf, currentKeyByBoardSeq, isRekeyed, placeCrank, type CrankIdentity } from '../domain/crankKey';
 
 export type Id = string;
@@ -2985,6 +2986,9 @@ export interface RouteHoldRow {
   reason: string | null; created_at: number; closed_at: number | null; decided_at: number | null;
   /** The evidence a log verdict was made on (lib/routeHolds evidenceKey); null until judged. */
   evidence_key: string | null;
+  /** v27 (E48): the session's driving fixes, and those made with the board heard; null on a hold closed before v27. */
+  driving_fixes: number | null;
+  linked_driving_fixes: number | null;
   /** How many fixes it holds (counted, not stored). */
   fixes: number;
 }
@@ -3013,7 +3017,8 @@ export async function recordHeldLocation(
 }
 
 const HOLD_COLS = `h.id, h.device_id, h.from_s, h.to_s, h.verdict, h.reason, h.created_at, h.closed_at, h.decided_at,
-  h.evidence_key, (SELECT COUNT(*) FROM route_held_fixes f WHERE f.hold_id = h.id) AS fixes`;
+  h.evidence_key, h.driving_fixes, h.linked_driving_fixes,
+  (SELECT COUNT(*) FROM route_held_fixes f WHERE f.hold_id = h.id) AS fixes`;
 
 export async function getRouteHold(id: string): Promise<RouteHoldRow | null> {
   return (await db()).getFirstAsync<RouteHoldRow>(`SELECT ${HOLD_COLS} FROM route_holds h WHERE h.id = ?`, [id]);
@@ -3031,9 +3036,36 @@ export async function listRouteHolds(deviceId: string, verdict?: RouteHoldVerdic
  * the live link suggested (left without the car), kept for the diary only -
  * the verdict stays the log's. No hold, no-op.
  */
-export async function closeRouteHold(id: string, at = nowS(), hint: string | null = null): Promise<void> {
+export async function closeRouteHold(
+  id: string, at = nowS(), hint: string | null = null,
+  session: { drivingFixes: number; linkedDrivingFixes: number } | null = null,
+): Promise<void> {
+  // E48: what the session knew about the board, kept with the first close (an app-initiated close after it knows less).
   await (await db()).runAsync(
-    'UPDATE route_holds SET closed_at = COALESCE(closed_at, ?), reason = COALESCE(reason, ?) WHERE id = ?', [at, hint, id]);
+    `UPDATE route_holds SET closed_at = COALESCE(closed_at, ?), reason = COALESCE(reason, ?),
+       driving_fixes = COALESCE(driving_fixes, ?), linked_driving_fixes = COALESCE(linked_driving_fixes, ?) WHERE id = ?`,
+    [at, hint, session?.drivingFixes ?? null, session?.linkedDrivingFixes ?? null, id]);
+}
+
+/** A hold's own fixes, ascending (E48: judged against the board's log and the other fixes under it). */
+export async function listHeldFixes(holdId: string): Promise<LocationPoint[]> {
+  return (await db()).getAllAsync<LocationPoint>(
+    `SELECT device_id, epoch_s, lat, lng, accuracy_m, speed_mps, altitude_m FROM route_held_fixes
+      WHERE hold_id = ? ORDER BY epoch_s ASC`, [holdId]);
+}
+
+/**
+ * E48: a hold released from the board's log alone, re-judged by the rule that needs this phone in the car. 'not-car':
+ * revoked - its copies in location_points stay (nothing is deleted) and the route-refusal annotation hides them
+ * everywhere; 'car': confirmed, `reason` now the new rule's, so it is not judged again. Only a 'car' hold changes.
+ */
+export async function rejudgeReleasedRouteHold(
+  id: string, verdict: 'car' | 'not-car', reason: string, at = nowS(),
+): Promise<boolean> {
+  const res = await (await db()).runAsync(
+    `UPDATE route_holds SET verdict = ?, reason = ?, decided_at = ? WHERE id = ? AND verdict = 'car'`,
+    [verdict, reason, at, id]);
+  return res.changes > 0;
 }
 
 /**
@@ -3316,6 +3348,31 @@ export async function upsertAnnotation(a: DqAnnotation): Promise<boolean> {
             OR data_annotations.note IS NOT excluded.note)`,
     [a.id, a.device_id, a.kind, a.from_s, a.to_s, a.source, a.detector, a.detector_version,
      params, a.note, a.retracted_at, a.created_at, a.updated_at]);
+  return res.changes > 0;
+}
+
+/**
+ * E48: the record that a route released under a board was another car's (routeAttribution ROUTE_REFUSAL_KIND),
+ * written into data_annotations so the normal annotation push carries it to the cloud and every phone. Not a
+ * data-quality kind, so it has its own gate here instead of annotationProblem: that kind, a 'detector' row from
+ * judgeHeldRoute, the plain deterministic id, integer epochs, and a list of [epoch_s, fixKey]. INSERT OR IGNORE: a refusal already
+ * stored - or retracted by the owner - is never rewritten. Returns true when it was inserted.
+ */
+export async function insertRouteRefusal(a: DqAnnotation): Promise<boolean> {
+  const fixes = a.params?.fixes;
+  if ((a.kind as string) !== ROUTE_REFUSAL_KIND || a.source !== 'detector' || a.detector !== ROUTE_REFUSAL_DETECTOR
+      || a.id !== expectedAnnotationId(a) || !Number.isInteger(a.from_s) || a.to_s == null || !Number.isInteger(a.to_s)
+      || a.to_s < a.from_s || !Array.isArray(fixes) || !fixes.length
+      // [epoch_s, fixKey] each - never a position (E48 review: an annotation is not location data).
+      || !fixes.every((f) => Array.isArray(f) && f.length === 2 && Number.isInteger(f[0]) && Number.isInteger(f[1]))) {
+    throw new Error('not a route refusal');
+  }
+  const res = await (await db()).runAsync(
+    `INSERT OR IGNORE INTO data_annotations
+       (id,device_id,kind,from_s,to_s,source,detector,detector_version,params,note,retracted_at,created_at,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [a.id, a.device_id, a.kind, a.from_s, a.to_s, a.source, a.detector, a.detector_version,
+     JSON.stringify(a.params), a.note, null, a.created_at, a.updated_at]);
   return res.changes > 0;
 }
 

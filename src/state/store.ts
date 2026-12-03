@@ -48,6 +48,7 @@ import { countSeedExclusion } from '../domain/vehicleView';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
 import { AGM_ADVISORY, NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { agmChargingEvidence, boardOnCar, chargingHoursCached, isReplacementInstall, movingDuring, type ChargingHour, chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, pointRuleQuietS, type ParkRowCache } from '../domain/alertInputs';
+import { attributedLocations } from '../lib/routeHolds';
 import { armedParkedEpochs, endDrive, forgetDevice, noteBoardFrame, noteParkedLink, sessionDeviceId, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import * as keeper from './linkKeeper';
 import { APP_RESTED_PARKED, APP_YIELDED } from '../domain/problems';
@@ -2997,10 +2998,13 @@ export async function runAlertPass(): Promise<number> {
     alertAltLowAmps.set(f.vehicle.id, altLowAmps);
     // E45 (review S3): alternator_fault is critical only with the car seen moving while its condition held - fixes at
     // driving speed this phone recorded under this board since the condition was first seen. A failed read: not seen.
+    // E48: only the fixes that are this car's (attributedLocations) - another car's route under the board is not this
+    // car moving.
     let movingDuringFault: boolean | null = null;
     if (firstSeen.alternator_fault != null) {
       try {
-        movingDuringFault = movingDuring(await DB.listLocations(f.device.device_id, firstSeen.alternator_fault, now), firstSeen.alternator_fault, now);
+        const att = await attributedLocations(f.device.device_id, firstSeen.alternator_fault, now);
+        movingDuringFault = att.failed ? null : movingDuring(att.fixes, firstSeen.alternator_fault, now);
       } catch { movingDuringFault = null; }
     }
     const ctx: AlertContext = { ...base, firstSeen, altLowMeanAmps: trackerMeanA(altLowAmps), movingDuringFault };

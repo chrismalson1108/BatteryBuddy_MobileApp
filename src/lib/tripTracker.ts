@@ -377,7 +377,7 @@ async function apply(deviceId: string, actions: Action[], ending?: Ending, s?: R
       await stopUpdates();
       if (ending) noteEnded(ending.s, a.leftWithoutCar ? LEFT_WITHOUT_CAR_WHY : ending.why, a);
       const engine = from ? hasEngineEvidence(from) : true;
-      if (holdId && !engine) await settleHold(deviceId, holdId, a.leftWithoutCar ? LEFT_WITHOUT_CAR_WHY : null);
+      if (holdId && !engine) await settleHold(deviceId, holdId, a.leftWithoutCar ? LEFT_WITHOUT_CAR_WHY : null, from);
       // A held session's parked spot is held with its route: it is where the PHONE stopped.
       if (a.park) await rememberParked(deviceId, a.park, a.arm, engine ? null : holdId);
     }
@@ -391,12 +391,18 @@ async function apply(deviceId: string, actions: Action[], ending?: Ending, s?: R
  * (resolveRouteHolds). `hint` (left without the car) is kept for the diary,
  * never as a verdict.
  */
-async function settleHold(deviceId: string, holdId: string, hint: string | null): Promise<void> {
+async function settleHold(deviceId: string, holdId: string, hint: string | null, s?: RouteSession): Promise<void> {
   try {
-    await DB.closeRouteHold(holdId, undefined, hint ? liveHint(hint) : null);
+    await DB.closeRouteHold(holdId, undefined, hint ? liveHint(hint) : null, s ? heardCounts(s) : null);
     void resolveRouteHolds(deviceId).catch(() => { /* left pending: the next sync decides */ });
   } catch (e) { void report('trip.hold_failed', e); }
 }
+
+/**
+ * E48: what the session knew about the board, kept with its hold - the one piece of evidence only this phone has
+ * (routeAttribution.judgeHeldRoute: a phone that heard the board while it drove was in the car).
+ */
+const heardCounts = (s: RouteSession) => ({ drivingFixes: s.drivingFixes, linkedDrivingFixes: s.linkedDrivingFixes });
 
 /** The session with `n` more fixes counted against it (diary bookkeeping only). */
 function withWritten(s: RouteSession, n: number): RouteSession {
@@ -934,7 +940,7 @@ export function sessionDeviceId(): string | null { return cached?.deviceId ?? nu
 /** A session ended by the app, not by the drive (E45): its hold is closed pending, for the board's log to decide. */
 async function closeHeld(s: RouteSession): Promise<void> {
   if (hasEngineEvidence(s)) return;
-  try { await DB.closeRouteHold(holdIdOf(s.deviceId, s.startedAtMs)); } catch { /* left open: decided once closed */ }
+  try { await DB.closeRouteHold(holdIdOf(s.deviceId, s.startedAtMs), undefined, null, heardCounts(s)); } catch { /* left open: decided once closed */ }
 }
 
 /**
