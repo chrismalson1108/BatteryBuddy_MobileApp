@@ -14,6 +14,7 @@ import { logError } from '../lib/eventLog';
 import { isCloudConfigured, supabase } from '../lib/supabase';
 import LoginScreen from '../ui/LoginScreen';
 import { darkTheme, lightTheme } from '../ui/theme';
+import { LayoutRoot } from '../ui/layout';
 
 // Before any screen renders, so the first crash is caught too.
 installCrashCapture();
@@ -109,12 +110,12 @@ export default function RootLayout() {
 
   if (authed === null) {
     return (
-      <SafeAreaProvider>
+      <SafeAreaProvider><LayoutRoot>
         <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: t.bg }}>
           <ActivityIndicator color={t.textDim} />
         </View>
-      </SafeAreaProvider>
+      </LayoutRoot></SafeAreaProvider>
     );
   }
 
@@ -122,15 +123,15 @@ export default function RootLayout() {
   // link cannot race a redirect into a stack that has not been rendered.
   if (!authed) {
     return (
-      <SafeAreaProvider>
+      <SafeAreaProvider><LayoutRoot>
         <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
         <LoginScreen />
-      </SafeAreaProvider>
+      </LayoutRoot></SafeAreaProvider>
     );
   }
 
   return (
-    <SafeAreaProvider>
+    <SafeAreaProvider><LayoutRoot>
       <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
       <Stack
         screenOptions={{
@@ -163,6 +164,6 @@ export default function RootLayout() {
         <Stack.Screen name="rest/[id]" options={{ title: 'Rest' }} />
         <Stack.Screen name="problems" options={{ title: 'Problems & events', headerBackTitle: 'Settings' }} />
       </Stack>
-    </SafeAreaProvider>
+    </LayoutRoot></SafeAreaProvider>
   );
 }

@@ -75,7 +75,7 @@ describe('TrendChart across a battery change', () => {
     const tree = render(<TrendChart testID="c" data={[...old, ...fresh]} width={300} color="#00f" markers={[MARKER]} />);
     const plot = tree.root.findAll((n) => n.props.testID === 'c-plot' && typeof n.props.onPress === 'function')[0];
     const said = () => textOf(tree.root.findAll((n) => n.props.testID === 'c-selected')[0].props.children);
-    expect(said()).toContain('Tap the chart');
+    expect(said()).toContain('Touch and drag to read the chart.');
     act(() => { plot.props.onPress({ nativeEvent: { locationX: 34 } }); });
     expect(said()).toMatch(/· Count 77 % \(70–90 %, Rough\) · Battery 1 \(tap here to clear\)$/);
     act(() => { plot.props.onPress({ nativeEvent: { locationX: 292 } }); });
@@ -83,7 +83,7 @@ describe('TrendChart across a battery change', () => {
     // Tapping the line clears it (review N7).
     const line = tree.root.findAll((n) => n.props.testID === 'c-selected' && typeof n.props.onPress === 'function')[0];
     act(() => { line.props.onPress(); });
-    expect(said()).toContain('Tap the chart');
+    expect(said()).toContain('Touch and drag to read the chart.');
   });
 
   test('a resting-reading dot wins a tap over the count line at nearly the same place (review N7)', () => {
@@ -122,6 +122,7 @@ describe('TrendChart across a battery change', () => {
     const tree = render(<TrendChart data={old.map(({ label: _l, detail: _d, ...p }) => p)} width={300} color="#00f" />);
     expect(tree.root.findAll((n) => typeof n.props.onPress === 'function')).toHaveLength(0);
     expect(textOf(tree.toJSON())).not.toContain('Tap the chart');
+    expect(textOf(tree.toJSON())).not.toContain('Touch and drag');
   });
 });
 
