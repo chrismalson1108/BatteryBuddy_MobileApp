@@ -5,7 +5,8 @@
  * class once the sheet has measured itself (an iPad page sheet is narrower than its window).
  *
  * This file renders as the iOS Simulator does (expo-device: not a device), so Add a monitor has no Bluetooth radio:
- * the Expo Go / Simulator explanation is checked here, and only in __DEV__.
+ * the Expo Go / Simulator explanation is checked here, and only in __DEV__. Add a monitor WITH a radio (the monitor
+ * cards, signal words and no dBm) at the five widths is in e46P5Setup.test.tsx, which mocks the BLE scanner.
  *
  * ⚠️ A RENDER IN JEST IS NOT THE SCREEN ON AN iPAD. There is no layout engine: the sheet's real width, the keyboard
  * and the pinned action row are spec D.2's simulator captures.
@@ -49,9 +50,12 @@ jest.mock('react-native-ble-plx', () => ({ BleManager: jest.fn() }));
 jest.mock('expo-location', () => ({}));
 jest.mock('react-native-maps', () => ({}));
 const mockCam = { granted: true, canAskAgain: true, status: 'granted' };
+/** What useCameraPermissions reports: granted by default; a test may set it to null (checking) or a refusal. */
+let mockPerm: typeof mockCam | null = mockCam;
+let mockCameraProps: any = null;
 jest.mock('expo-camera', () => ({
-  CameraView: () => null,
-  useCameraPermissions: () => [mockCam, jest.fn(), jest.fn(async () => mockCam)],
+  CameraView: (p: any) => { mockCameraProps = p; return null; },
+  useCameraPermissions: () => [mockPerm, jest.fn(), jest.fn(async () => mockPerm)],
 }));
 jest.mock('expo-haptics', () => ({ notificationAsync: jest.fn(), NotificationFeedbackType: { Success: 0 } }));
 jest.mock('expo-file-system', () => ({}));
@@ -114,7 +118,7 @@ beforeAll(async () => {
   resetFixture();
   await seedDatabase(DB);
 }, 120_000);
-beforeEach(() => { resetFixture(); setParams({}); resetPushGuard(); });
+beforeEach(() => { resetFixture(); setParams({}); resetPushGuard(); mockPerm = mockCam; mockCameraProps = null; });
 afterEach(async () => { await unmountAll(); });
 
 type Case = { name: string; params: Record<string, string>; mod: string; go?: (t: ReactTestRenderer) => Promise<void> };
@@ -195,10 +199,15 @@ describe('measured from the sheet, not the window (spec A.3.1)', () => {
     setWindow(390, 844);
   });
 
-  test('Scan: the camera is full-bleed, the panel over it is capped at 560', async () => {
+  test('Scan: the camera is full-bleed, the panel over it is capped at 560; every testID at 390 is there at every width, before and after a scan', async () => {
+    let at390: Set<string> | null = null;
+    let scanned390: Set<string> | null = null;
     for (const w of QA_WIDTHS) {
       setWindow(w, HEIGHT[w]);
       const tree = await render(React.createElement(require('../src/app/scan').default));
+      const ids = testIDs(tree);
+      if (!at390) at390 = ids;
+      else for (const id of at390) expect(ids).toContain(id);
       const panel = tree.root.findAll((n) => n.props?.testID === 'scan-panel' && typeof n.type === 'string')[0];
       const outer = flat(panel.props.style);
       expect(outer.left).toBe(0);
@@ -206,7 +215,86 @@ describe('measured from the sheet, not the window (spec A.3.1)', () => {
       const inner = flat(panel.props.children.props.style);
       expect(contentIn(inner, w)).toBeLessThanOrEqual(560);
       expect(contentIn(inner, w)).toBe(Math.min(w - 2 * layoutFor(w, HEIGHT[w]).pad, 560));
+      // And the result a scan opens, with its Details row.
+      await act(async () => { mockCameraProps.onBarcodeScanned({ type: 'ean13', data: '0012345678905' }); });
+      await settle();
+      const after = testIDs(tree);
+      expect(after).toContain('scan-details-toggle');
+      if (!scanned390) scanned390 = after;
+      else for (const id of scanned390) expect(after).toContain(id);
     }
+    setWindow(390, 844);
+  });
+
+  test('Scan\'s camera-access screens keep their 24-pt gutter at compact (it was `padding: space.xl`) and take the wider pad above it', async () => {
+    const cases: Array<[typeof mockCam | null, string]> = [
+      [null, 'scan-checking'],
+      [{ granted: false, canAskAgain: true, status: 'denied' }, 'scan-permission'],
+    ];
+    for (const [perm, id] of cases) {
+      for (const w of QA_WIDTHS) {
+        setWindow(w, HEIGHT[w]);
+        mockPerm = perm;
+        const tree = await render(React.createElement(require('../src/app/scan').default));
+        const view = tree.root.findAll((n) => n.props?.testID === id && typeof n.type === 'string')[0];
+        expect(view).toBeDefined();
+        const st = flat(view.props.style);
+        const gutter = Math.max(24, layoutFor(w, HEIGHT[w]).pad);
+        expect(st.paddingHorizontal).toBe(gutter);
+        expect(st.paddingVertical).toBe(24);
+        expect(st.maxWidth).toBe(MODAL_CONTENT_MAX + 2 * gutter);
+        expect(contentIn(st, w)).toBeLessThanOrEqual(560);
+      }
+    }
+    setWindow(390, 844);
+    mockPerm = mockCam;
+  });
+});
+
+describe('a disclosure opened at one width stays open across a breakpoint (spec D.1 item 6)', () => {
+  const expanded = (tree: ReactTestRenderer, id: string) =>
+    tree.root.findAll((n) => n.props?.testID === id && typeof n.props?.onPress === 'function')[0].props.accessibilityState;
+  const tapId = async (tree: ReactTestRenderer, id: string) => {
+    const p = tree.root.findAll((n) => n.props?.testID === id && typeof n.props?.onPress === 'function')[0];
+    await act(async () => { await p.props.onPress(); });
+    await settle();
+  };
+
+  test('Set up battery: "More details" and "Why this matters", opened at 390, are still open at 1032 x 1376', async () => {
+    setWindow(390, 844);
+    setParams({ deviceId: FIX.deviceId, vehicleId: FIX.vehicleId, replace: '1' });
+    const tree = await render(React.createElement(require('../src/app/commission').default));
+    await pressLabel(tree, 'Next');
+    await tapId(tree, 'commission-more-toggle');
+    await tapId(tree, 'commission-type-why-toggle');
+    expect(expanded(tree, 'commission-more-toggle')).toEqual({ expanded: true });
+    expect(expanded(tree, 'commission-type-why-toggle')).toEqual({ expanded: true });
+    expect(flat(scroller(tree).props.contentContainerStyle).paddingHorizontal).toBe(16);
+    await act(async () => { setWindow(1032, 1376); });
+    await settle();
+    // The resize reached the screen (the column took the expanded pad), and nothing closed.
+    expect(flat(scroller(tree).props.contentContainerStyle).paddingHorizontal).toBe(32);
+    expect(expanded(tree, 'commission-more-toggle')).toEqual({ expanded: true });
+    expect(expanded(tree, 'commission-type-why-toggle')).toEqual({ expanded: true });
+    expect(textOf(tree.toJSON())).toContain('Capacity (Ah)');
+    expect(textOf(tree.toJSON())).toContain('This is not cosmetic');
+    setWindow(390, 844);
+  });
+
+  test('Scan: the result\'s "Details", opened at 390, is still open at 1032 x 1376', async () => {
+    setWindow(390, 844);
+    const tree = await render(React.createElement(require('../src/app/scan').default));
+    await act(async () => { mockCameraProps.onBarcodeScanned({ type: 'ean13', data: '0012345678905' }); });
+    await settle();
+    await tapId(tree, 'scan-details-toggle');
+    expect(expanded(tree, 'scan-details-toggle')).toEqual({ expanded: true });
+    const result = () => flat(tree.root.findAll((n) => n.props?.testID === 'scan-result' && typeof n.type === 'string')[0].props.style);
+    expect(result().paddingHorizontal).toBe(16);
+    await act(async () => { setWindow(1032, 1376); });
+    await settle();
+    expect(result().paddingHorizontal).toBe(32);
+    expect(expanded(tree, 'scan-details-toggle')).toEqual({ expanded: true });
+    expect(textOf(tree.root.findAll((n) => n.props?.testID === 'scan-raw-code' && typeof n.type === 'string')[0])).toBe('0012345678905');
     setWindow(390, 844);
   });
 });

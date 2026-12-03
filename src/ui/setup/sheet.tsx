@@ -8,13 +8,14 @@
  * from the sheet's own measured size class. Before the first layout (and in Jest, which never fires onLayout) the
  * window stands in for the sheet; on a phone the sheet IS the window.
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Keyboard, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View, type LayoutChangeEvent, type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { layoutFor, MODAL_CONTENT_MAX, useLayout } from '../layout';
+import { useContainerWidth } from '../measure';
 import { space, useTheme } from '../theme';
 
 export interface SheetColumn {
@@ -40,19 +41,12 @@ export function sheetColumnStyle(pad: number): ViewStyle {
   return s;
 }
 
-/** The sheet column (see the file header). */
+/** The sheet column (see the file header). The width is F0's useContainerWidth (§B.4), the window's until it lays out;
+ *  the pad depends only on that width's size class (§B.1), so the height passed to layoutFor is the window's. */
 export function useSheetColumn(): SheetColumn {
   const L = useLayout();
-  const [measured, setMeasured] = useState<{ width: number; height: number } | null>(null);
-  const onLayout = useCallback((e: LayoutChangeEvent) => {
-    const l = e?.nativeEvent?.layout;
-    if (!l || !(l.width > 0) || !Number.isFinite(l.width)) return;
-    const width = Math.floor(l.width);
-    const height = Number.isFinite(l.height) && l.height > 0 ? Math.floor(l.height) : L.height;
-    setMeasured((cur) => (cur && Math.abs(cur.width - width) < 1 && Math.abs(cur.height - height) < 1 ? cur : { width, height }));
-  }, [L.height]);
-  const width = measured?.width ?? L.width;
-  const pad = layoutFor(width, measured?.height ?? L.height).pad;
+  const { width, onLayout } = useContainerWidth(L.width);
+  const pad = layoutFor(width, L.height).pad;
   return { width, pad, style: sheetColumnStyle(pad), onLayout };
 }
 

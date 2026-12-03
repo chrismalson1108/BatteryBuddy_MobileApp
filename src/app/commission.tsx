@@ -107,9 +107,11 @@ export default function CommissionScreen() {
   const b = isReplacing ? null : existing?.battery;
   // Opened once, when there is something to see. Not a plain initialiser
   // because `b` is derived further down than the state hooks.
+  // ⚠️ EVERY SAVED VALUE THE SECTION HOLDS, not only Ah and brand: the rating standard (and its non-SAE caveat) and a
+  // CCA recorded as read off the label live there too, and were always on view before the section existed.
   useEffect(() => {
-    if (b?.rated_ah || b?.brand) setShowMore(true);
-  }, [b?.rated_ah, b?.brand]);
+    if (b?.rated_ah || b?.brand || b?.rating_standard || b?.rated_cca_source === 'label') setShowMore(true);
+  }, [b?.rated_ah, b?.brand, b?.rating_standard, b?.rated_cca_source]);
   const [groupQuery, setGroupQuery] = useState('');
   const [group, setGroup] = useState<GroupSpec | null>(b?.group_size ? findGroup(b.group_size) : null);
   const [chemistry, setChemistry] = useState<Chemistry>((b?.chemistry ?? Chemistry.Flooded) as Chemistry);
@@ -469,7 +471,8 @@ export default function CommissionScreen() {
   useEffect(() => {
     const cancel = () => {
       if (!guarded) { router.back(); return; }
-      Alert.alert(isEditing ? 'Discard changes?' : 'Discard setup?', undefined, [
+      // Spec A.8.11's title on every path, editing included.
+      Alert.alert('Discard setup?', undefined, [
         { text: 'Keep editing', style: 'cancel' },
         { text: 'Discard', style: 'destructive', onPress: () => router.back() },
       ]);
@@ -484,7 +487,7 @@ export default function CommissionScreen() {
         </Pressable>
       ),
     });
-  }, [nav, guarded, wifiOffer, editVehicle, isEditing, router, t]);
+  }, [nav, guarded, wifiOffer, editVehicle, router, t]);
 
   /**
    * "Set up WiFi": the vehicle screen REPLACES this one and the setup screen

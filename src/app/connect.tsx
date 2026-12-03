@@ -14,7 +14,7 @@ import { dismissWifiPrompt, rememberBoardWifi } from '../state/boardWifi';
 import { devModeUnlocked, rememberBenchBoard } from '../state/devMode';
 import { enablePermission } from '../lib/permissions';
 import type { WifiLink } from '../device/contract';
-import { Body, Button, Caption, Card, Notice, Screen, SectionHeader, Title } from '../ui/components';
+import { Body, Button, Caption, Card, Disclosure, Notice, Screen, SectionHeader, Title } from '../ui/components';
 import { space, type as T, useTheme } from '../ui/theme';
 import { useSheetColumn } from '../ui/setup/sheet';
 import { StepStrip } from '../ui/setup/StepStrip';
@@ -206,8 +206,14 @@ export default function ConnectScreen() {
     }
   };
 
-  // Developer Mode: opened from it, or unlocked this session. Only it sees board IDs, dBm and the raw connect error.
+  // Developer Mode: opened from it, or unlocked this session. Only it sees board IDs and dBm, and the raw connect error
+  // inline (everyone else has it under "Details").
   const expert = devMode || devModeUnlocked();
+  const rawError = connectError ? (
+    <Text testID="connect-error-raw" selectable maxFontSizeMultiplier={2} style={[T.mono, { color: t.textDim, marginTop: space.xs }]}>
+      {connectError.raw}
+    </Text>
+  ) : null;
 
   return (
     <Screen>
@@ -252,11 +258,11 @@ export default function ConnectScreen() {
               Couldn't connect to {connectError.name}. Move closer and try again. If another phone or iPad is connected
               to it, close the app there.
             </Text>
-            {expert ? (
-              <Text testID="connect-error-raw" selectable maxFontSizeMultiplier={2} style={[T.mono, { color: t.textDim, marginTop: space.xs }]}>
-                {connectError.raw}
-              </Text>
-            ) : null}
+            {/* ⚠️ THE REASON STAYS IN REACH FOR EVERYONE (decision 5: a refusal never leaves reach). Not every failure is
+                range or another phone: a contract mismatch from readInfo, a SQLite failure or a mid-handshake drop
+                is logged nowhere the person can see, and first setup has no vehicle screen to show lastError. So
+                Developer Mode sees it inline, everyone else one tap away under "Details", as on the crash screen. */}
+            {expert ? rawError : <Disclosure testID="connect-error-details-toggle" title="Details">{rawError}</Disclosure>}
           </Notice>
         ) : null}
 

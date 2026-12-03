@@ -12,12 +12,17 @@ import { Caption, Heading, MAX_FONT_SCALE } from '../components';
 import { useLayout } from '../layout';
 import { radius, space, useTheme } from '../theme';
 
-/** Strong at -60 dBm and above; Good from -60 down to -75; Weak below -75. null with no reading. */
+/**
+ * Strong at -60 dBm and above; Good from -60 down to -75; Weak below -75. null with no reading.
+ * ⚠️ A REAL BLE RSSI IS ALWAYS NEGATIVE. CoreBluetooth reports 127 for "not available" and bleTransport passes it
+ * through, and 0 is this repo's "unknown" elsewhere (domain/wifiUplink.ts); read as numbers both were "Strong signal",
+ * an unknown looking like the best case. Zero and above is no reading.
+ */
 export const SIGNAL_STRONG_FROM_DBM = -60;
 export const SIGNAL_GOOD_FROM_DBM = -75;
 
 export function signalWords(rssi: number | null | undefined): string | null {
-  if (rssi == null || !Number.isFinite(rssi)) return null;
+  if (rssi == null || !Number.isFinite(rssi) || rssi >= 0) return null;
   if (rssi >= SIGNAL_STRONG_FROM_DBM) return 'Strong signal';
   if (rssi >= SIGNAL_GOOD_FROM_DBM) return 'Good signal';
   return 'Weak signal: move closer';

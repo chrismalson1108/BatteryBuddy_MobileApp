@@ -30,14 +30,19 @@ export default function ScanScreen() {
   const [reading, setReading] = useState<BarcodeReading | null>(null);
   const locked = useRef(false);
 
+  // ⚠️ THE CAMERA-ACCESS SCREENS KEEP THEIR 24-PT GUTTER: they were `padding: space.xl` on every side, and compact
+  // keeps today's geometry (§A.3.1). The column's 16 at compact would have narrowed them; wider sheets take their pad.
+  const gutter = Math.max(space.xl, sheet.pad);
+  const guardPad = { paddingVertical: space.xl, paddingHorizontal: gutter, maxWidth: MODAL_CONTENT_MAX + 2 * gutter };
+
   if (!permission) {
-    return <Screen><View onLayout={sheet.onLayout} style={[sheet.style, { paddingVertical: space.xl }]}><Body dim>Checking camera access…</Body></View></Screen>;
+    return <Screen><View testID="scan-checking" onLayout={sheet.onLayout} style={[sheet.style, guardPad]}><Body dim>Checking camera access…</Body></View></Screen>;
   }
 
   if (!permission.granted) {
     return (
       <Screen>
-        <View onLayout={sheet.onLayout} style={[sheet.style, { paddingVertical: space.xl, gap: space.md }]}>
+        <View testID="scan-permission" onLayout={sheet.onLayout} style={[sheet.style, guardPad, { gap: space.md }]}>
           <Title>Camera access needed</Title>
           <Body dim>
             The scanner reads the barcode on your battery label. The code is decoded on this phone, and if it is

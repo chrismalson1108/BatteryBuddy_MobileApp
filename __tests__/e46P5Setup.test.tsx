@@ -176,6 +176,11 @@ describe('signal words (A.9 row 54)', () => {
     expect(signalWords(-76)).toBe('Weak signal: move closer');
     expect(signalWords(null)).toBeNull();
     expect(signalWords(Number.NaN)).toBeNull();
+    // A real BLE RSSI is negative: CoreBluetooth's 127 is "not available", and 0 is "unknown" (domain/wifiUplink.ts).
+    // Neither may read as the best word.
+    expect(signalWords(127)).toBeNull();
+    expect(signalWords(0)).toBeNull();
+    expect(signalWords(-1)).toBe('Strong signal');
   });
 });
 
@@ -188,17 +193,43 @@ describe('Add a monitor', () => {
   ];
 
   test('found monitors read in signal words; no "dBm" and no ID outside Developer Mode', async () => {
-    mockScan = async (add) => { three.forEach(add); };
+    // p4 has a real 12-hex board ID, so "no ID" can fail: with the gate broken, its expert line would read "ID 441d645096ae".
+    mockScan = async (add) => { three.forEach(add); add({ id: 'p4', deviceId: '441d645096ae', name: 'BBUD-9AE0', rssi: -67, kind: 'ble' }); };
     const { tree, text } = await render(React.createElement(Connect()));
     expect(text()).toContain('BBUD-96AE');
     expect(textOf(byId(tree, 'connect-monitor-p1-signal')[0])).toBe('Strong signal');
     expect(textOf(byId(tree, 'connect-monitor-p2-signal')[0])).toBe('Good signal');
     expect(textOf(byId(tree, 'connect-monitor-p3-signal')[0])).toBe('Weak signal: move closer');
     expect(text()).not.toMatch(/dBm/);
+    expect(text()).toContain('BBUD-9AE0');
     expect(text()).not.toMatch(/\bID\b/);
+    expect(text()).not.toContain('441d645096ae');
     expect(byId(tree, 'connect-monitor-p1-expert')).toHaveLength(0);
+    expect(byId(tree, 'connect-monitor-p4-expert')).toHaveLength(0);
     // [Connect] is one control per card, named for VoiceOver.
     expect(byId(tree, 'connect-monitor-p2')[0].props.accessibilityLabel).toBe('Connect to BBUD-733A. Good signal');
+  });
+
+  test('with a radio, at the five QA widths (spec D.1 items 1-2): every testID at 390 at every width; signal words, no dBm, no ID', async () => {
+    const { QA_WIDTHS, setWindow } = require('../test-utils/window') as typeof import('../test-utils/window');
+    const H: Record<number, number> = { 390: 844, 744: 1133, 834: 1194, 1032: 1376, 1376: 1032 };
+    const scan = [...three, { id: 'p4', deviceId: '441d645096ae', name: 'BBUD-9AE0', rssi: -67, kind: 'ble' }];
+    let at390: Set<string> | null = null;
+    try {
+      for (const w of QA_WIDTHS) {
+        setWindow(w, H[w]);
+        mockScan = async (add) => { scan.forEach(add); };
+        const { tree, text } = await render(React.createElement(Connect()));
+        for (const d of scan) expect(byId(tree, `connect-monitor-${d.id}`)).toHaveLength(1);
+        expect(textOf(byId(tree, 'connect-monitor-p4-signal')[0])).toBe('Good signal');
+        expect(text()).not.toMatch(/dBm/);
+        expect(text()).not.toMatch(/\bID\b/);
+        expect(text()).not.toContain('441d645096ae');
+        const ids = new Set(tree.root.findAll((n) => typeof n.props?.testID === 'string').map((n) => n.props.testID as string));
+        if (!at390) at390 = ids;
+        else for (const id of at390) expect(ids).toContain(id);
+      }
+    } finally { setWindow(390, 844); }
   });
 
   test('Developer Mode (unlocked this session) adds the ID-or-name and the raw dBm', async () => {
@@ -240,7 +271,7 @@ describe('Add a monitor', () => {
     expect(text()).toContain('Scanning…');
   });
 
-  test('a failed connect: the plain sentence; the raw ble-plx error only in Developer Mode', async () => {
+  test('a failed connect: the plain sentence; the raw error one tap away under "Details", inline in Developer Mode', async () => {
     mockScan = async (add) => { add(three[1]); };
     (fixtureStore.getState().connectTo as jest.Mock).mockImplementation(async () => {
       throw new Error('BleError: Device 7A:3F was disconnected (code 201)');
@@ -251,12 +282,20 @@ describe('Add a monitor', () => {
     expect(text()).not.toContain('BleError');
     expect(text()).not.toContain('code 201');
     expect(byId(tree, 'connect-error-raw')).toHaveLength(0);
+    // Decision 5: the reason never leaves reach. Not every failure is range (a contract mismatch, a SQLite error), and
+    // none of those reaches Problems & events, so it is one tap away for everyone.
+    expect(pressableById(tree, 'connect-error-details-toggle').props.accessibilityState).toEqual({ expanded: false });
+    await tap(tree, 'connect-error-details-toggle');
+    expect(pressableById(tree, 'connect-error-details-toggle').props.accessibilityState).toEqual({ expanded: true });
+    expect(textOf(byId(tree, 'connect-error-raw')[0])).toBe('BleError: Device 7A:3F was disconnected (code 201)');
 
     for (let i = 0; i < 7; i++) tapForDevMode(5000 + i * 100);
     ({ tree, text } = await render(React.createElement(Connect())));
     await tap(tree, 'connect-monitor-p2');
     expect(text()).toContain("Couldn't connect to BBUD-733A.");
+    // Developer Mode: inline, no Details row.
     expect(textOf(byId(tree, 'connect-error-raw')[0])).toBe('BleError: Device 7A:3F was disconnected (code 201)');
+    expect(byId(tree, 'connect-error-details-toggle')).toHaveLength(0);
   });
 
   test('a scan that cannot start says "Can\'t search for monitors" (A.9 row 54a), never "hardware"', async () => {
@@ -442,6 +481,48 @@ describe('Set up battery', () => {
     expect(await DB.currentBattery(FIX.vehicleId)).toEqual(batteryBefore);
     update.mockRestore(); updateBattery.mockRestore();
     await DB.updateVehicle(FIX.vehicleId, { name: FIX.vehicleName });
+  });
+
+  test('editing a vehicle: Cancel with unsaved input asks "Discard setup?" too (A.8.11, every path)', async () => {
+    setParams({ vehicleId: FIX.vehicleId, step: 'vehicle' });
+    const { tree } = await render(React.createElement(Commission()));
+    await type(tree, 'Name', 'Falcon XR6');
+    let header: ReactTestRenderer | null = null;
+    await act(async () => { header = TestRenderer.create(lastOptions().headerLeft()); });
+    mounted.add(header!);
+    await tap(header!, 'commission-cancel');
+    expect(alertSpy).toHaveBeenCalledTimes(1);
+    expect(alertSpy.mock.calls[0][0]).toBe('Discard setup?');
+    expect(router().back).not.toHaveBeenCalled();
+  });
+
+  test('editing the battery: "More details" opens when it holds a saved rating standard, and the EN caveat shows', async () => {
+    const f = fixtureStore.getState().fleet[0];
+    fixtureStore.setState({ fleet: [{ ...f, battery: { ...f.battery, rating_standard: 'EN', rated_ah: null, brand: null } }] });
+    setParams({ deviceId: FIX.deviceId, vehicleId: FIX.vehicleId });
+    const { tree, text } = await render(React.createElement(Commission()));
+    await press(tree, 'Next');
+    expect(pressableById(tree, 'commission-more-toggle').props.accessibilityState).toEqual({ expanded: true });
+    expect(text()).toContain('EN ratings are measured differently from SAE CCA; health compares them as if SAE, with no conversion, and says so.');
+  });
+
+  test('editing the battery: "More details" opens for a CCA recorded as read off the label', async () => {
+    const f = fixtureStore.getState().fleet[0];
+    fixtureStore.setState({ fleet: [{ ...f, battery: { ...f.battery, rated_cca_source: 'label', rated_ah: null, brand: null } }] });
+    setParams({ deviceId: FIX.deviceId, vehicleId: FIX.vehicleId });
+    const { tree } = await render(React.createElement(Commission()));
+    await press(tree, 'Next');
+    expect(pressableById(tree, 'commission-more-toggle').props.accessibilityState).toEqual({ expanded: true });
+    expect(control(tree, 'Read off the label').props.accessibilityState).toEqual({ selected: true });
+  });
+
+  test('editing the battery: "More details" stays closed when it holds nothing saved', async () => {
+    const f = fixtureStore.getState().fleet[0];
+    fixtureStore.setState({ fleet: [{ ...f, battery: { ...f.battery, rated_ah: null, brand: null, rating_standard: null, rated_cca_source: 'user' } }] });
+    setParams({ deviceId: FIX.deviceId, vehicleId: FIX.vehicleId });
+    const { tree } = await render(React.createElement(Commission()));
+    await press(tree, 'Next');
+    expect(pressableById(tree, 'commission-more-toggle').props.accessibilityState).toEqual({ expanded: false });
   });
 
   test('the battery step still opens first for an existing vehicle with no step param (today\'s edit)', async () => {
