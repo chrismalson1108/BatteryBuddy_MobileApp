@@ -156,7 +156,9 @@ describe('E30: the Trips tab, collapsed', () => {
     const r = await mount();
     const text = flat(r);
     expect(text).toContain('In a window excluded for current (ground test) - not comparable');
-    expect(text).toContain('1 implausible reading excluded');
+    // E46 A.9 row 37a: "implausible readings excluded" is "{n} odd readings left out" on the list.
+    expect(text).toContain('1 odd reading left out');
+    expect(text).not.toContain('implausible reading');
     // Four drives, three lines in words: the excluded one has its refusal instead.
     const pills = r.root.findAll((n) => typeof n.props?.label === 'string' && typeof n.props?.color === 'string'
       && /charge|gain or loss|judged/.test(n.props.label));
@@ -198,7 +200,7 @@ describe('E30: the Trips tab, everything open', () => {
     expect(text.match(/Starts (\d+|—)/g)).toHaveLength(4);
     // Still there with everything open: the refusal and the count.
     expect(text).toContain('In a window excluded for current (ground test) - not comparable');
-    expect(text).toContain('1 implausible reading excluded');
+    expect(text).toContain('1 odd reading left out');   // E46 A.9 row 37a (was "1 implausible reading excluded")
     // Per card: the figure's colour is the line's colour (the excluded drive's figure is dim, as it always was).
     const cards = r.root.findAll((n) => n.props?.testID === 'trips-drive-details' && (n.type as unknown) === 'View');
     expect(cards).toHaveLength(4);

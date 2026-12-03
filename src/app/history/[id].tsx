@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, View, Text, Pressable, useWindowDimensions, Alert } from 'react-native';
+import { FlatList, View, Text, Pressable, Alert } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { useRouter } from '../../ui/nav';
 
@@ -18,9 +18,14 @@ import {
 import { crankShown, crankTierHint, LOADED_START_MARK } from '../../domain/crankShown';
 import { recordIsNotAStart } from '../../domain/looseStarts';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
-import { Caption, Card, DetailsToggle, EmptyState, MoreText, Pill, Row, Screen, SectionHeader } from '../../ui/components';
+import { Caption, Card, DetailsToggle, EmptyState, MAX_FONT_SCALE, Pill, Row, Screen, SectionHeader, Skeleton } from '../../ui/components';
 import { ResistanceChart } from '../../ui/ResistanceChart';
 import { space, type as T, useTheme } from '../../ui/theme';
+import { contentStyle, useLayout } from '../../ui/layout';
+import { ChartFrame } from '../../ui/ChartFrame';
+import { fmtWhen } from '../../ui/format';
+import { startVerdict } from '../../ui/startVerdict';
+import { trendSummary } from '../../ui/chartA11y';
 import { crankIdentityText } from '../../domain/crankKey';
 import { NUMBER_REUSED_NOTE } from '../../lib/crankTrace';
 
@@ -59,7 +64,8 @@ export default function HistoryScreen() {
   const t = useTheme();
   const router = useRouter();
   const nav = useNavigation();
-  const { width } = useWindowDimensions();
+  // E46: the layout from the measured root (useLayout), where the window width was read.
+  const L = useLayout();
   const fleet = useApp((s) => s.fleet);
   const transport = useApp((s) => s.transport);
   const connection = useApp((s) => s.connection);
@@ -116,7 +122,9 @@ export default function HistoryScreen() {
     } finally { setFetching(null); }
   };
 
-  useEffect(() => { nav.setOptions({ title: summary ? `${summary.vehicle.name} history` : 'History' }); }, [nav, summary]);
+  // E46 spec A.8.4, copy row 3: "Engine starts", short enough never to truncate on a phone; the vehicle's name leads the
+  // list header instead.
+  useEffect(() => { nav.setOptions({ title: 'Engine starts' }); }, [nav]);
 
   const load = useCallback(async () => {
     const earlier = earlierRef.current ?? [];
@@ -291,7 +299,16 @@ export default function HistoryScreen() {
 
   if (!cranks.length) {
     if (!loaded) {
-      return <Screen><View style={{ padding: space.xxl, alignItems: 'center', gap: space.sm }}><ActivityIndicator /><Caption>Loading starts…</Caption></View></Screen>;
+      // E46 A.6: a static skeleton chart and three skeleton rows, in the list's own column, until the first load lands.
+      return (
+        <Screen>
+          <View testID="history-loading" style={[contentStyle(L, 'detail'), { paddingTop: L.pad, gap: L.gap }]}>
+            <Caption>Loading starts…</Caption>
+            <Card><Skeleton height={L.chart.resistance} /></Card>
+            {[0, 1, 2].map((k) => <Card key={k}><Skeleton height={44} /></Card>)}
+          </View>
+        </Screen>
+      );
     }
     return <Screen><EmptyState title="No crank events yet" body="Once the engine is started with the monitor connected, each start is recorded here." /></Screen>;
   }
@@ -327,10 +344,22 @@ export default function HistoryScreen() {
     : 0;
   const trendIsWear = trendSpanDays >= WEAR_TREND_MIN_DAYS;
 
-  const chartW = width - space.lg * 4;
+  // E46 A.8.4: the chart and every row sit in the detail column; one column at every width (300 chronological rows
+  // must not be split, or start #151 would sit beside the newest), as a table at expanded.
+  const table = L.sizeClass === 'expanded';
+  const vehicleName = summary?.vehicle.name ?? null;
+  // The not-plotted line stays at Glance (a start missing from the chart is not something the line can say), in
+  // plain words; the original sentences move under "About this chart", verbatim.
+  const notPlottedN = refusedN + noRN;
+  const notPlottedOriginal = (refusedN > 0 ? `${refusedN} start${refusedN === 1 ? ' is' : 's are'} not plotted: the health figure refuses ${refusedN === 1 ? 'it' : 'them'} (open one for why). ` : '')
+    + (noRN > 0 ? `${noRN} start${noRN === 1 ? ' is' : 's are'} not plotted: no internal resistance was measured on ${noRN === 1 ? 'it' : 'them'}. ` : '');
+  const notPlottedGlance = notPlottedN > 0
+    ? `${notPlottedN} start${notPlottedN === 1 ? " isn't on the chart because it" : "s aren't on the chart because they"} couldn't be measured cleanly. Open one to see why.`
+    : null;
   const listHeading = (
     <View>
-      <SectionHeader title={historyCountLabel(cranks.length, HISTORY_LIMIT, notStartN)} />
+      {/* E46 A.8.4: the vehicle's name leads the header ("Luke v2.2 · 12 recorded starts"); the count is unchanged. */}
+      <SectionHeader title={`${vehicleName ? `${vehicleName} · ` : ''}${historyCountLabel(cranks.length, HISTORY_LIMIT, notStartN)}`} />
       {notStartN > 0 ? (
         <View style={{ marginBottom: space.sm }}>
           <DetailsToggle
@@ -344,49 +373,70 @@ export default function HistoryScreen() {
       ) : null}
     </View>
   );
+  const chartAbout = (
+    <Caption>
+      {notPlottedOriginal}
+      {`Each point is one start the health figure uses, normalised to 25 °C on the CDR temperature curve; its whisker is `
+        + `twice the 1.2 % back-to-back repeatability plus the cold-curve width below 21 °C. `
+        + (restedN ? `Filled points (${restedN}) are starts after 8 h or more of rest. ` : '')
+        + (earlierBoards?.length ? `Readings up to ${new Date(Math.max(...earlierBoards.map((b) => b.lastCrankS)) * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })} came from this car's earlier monitor. ` : '')
+        + (chart.segments.length > 1
+          ? `The line breaks where the monitor's crank capture changed - firmware 0.29 moved readings about 5 % - so a step across a break is not the battery. `
+          : 'Firmware 0.29 changed how starts are captured and moved readings about 5 %: a step across that update is not the battery. ')}
+      {/* ⚠️ NO "WEARING OUT" ON A DAY COUNT (data review 2026-10-20 4.3-4.5).
+          Season and soak still move R25, and the Lukesmobile three-week rise was
+          that and no measurable wear. The end-of-life card is where a trend is judged. */}
+      {trendIsWear
+        ? `${chart.counts.length > 1 ? `One battery's starts here span at most ${Math.round(trendSpanDays)} days` : `These ${trend.length} starts span ${Math.round(trendSpanDays)} days`}. A start after a long cold soak still reads `
+          + 'higher than a warm restart, and the season moves it, so a rise over weeks is not wear on its own. Wear shows as a '
+          + 'rise that persists at matching temperatures over months; the end-of-life card says when there is one.'
+        : `${chart.counts.length > 1 ? "One battery's starts here span at most" : `These ${trend.length} starts span`} ${trendSpanDays < 1 ? 'less than a day' : `${Math.round(trendSpanDays)} days`}, `
+          + 'which is far too short to show wear: what the line shows is the scatter between starts. '
+          + 'Wear shows only as a rise that persists over months at matching temperatures.'}
+      {chart.counts.length > 1 ? ` ${batteryChartNote(chart.counts, 'resistance')}` : ''}
+    </Caption>
+  );
 
   return (
     <Screen>
       <FlatList
+        testID={table ? 'history-table' : 'history-list'}
         data={listed}
         keyExtractor={(c) => `${c.deviceId}:${c.seq}`}
-        contentContainerStyle={{ padding: space.lg, gap: space.sm, paddingBottom: 60 }}
+        contentContainerStyle={[contentStyle(L, 'detail'), { paddingTop: L.pad, gap: space.sm, paddingBottom: 60 }]}
         ListHeaderComponent={
           trend.length > 3 ? (
             <View style={{ marginBottom: space.md }}>
-              <SectionHeader title="Internal resistance over time (at 25 °C)" />
-              <Card>
-                <ResistanceChart points={trend} width={chartW} color={t.watch} markers={markers} />
+              <Card testID="history-chart-card">
+                {/* E46 A.8.4: "Internal resistance at 25 °C, mΩ" with a plain Glance caption ("It rises as a battery
+                    wears" overclaimed: a rise over weeks is not wear on its own); the method under About. */}
+                <ChartFrame
+                  testID="history-chart"
+                  title="Internal resistance at 25 °C"
+                  unit="mΩ"
+                  caption="Lower is better. Cold weather and long rests raise it too; wear shows as a rise that lasts for months."
+                  state="ready"
+                  height={L.chart.resistance}
+                  estimateWidth={L.innerWidth('detail')}
+                  about={chartAbout}
+                  aboutTestID="history-chart-about-toggle"
+                >
+                  {(w) => (
+                    <ResistanceChart points={trend} width={w} height={L.chart.resistance} color={t.chartSeries} markers={markers}
+                      axisFont={L.chart.tickFont} labelFont={L.chart.labelFont} dateTicks="auto" minTickSpacing={L.chart.minTickSpacing}
+                      readout="top" interactive
+                      accessibilityLabel={trendSummary({
+                        title: 'Internal resistance at 25 °C', unit: 'mΩ', seriesName: 'Resistance at 25 °C',
+                        points: trend.map((p) => ({ t: p.t, v: p.v })),
+                        markers: markers.map((m) => ({ t: m.t, label: m.label })),
+                      })} />
+                  )}
+                </ChartFrame>
                 {pastFailed ? <Caption style={{ marginTop: space.sm, color: t.watch }}>This car's earlier batteries could not be read, so this shows the current battery only.</Caption> : null}
                 {/* ⚠️ NOT BEHIND THE TOGGLE: a start missing from the chart is not something the line can say. */}
-                {refusedN > 0 || noRN > 0 ? (
-                  <Caption style={{ marginTop: space.sm }}>
-                    {(refusedN > 0 ? `${refusedN} start${refusedN === 1 ? ' is' : 's are'} not plotted: the health figure refuses ${refusedN === 1 ? 'it' : 'them'} (open one for why). ` : '')
-                      + (noRN > 0 ? `${noRN} start${noRN === 1 ? ' is' : 's are'} not plotted: no internal resistance was measured on ${noRN === 1 ? 'it' : 'them'}. ` : '')}
-                  </Caption>
+                {notPlottedGlance ? (
+                  <Caption testID="history-not-plotted" style={{ marginTop: space.sm }}>{notPlottedGlance}</Caption>
                 ) : null}
-                <MoreText testID="history-chart-about-toggle" style={{ marginTop: space.sm }}>
-                <Caption>
-                  {`Each point is one start the health figure uses, normalised to 25 °C on the CDR temperature curve; its whisker is `
-                    + `twice the 1.2 % back-to-back repeatability plus the cold-curve width below 21 °C. `
-                    + (restedN ? `Filled points (${restedN}) are starts after 8 h or more of rest. ` : '')
-                    + (earlierBoards?.length ? `Readings up to ${new Date(Math.max(...earlierBoards.map((b) => b.lastCrankS)) * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })} came from this car's earlier monitor. ` : '')
-                    + (chart.segments.length > 1
-                      ? `The line breaks where the monitor's crank capture changed - firmware 0.29 moved readings about 5 % - so a step across a break is not the battery. `
-                      : 'Firmware 0.29 changed how starts are captured and moved readings about 5 %: a step across that update is not the battery. ')}
-                  {/* ⚠️ NO "WEARING OUT" ON A DAY COUNT (data review 2026-10-20 4.3-4.5).
-                      Season and soak still move R25, and the Lukesmobile three-week rise was
-                      that and no measurable wear. The end-of-life card is where a trend is judged. */}
-                  {trendIsWear
-                    ? `${chart.counts.length > 1 ? `One battery's starts here span at most ${Math.round(trendSpanDays)} days` : `These ${trend.length} starts span ${Math.round(trendSpanDays)} days`}. A start after a long cold soak still reads `
-                      + 'higher than a warm restart, and the season moves it, so a rise over weeks is not wear on its own. Wear shows as a '
-                      + 'rise that persists at matching temperatures over months; the end-of-life card says when there is one.'
-                    : `${chart.counts.length > 1 ? "One battery's starts here span at most" : `These ${trend.length} starts span`} ${trendSpanDays < 1 ? 'less than a day' : `${Math.round(trendSpanDays)} days`}, `
-                      + 'which is far too short to show wear: what the line shows is the scatter between starts. '
-                      + 'Wear shows only as a rise that persists over months at matching temperatures.'}
-                  {chart.counts.length > 1 ? ` ${batteryChartNote(chart.counts, 'resistance')}` : ''}
-                </Caption>
-                </MoreText>
               </Card>
               {listHeading}
             </View>
@@ -427,51 +477,93 @@ export default function HistoryScreen() {
           // disagrees with itself one tap apart is worse than no verdict.
           // null means no waveform, which means no verdict: render nothing.
           const weak = verdicts.get(`${item.deviceId}:${item.seq}`) ?? null;
+          // E46 A.8.4: the verdict pill first, by the ONE precedence (ui/startVerdict): Not a start, Partly recorded,
+          // No start, then Weak / Normal from the cached isWeakCrank verdict (the trace is not held, lib/weakVerdicts).
+          const flagged = startVerdict(item, null);
+          const v = flagged ?? (weak === true ? { word: 'Weak' as const, tone: 'watch' as const, alsoNoStart: false }
+            : weak === false ? { word: 'Normal' as const, tone: 'good' as const, alsoNoStart: false } : null);
+          const vColor = v ? (v.tone === 'bad' ? t.bad : v.tone === 'watch' ? t.watch : v.tone === 'good' ? t.good : t.textDim) : undefined;
+          const verdictPills = v ? (
+            <View testID="history-row-verdict" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+              <Pill label={v.word} color={vColor} />
+              {v.alsoNoStart ? <Pill label="No start" color={t.bad} /> : null}
+            </View>
+          ) : null;
+          const when = (
+            <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.body, { color: t.text, fontWeight: '600' }]}>
+              {item.epochS ? fmtWhen(item.epochS, 'dayTime') : crankIdentityText(item)}
+            </Text>
+          );
+          const pastBattery = item.batteryId && item.batteryId !== curBatteryId ? (
+            <Caption testID="history-row-past-battery" style={{ color: t.textDim }}>
+              {spans.find((sp) => sp.batteryId === item.batteryId)?.label ?? 'Previous battery'}
+            </Caption>
+          ) : null;
+          const detail = (
+            <Caption>
+              {fault ? 'Not a start - a monitor fault (current read into the battery)'
+                : partial ? 'Partly recorded - the monitor missed part of this event, so its dip and current are not this start\'s'
+                : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${marksFailed ? ' (not graded: data-quality marks unread)' : shown.currentExcluded ? ' (current not a measurement here)' : ''}${item.tempFrozen ? ' · temperature stuck' : tempExcluded ? ' · temperature not a measurement' : marksFailed ? '' : item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}${rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}`}
+            </Caption>
+          );
+          const resistance = (
+            <>
+              <Text style={[T.label, { color: weak === true ? t.watch : t.textDim, fontVariant: ['tabular-nums'], textAlign: 'right' }]}>
+                {r ? `${(r * 1000).toFixed(1)} mΩ` : fault ? 'not a start' : '—'}
+              </Text>
+              {!r && !fault && !partial && !rExcluded.length && !marksFailed && shown.rWhy ? <Caption style={{ textAlign: 'right' }}>{shown.rWhy}</Caption> : null}
+              {r && crankTierHint(shown.rQ) ? <Caption style={{ textAlign: 'right' }}>{crankTierHint(shown.rQ)}</Caption> : null}
+              {/* E34: a loaded start's R, marked (crankShown.loaded). */}
+              {r && shown.loaded ? <Caption style={{ textAlign: 'right' }}>{LOADED_START_MARK}</Caption> : null}
+            </>
+          );
+          // "Graph" / "Get graph": labels unchanged until P7 (A.9 row 39); "Get graph" is a 44-pt target (A.4.3).
+          const graphPill = haveWave.has(`${item.deviceId}:${item.seq}`)
+            ? <Pill label="Graph" color={t.good} />
+            : live && item.deviceId === deviceId
+              ? <Pressable
+                  testID="history-row-get-graph"
+                  onPress={(e) => { e.stopPropagation?.(); void fetchWave(item); }}
+                  accessibilityRole="button"
+                  hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+                  style={{ minHeight: 28, justifyContent: 'center' }}
+                >
+                  <Pill
+                    label={fetching === item.seq ? 'Getting…' : 'Get graph'}
+                    color={t.textDim}
+                  />
+                </Pressable>
+              : null;
+          const open = () => router.push(`/crank/${item.deviceId}:${item.seq}?vehicle=${id}${item.batteryId && item.batteryId !== curBatteryId ? `&battery=${item.batteryId}` : ''}`);
+          if (table) {
+            // Expanded: one row of a table - verdict (120), date (150), the unchanged detail line (flex), mΩ and tier
+            // (110, right-aligned), graph pill (150).
+            return (
+              <Card onPress={open} style={{ paddingVertical: space.md }}>
+                <Row style={{ alignItems: 'flex-start' }} gap={space.md}>
+                  <View style={{ width: 120 }}>{verdictPills}</View>
+                  <View style={{ width: 150 }}>{when}{pastBattery}</View>
+                  <View style={{ flex: 1, minWidth: 0 }}>{detail}</View>
+                  <View style={{ width: 110, alignItems: 'flex-end', gap: 4 }}>{resistance}</View>
+                  <View style={{ width: 150, alignItems: 'flex-end' }}>{graphPill}</View>
+                </Row>
+              </Card>
+            );
+          }
           return (
-            <Card onPress={() => router.push(`/crank/${item.deviceId}:${item.seq}?vehicle=${id}${item.batteryId && item.batteryId !== curBatteryId ? `&battery=${item.batteryId}` : ''}`)} style={{ paddingVertical: space.md }}>
+            <Card onPress={open} style={{ paddingVertical: space.md }}>
               <Row style={{ justifyContent: 'space-between' }}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[T.body, { color: t.text, fontWeight: '600' }]}>
-                    {item.epochS ? new Date(item.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : crankIdentityText(item)}
-                  </Text>
-                  {item.batteryId && item.batteryId !== curBatteryId ? (
-                    <Caption testID="history-row-past-battery" style={{ color: t.textDim }}>
-                      {spans.find((sp) => sp.batteryId === item.batteryId)?.label ?? 'Previous battery'}
-                    </Caption>
-                  ) : null}
-                  <Caption>
-                    {fault ? 'Not a start - a monitor fault (current read into the battery)'
-                      : partial ? 'Partly recorded - the monitor missed part of this event, so its dip and current are not this start\'s'
-                      : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${marksFailed ? ' (not graded: data-quality marks unread)' : shown.currentExcluded ? ' (current not a measurement here)' : ''}${item.tempFrozen ? ' · temperature stuck' : tempExcluded ? ' · temperature not a measurement' : marksFailed ? '' : item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}${rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}`}
-                  </Caption>
+                <View style={{ flex: 1, gap: 2 }}>
+                  {verdictPills ? <View style={{ marginBottom: 2 }}>{verdictPills}</View> : null}
+                  {when}
+                  {pastBattery}
+                  {detail}
                 </View>
                 {/* ⚠️ BOUNDED, OR A LONG CAPTION TAKES THE ROW (Chris, 2026-10-22): an unbounded right column grew to
                     its caption's full width and squeezed the date and dip on the left to nothing. */}
                 <View style={{ alignItems: 'flex-end', gap: 4, maxWidth: '45%', flexShrink: 1, marginLeft: space.sm }}>
-                  <Text style={[T.label, { color: weak === true ? t.watch : t.textDim, fontVariant: ['tabular-nums'] }]}>
-                    {r ? `${(r * 1000).toFixed(1)} mΩ` : fault ? 'not a start' : '—'}
-                  </Text>
-                  {!r && !fault && !partial && !rExcluded.length && !marksFailed && shown.rWhy ? <Caption style={{ textAlign: 'right' }}>{shown.rWhy}</Caption> : null}
-                  {r && crankTierHint(shown.rQ) ? <Caption style={{ textAlign: 'right' }}>{crankTierHint(shown.rQ)}</Caption> : null}
-                  {/* E34: a loaded start's R, marked (crankShown.loaded). */}
-                  {r && shown.loaded ? <Caption style={{ textAlign: 'right' }}>{LOADED_START_MARK}</Caption> : null}
-                  <Row gap={6}>
-                    {partial ? <Pill label="Partly recorded" color={t.watch} /> : null}
-                    {weak === true ? <Pill label="Weak" color={t.watch} /> : null}
-                    {haveWave.has(`${item.deviceId}:${item.seq}`)
-                      ? <Pill label="Graph" color={t.good} />
-                      : live && item.deviceId === deviceId
-                        ? <Pressable
-                            onPress={(e) => { e.stopPropagation?.(); void fetchWave(item); }}
-                            hitSlop={8}
-                          >
-                            <Pill
-                              label={fetching === item.seq ? 'Getting…' : 'Get graph'}
-                              color={t.textDim}
-                            />
-                          </Pressable>
-                        : null}
-                  </Row>
+                  {resistance}
+                  {graphPill}
                 </View>
               </Row>
             </Card>
