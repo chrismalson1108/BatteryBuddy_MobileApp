@@ -256,6 +256,9 @@ describe('Chris\'s case, 11-18 14:24Z, replayed after E45', () => {
     await settle();
     expect(tracking()).toBe(false);
     expect(DB.closeRouteHold).toHaveBeenCalledTimes(1);       // pending: the board's log decides (routeHolds.test.ts)
+    // E48: what the session knew about the board goes with the hold - it never heard it while it drove.
+    expect((DB.closeRouteHold as jest.Mock).mock.calls[0][3]).toEqual({ drivingFixes: expect.any(Number), linkedDrivingFixes: 0 });
+    expect((DB.closeRouteHold as jest.Mock).mock.calls[0][3].drivingFixes).toBeGreaterThanOrEqual(2);
     expect(DB.recordLocation).not.toHaveBeenCalled();         // the parked spot is held with the route
     const ended = trip().find((r) => r.code === 'trip.ended')!;
     expect(ended.message).toMatch(/^Route recording ended \(the car stopped\): 2\d fixes held until the board's log says whose they are$/);

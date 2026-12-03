@@ -190,7 +190,7 @@ export interface ExportInput {
    * E45: stored fixes left out of `locations` because they are not that car's
    * (routeAttribution.attributeFixes), by device_id. The README names them.
    */
-  locationsExcluded?: Record<string, { why: 'not-car' | 'known' | 'retired';
+  locationsExcluded?: Record<string, { why: 'not-car' | 'known' | 'retired' | 'another-car';
                                        fromS: number; toS: number; fixes: number }[]>;
   alerts: { id: string; vehicle_id: string | null; kind: string; severity: string;
             title: string; body: string | null; created_at: number;
@@ -994,10 +994,12 @@ function qualifiersReadme(used: readonly string[]): string {
 }
 
 /** E45: why a stored fix is not in locations/*.csv, as the README says it. */
-const LOCATION_EXCLUDED_WHY: Record<'not-car' | 'known' | 'retired', string> = {
+const LOCATION_EXCLUDED_WHY: Record<'not-car' | 'known' | 'retired' | 'another-car', string> = {
   'not-car': "the board's own log shows the car parked through the whole session: the phone left in another vehicle",
   known: "a session the E44 audit found the board's log shows parked throughout: the phone left in another vehicle",
   retired: 'recorded after the board left this car, with no engine run in its log',
+  'another-car': 'a phone\'s route its own phone judged another car\'s (E48): it drove while the board\'s log showed the car parked, '
+    + 'or was kilometres from the phone that was with the car, or its timing did not match the engine run',
 };
 
 export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {

@@ -6,12 +6,19 @@
  *     geofence or a route session at all (not a bench board, not a retired one);
  *   - resolveRouteHolds: a session that began at a geofence and never heard its
  *     board's engine held its fixes aside (route_holds, v26). Once the board's
- *     own log covers the window, the hold is decided: the engine ran across it
- *     -> the fixes become the board's route and are pushed; the log shows the
- *     car at rest -> not the car's (kept, never shown or uploaded), judged
- *     again whenever the rows or clock annotations over the window change;
- *     neither yet -> still pending. NOTHING LIVE DECIDES "NOT THE CAR'S" (R-A1
- *     review): the left-without-the-car signal is a hint for the diary;
+ *     own log covers the window, the hold is decided by
+ *     routeAttribution.judgeHeldRoute (E48): the car's ONLY with evidence that
+ *     this phone was in that car - it heard the board while it drove, or it
+ *     drove exactly when the engine ran - and never when it drove while the log
+ *     shows the car parked or another phone with the car was elsewhere -> the
+ *     fixes become the board's route and are pushed; otherwise not the car's
+ *     (kept, never shown or uploaded), judged again whenever the evidence over
+ *     the window changes; or still pending. NOTHING LIVE DECIDES "NOT THE
+ *     CAR'S" (R-A1 review): the left-without-the-car signal is a hint for the
+ *     diary. A hold released before E48 on the log's word alone is judged once
+ *     more, and one the rule refuses is revoked: its copies stay in
+ *     location_points and a route-refusal annotation, synced like any other,
+ *     hides those fixes on every phone;
  *   - attributedLocations: the read-side filter every screen and the export use
  *     for fixes already stored, the 11 ghost Corolla sessions uploaded before
  *     this build among them. Nothing is deleted, here or in the cloud (the
@@ -23,8 +30,9 @@
 import * as DB from '../db';
 import type { DqAnnotation } from '../domain/dataQuality';
 import {
-  attributeFixes, engineRuns, prepareEvidence, retiredFromS, routeEligibility, SESSION_GAP_S, verdictOn,
-  type Attribution, type Eligibility, type HourRow, type LogRow,
+  attributeFixes, drivingFixesOf, engineRuns, isRefusedFix, judgeHeldRoute, prepareEvidence, refusedFixIndex, retiredFromS,
+  ROUTE_REFUSAL_DETECTOR, ROUTE_REFUSAL_KIND, routeEligibility, sameFix, SESSION_GAP_S,
+  type Attribution, type Eligibility, type HeldJudgement, type HeldSessionFacts, type HourRow, type LogRow,
 } from '../domain/routeAttribution';
 import { HARD_CAP_MS } from '../domain/routeSession';
 import { LOCATION_PUSH_OVERLAP_S } from '../domain/syncWindows';
@@ -187,26 +195,52 @@ export async function releaseHold(holdId: string, deviceId: string, reason: stri
   return r?.copied ?? 0;
 }
 
-export interface HoldDecision { id: string; verdict: 'car' | 'not-car' | 'pending'; fixes: number }
+export interface HoldDecision {
+  id: string; verdict: 'car' | 'not-car' | 'pending'; fixes: number;
+  /** E48: a release made on the log's word alone, judged again: refused (its fixes hidden everywhere), or kept. */
+  revoked?: boolean;
+}
+
+/** The reason every release before E48 was given: the log's word alone. Such a hold is judged once more. */
+export const LOG_RELEASE_REASON = "the board's log shows the engine running across the route";
+/** A revoked release's reason starts with this; it is final (a retracted refusal is never re-made, dataQuality). */
+export const REVOKED_PREFIX = 'revoked: ';
+
+/** route_holds.reason for each verdict of judgeHeldRoute (E48). */
+const VERDICT_REASON: Record<HeldJudgement['why'], string> = {
+  parked: "the board's log shows the car parked through the whole route",
+  'no-run': "the board's log does not show the engine running across the route yet",
+  'drove-while-parked': "not this car's: this phone drove while the board's log shows the car parked",
+  elsewhere: "not this car's: another phone with this car was somewhere else at the same time",
+  heard: "this phone heard the board while it drove, and the board's log shows the engine running",
+  timing: "this phone drove when the board's engine ran, from its start to its stop",
+  mistimed: "not this car's: this phone's drive does not match the board's engine run",
+  unsettled: "the board's log has not gone past the engine run yet, or its timing there is in doubt",
+};
 
 /** The live hint a hold's session ended with (closeRouteHold), kept in its reason until the log decides. */
 const LIVE_HINT_PREFIX = 'live hint: ';
 export const liveHint = (why: string) => `${LIVE_HINT_PREFIX}${why}`;
 
 /** The diary line for a held route decided from the board's own log (app_events, category 'trip'). */
-function noteDecided(deviceId: string, d: HoldDecision, hint: string | null): void {
+function noteDecided(deviceId: string, d: HoldDecision, hint: string | null, j: HeldJudgement | null = null): void {
   try {
     // Lazily, as the tracker does: eventLog imports the database.
     const { logEvent } = require('./eventLog') as typeof import('./eventLog');
-    const detail = `hold=${d.id} fixes=${d.fixes}${hint ? ` live_hint="${hint}"` : ''}`;
-    logEvent(d.verdict === 'car'
-      ? { category: 'trip', severity: 'info', code: 'trip.route_kept', deviceId, detail,
-          message: `A route held for the board's word is this car's: its log shows the engine running across it (${d.fixes} fixes)` }
-      : d.verdict === 'not-car'
-        ? { category: 'trip', severity: 'info', code: 'trip.route_not_this_car', deviceId, detail,
-            message: `A route held for the board's word is not this car's: its log shows the car parked throughout, so its ${d.fixes} fixes are not shown or uploaded` }
-        : { category: 'trip', severity: 'info', code: 'trip.route_rejudged', deviceId, detail,
-            message: `A route judged not this car's is held again: the board's log over it changed (${d.fixes} fixes)` });
+    const detail = `hold=${d.id} fixes=${d.fixes}${j ? ` why=${j.why}${j.detail ? ` ${j.detail}` : ''}` : ''}`
+      + `${hint ? ` live_hint="${hint}"` : ''}`;
+    const because = j ? VERDICT_REASON[j.why] : null;
+    logEvent(d.revoked
+      ? { category: 'trip', severity: 'warning', code: 'trip.route_revoked', deviceId, detail,
+          message: `A route kept as this car's was another car's (${because}): its ${d.fixes} fixes are no longer shown on this car, on any phone` }
+      : d.verdict === 'car'
+        ? { category: 'trip', severity: 'info', code: 'trip.route_kept', deviceId, detail,
+            message: `A route held for the board's word is this car's: ${because ?? "its log shows the engine running across it"} (${d.fixes} fixes)` }
+        : d.verdict === 'not-car'
+          ? { category: 'trip', severity: 'info', code: 'trip.route_not_this_car', deviceId, detail,
+              message: `A route held for the board's word is not this car's (${because ?? "its log shows the car parked throughout"}), so its ${d.fixes} fixes are not shown or uploaded` }
+          : { category: 'trip', severity: 'info', code: 'trip.route_rejudged', deviceId, detail,
+              message: `A route judged not this car's is held again: the evidence over it changed (${d.fixes} fixes)` });
   } catch { /* nowhere to write it */ }
 }
 
@@ -239,16 +273,75 @@ async function evidenceKey(
 }
 
 /**
- * Decide every ended hold of `deviceId` that is not yet the car's, from the
- * board's own log. Called before the routes are pushed (sync.ts) - by then this
- * phone holds whatever of the board's log it has, the BLE sync or the cloud
- * pull's - and when a held session ends.
+ * Every fix stored under the board around a hold that is NOT the hold's own (its released copies, sameFix) nor named
+ * by a route refusal: another phone's route, for judgeHeldRoute's "elsewhere" test.
+ */
+async function othersAround(
+  deviceId: string, own: readonly DB.LocationPoint[], fromS: number, toS: number, anns: readonly DqAnnotation[],
+): Promise<DB.LocationPoint[]> {
+  const refused = refusedFixIndex(anns, deviceId);
+  const byS = new Map<number, DB.LocationPoint[]>();
+  for (const f of own) { const at = byS.get(f.epoch_s); if (at) at.push(f); else byS.set(f.epoch_s, [f]); }
+  return (await DB.listLocations(deviceId, fromS, toS))
+    .filter((f) => !(byS.get(f.epoch_s) ?? []).some((o) => sameFix(o, f)) && !isRefusedFix(refused, f));
+}
+
+/** Diary rows the tracker wrote when a geofence session ended (lib/tripTracker noteEnded). */
+const ENDED_CODES = new Set(['trip.ended', 'trip.left_without_car']);
+/** How far the session's end diary row may be from the hold's closed_at (both stamped by one stop). */
+export const ENDED_ROW_SLACK_S = 15;
+
+/**
+ * A hold closed before v27 has no link counts. Its session's end row in the diary says driven_while_linked - two or
+ * more driving fixes with the board heard - and that is taken as heard. Only an unambiguous match counts: one row (or
+ * rows that agree) for a geofence session of this board, stamped within ENDED_ROW_SLACK_S of the close. No match: not
+ * heard, so the rule needs the timing.
+ */
+export function heardFromDiary(
+  h: Pick<DB.RouteHoldRow, 'device_id' | 'closed_at'>, rows: readonly Pick<DB.AppEventRow, 'epoch_ms' | 'code' | 'detail' | 'device_id'>[],
+): boolean | null {
+  if (h.closed_at == null) return null;
+  const said = new Set<string>();
+  for (const r of rows) {
+    if (r.device_id !== h.device_id || !ENDED_CODES.has(r.code) || !/started_by=geofence/.test(r.detail ?? '')) continue;
+    if (Math.abs(r.epoch_ms / 1000 - h.closed_at) > ENDED_ROW_SLACK_S) continue;
+    const m = /driven_while_linked=(true|false)/.exec(r.detail ?? '');
+    if (m) said.add(m[1]);
+  }
+  return said.size === 1 ? said.has('true') : null;
+}
+
+/** The route-refusal annotation for a revoked hold (routeAttribution ROUTE_REFUSAL_KIND): its fixes, one by one. */
+function refusalOf(h: DB.RouteHoldRow, fixes: readonly DB.LocationPoint[], j: HeldJudgement, at: number): DqAnnotation {
+  const fromS = fixes[0].epoch_s, toS = fixes[fixes.length - 1].epoch_s;
+  return {
+    id: `${h.device_id}:${ROUTE_REFUSAL_KIND}:${fromS}`, device_id: h.device_id, kind: ROUTE_REFUSAL_KIND as DqAnnotation['kind'],
+    from_s: fromS, to_s: toS, source: 'detector', detector: ROUTE_REFUSAL_DETECTOR, detector_version: 1,
+    params: { hold_id: h.id, why: j.why, detail: j.detail, fixes: fixes.map((f) => [f.epoch_s, f.lat, f.lng]) },
+    note: `A phone's route kept under this board was another car's: ${VERDICT_REASON[j.why]}. Its fixes stay stored and are not shown as this car's.`,
+    retracted_at: null, created_at: at, updated_at: at,
+  };
+}
+
+/**
+ * Decide every ended hold of `deviceId` that is not yet the car's, and judge once more every hold released before
+ * E48 on the board's log alone. Called before the routes are pushed (sync.ts) - by then this phone holds whatever of
+ * the board's log it has, the BLE sync or the cloud pull's - and when a held session ends.
+ *
+ * ⚠️ E48: A RUN OF THE ENGINE IN THE WINDOW IS NOT THIS PHONE IN THE CAR. Released only on judgeHeldRoute's positive
+ * evidence. A pre-E48 release the rule refuses is REVOKED, never deleted: the hold says so, and a route-refusal
+ * annotation names its fixes so that no phone shows them as this car's (the 12-02 route, Chris's phone in another car).
+ * A revocation is final, as a release was; one the rule cannot decide yet is left as it was for the next pass.
  */
 export async function resolveRouteHolds(deviceId: string): Promise<HoldDecision[]> {
   const out: HoldDecision[] = [];
   let holds: DB.RouteHoldRow[];
   try {
-    holds = [...await DB.listRouteHolds(deviceId, 'pending'), ...await DB.listRouteHolds(deviceId, 'not-car')];
+    holds = [
+      ...await DB.listRouteHolds(deviceId, 'pending'),
+      ...(await DB.listRouteHolds(deviceId, 'not-car')).filter((h) => !h.reason?.startsWith(REVOKED_PREFIX)),
+      ...(await DB.listRouteHolds(deviceId, 'car')).filter((h) => h.reason === LOG_RELEASE_REASON),
+    ];
   } catch { return out; }
   if (!holds.length) return out;
   let anns: DqAnnotation[] = [];
@@ -257,37 +350,65 @@ export async function resolveRouteHolds(deviceId: string): Promise<HoldDecision[
   const shift = maxClockShiftS(anns);
   let dqMark = 0;
   try { dqMark = await DB.syncWatermark(DQ_MARK_SCOPE_ID, deviceId); } catch { dqMark = 0; }
+  let diary: DB.AppEventRow[] | null = null;
   for (const h of holds) {
     // A session still recording is judged when it ends (or, never closed, once no session could still be running).
     if (h.closed_at == null && h.to_s > nowS() - ABANDONED_HOLD_S) continue;
     try {
       const lo = h.from_s - SESSION_GAP_S, hi = h.to_s + SESSION_GAP_S;
-      // The key spans every board-clock row a live clock shift could move into the window.
-      const key = await evidenceKey(deviceId, lo - shift, hi + shift, anns, cranks);
+      // The key spans every board-clock row a live clock shift could move into the window, and the fixes another phone
+      // stored under the board around it (E48: they can make a route "not this car's", or stop doing so).
+      const key = `${await evidenceKey(deviceId, lo - shift, hi + shift, anns, cranks)}|${await DB.locationStamp(deviceId, lo, hi)}`;
       if (h.verdict === 'not-car' && h.evidence_key === key) continue;       // nothing new to judge
+      const fixes = await DB.listHeldFixes(h.id);
+      if (!fixes.length) continue;
       const ev = await evidenceOver(deviceId, lo - 3600 - shift, hi + 3600 + shift);
-      let v = verdictOn(prepareEvidence(ev.log, ev.hours, anns, deviceId, cranks), h.from_s, h.to_s);
-      // ⚠️ R-FINAL: A RELEASE IS ONE-WAY (copied, then pushed), so it waits for the data-quality detectors to have
-      // judged the window. On a 0.46.x board a power-loss boot stamps charging rows from a stale clock floor, and
-      // they can land in a held window and look like its engine until detectClock places them.
-      if (v === 'car' && dqMark < hi) v = 'pending';
+      let facts: HeldSessionFacts = { drivingFixes: h.driving_fixes, linkedDrivingFixes: h.linked_driving_fixes };
+      if (h.linked_driving_fixes == null) {
+        try { diary ??= await DB.listAppEventsOfDevice(deviceId, DB.APP_EVENT_KEEP_ROWS); } catch { diary = []; }
+        const n = drivingFixesOf(fixes).length;
+        facts = { drivingFixes: n, linkedDrivingFixes: heardFromDiary(h, diary) ? n : 0 };
+      }
+      const j = judgeHeldRoute(prepareEvidence(ev.log, ev.hours, anns, deviceId, cranks), fixes,
+        await othersAround(deviceId, fixes, lo, hi, anns), facts);
+      let v = j.verdict;
+      // ⚠️ R-FINAL: A RELEASE IS ONE-WAY (copied, then pushed), and so is a revocation, so both wait for the
+      // data-quality detectors to have judged the window. On a 0.46.x board a power-loss boot stamps charging rows
+      // from a stale clock floor, and they can land in a held window and look like its engine until detectClock
+      // places them.
+      // E48: a refusal on the log's timing (driving while parked, a mistimed run) waits for them too; "parked
+      // throughout" never did, and another phone's track does not read the log.
+      if ((v === 'car' || h.verdict === 'car' || j.why === 'drove-while-parked' || j.why === 'mistimed') && dqMark < hi) {
+        v = 'pending';
+      }
       const hint = h.reason?.startsWith(LIVE_HINT_PREFIX) ? h.reason.slice(LIVE_HINT_PREFIX.length) : null;
       let d: HoldDecision | null = null;
-      if (v === 'car') {
-        const n = await releaseHold(h.id, deviceId, "the board's log shows the engine running across the route", key);
+      if (h.verdict === 'car') {
+        // Released before E48 on the log's word alone.
+        if (v === 'car') {
+          await DB.rejudgeReleasedRouteHold(h.id, 'car', VERDICT_REASON[j.why]);
+        } else if (v === 'not-car') {
+          const at = nowS();
+          // The refusal first: if it cannot be written the hold stays released and the next pass tries again.
+          await DB.insertRouteRefusal(refusalOf(h, fixes, j, at));
+          if (await DB.rejudgeReleasedRouteHold(h.id, 'not-car', `${REVOKED_PREFIX}${VERDICT_REASON[j.why]}`, at)) {
+            d = { id: h.id, verdict: 'not-car', fixes: h.fixes, revoked: true };
+          }
+        }
+      } else if (v === 'car') {
+        const n = await releaseHold(h.id, deviceId, VERDICT_REASON[j.why], key);
         d = { id: h.id, verdict: 'car', fixes: n };
       } else if (v === 'not-car') {
-        if (await DB.judgeRouteHold(h.id, 'not-car', "the board's log shows the car parked through the whole route", key)
-            && h.verdict !== 'not-car') {
+        if (await DB.judgeRouteHold(h.id, 'not-car', VERDICT_REASON[j.why], key) && h.verdict !== 'not-car') {
           d = { id: h.id, verdict: 'not-car', fixes: h.fixes };
         }
       } else if (h.verdict === 'not-car') {
         // The evidence that made it "not the car's" changed and no longer says so: held again, for the log to decide.
-        if (await DB.judgeRouteHold(h.id, 'pending', "the board's log over the route changed since it was judged", key)) {
+        if (await DB.judgeRouteHold(h.id, 'pending', "the evidence over the route changed since it was judged", key)) {
           d = { id: h.id, verdict: 'pending', fixes: h.fixes };
         }
       }
-      if (d) { out.push(d); noteDecided(deviceId, d, hint); }
+      if (d) { out.push(d); noteDecided(deviceId, d, hint, j); }
     } catch { /* left as it was: the next pass tries again */ }
   }
   return out;

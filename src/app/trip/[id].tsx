@@ -164,12 +164,21 @@ interface DriveView {
   chgTempC: number | null;
   gaps: LinkGap[];
   vehicleName: string;
+  /**
+   * E48: the only route in the drive's window was a phone's that was in another car, refused (routeAttribution
+   * 'another-car'): the map says there is no route, never draws that one, and never says no phone recorded one.
+   */
+  routeRefused: boolean;
 }
 
 const emptyView = (id: string): DriveView => ({
   id, trip: null, points: [], cranks: [], route: [], story: null, bands: null, cal: null,
-  tempNow: null, chgTempC: null, gaps: [], vehicleName: '',
+  tempNow: null, chgTempC: null, gaps: [], vehicleName: '', routeRefused: false,
 });
+
+/** What the map and the Route row say when the drive's only route was another car's (E48). */
+const ROUTE_REFUSED_TEXT = 'No route recorded for this drive';
+const ROUTE_REFUSED_CAPTION = `${ROUTE_REFUSED_TEXT}. A phone's route from this time was another car's, so it is not shown here.`;
 
 /** What a load of the drive read, as the reload check needs it (lib/boardInputs.ts). */
 interface DriveLoad {
@@ -413,10 +422,14 @@ export default function TripScreen() {
       windowKey = await driveWindowKey(deviceId, windows);   // before the two reads, as boardKey
       // E45: only the fixes that are this car's - a phone that left the parked spot in another car is not this drive's
       // start or end (lib/routeHolds attributedLocations; the board's own log decides).
-      const fixes = (await attributedLocations(deviceId, windows.fixes[0], windows.fixes[1], { log })).fixes;
+      const att = await attributedLocations(deviceId, windows.fixes[0], windows.fixes[1], { log });
+      const fixes = att.fixes;
       // The route is matched to the log by TIME, not by index - the two streams
       // run at different rates (see domain/route.ts).
-      next.route = joinRoute(fixes.filter((f) => f.epoch_s >= found.startedAt - 120 && f.epoch_s <= found.endedAt + 120), inTrip);
+      const lo = found.startedAt - 120, hi = found.endedAt + 120;
+      next.route = joinRoute(fixes.filter((f) => f.epoch_s >= lo && f.epoch_s <= hi), inTrip);
+      // E48: another car's route was here and is not shown - say there is no route, not that no phone recorded one.
+      next.routeRefused = next.route.length < 2 && att.excluded.some((x) => x.why === 'another-car' && x.toS >= lo && x.fromS <= hi);
       const first = tripCranks.find((c) => c.seq === found.startCrankSeq) ?? null;
       // LogPoint rows carry volts, so frozenTemp's engine rule applies at the park's edges (B3.4 hand-off).
       // ⚠️ THE CALIBRATION THE DRIVE AND ITS PARK WERE MEASURED UNDER, NOT TODAY'S (B4.2 review): a zero made
@@ -496,7 +509,7 @@ export default function TripScreen() {
       </Screen>
     );
   }
-  const { trip, points, cranks, route, story, bands, cal, tempNow, chgTempC, gaps, vehicleName } = view;
+  const { trip, points, cranks, route, story, bands, cal, tempNow, chgTempC, gaps, vehicleName, routeRefused } = view;
   if (!trip) {
     return (
       <Screen>
@@ -620,7 +633,7 @@ export default function TripScreen() {
          * pins, 300 pt, memoized (DriveMap). Route density is set at capture (lib/tripTracker.ts), untouched here.
          * Edge to edge in its card; its caption is the legend under it, and the caption in full is under Route. */}
         <Card testID="trip-map" style={{ padding: 0, overflow: 'hidden' }}>
-          <DriveMap points={route} starts={startPins} height={300} />
+          <DriveMap points={route} starts={startPins} height={300} emptyText={routeRefused ? ROUTE_REFUSED_CAPTION : undefined} />
           {route.length >= 2 ? (
             <View testID="trip-map-legend" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.lg, paddingHorizontal: space.lg, paddingVertical: space.md }}>
               <Row gap={6}><Swatch color={t.good} /><Caption>Alternator charging</Caption></Row>
@@ -734,7 +747,7 @@ export default function TripScreen() {
          * setting that cuts the route short, in its colour: the map above is missing what it did not record. */}
         <SectionRow testID="trip-route-toggle" title="Route"
           summary={locWords ? locWords.summary
-            : route.length >= 2 ? `${route.length} location fixes` : 'No route recorded'}
+            : route.length >= 2 ? `${route.length} location fixes` : routeRefused ? ROUTE_REFUSED_TEXT : 'No route recorded'}
           summaryColor={locWords ? t.watch : undefined}
           open={isOpen('route')} onToggle={() => toggleSection('route')} />
         {isOpen('route') ? (
@@ -751,7 +764,7 @@ export default function TripScreen() {
           ) : null}
           <Caption>
             {route.length < 2
-              ? 'The route is drawn here when the phone recorded locations during the drive.'
+              ? (routeRefused ? ROUTE_REFUSED_CAPTION : 'The route is drawn here when the phone recorded locations during the drive.')
               : wentNowhere
                 /* !! A DRIVE IS DERIVED FROM THE CURRENT LOG, WHICH CANNOT SEE
                    MOVEMENT. Two minutes of idling in a driveway looks exactly
