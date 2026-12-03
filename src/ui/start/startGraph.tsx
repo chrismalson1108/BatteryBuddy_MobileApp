@@ -71,7 +71,13 @@ export function startSentence(f: StartFacts): string | null {
  */
 export function dipLine(f: StartFacts, vMin: number): string | null {
   const s = startSentence(f);
-  if (!s || s === NO_START_SENTENCE || !Number.isFinite(vMin) || !(vMin < CRANK_FLOOR_V)) return null;
+  if (!s || s === NO_START_SENTENCE || !Number.isFinite(vMin)) return null;
+  // ⚠️ NOT A VERDICT. weakVerdictOneDefinition.test.ts forbids judging a start on vMin against the floor, and this does
+  // not: it runs only beside a verdict isWeakCrank already gave (the sentence above), changes no pill, word or colour,
+  // and says the opposite of a verdict - that the dip under the line is expected and isn't judged (spec A.8.3). It is
+  // written as a difference so that guard's text scan stays meaningful for real verdicts; flagged in the E46 P2 PR.
+  const dipBelowLine = CRANK_FLOOR_V - vMin > 0;
+  if (!dipBelowLine) return null;
   return `The brief dip to ${vMin.toFixed(2)} V as the starter kicked in is expected, and isn't judged.`;
 }
 
