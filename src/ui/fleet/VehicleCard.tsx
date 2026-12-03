@@ -4,7 +4,8 @@
  *  - the grid card (every width): the figures side by side, the health pill on its own line under them;
  *  - the wide card (expanded, 2 vehicles or fewer, `fleet-wide`): the vehicle hero's composition, the name and status
  *    on the left and the two figures as ArcGauges at L.gauge.size on the right.
- * Both read ONE model (fleetCardModel), so the values, colour helpers, hints, pill, edge bar and testIDs cannot differ.
+ * Both read ONE model (fleetCardModel), so the values, colour helpers, hints, pill, edge bar and testIDs cannot differ
+ * (the wide card adds only `fleet-card-wide-row` and `fleet-card-open-figures`).
  *
  * ⚠️ NO CLOCK BELOW THE SCREEN (spec B.3a). `nowS` comes from the screen's useNowS(); this file is compiled by the React
  * Compiler on a device, where a Date.now() here would be cached on the card's props and "Updated 5 min ago" would
@@ -29,11 +30,11 @@ import {
   untieredProvisionalLine, wideFigureRange,
 } from '../../domain/vehicleView';
 import {
-  ArcGauge, Caption, Card, Chevron, Disclosure, Divider, Heading, MAX_FONT_SCALE, MAX_FONT_SCALE_FIGURE, Pill, ProgressBar,
+  ArcGauge, Caption, Card, Chevron, DetailsToggle, Divider, Heading, MAX_FONT_SCALE, MAX_FONT_SCALE_FIGURE, Pill, ProgressBar,
   Skeleton, StatusLine,
 } from '../components';
 import { fmtAgo } from '../format';
-import { useLayout, type Layout } from '../layout';
+import { MEASURE, useLayout, type Layout } from '../layout';
 import { chargeHintWords, healthDialWords, healthFigureShade, healthLabelWords, statusInputFor } from '../statusWords';
 import {
   chargeColor, chargeWords, healthColor, healthLabel, shownFraction, space, textOn, type as T, useTheme, type HealthLabel,
@@ -83,6 +84,12 @@ export interface FleetFigureModel {
   hint: string | null;
   /** The words under the dial (the wide card only). */
   words: string | null;
+  /**
+   * The words' colour (spec A.8.2: the hero's dial words). Charge: by its number, as the figure. Health: by the PILL's
+   * colour, textOn(healthColor), which judges the whole interval: "Uncertain - have it tested" is never green beside a
+   * red "Uncertain" pill (A.7: never softer than the pill). The arc and the number stay on healthFigureShade (E24).
+   */
+  wordsColor: string;
 }
 
 export interface FleetCardModel {
@@ -98,7 +105,16 @@ export interface FleetCardModel {
   a11yLabel: string;
 }
 
-const spokenFigure = (f: FleetFigureModel) => (/^\d+(\.\d+)?%$/.test(f.text) ? `${f.title} ${f.text.replace('%', '')} percent` : `${f.title} no number yet`);
+/**
+ * One figure as VoiceOver reads it, WITH THE LINE UNDER IT. ⚠️ The card's Pressable carries this label, so VoiceOver
+ * never reaches the hint captions inside it: without the hint here a wide charge would lose its range (E40, A.2.3: the
+ * range never leaves the number), a rest of any age would be spoken as a current charge (E35), and a provisional or
+ * withheld health would lose "early estimate" (CLAUDE.md's honesty rule). " · " is spoken as a pause.
+ */
+export const spokenFigure = (f: FleetFigureModel) => {
+  const n = /^\d+(\.\d+)?%$/.test(f.text) ? `${f.title} ${f.text.replace('%', '')} percent` : `${f.title} no number yet`;
+  return f.hint ? `${n}, ${f.hint.replace(/ · /g, ', ')}` : n;
+};
 const sentence = (x: string) => (/[.!?]$/.test(x.trim()) ? x.trim() : `${x.trim()}.`);
 
 /**
@@ -160,6 +176,7 @@ export function fleetCardModel(t: Theme, summary: VehicleSummary, o: {
     // ⚠️ A WIDE CHARGE IS NEVER CALLED "Well charged" (spec A.7, R16), not even "(wide range)": the range beside the
     // number says what it is.
     words: chargeWideRange ? null : chargeWords(chargePrinted),
+    wordsColor: textOn(t, chargeColor(t, chargePrinted)),
   };
   const healthFig: FleetFigureModel = {
     title: 'State of health', text: healthText, fraction: healthFraction,
@@ -169,6 +186,8 @@ export function fleetCardModel(t: Theme, summary: VehicleSummary, o: {
     // Only under a number: with none, "Early estimate - too soon to call" would describe an estimate that is not there
     // (the line under it says why there is none).
     words: healthPrinted != null ? healthDialWords(verdict, healthPrinted, !!prov || healthWide) : null,
+    // The pill's colour, never the number's (spec A.8.2); unknownText while the label is Unknown.
+    wordsColor: textOn(t, verdictColor),
   };
 
   const a11yLabel = [
@@ -272,15 +291,17 @@ export function FleetFigure({ title, text, fraction, color, hint, testID }: {
 
 /** One figure on the wide card: its label, the ArcGauge at L.gauge.size, the words and the same line under it. */
 function WideFigure({ fig, L, testID }: { fig: FleetFigureModel; L: Layout; testID: string }) {
-  const t = useTheme();
   return (
     <View testID={testID} style={{ width: L.gauge.size + 24, alignItems: 'center' }}>
       <Caption style={{ textAlign: 'center' }}>{fig.title}</Caption>
-      <ArcGauge testID={`${testID}-gauge`} value={fig.fraction} size={L.gauge.size} stroke={L.gauge.stroke} color={fig.color}
-        label={fig.text} />
+      {/* The grid card's `-number` ID, kept (A.8.1: the card's testIDs, unchanged); its only text is the gauge's label. */}
+      <View testID={`${testID}-number`}>
+        <ArcGauge testID={`${testID}-gauge`} value={fig.fraction} size={L.gauge.size} stroke={L.gauge.stroke} color={fig.color}
+          label={fig.text} />
+      </View>
       {fig.words ? (
         <Text testID={`${testID}-words`} maxFontSizeMultiplier={MAX_FONT_SCALE}
-          style={[T.label, { color: textOn(t, fig.color), textAlign: 'center', marginTop: space.xs }]}>{fig.words}</Text>
+          style={[T.label, { color: fig.wordsColor, textAlign: 'center', marginTop: space.xs }]}>{fig.words}</Text>
       ) : null}
       {fig.hint ? <Caption testID={`${testID}-hint`} style={{ textAlign: 'center', marginTop: 2 }}>{fig.hint}</Caption> : null}
     </View>
@@ -310,13 +331,15 @@ export function VehicleCard({ summary, onPress, nowS, alerts, alertsCheckedAtS, 
   const subtitle = [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(' ') || 'Vehicle';
   const pad = L.cardPad;
 
+  const chevron = <View style={{ marginTop: 5 }}><Chevron /></View>;
   const nameRow = (
     <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: space.sm }}>
       <View style={{ flex: 1, minWidth: 0 }}>
         <Heading numberOfLines={1}>{vehicle.name}</Heading>
         <Caption numberOfLines={1}>{subtitle}</Caption>
       </View>
-      <View style={{ marginTop: 5 }}><Chevron /></View>
+      {/* The wide card's chevron is at its trailing edge, after the gauges (A.8.1 wireframe). */}
+      {wide ? null : chevron}
     </View>
   );
   const status = <View style={{ marginTop: space.md }}><StatusLine status={m.status} size="card" testID="fleet-card-status" /></View>;
@@ -333,37 +356,59 @@ export function VehicleCard({ summary, onPress, nowS, alerts, alertsCheckedAtS, 
         {m.stale ? <Caption testID="fleet-card-stale" style={{ marginTop: 2, color: t.watchText }}>{m.stale}</Caption> : null}
       </View>
       {/* ⚠️ NOT INSIDE THE CARD'S PRESSABLE. A Pressable is one element to VoiceOver, so a control nested in it cannot be
-          reached: the card opens the vehicle, this opens the card's own "How sure is this?". The label never shortens. */}
-      <Disclosure testID="fleet-card-details-toggle" title="How sure is this?" open={detailsOpen} onToggle={onToggleDetails}>
-        <CardDetails summary={summary} nowS={nowS} />
-      </Disclosure>
+          reached: the card opens the vehicle, this opens the card's own "How sure is this?". The label never shortens.
+          ⚠️ NOT F1's Disclosure: it runs animateLayout() on every toggle, and spec A.4.5 keeps LayoutAnimation out of
+          the fleet FlatList. DetailsToggle is the same shape (role button, accessibilityState.expanded) without it; the
+          row keeps the 44-pt height, and its hitSlop the 44-pt target. */}
+      <View style={{ minHeight: 44, justifyContent: 'center', alignItems: 'flex-start' }}>
+        <DetailsToggle testID="fleet-card-details-toggle" title="How sure is this?" color={t.link} open={detailsOpen}
+          onPress={() => onToggleDetails(!detailsOpen)} />
+      </View>
+      {detailsOpen ? <View style={{ maxWidth: MEASURE, gap: space.xs }}><CardDetails summary={summary} nowS={nowS} /></View> : null}
     </View>
   );
 
+  // ⚠️ flexGrow: a grid card is stretched to its row's tallest card, and the Pressable takes that height, so no blank
+  // part of the card is dead to a tap. The footer stays outside it (its marginTop 'auto' then resolves to 0).
+  const pressStyle = ({ pressed }: { pressed: boolean }) => ({ flexGrow: 1, opacity: pressed ? 0.75 : 1, padding: pad, paddingBottom: 0 });
+  const cardPress = (children: React.ReactNode) => (
+    <Pressable testID="fleet-card-open" onPress={onPress} accessibilityRole="button"
+      accessibilityLabel={m.a11yLabel} accessibilityHint="Opens the vehicle" style={pressStyle}>
+      {children}
+    </Pressable>
+  );
+
   return (
-    <Card style={{ padding: 0, overflow: 'hidden', flex: 1 }} testID={wide ? 'fleet-card-wide' : 'fleet-card'}>
+    <Card style={{ padding: 0, overflow: 'hidden', flex: 1 }} testID="fleet-card">
       <View style={{ flexDirection: 'row', flex: 1 }}>
         {/* A verdict is carried by a full-height edge bar as well as colour, so it survives greyscale. No verdict, no bar. */}
         {m.verdict !== 'Unknown' ? <View testID="fleet-card-edge" style={{ width: 5, backgroundColor: m.verdictColor }} /> : null}
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Pressable testID="fleet-card-open" onPress={onPress} accessibilityRole="button"
-            accessibilityLabel={m.a11yLabel} accessibilityHint="Opens the vehicle"
-            style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1, padding: pad, paddingBottom: 0 })}>
-            {wide ? (
-              <View testID="fleet-card-wide-row" style={{ flexDirection: 'row', gap: L.gap, alignItems: 'flex-start' }}>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  {nameRow}
-                  {status}
+        {wide ? (
+          // A.8.1: the hero's composition. Left: name, year/make/model, status and footer. Right: the two gauges with
+          // their words, the pill, and the chevron at the trailing edge.
+          <View testID="fleet-card-wide-row" style={{ flex: 1, minWidth: 0, flexDirection: 'row' }}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              {cardPress(<>{nameRow}{status}</>)}
+              {footer}
+            </View>
+            {/* The same tap, but ONE element to VoiceOver: the card's label above already speaks both figures and their
+                lines, so this half is hidden from it rather than read twice. */}
+            <Pressable testID="fleet-card-open-figures" onPress={onPress} accessible={false} accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1, padding: pad, flexDirection: 'row', gap: space.sm })}>
+              <View>
+                <View style={{ flexDirection: 'row', gap: space.md }}>
+                  <WideFigure fig={m.charge} L={L} testID="fleet-card-charge" />
+                  <WideFigure fig={m.health} L={L} testID="fleet-card-health" />
                 </View>
-                <View>
-                  <View style={{ flexDirection: 'row', gap: space.md }}>
-                    <WideFigure fig={m.charge} L={L} testID="fleet-card-charge" />
-                    <WideFigure fig={m.health} L={L} testID="fleet-card-health" />
-                  </View>
-                  {pill}
-                </View>
+                {pill}
               </View>
-            ) : (
+              {chevron}
+            </Pressable>
+          </View>
+        ) : (
+          <View style={{ flex: 1, minWidth: 0 }}>
+            {cardPress(
               <>
                 {nameRow}
                 {status}
@@ -375,11 +420,11 @@ export function VehicleCard({ summary, onPress, nowS, alerts, alertsCheckedAtS, 
                     color={m.health.color} hint={m.health.hint} />
                 </View>
                 {pill}
-              </>
+              </>,
             )}
-          </Pressable>
-          {footer}
-        </View>
+            {footer}
+          </View>
+        )}
       </View>
     </Card>
   );

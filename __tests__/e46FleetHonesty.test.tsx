@@ -11,6 +11,9 @@
  *  - A charge figure past the Rough bar prints its range beside its number (E40) at all five widths.
  *  - No tier word at Glance; the tier is reachable after opening (E25). No "≈" anywhere (E15).
  *  - Good health and a full charge is green (R14); an info alert changes nothing; a warn alert makes it "Check soon".
+ *  - The wide card's health words take the PILL's colour (A.8.2), never the number's: "Uncertain - have it tested" is
+ *    never green.
+ *  - VoiceOver hears every figure WITH its line: the charge's range or rest age, the health's "early estimate".
  *
  * SYNTHETIC summaries on the fixture store (the health figures are computeSoh over constructed starts, as screens.smoke
  * builds them); the real-row cases of the status model are batteryStatus.test.ts's.
@@ -58,7 +61,7 @@ jest.mock('react-native-safe-area-context', () => require('react-native-safe-are
 import * as SE from '../src/domain/sohEstimation';
 import { gaugeView } from '../src/domain/vehicleView';
 import { layoutFor } from '../src/ui/layout';
-import { lightTheme as t } from '../src/ui/theme';
+import { healthColor, lightTheme as t, textOn } from '../src/ui/theme';
 import { FIX, fixtureStore, resetFixture } from '../test-utils/storeFixture';
 import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 import { QA_WIDTHS, setWindow } from '../test-utils/window';
@@ -107,7 +110,8 @@ async function cardAt(w: number, over: Partial<VehicleSummary>, extra: Record<st
   await settle();
   const closed = flatText(tree!);
   const wide = layoutFor(w, HEIGHT[w]).sizeClass === 'expanded';
-  expect(host(tree!, wide ? 'fleet-card-wide' : 'fleet-card')).toHaveLength(1);
+  expect(host(tree!, 'fleet-card')).toHaveLength(1);
+  expect(host(tree!, 'fleet-card-wide-row')).toHaveLength(wide ? 1 : 0);
   return {
     tree: tree!, closed, wide,
     open: async () => { await openVehicleDisclosures(tree!); await settle(); return flatText(tree!); },
@@ -242,6 +246,10 @@ describe.each(QA_WIDTHS.map((w) => [w]))('at %i pt', (w) => {
     expect(c.closed).toMatch(new RegExp(`State of charge ${fig}( [^ ]+){0,6} ${hint.split(' · ')[0]}`));
     expect(c.closed).not.toContain('Well charged');
     expect(c.closed).not.toContain('≈');
+    // VoiceOver reads the card's label, not the captions inside it: the range is in the label too (E40, A.2.3).
+    const label = c.tree.root.findAll((n) => n.props?.testID === 'fleet-card-open' && typeof n.props?.onPress === 'function')[0]
+      .props.accessibilityLabel as string;
+    expect(label).toContain(`State of charge ${fig.replace('%', '')} percent, ${hint.split(' · ')[0]}`);
   });
 
   it('good health and a full charge is green (R14) with the "Healthy" pill and the edge bar; an info alert changes nothing; a warn makes it "Check soon"', async () => {
@@ -284,12 +292,40 @@ describe.each(QA_WIDTHS.map((w) => [w]))('at %i pt', (w) => {
     const open = c.tree.root.findAll((n) => n.props?.testID === 'fleet-card-open' && typeof n.props?.onPress === 'function')[0];
     expect(open.props.accessibilityRole).toBe('button');
     expect(open.props.accessibilityHint).toBe('Opens the vehicle');
+    // Each figure WITH the line under it (CLAUDE.md's honesty rule): the label replaces the captions for VoiceOver, so a
+    // 15-h-old rest is never spoken as a present charge, and a provisional health keeps "early estimate".
     expect(open.props.accessibilityLabel).toMatch(new RegExp(
-      `^${FIX.vehicleName}\\. Still learning this battery's health\\. Early estimate only so far\\. State of charge \\d+ percent\\. State of health 80 percent\\. Updated .+\\.$`));
+      `^${FIX.vehicleName}\\. Still learning this battery's health\\. Early estimate only so far\\. State of charge \\d+ percent, last rest, 15 h ago, has been driven since\\. State of health 80 percent, early estimate\\. Updated .+\\.$`));
     // "How sure is this?" is NOT inside it (a control nested in a Pressable cannot be reached by VoiceOver).
     expect(open.findAll((n) => n.props?.testID === 'fleet-card-details-toggle')).toHaveLength(0);
     await act(async () => { open.props.onPress(); });
     expect(require('expo-router').__router.push).toHaveBeenCalledWith(`/vehicle/${FIX.vehicleId}`);
+  });
+
+  it('VoiceOver: a 3-day-old rest is spoken with its age, as it is printed', async () => {
+    const nowS = NOW();
+    const c = await cardAt(w, {
+      ...fullCharge(), soh: sohAt(1.0, nowS - 3600), sohProvisional: null,
+      lastRest: { epochS: nowS - 3 * 86400, volts: 12.78, tempC: 21, tempValid: true, restedS: 12 * 3600, drivenSince: true, excluded: null } as any,
+    });
+    const hint = textOf(host(c.tree, 'fleet-card-charge-hint')[0].props.children);
+    expect(hint).toContain('last rest, 3 days ago');
+    const label = c.tree.root.findAll((n) => n.props?.testID === 'fleet-card-open' && typeof n.props?.onPress === 'function')[0]
+      .props.accessibilityLabel as string;
+    expect(label).toMatch(/State of charge \d+ percent, last rest, 3 days ago/);
+  });
+});
+
+describe.each([[1032], [1376]])('the wide card at %i pt: the health words take the pill\'s colour (A.8.2)', (w) => {
+  it.each([[0.75], [0.8], [0.7]])('health %f: words in textOn(healthColor(q)), never goodText', async (h) => {
+    const soh = sohAt(h, NOW() - 3600);
+    const c = await cardAt(w, { ...fullCharge(), soh, sohProvisional: null });
+    expect(c.wide).toBe(true);
+    const words = host(c.tree, 'fleet-card-health-words')[0];
+    expect(words).toBeDefined();
+    const color = flat(words.props.style).color;
+    expect([h, color]).toEqual([h, textOn(t, healthColor(t, soh.q))]);
+    expect(color).not.toBe(t.goodText);
   });
 });
 

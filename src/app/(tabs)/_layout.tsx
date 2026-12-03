@@ -66,6 +66,9 @@ export default function TabsLayout() {
         headerStyle: { backgroundColor: t.surface },
         headerTintColor: t.text,
         headerTitleStyle: { fontWeight: '700' },
+        // iOS navigation titles do not grow with Dynamic Type; at accessibility sizes "My vehicles" was clipped to "My
+        // vehicl" over the cards (seen on a 390-pt simulator, AX3XL). The content below scales; the tab labels already opt out.
+        headerTitleAllowFontScaling: false,
         tabBarStyle: { backgroundColor: t.surface, borderTopColor: t.border, paddingHorizontal: sidePad },
         tabBarLabelPosition: L.tabBar.labelPosition,
         // The brand green as TEXT (goodText), which passes 4.5:1; the fill green does not.

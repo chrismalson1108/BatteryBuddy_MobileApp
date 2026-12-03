@@ -145,52 +145,56 @@ export default function FleetScreen() {
 
   return (
     <Screen>
-      <FlatList
-        key={`cols${n}`}
-        testID={wide ? 'fleet-wide' : 'fleet-list'}
-        data={fleet}
-        numColumns={n}
-        columnWrapperStyle={n > 1 ? { gap: L.gap, alignItems: 'stretch' } : undefined}
-        keyExtractor={(v) => v.vehicle.id}
-        extraData={[openCards, nowS, L, openAlerts, alertsCheckedAtS]}
-        contentContainerStyle={[contentStyle(L, 'dashboard'), { paddingTop: L.pad, paddingBottom: insets.bottom + 90, gap: L.gap }]}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={t.textDim} />}
-        ListHeaderComponent={
-          <View style={{ gap: space.sm }}>
-          {startupCard}
-          {/* The data track's slot (spec C.3, C.9): the update-pending notice, first after the startup card. It renders
-              nothing unless an update is waiting. */}
-          <UpdatePendingNotice />
-          {/* F1: a first launch (no cached fleet) waits for the refresh; say so, over two skeleton cards. */}
-          {!ready && !startupCard ? <Caption>Loading your vehicles…</Caption> : null}
-          {cacheLine ? (
-            <Caption style={{ color: fleetRefreshError ? t.watchText : t.textDim }}>{cacheLine}</Caption>
-          ) : null}
-          <AttentionBanner counts={attention} onPress={() => router.push('/alerts')} />
-          </View>
-        }
-        ListEmptyComponent={!ready && !startupCard ? <FleetSkeletons /> : null}
-        renderItem={({ item }) => (
-          <View style={{ width: cellWidth ?? '100%' }}>
-            <VehicleCard
-              summary={item}
-              onPress={() => router.push(`/vehicle/${item.vehicle.id}`)}
-              nowS={nowS}
-              alerts={openAlerts}
-              alertsCheckedAtS={alertsCheckedAtS}
-              wide={wide}
-              detailsOpen={openCards.has(item.vehicle.id)}
-              onToggleDetails={(open) => toggleCard(item.vehicle.id, open)}
-            />
-          </View>
-        )}
-        ListFooterComponent={
-          <View style={{ marginTop: space.lg, alignItems: 'center' }}>
-            <Button testID="fleet-add-monitor" label="Add a monitor" variant="secondary" fullWidth={false}
-              style={{ alignSelf: 'center', width: '100%' }} onPress={() => router.push('/connect')} />
-          </View>
-        }
-      />
+      {/* `fleet-wide` marks the wide shape on a wrapper that is ALWAYS there (only its testID changes, as Columns does),
+          so the list keeps its own `fleet-list` at every width (spec D.1: every 390 testID at every width). */}
+      <View style={{ flex: 1 }} testID={wide ? 'fleet-wide' : undefined}>
+        <FlatList
+          key={`cols${n}`}
+          testID="fleet-list"
+          data={fleet}
+          numColumns={n}
+          columnWrapperStyle={n > 1 ? { gap: L.gap, alignItems: 'stretch' } : undefined}
+          keyExtractor={(v) => v.vehicle.id}
+          extraData={[openCards, nowS, L, openAlerts, alertsCheckedAtS]}
+          contentContainerStyle={[contentStyle(L, 'dashboard'), { paddingTop: L.pad, paddingBottom: insets.bottom + 90, gap: L.gap }]}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={t.textDim} />}
+          ListHeaderComponent={
+            <View style={{ gap: space.sm }}>
+            {startupCard}
+            {/* The data track's slot (spec C.3, C.9): the update-pending notice, first after the startup card. It renders
+                nothing unless an update is waiting. */}
+            <UpdatePendingNotice />
+            {/* F1: a first launch (no cached fleet) waits for the refresh; say so, over two skeleton cards. */}
+            {!ready && !startupCard ? <Caption>Loading your vehicles…</Caption> : null}
+            {cacheLine ? (
+              <Caption style={{ color: fleetRefreshError ? t.watchText : t.textDim }}>{cacheLine}</Caption>
+            ) : null}
+            <AttentionBanner counts={attention} onPress={() => router.push('/alerts')} />
+            </View>
+          }
+          ListEmptyComponent={!ready && !startupCard ? <FleetSkeletons /> : null}
+          renderItem={({ item }) => (
+            <View style={{ width: cellWidth ?? '100%' }}>
+              <VehicleCard
+                summary={item}
+                onPress={() => router.push(`/vehicle/${item.vehicle.id}`)}
+                nowS={nowS}
+                alerts={openAlerts}
+                alertsCheckedAtS={alertsCheckedAtS}
+                wide={wide}
+                detailsOpen={openCards.has(item.vehicle.id)}
+                onToggleDetails={(open) => toggleCard(item.vehicle.id, open)}
+              />
+            </View>
+          )}
+          ListFooterComponent={
+            <View style={{ marginTop: space.lg, alignItems: 'center' }}>
+              <Button testID="fleet-add-monitor" label="Add a monitor" variant="secondary" fullWidth={false}
+                style={{ alignSelf: 'center', width: '100%' }} onPress={() => router.push('/connect')} />
+            </View>
+          }
+        />
+      </View>
     </Screen>
   );
 }
