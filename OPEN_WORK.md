@@ -19,6 +19,21 @@ section Z for the current state.
 
 ---
 
+## E49. Asked for by Chris, 2026-12-03 (about 11:30 CST): rename a vehicle in the app. QUEUED, after E46
+
+"When youre done with everything, can you add the ability to change the name of a vehicle in the mobile app"
+
+**Known at the start:**
+- Phase 1 of E46 found it impossible today: Edit opens Set up battery at the battery step, and the vehicle step is skipped (commission.tsx).
+- The E46 plan split it in two (design-spec §A.8.2 "Edit vehicle details", §C.7 / P5): P5 makes `/commission` with `step: 'vehicle'` an "Edit vehicle" step for an existing vehicle, pre-filled with name, make, model and year, saving through `DB.updateVehicle`; P1a adds the entry in the vehicle screen's Manage.
+- On the release branch, P5's half is built. Nothing opens it: the vehicle screen's Edit still goes to the battery step.
+- The rename writes `vehicles.updated_at`, so the sync carries it. The data-parity fix and the 12-02 server rules (created_at only earlier; archived_at kept) are in place, so a rename cannot disturb the restored dates.
+
+**To do after E46's QA:**
+- add "Edit vehicle details" to Manage;
+- test that a rename reaches My Vehicles, the vehicle screen and the next push;
+- look at it on the simulator.
+
 ## E48. Found by E47's investigation, 2026-12-02: another car's route filed under the Corolla. IN PROGRESS
 
 **What happened:** on 12-02, Chris's phone had the Corolla's parking-spot geofence armed. It left in a DIFFERENT car at 19:50Z, drove west, and stood still from 20:16. Its held route (`1c8f5733ce4a:1796241001`, 19:50:01-20:22:01, `driven_while_linked=false engine_heard=false`) was released as the Corolla's at 20:43:23 (`trip.route_kept`), because the Corolla's board log showed the engine running in that window.
