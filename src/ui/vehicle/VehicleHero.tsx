@@ -7,7 +7,9 @@
  *
  * ⚠️ ONE ELEMENT TREE AT EVERY WIDTH. At L.heroRow the status block and the dials sit in one row; below it they stack.
  * Only styles and the outer testID change (`vehicle-hero-row` while it is a row), so an open "How sure is this?"
- * survives a resize across the breakpoint.
+ * survives a resize across the breakpoint. The one thing that moves is the stateless toggle: at L.heroRow it is the
+ * last line of the status column (the A.8.2 expanded wireframe, and A.3.2's 340-pt hero budget), below it the line
+ * under the dials. Its open state is the screen's, and the details keep their slot, so nothing is lost on a resize.
  *
  * Takes everything as props and reads no store and no clock: the screen derives the figures, as before.
  */
@@ -36,7 +38,7 @@ export interface HealthDial {
 }
 
 export function VehicleHero({
-  L, t, status, updatedText, note, onNote, connection, charge, health, detailsOpen, onToggleDetails, details,
+  L, t, status, updatedText, note, onNote, flag, connection, charge, health, detailsOpen, onToggleDetails, details,
 }: {
   L: Layout; t: Theme;
   status: BatteryStatus;
@@ -44,6 +46,8 @@ export function VehicleHero({
   /** "Note: {headline}" for the newest open info alert; it never changes the tone. */
   note: string | null;
   onNote: () => void;
+  /** A calm inline line under the status (the sharp resistance rise, RinRiseLine), or null. */
+  flag?: React.ReactNode;
   /** The connection row and what renders under it (sync progress, the stale-sync line, the cache line). */
   connection: React.ReactNode;
   charge: ChargeDial;
@@ -56,6 +60,13 @@ export function VehicleHero({
   const size = L.gauge.size;
   const colW = size + 24;
   const capStyle = { textAlign: 'center' as const, maxWidth: colW, marginTop: 2 };
+  const toggle = (
+    <View style={{ alignItems: 'flex-start' }}>
+      <View style={{ minHeight: 44, justifyContent: 'center' }}>
+        <DetailsToggle testID="vehicle-gauge-details-toggle" title="How sure is this?" color={t.link} open={detailsOpen} onPress={onToggleDetails} />
+      </View>
+    </View>
+  );
   const dialCol = row ? { alignItems: 'center' as const, width: colW } : { alignItems: 'center' as const, flex: 1, minWidth: 0 };
   return (
     <Card testID="vehicle-hero">
@@ -70,7 +81,9 @@ export function VehicleHero({
               <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.subhead, { color: t.text, flex: 1 }]}>{`Note: ${note} ›`}</Text>
             </Pressable>
           ) : null}
+          {flag ?? null}
           {connection}
+          {row ? toggle : null}
         </View>
         <View style={row
           ? { flexDirection: 'row', alignItems: 'flex-start', gap: space.md }
@@ -113,11 +126,7 @@ export function VehicleHero({
           </View>
         </View>
       </View>
-      <View style={{ marginTop: space.sm, alignItems: 'flex-start' }}>
-        <View style={{ minHeight: 44, justifyContent: 'center' }}>
-          <DetailsToggle testID="vehicle-gauge-details-toggle" title="How sure is this?" color={t.link} open={detailsOpen} onPress={onToggleDetails} />
-        </View>
-      </View>
+      {row ? null : <View style={{ marginTop: space.sm }}>{toggle}</View>}
       {detailsOpen ? details : null}
     </Card>
   );

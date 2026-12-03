@@ -11,10 +11,11 @@
  *    anywhere (E15) and no health range at all (E21);
  *  - the live current is never printed without its ±, and while the channel is not zeroed a plain line says how far off
  *    it can be, with the verbatim caveat one tap away;
- *  - a NO_START start is "No start", never "Normal";
+ *  - a NO_START start is "No start", never "Normal", and a partly recorded one says both, in red;
  *  - with the wear trend at the line, Technical details says so verbatim while closed;
+ *  - a live frame is a reading: the status never says "No recent readings" beside a Live chip;
  *  - no Pressable in the hero disconnects the monitor; Disconnect does, only after its confirmation;
- *  - each Bluetooth error has its row.
+ *  - each Bluetooth error has its row, and a generic failure is said only about this row's own attempt.
  *
  * These render the real screen on the fixture store (test-utils/storeFixture) with summaries built from the real
  * domain functions (computeSoh, provisionalSoh); the statuses come from the screen, not from batteryStatus directly.
@@ -346,20 +347,61 @@ describe.each(QA_WIDTHS)('at %i pt', (W) => {
     await press(tree, 'vehicle-live-about-toggle');
     expect(under(byId(tree, 'vehicle-live'))).toContain('has never been zeroed');
   });
-});
 
-/* ------------------------------------------------------------------ once (width-independent behaviour) */
+  it('a live frame is a reading: never "No recent readings" beside a Live chip; "Updated just now"', async () => {
+    const nowS = NOW_S();
+    const computed = sohAt(0.97, nowS - 86400);
+    const soh = { ...computed, q: { ...computed.q!, tier: 'estimated' as const, value: 95, lo: 90, hi: 99 } };
+    expect(healthLabel(soh.q)).toBe('Good');
+    const stale = { soh, sohProvisional: null, lastSample: { epoch_s: nowS - 2 * 86400, volts: 12.62, amps: -0.03, temp_c: 18, soc: null } as any };
+    // Control: the same car with no link is R13, so the case below is the one the live frame changes.
+    offline();
+    withSummary(stale);
+    let tree = await render(W);
+    expect(textById(tree, 'vehicle-status-headline')).toBe('No recent readings');
+    // Live (the fixture's frame, received now): the stored newest reading is two days old, the monitor is streaming.
+    await act(async () => { resetFixture(); withSummary(stale); });
+    tree = await render(W);
+    expect(textById(tree, 'vehicle-connection-chip')).toBe('Live');
+    expect(textById(tree, 'vehicle-status-headline')).not.toBe('No recent readings');
+    expect(flat(textOf(tree.toJSON()))).not.toContain('Last data 2 days ago');
+    expect(textById(tree, 'vehicle-status-updated')).toBe('Updated just now');
+    // The hero's "Updated" and "Why this status" read the same age in the same format (fmtAgo, spec B.4).
+    await press(tree, 'vehicle-gauge-details-toggle');
+    expect(under(byId(tree, 'vehicle-status-why'))).toContain('Updated just now');
+  });
 
-describe('Technical details, closed', () => {
+  it('a live frame with no voltage measures nothing: old data stays old', async () => {
+    const nowS = NOW_S();
+    const computed = sohAt(0.97, nowS - 86400);
+    const soh = { ...computed, q: { ...computed.q!, tier: 'estimated' as const, value: 95, lo: 90, hi: 99 } };
+    withSummary({ soh, sohProvisional: null, lastSample: { epoch_s: nowS - 2 * 86400, volts: 12.62, amps: -0.03, temp_c: 18, soc: null } as any });
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ volts: null, amps: null }) });
+    const tree = await render(W);
+    expect(textById(tree, 'vehicle-connection-chip')).toBe('Live');
+    expect(textById(tree, 'vehicle-status-updated')).toBe('Updated 2 days ago');
+  });
+
+  it('live, with no label on the monitor: "Live from the monitor", never its hardware ID', async () => {
+    const tree = await render(W);
+    const row = under(byId(tree, 'vehicle-connection'));
+    expect(row).toContain('Live from the monitor');
+    expect(row).not.toContain(FIX.deviceId);
+  });
+
+  /* ---------------------------------------------------------------- Technical details, closed */
+
   it('with the wear trend at the line, its summary is the wear heading verbatim, in watchText', async () => {
     const soh = sohAt(0.70, NOW_S() - 3600);
     withSummary({ soh, wear: { status: 'published', monthsLo: -1, monthsHi: 3, monthsMid: 1, atThresholdNow: true, segment: 'C' } as any });
-    const tree = await render(390);
+    const tree = await render(W);
     const row = tree.root.findAll((n) => n.props?.testID === 'vehicle-technical-toggle' && typeof n.props?.summary === 'string')[0];
     expect(row.props.summary).toBe('May already be at the replacement threshold - no date can be given yet');
     expect(row.props.summaryColor).toBe(lightTheme.watchText);
   });
 });
+
+/* ------------------------------------------------------------------ once (width-independent behaviour) */
 
 describe('no accidental disconnect (spec A.10)', () => {
   it('pressing every Pressable in the hero while live never disconnects; Disconnect does only after its destructive button', async () => {
@@ -401,12 +443,65 @@ describe('no accidental disconnect (spec A.10)', () => {
 });
 
 describe('connection errors (lastError) each have their row', () => {
+  // The adapter-level reasons, true of every vehicle: they speak without any press.
   const cases: [string, string, string | null, string | null][] = [
     ['Bluetooth is turned off', 'Bluetooth is off', null, 'Turn on Bluetooth in Control Center to connect.'],
     ['Bluetooth permission denied', 'Bluetooth not allowed', 'Open Settings', 'BatteryBuddy needs Bluetooth to read the monitor.'],
-    ['Connection timed out after 15 s', "Couldn't connect", 'Try again', 'The monitor may be out of range, or connected to another phone or iPad.'],
+    ['Bluetooth is not available on this device', 'No Bluetooth', null, "This device can't use Bluetooth, so it can't read the monitor."],
     ['', 'Not connected', 'Connect', null],
   ];
+  /** Press this row's Connect, as the user does, so a generic failure is about this row's own attempt. */
+  const pressConnect = async (tree: ReactTestRenderer) => {
+    const connect = tree.root.findAll((n) => n.props?.testID === 'vehicle-connection-action' && typeof n.props?.onPress === 'function')[0];
+    expect(connect.props.label).toBe('Connect');
+    await act(async () => { connect.props.onPress(); });
+    await settle();
+  };
+
+  it('a generic failure is said only after this row\'s own Connect: "Couldn\'t connect" with [Try again]', async () => {
+    offline();
+    fixtureStore.setState({ lastError: 'Connection timed out after 15 s' });
+    const tree = await render(390);
+    // lastError is store-wide: some other board's attempt set it, and nobody tried this monitor.
+    expect(textById(tree, 'vehicle-connection-chip')).toBe('Not connected');
+    expect(under(byId(tree, 'vehicle-connection'))).not.toContain('out of range');
+    // The press alone is not a failure: while the attempt is queued, lastError is still the other board's.
+    const connectTo = fixtureStore.getState().connectTo as jest.Mock;
+    let fail: (e: Error) => void = () => {};
+    connectTo.mockImplementation(() => new Promise((_ok, no) => { fail = no; }));
+    await pressConnect(tree);
+    expect(connectTo).toHaveBeenCalledTimes(1);
+    expect(textById(tree, 'vehicle-connection-chip')).toBe('Not connected');
+    // The attempt this row made failed (connectTo rejects and leaves lastError set): now the row says so.
+    await act(async () => { fail(new Error('Connection timed out after 15 s')); });
+    await settle();
+    expect(textById(tree, 'vehicle-connection-chip')).toBe("Couldn't connect");
+    expect(under(byId(tree, 'vehicle-connection'))).toContain('The monitor may be out of range, or connected to another phone or iPad.');
+    const retry = tree.root.findAll((n) => n.props?.testID === 'vehicle-connection-action' && typeof n.props?.onPress === 'function')[0];
+    expect(retry.props.label).toBe('Try again');
+    expect(flat(textOf(tree.toJSON()))).not.toContain('Connection timed out after 15 s');
+    await act(async () => { retry.props.onPress(); });
+    expect(connectTo).toHaveBeenCalledTimes(2);
+    await act(async () => { fail(new Error('Connection timed out after 15 s')); });
+    await settle();
+    expect(textById(tree, 'vehicle-connection-chip')).toBe("Couldn't connect");
+    // A link forgets it: after it ends, another board's failure is not this monitor's.
+    const { connection, activeDeviceId } = fixtureStore.getState();
+    await act(async () => { fixtureStore.setState({ connection: { phase: 'ready' }, activeDeviceId: FIX.deviceId } as any); });
+    expect(textById(tree, 'vehicle-connection-chip')).toBe('Live');
+    await act(async () => { fixtureStore.setState({ connection, activeDeviceId, lastError: 'Connection timed out after 15 s' } as any); });
+    expect(textById(tree, 'vehicle-connection-chip')).toBe('Not connected');
+  });
+
+  it('a lastError set with no press on this screen reads "Not connected" (another vehicle\'s failed attempt)', async () => {
+    offline();
+    fixtureStore.setState({ lastError: 'Connection timed out after 15 s' });
+    const tree = await render(390);
+    expect(textById(tree, 'vehicle-connection-chip')).toBe('Not connected');
+    const button = tree.root.findAll((n) => n.props?.testID === 'vehicle-connection-action' && typeof n.props?.onPress === 'function')[0];
+    expect(button.props.label).toBe('Connect');
+  });
+
   it.each(cases)('lastError %j -> %s', async (err, chip, action, line) => {
     offline();
     fixtureStore.setState({ lastError: err || null });
@@ -443,19 +538,25 @@ describe('connection errors (lastError) each have their row', () => {
   });
 });
 
-/* ------------------------------------------------------------------ last: it writes a start */
+/* ------------------------------------------------------------------ last: these write starts */
 
-describe('a NO_START start whose isWeakCrank is false', () => {
-  it('reads "No start", never "Normal", in Last start and in its card', async () => {
+const startRow = (tree: ReactTestRenderer) =>
+  tree.root.findAll((n) => n.props?.testID === 'vehicle-cranking-toggle' && typeof n.props?.summary === 'string')[0];
+
+describe('a NO_START start whose isWeakCrank is false (spec C.3, at all five QA widths)', () => {
+  beforeAll(async () => {
     const nowS = NOW_S();
     await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null }, [{
       seq: 500, uptimeMs: 1, epochS: nowS - 60, vRest: 12.6, vMin: 10.9, iPeak: -420, iAtVmin: -410, durationMs: 1500,
       rInt: 0.004, ccaEst: 600, tempC: 18, sampleCount: 3500, flags: CFlag.TEMP_VALID | CFlag.NO_START, bucketMs: 0.256,
       prePoints: 40, vMax: 12.7, iMax: 0, tVminMs: 10, tIpeakMs: 10, tRecoverMs: null, tCatchMs: null,
     }] as any);
+  });
+
+  it.each(QA_WIDTHS)('at %i pt: reads "No start", never "Normal", in Last start and in its card', async (W) => {
     const weak = jest.spyOn(require('../src/domain/crankQuality'), 'isWeakCrank').mockReturnValue(false);
-    const tree = await render(390);
-    const row = tree.root.findAll((n) => n.props?.testID === 'vehicle-cranking-toggle' && typeof n.props?.summary === 'string')[0];
+    const tree = await render(W);
+    const row = startRow(tree);
     expect(row.props.summary).toMatch(/^No start · /);
     expect(row.props.summary).not.toContain('Normal');
     expect(row.props.summary).toContain('dipped to 10.90 V');
@@ -467,5 +568,56 @@ describe('a NO_START start whose isWeakCrank is false', () => {
     expect(labels).toContain('No start');
     expect(labels).not.toContain('Normal');
     expect(flat(textOf(tree.toJSON()))).not.toMatch(/\bNormal\b/);
+  });
+});
+
+describe('a partly recorded start the engine never caught (flags 0xd44e | NO_START), at all five QA widths', () => {
+  beforeAll(async () => {
+    const nowS = NOW_S();
+    // Made-up figures; the flags say it (LOST_LOG2 class 13: the monitor missed most of the draw). Newer than #500.
+    await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null }, [{
+      seq: 501, uptimeMs: 1, epochS: nowS - 30, vRest: 11.5, vMin: 11.4, iPeak: -150, iAtVmin: -150, durationMs: 600,
+      rInt: 0.005, ccaEst: 600, tempC: 18, sampleCount: 2300, flags: 0xd44e | CFlag.NO_START, bucketMs: 0.256,
+      prePoints: 300, vMax: 13.5, iMax: 0, tVminMs: -70, tIpeakMs: -70, tRecoverMs: 60, tCatchMs: null,
+    }] as any);
+  });
+
+  it.each(QA_WIDTHS)('at %i pt: Last start says "Partly recorded · No start", in red, and the card shows both pills', async (W) => {
+    const tree = await render(W);
+    const row = startRow(tree);
+    expect(row.props.summary).toMatch(/^Partly recorded · No start · /);
+    // A partly recorded record's lowest voltage is not the start's dip.
+    expect(row.props.summary).not.toContain('dipped to');
+    expect(row.props.summaryColor).toBe(lightTheme.badText);
+    await press(tree, 'vehicle-cranking-toggle');
+    const labels = tree.root.findAllByType(Pill).map((p) => p.props.label);
+    expect(labels).toEqual(expect.arrayContaining(['Partly recorded', 'No start']));
+    expect(labels).not.toContain('Normal');
+  });
+});
+
+/* ------------------------------------------------------------------ last of all: it writes estimator rows */
+
+describe('a sharp resistance rise (RawFlag.RIN_JUMP): a calm line in the hero, the paragraph one tap away', () => {
+  beforeAll(async () => {
+    const { fakeRawState } = require('../test-utils/fakeTransport') as typeof import('../test-utils/fakeTransport');
+    // ESTIMATORS_RAN | PARK_REST_IS_NET | RIN_JUMP, newer than every row the seed wrote (screens.smoke's withFlags).
+    await DB.recordEstimatorState(FIX.deviceId, fakeRawState({ flags: 0x0b }), NOW_S() + 100_000);
+  });
+
+  it.each(QA_WIDTHS)('at %i pt', async (W) => {
+    const tree = await render(W);
+    const hero = composite(tree, 'vehicle-hero');
+    // In the hero, under the status: no amber card (the delegated decision), and still on the default view (Chris,
+    // 2026-11-04: a warning is not an explanation).
+    const line = hero.findAll((n) => n.props?.testID === 'vehicle-rin-rise')[0];
+    expect(line).toBeDefined();
+    expect(under(line)).toContain('Sharp internal-resistance rise');
+    expect(tree.root.findAll((n) => n.props?.testID === 'vehicle-warnings')).toHaveLength(0);
+    expect(under(line)).not.toContain('more than 20% above');
+    // The paragraph, word for word, behind a toggle openVehicleDisclosures opens (IS_TOGGLE).
+    await press(tree, 'vehicle-rin-rise-about-toggle');
+    expect(under(hero.findAll((n) => n.props?.testID === 'vehicle-rin-rise')[0]))
+      .toContain("The last qualifying start measured internal resistance more than 20% above this battery's own baseline");
   });
 });

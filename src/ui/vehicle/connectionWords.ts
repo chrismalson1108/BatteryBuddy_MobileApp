@@ -11,11 +11,31 @@
  * behind a confirmation.
  */
 
-/** The exact reasons bleTransport throws (waitForPoweredOn) and store.connectTo stores in lastError. */
+/** The exact reasons bleTransport throws (waitForPoweredOn, :196-198 and :1023) and store.connectTo stores in lastError. */
 export const BLUETOOTH_OFF_ERROR = 'Bluetooth is turned off';
 export const BLUETOOTH_DENIED_ERROR = 'Bluetooth permission denied';
+/** The adapter reports Unsupported (an iOS simulator does): no attempt can succeed, so the row offers none. */
+export const BLUETOOTH_UNAVAILABLE_ERROR = 'Bluetooth is not available on this device';
 
-export type ConnectionKind = 'live' | 'connecting' | 'reconnecting' | 'bluetooth-off' | 'bluetooth-denied' | 'failed' | 'idle' | 'no-monitor';
+/** The reasons that are about this phone's Bluetooth, not about one monitor: true for every vehicle on the screen. */
+const ADAPTER_ERRORS: ReadonlySet<string> = new Set([BLUETOOTH_OFF_ERROR, BLUETOOTH_DENIED_ERROR, BLUETOOTH_UNAVAILABLE_ERROR]);
+
+/**
+ * The lastError this vehicle's row may speak of.
+ *
+ * ⚠️ lastError IS ONE STORE-WIDE STRING (store.ts), set by whichever board's attempt failed last, including
+ * autoConnectNearby's walk over every paired monitor. So "Couldn't connect" on a vehicle nobody tried would be false:
+ * a generic failure is shown only once this row's own Connect / Try again has failed (`ownFailed`). The adapter-level
+ * reasons (Bluetooth off, not allowed, not available) are true of every vehicle and always speak.
+ */
+export function rowError(lastError: string | null, ownFailed: boolean): string | null {
+  const err = lastError?.trim() || null;
+  if (err == null) return null;
+  return ADAPTER_ERRORS.has(err) || ownFailed ? err : null;
+}
+
+export type ConnectionKind = 'live' | 'connecting' | 'reconnecting' | 'bluetooth-off' | 'bluetooth-denied' | 'bluetooth-unavailable'
+  | 'failed' | 'idle' | 'no-monitor';
 export type ConnectionAction = 'stop' | 'open-settings' | 'try-again' | 'connect' | 'add-monitor' | null;
 
 export interface ConnectionWords {
@@ -37,10 +57,13 @@ const CONNECTING_PHASES = new Set(['connecting', 'discovering', 'scanning']);
  * only speaks when nothing is connected or connecting: a reason from an attempt that has since succeeded, or is being
  * retried, is not the current state.
  */
-export function connectionWords(o: {
+export interface ConnectionInput {
   isLive: boolean; phase: string; reconnecting: boolean; hasMonitor: boolean; lastError: string | null;
+  /** The monitor's own label, never its hardware ID (that is under Technical details > For testers). */
   monitorLabel: string | null;
-}): ConnectionWords {
+}
+
+export function connectionWords(o: ConnectionInput): ConnectionWords {
   if (o.isLive) {
     return { kind: 'live', chip: 'Live', action: null, actionLabel: null, line: o.monitorLabel ? `Live from ${o.monitorLabel}` : 'Live from the monitor' };
   }
@@ -60,6 +83,12 @@ export function connectionWords(o: {
     return {
       kind: 'bluetooth-denied', chip: 'Bluetooth not allowed', action: 'open-settings', actionLabel: 'Open Settings',
       line: 'BatteryBuddy needs Bluetooth to read the monitor.',
+    };
+  }
+  if (err === BLUETOOTH_UNAVAILABLE_ERROR) {
+    return {
+      kind: 'bluetooth-unavailable', chip: 'No Bluetooth', action: null, actionLabel: null,
+      line: "This device can't use Bluetooth, so it can't read the monitor.",
     };
   }
   if (err) {

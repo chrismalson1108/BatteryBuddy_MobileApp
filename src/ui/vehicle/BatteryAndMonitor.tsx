@@ -28,9 +28,12 @@ export const DISCONNECT_BODY = "Live readings stop, and this device won't reconn
 const installedDay = (s: number) => new Date(s * 1000).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 
 export function BatteryAndMonitor({
-  t, battery, firmware, updateVersion, isLive, nowS, onEdit, onFirmware, onDisconnect,
+  t, battery, firmware, updateVersion, isLive, nowS, onEdit, onFirmware, onDisconnect, atColumnTop = false,
 }: {
   t: Theme;
+  /** It heads the right column of `vehicle-columns` (L.twoColumn): the header's top margin is dropped, so the column
+   *  starts level with Last start instead of one `space.lg` below it. */
+  atColumnTop?: boolean;
   battery: BatteryRowFields | null;
   /** The board's firmware version (the device row), or null. */
   firmware: string | null;
@@ -68,17 +71,23 @@ export function BatteryAndMonitor({
   ) : null;
   return (
     <View testID="vehicle-battery">
-      <SectionHeader title="Battery and monitor" action={(
-        <Button label="Edit" variant="link" fullWidth={false} onPress={onEdit} accessibilityLabel="Edit the battery" />
-      )} />
+      <View style={{ marginTop: atColumnTop ? -space.lg : 0 }}>
+        <SectionHeader title="Battery and monitor" action={(
+          // A 44-pt link button (spec A.8.2): a link Button has no horizontal padding, so "Edit" alone was 28 pt wide.
+          <Button label="Edit" variant="link" fullWidth={false} onPress={onEdit} accessibilityLabel="Edit the battery"
+            style={{ minWidth: 44, justifyContent: 'flex-end' }} />
+        )} />
+      </View>
       <Card>
         {battery ? (
           <>
             <KeyValue k="Type" v={CHEMISTRY_LABEL[(battery.chemistry ?? 0) as Chemistry]} />
-            <KeyValue k="Rated cold cranking amps" v={battery.rated_cca ? `${battery.rated_cca} CCA` : '—'} />
+            {/* The spec's row order (A.8.2): Type, Rated cold cranking amps, Capacity, Brand, Group size. The rating in
+                amps ("550 A"): the row's label already says cold cranking amps, and "CCA" is not a Glance word (A.2.3). */}
+            <KeyValue k="Rated cold cranking amps" v={battery.rated_cca ? `${battery.rated_cca} A` : '—'} />
             <KeyValue k="Capacity" v={battery.rated_ah ? `${battery.rated_ah} Ah` : '—'} />
-            {battery.group_size ? <KeyValue k="Group size" v={battery.group_size} /> : null}
             {battery.brand ? <KeyValue k="Brand" v={battery.brand} /> : null}
+            {battery.group_size ? <KeyValue k="Group size" v={battery.group_size} /> : null}
             <KeyValue k="Installed" v={battery.installed_at ? installedDay(battery.installed_at) : '—'} />
             {battery.installed_at ? (
               <KeyValue k="Age" v={`${((nowS - battery.installed_at) / (365.25 * 86400)).toFixed(1)} years`} />

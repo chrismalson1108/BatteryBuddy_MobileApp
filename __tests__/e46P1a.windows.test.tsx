@@ -61,7 +61,7 @@ jest.mock('expo-sharing', () => ({}));
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 
 import * as DB from '../src/db';
-import { CONTENT_MAX, layoutFor } from '../src/ui/layout';
+import { CONTENT_MAX, layoutFor, MEASURE } from '../src/ui/layout';
 import * as Charts from '../src/ui/charts';
 import { ResistanceChart } from '../src/ui/ResistanceChart';
 import { FIX, fixtureStore, fixtureTelemetry, resetFixture, seedDatabase } from '../test-utils/storeFixture';
@@ -260,6 +260,70 @@ describe('the grid (spec A.3.2)', () => {
   });
 });
 
+describe('prose is held to MEASURE (spec A.3.1, A.8.2, D.1 item 5)', () => {
+  it.each([...QA_WIDTHS, 910])('%i: each "How sure is this?" group, Why this status and the MoreText bodies are at most 560 wide', async (w) => {
+    const tree = await at(w);
+    const details = tree.root.findAll((n) => n.props?.testID === 'vehicle-gauge-details' && typeof n.type === 'string')[0];
+    expect(details).toBeDefined();
+    for (const id of ['vehicle-gauge-details-charge', 'vehicle-gauge-details-health', 'vehicle-status-why']) {
+      const g = details.findAll((n) => n.props?.testID === id && typeof n.type === 'string')[0];
+      expect(g).toBeDefined();
+      expect(flatStyle(g.props.style).maxWidth).toBeLessThanOrEqual(MEASURE);
+    }
+    // Every View in "How sure is this?" that holds prose sits inside one of those, or is itself capped.
+    const capped = (n: any): boolean => {
+      for (let p = n; p && p !== details; p = p.parent) {
+        if (typeof p.type === 'string' && flatStyle(p.props?.style).maxWidth != null && flatStyle(p.props.style).maxWidth <= MEASURE) return true;
+      }
+      return false;
+    };
+    const texts = details.findAll((n) => (n.type as unknown) === 'Text' && n.children.some((c: unknown) => typeof c === 'string' && c.length > 40));
+    expect(texts.length).toBeGreaterThan(0);
+    for (const tx of texts) expect(capped(tx)).toBe(true);
+  });
+});
+
+describe('"How sure is this?" sits in the status column at L.heroRow (spec A.8.2 expanded wireframe, A.3.2 hero budget)', () => {
+  const statusColumnHasToggle = (tree: ReactTestRenderer) => {
+    const status = tree.root.findAll((n) => n.props?.testID === 'vehicle-status' && typeof n.type !== 'string')[0];
+    // The status column is the View holding the status line and the connection row.
+    let col: any = status.parent;
+    while (col && !col.findAll((n: any) => n.props?.testID === 'vehicle-connection').length) col = col.parent;
+    return col.findAll((n: any) => n.props?.testID === 'vehicle-gauge-details-toggle').length > 0;
+  };
+  it.each([1032, 1376])('%i: the toggle is the last line of the status column, beside the dials', async (w) => {
+    const tree = await at(w, { open: false });
+    expect(has(tree, 'vehicle-hero-row')).toBe(true);
+    const row = tree.root.findAll((n) => n.props?.testID === 'vehicle-hero-row' && typeof n.type === 'string')[0];
+    expect(row.findAll((n) => n.props?.testID === 'vehicle-gauge-details-toggle').length).toBeGreaterThan(0);
+    expect(statusColumnHasToggle(tree)).toBe(true);
+  });
+  it.each([390, 834, 910])('%i: below the dials, as before', async (w) => {
+    const tree = await at(w, { open: false });
+    expect(statusColumnHasToggle(tree)).toBe(false);
+    const order = tree.root.findAll((n) => typeof n.props?.testID === 'string').map((n) => n.props.testID as string);
+    expect(order.indexOf('gauge-health')).toBeLessThan(order.indexOf('vehicle-gauge-details-toggle'));
+  });
+});
+
+describe('Battery and monitor', () => {
+  it.each([390, 1032])('%i: "Edit" is at least 44 pt wide; the rating reads in amps; Brand before Group size', async (w) => {
+    fixtureStore.setState({
+      fleet: (fixtureStore.getState().fleet as any[]).map((f) => ({ ...f, battery: { ...f.battery, brand: 'Interstate', group_size: '94R' } })),
+    });
+    const tree = await at(w, { open: false });
+    const edit = tree.root.findAll((n) => n.props?.accessibilityLabel === 'Edit the battery' && typeof n.props?.onPress === 'function')[0];
+    const style = typeof edit.props.style === 'function' ? edit.props.style({ pressed: false }) : edit.props.style;
+    expect(flatStyle(style).minWidth).toBeGreaterThanOrEqual(44);
+    const card = tree.root.findAll((n) => n.props?.testID === 'vehicle-battery' && typeof n.type === 'string')[0];
+    const text = card.findAll((n) => (n.type as unknown) === 'Text').map((n) => n.children.filter((c: unknown) => typeof c === 'string').join('')).join(' | ');
+    expect(text).toMatch(/Rated cold cranking amps \| \d+ A\b/);
+    expect(text).not.toMatch(/\d+ CCA/);
+    expect(text.indexOf('Brand')).toBeLessThan(text.indexOf('Group size'));
+    expect(text.indexOf('Brand')).toBeGreaterThan(text.indexOf('Capacity'));
+  });
+});
+
 describe('render isolation (spec A.8.2 "HistoryCard is React.memo")', () => {
   it('TrendChart renders 0 times across 5 telemetry frames after the first', async () => {
     const spy = jest.spyOn(Charts, 'TrendChart');
@@ -283,6 +347,43 @@ describe('render isolation (spec A.8.2 "HistoryCard is React.memo")', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('744: the 60-s trace buffers the frames in its own component and prints the span it covers', async () => {
+    const t0 = Date.now();
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ volts: 12.6, receivedAt: t0 }) });
+    const tree = await at(744, { open: false });
+    for (let i = 1; i <= 4; i++) {
+      // eslint-disable-next-line no-await-in-loop
+      await act(async () => { fixtureStore.setState({ telemetry: fixtureTelemetry({ volts: 12.6 + (i % 2) / 100, receivedAt: t0 + i * 500 }) }); });
+    }
+    await settle();
+    const caption = tree.root.findAll((n) => n.props?.testID === 'vehicle-live-trace-caption' && typeof n.type === 'string')[0];
+    // 2 s of frames between 12.60 and 12.61 V: a 10 mV wobble says it is one.
+    expect(caption.props.children).toBe('last 2 s of voltage · 12.60–12.61 V');
+  });
+
+  it('390: no trace is drawn; the frames received there are in it when the window grows (spec A.3.1)', async () => {
+    const t0 = Date.now();
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ volts: 12.6, receivedAt: t0 }) });
+    const tree = await at(390, { open: false });
+    await act(async () => { fixtureStore.setState({ telemetry: fixtureTelemetry({ volts: 12.62, receivedAt: t0 + 1000 }) }); });
+    await settle();
+    expect(has(tree, 'vehicle-live')).toBe(true);
+    expect(has(tree, 'vehicle-live-trace')).toBe(false);
+    await act(async () => { setWindow(1032, 1376); });
+    await settle();
+    const caption = tree.root.findAll((n) => n.props?.testID === 'vehicle-live-trace-caption' && typeof n.type === 'string')[0];
+    expect(caption.props.children).toBe('last 1 s of voltage · 12.60–12.62 V');
+  });
+});
+
+describe('vehicle/[id].tsx gains only the three hooks of spec A.8.2', () => {
+  it('LiveCard calls no state or effect hook (the trace buffer lives in LiveTrace)', () => {
+    const src = require('fs').readFileSync(require('path').join(__dirname, '../src/app/vehicle/[id].tsx'), 'utf8') as string;
+    const liveCard = src.slice(src.indexOf('function LiveCard('), src.indexOf('export function CrankCard('));
+    expect(liveCard.length).toBeGreaterThan(0);
+    expect(liveCard).not.toMatch(/\buse(State|Effect|Ref|Memo|Callback|Reducer|LayoutEffect)\(/);
   });
 });
 

@@ -8,22 +8,40 @@
  * ⚠️ "LOOKING FOR THE MONITOR" IS GREY, NOT AMBER. The monitor takes one Bluetooth central at a time, so the device that
  * does not hold the link sees this all day, and it is not a fault.
  */
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Animated, Text, View } from 'react-native';
 
 import { Button, Caption, MAX_FONT_SCALE } from '../components';
 import { usePulse } from '../motion';
 import { space, type as T, useTheme } from '../theme';
-import type { ConnectionAction, ConnectionWords } from './connectionWords';
+import { connectionWords, rowError, type ConnectionAction, type ConnectionInput } from './connectionWords';
 
-export function ConnectionRow({ words, onAction, lastRestart, testID = 'vehicle-connection' }: {
-  words: ConnectionWords;
-  onAction: (action: Exclude<ConnectionAction, null>) => void;
+/**
+ * ⚠️ IT SAYS "COULDN'T CONNECT" ONLY ABOUT ITS OWN ATTEMPT. lastError is store-wide (rowError), so the row remembers
+ * whether the attempt made by its own Connect / Try again FAILED (`ownFailed`: onAction's promise says so). Not merely
+ * that the button was pressed: while the attempt is queued, lastError is still some other board's. A new press, a live
+ * link or leaving the screen forgets it. Until then a generic failure reads "Not connected", as the old banner did;
+ * Bluetooth itself being off, not allowed or not available always speaks.
+ */
+export function ConnectionRow({ input, onAction, lastRestart, testID = 'vehicle-connection' }: {
+  input: ConnectionInput;
+  /** For an attempt to connect, a promise of whether it failed (it never rejects); nothing for the other actions. */
+  onAction: (action: Exclude<ConnectionAction, null>) => Promise<boolean> | void;
   /** A reported fault reset cause, shown while looking for the monitor; null otherwise. */
   lastRestart: string | null;
   testID?: string;
 }) {
   const t = useTheme();
+  const [ownFailed, setOwnFailed] = useState(false);
+  const { isLive } = input;
+  useEffect(() => { if (isLive) setOwnFailed(false); }, [isLive]);
+  const words = connectionWords({ ...input, lastError: rowError(input.lastError, ownFailed) });
+  const act = (a: Exclude<ConnectionAction, null>) => {
+    const attempt = onAction(a);
+    if (!attempt) return;
+    setOwnFailed(false);
+    void attempt.then(setOwnFailed);
+  };
   const live = words.kind === 'live';
   const pulse = usePulse(live);
   const fg = live ? t.goodText : t.unknownText;
@@ -39,7 +57,7 @@ export function ConnectionRow({ words, onAction, lastRestart, testID = 'vehicle-
         </View>
         {action && words.actionLabel ? (
           <Button testID={`${testID}-action`} label={words.actionLabel} variant={action === 'stop' ? 'ghost' : 'secondary'}
-            fullWidth={false} onPress={() => onAction(action)}
+            fullWidth={false} onPress={() => act(action)}
             accessibilityLabel={action === 'stop' ? 'Stop looking for the monitor' : undefined} />
         ) : null}
       </View>
