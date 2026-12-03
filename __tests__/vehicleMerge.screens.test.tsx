@@ -244,7 +244,7 @@ describe('the start history', () => {
     expect(text.indexOf('dipped to 8.10 V')).toBeLessThan(text.indexOf('dipped to 8.40 V'));
   });
 
-  it('offers "Get graph" only on the live board, and a trace on one board does not mark the same seq on another', async () => {
+  it('offers "Download graph" only on the live board, and a trace on one board does not mark the same seq on another', async () => {
     const c = await mergedCar('hist0008');
     await DB.insertCranks(c.dev, { id: c.bid, startEpoch: null }, [crankAt(1, NOW - 20 * H, { vMin: 8.4 })] as any);
     await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 200 * H, { vMin: 8.1 }), crankAt(2, NOW - 201 * H, { vMin: 8.2 })] as any);
@@ -252,12 +252,14 @@ describe('the start history', () => {
     await c.show();
     const count = (t: string, w: string) => t.split(w).length - 1;
     const idle = flat(await mount(React.createElement(R('../src/app/history/[id]'))));
-    expect(count(idle, 'Graph')).toBe(1);
+    // E46 A.9 row 39: "Graph" -> "Start graph saved", "Get graph" -> "Download graph"; the old words are gone too.
+    expect(count(idle, 'Start graph saved')).toBe(1);
+    expect(count(idle, 'Download graph')).toBe(0);
     expect(count(idle, 'Get graph')).toBe(0);
     await c.show();
     fixtureStore.setState({ activeDeviceId: c.dev, connection: { ...fixtureStore.getState().connection, phase: 'ready' }, transport: {} } as any);
     const live = flat(await mount(React.createElement(R('../src/app/history/[id]'))));
-    expect(count(live, 'Get graph')).toBe(1);
+    expect(count(live, 'Download graph')).toBe(1);
   });
 
   it('fails closed when an earlier board\'s marks cannot be read: no chart, no R, as with the live board\'s', async () => {

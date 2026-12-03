@@ -63,7 +63,7 @@ import { contentStyle, MEASURE, useLayout, type Layout } from '../../ui/layout';
 import { fmtAgo } from '../../ui/format';
 import { useNowS } from '../../ui/clock';
 import { batteryStatus } from '../../domain/batteryStatus';
-import { chargeHintWords, healthDialWords, healthFigureShade, parkedWords, statusInputFor } from '../../ui/statusWords';
+import { chargeHintWords, healthDialWords, healthFigureShade, newBatteryDialWords, newBatteryOnRating, parkedWords, statusInputFor } from '../../ui/statusWords';
 import { startVerdict } from '../../ui/startVerdict';
 import { alertHeadline } from '../../ui/alertDisplay';
 import { logError } from '../../lib/eventLog';
@@ -1271,7 +1271,9 @@ export default function VehicleScreen() {
   const healthWhy = noHealthLine ? `${seenStarts} engine start${seenStarts === 1 ? '' : 's'} so far; none could be measured yet` : null;
   // ⚠️ NEVER "Healthy" UNLESS THE LABEL IS Good (spec A.7): the words follow the interval, in the pill's own colour.
   // No estimate at all (no figure, no provisional): no words, as before - the plain line already says why.
-  const healthWords = hq || prov ? healthDialWords(hLabel, healthPrinted01, healthEarly) : null;
+  // A new battery graded on its rating says what its status line says: check the label, never "Wearing".
+  const healthWords = hq || prov
+    ? (newBatteryOnRating(summary, nowS) ? newBatteryDialWords : healthDialWords)(hLabel, healthPrinted01, healthEarly) : null;
   const healthA11y = ['State of health', healthShownText === '—' ? 'no number yet' : healthShownText.replace(/\s*%/g, ' percent'),
     healthWords?.toLowerCase()].filter(Boolean).join(', ');
 

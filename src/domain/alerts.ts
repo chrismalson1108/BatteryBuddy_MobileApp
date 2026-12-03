@@ -724,6 +724,36 @@ function newBatteryRatedDays(basis: string | null | undefined, at: number | null
 }
 
 /**
+ * Is the health figure graded on `basis` about a NEW battery judged against its rating (a recent REPLACEMENT, never a
+ * first setup)? Whole days since it was fitted, or null. ⚠️ THE ONE TEST: evaluateAlerts words its alert by it and the
+ * status line, pill and dial word the same figure by it (ui/statusWords newBatteryOnRating), so a dismissed alert
+ * leaves no "Battery is wearing" behind.
+ */
+export function newBatteryGradedOnRating(o: {
+  basis: string | null | undefined; installedAt: number | null | undefined; replacedRecently: boolean | null | undefined; nowS: number;
+}): number | null {
+  return o.replacedRecently === true ? newBatteryRatedDays(o.basis, o.installedAt ?? null, o.nowS) : null;
+}
+
+/**
+ * The new-battery alert's own title, after "{vehicle}: ". ⚠️ THE TITLE IS THE MARKER, AND IT IS WRITTEN AND READ FROM
+ * HERE ALONE. An alert row keeps its kind, severity, title and body (SQLite and the cloud mirror); a new column would
+ * need a migration on both, and the rows older builds raised would not carry it. So newBatteryWording writes these, and
+ * isNewBatteryRatedAlert reads them back, for the status line, the fleet card, the Alerts tab and a notification alike
+ * (E46 P7: the status line said "Battery is wearing" about a battery fitted days before).
+ */
+const NEW_BATTERY_TITLE: Readonly<Record<'soh_watch' | 'soh_replace', (v: string) => string>> = {
+  soh_watch: (v) => `${v}: new battery reads weaker than its rating`,
+  soh_replace: (v) => `${v}: new battery reads far weaker than its rating`,
+};
+
+/** Was this health alert raised about a NEW battery graded on the rating entered for it (newBatteryWording)? */
+export function isNewBatteryRatedAlert(a: { kind: string; title: string | null | undefined }): boolean {
+  if (a.kind !== 'soh_watch' && a.kind !== 'soh_replace') return false;
+  return (a.title ?? '').endsWith(NEW_BATTERY_TITLE[a.kind](''));
+}
+
+/**
  * E45 (E44: the Camry's new battery, fitted 2026-11-16 18:55Z, raised soh_watch 27 h later at 67.4 % on the rated
  * basis, R_ref = 2.268 / 640 CCA as entered; at derate 0.50 the same resistance reads 88.6 %). The SAME alert, same
  * kind and severity, raised by the same rules - never suppressed - but it no longer tells the owner to plan a
@@ -742,7 +772,7 @@ function newBatteryWording(v: string, c: Candidate, days: number, ratedCca: numb
     .replace(' Below the point where a cold morning is likely to leave you stranded.', '');
   return {
     ...c,
-    title: c.kind === 'soh_replace' ? `${v}: new battery reads far weaker than its rating` : `${v}: new battery reads weaker than its rating`,
+    title: NEW_BATTERY_TITLE[c.kind === 'soh_replace' ? 'soh_replace' : 'soh_watch'](v),
     body: `${body} This battery was fitted ${fitted}, replacing the previous one, and this figure grades it against the resistance `
       + `its CCA rating implies${ref}, not against a measurement of this battery when new. On a battery this new, a reading this low `
       + 'most likely means that rated reference disagrees with this battery\'s measurement: check the CCA rating printed on '
@@ -984,7 +1014,7 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   const health = (c: Candidate, basis: string | null | undefined) => {
     // Review S1: a recent install date alone is not a new battery (the commissioning picker defaults to today):
     // only a replacement (a predecessor removed near this install) takes the new-battery wording.
-    const nb = ctx.replacedRecently === true ? newBatteryRatedDays(basis, ctx.installedAt, now) : null;
+    const nb = newBatteryGradedOnRating({ basis, installedAt: ctx.installedAt, replacedRecently: ctx.replacedRecently, nowS: now });
     return nb != null ? newBatteryWording(v, c, nb, ctx.ratedCca ?? null, ctx.chemistry ?? null) : c;
   };
   const legacyBasis = lgFig?.ratingAssumed ? null : ctx.soh?.legacy?.basis;

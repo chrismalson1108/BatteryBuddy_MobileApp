@@ -14,6 +14,7 @@ import { loadRestsQualified } from '../../lib/restsData';
 import { hoursAfterStopText, restChargeHint, restChargeText, restTierPill } from '../../ui/restTier';
 import { Body, Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader, MoreText } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
+import { trendSummary } from '../../ui/chartA11y';
 import { space, type as T, useTheme } from '../../ui/theme';
 import { contentStyle, useLayout } from '../../ui/layout';
 import { MeasuredWidth } from '../../ui/measure';
@@ -160,7 +161,12 @@ export default function RestsScreen() {
                   {(w) => (
                     <TrendChart testID="rests-chart" data={trend} width={w} height={L.chart.trend} color={t.good} unit="V"
                       axisFont={L.chart.tickFont} labelFont={L.chart.labelFont} dateTicks="auto" minTickSpacing={L.chart.minTickSpacing}
-                      readout="top" interactive />
+                      readout="top" interactive
+                      // VoiceOver reads the plotted series (spec A.5): without a label the plot fell back to "Tap a point
+                      // to see whose it is", and this chart is one series of one car's resting voltages.
+                      accessibilityLabel={trendSummary({
+                        title: 'Resting voltage', unit: 'V', points: trend.map((p) => ({ t: p.t, v: p.v })), seriesName: 'The reading that counted',
+                      })} />
                   )}
                 </MeasuredWidth>
               </Card>

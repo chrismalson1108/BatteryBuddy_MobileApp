@@ -184,11 +184,42 @@ describe('no clock read inside a memo-guarded block of compiled code', () => {
     expect(files).toContain('src/ui/charts.tsx');
   });
 
-  it('finds the known AlertsScreen cache, so the method still sees what it is for', () => {
+  it('still finds the AlertsScreen cache it was written for: the call as it stood at 3f57e5b is flagged, as it is now is not', () => {
     // If the compiler or this scan changes so that it no longer sees this, every other pass below means nothing.
-    if (EXPECTED_FAILURES.includes('src/app/(tabs)/alerts.tsx')) {
-      expect((findings.get('src/app/(tabs)/alerts.tsx') ?? []).map((r) => r.text).join('\n')).toMatch(/Date\.now\(\)/);
+    // ⚠️ THE BUG IS WRITTEN OUT HERE, NOT LOOKED UP IN EXPECTED_FAILURES (P7). It was asserted only while alerts.tsx was on
+    // that list, so once P4 fixed the screen this test asserted nothing. Nor can it be put back into today's screen: the
+    // compiler skips AlertsScreen whole ("TryStatement with a finalizer"), so nothing there is cached either way; if that
+    // ever changes, 'has exactly the expected failures' reads it like every other screen.
+    const screen = (clock: string) => [
+      "import { useState } from 'react';",
+      "import { Text } from 'react-native';",
+      "import { useApp } from './store';",
+      "import { useNowS } from './clock';",
+      "import { alertsEmptyBody } from './body';",
+      'export default function AlertsScreen() {',
+      '  const nowS = useNowS();',
+      '  const alertsCheckedAt = useApp((s: any) => s.alertsCheckedAt);',
+      '  const [showAll, setShowAll] = useState(false);',
+      `  return <Text onPress={() => setShowAll((v) => !v)} accessibilityLabel={String(nowS)}>{showAll ? 'Nothing has been raised yet.' : alertsEmptyBody(alertsCheckedAt, ${clock})}</Text>;`,
+      '}',
+    ].join('\n');
+    const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'e46clock-'));
+    const readsOf = (clock: string) => {
+      const f = path.join(dir, 'AlertsScreen.tsx');
+      fs.writeFileSync(f, screen(clock));
+      const { code } = compile(f);
+      expect(code).toContain('react/compiler-runtime'); // compiled, not skipped
+      return clockReadsInMemoBlocks(code).map((r) => r.text);
+    };
+    try {
+      expect(readsOf('Date.now()').join('\n')).toMatch(/alertsEmptyBody\(alertsCheckedAt, Date\.now\(\)\)/);
+      expect(readsOf('nowS')).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
+    // The real screen's one call takes the clock state.
+    const src = fs.readFileSync(path.join(ROOT, 'src/app/(tabs)/alerts.tsx'), 'utf8');
+    expect([...src.matchAll(/alertsEmptyBody\(([^)]*)\)[,\s]/g)].map((m) => m[1]).filter((a) => !a.includes(':'))).toEqual(['alertsCheckedAt, nowS']);
   });
 
   it('has exactly the expected failures', () => {

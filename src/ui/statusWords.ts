@@ -7,6 +7,7 @@
  * says what will happen next.
  */
 import type { VehicleSummary } from '../state/store';
+import { newBatteryGradedOnRating } from '../domain/alerts';
 import type { BatteryStatusInput, StatusAlert, StatusTone } from '../domain/batteryStatus';
 import { SOH_WATCH_BELOW, displaySoh } from '../domain/sohEstimation';
 import { shownChargeFigure } from '../domain/shownCharge';
@@ -54,6 +55,31 @@ export function healthDialWords(label: HealthLabel, printed01: number | null, ea
 }
 
 /**
+ * ⚠️ THE SAME TWO, FOR A NEW BATTERY GRADED ON ITS RATING (batteryStatus NEW_BATTERY_WHAT_TO_DO). "Wearing" and "Replace
+ * it" are a diagnosis that figure does not support on a battery fitted weeks ago, so the pill and the dial say what the
+ * status line says. The colour still comes from the interval (healthColor), and "may" where the interval reaches the
+ * next zone. null: the label has no words of its own here, and the ordinary ones hold.
+ */
+export function newBatteryLabelWords(label: HealthLabel): string | null {
+  switch (label) {
+    case 'At watch line': return 'May be weaker than rated';
+    case 'Watch': return 'Weaker than rated';
+    case 'At replace line': return 'May be far weaker than rated';
+    case 'Watch or replace - undetermined': return 'Uncertain';
+    case 'Replace': return 'Far weaker than rated';
+    default: return null;
+  }
+}
+
+/** healthDialWords for a new battery graded on its rating. Good, and a number at or above the watch line: unchanged. */
+export function newBatteryDialWords(label: HealthLabel, printed01: number | null, early: boolean): string | null {
+  const words = newBatteryLabelWords(label);
+  if (words) return `${words} - check its label`;
+  return label === 'Unknown' && printed01 != null && Number.isFinite(printed01) && printed01 < SOH_WATCH_BELOW
+    ? 'Weaker than rated - check its label (early estimate)' : healthDialWords(label, printed01, early);
+}
+
+/**
  * The health number's colour (and its arc and bar): E24's colour by the printed number (healthFigureColor), with the
  * one narrowing of spec A.4.2: while the label is 'Unknown' (provisional, withheld, or no interval) a number that
  * would be green is grey instead. Amber and red by the number stay exactly as E24 has them. The text shade of the
@@ -91,7 +117,21 @@ export function parkedWords(pill: 'Normal' | 'Elevated' | 'Too high' | 'Inconclu
 
 /* --------------------------------------------------------------- the inputs */
 
-type SummaryForStatus = Pick<VehicleSummary, 'vehicle' | 'soh' | 'sohProvisional' | 'movedBoard'>
+/**
+ * Is the health figure these screens print a recent replacement battery's, graded against the rating entered for it?
+ * The alert pass's own test (alerts.newBatteryGradedOnRating) on the summary: the headline's basis, or with only a
+ * provisional figure the reference it can have been graded on - not a measured baseline, and not its own learned one.
+ */
+export function newBatteryOnRating(s: Pick<VehicleSummary, 'soh' | 'sohProvisional' | 'battery' | 'batteryReplaced'>, nowS: number): boolean {
+  const basis = displaySoh(s.soh) != null ? s.soh!.basis
+    : s.sohProvisional == null || s.battery?.baseline_resistance != null || s.sohProvisional.q?.caps.includes('learned-basis') ? null
+      : 'rated';
+  return newBatteryGradedOnRating({
+    basis, installedAt: s.battery?.installed_at, replacedRecently: s.batteryReplaced, nowS,
+  }) != null;
+}
+
+type SummaryForStatus = Pick<VehicleSummary, 'vehicle' | 'soh' | 'sohProvisional' | 'movedBoard' | 'battery' | 'batteryReplaced'>
   & Parameters<typeof shownChargeFigure>[0] & Parameters<typeof lastUpdatedAt>[0];
 
 /**
@@ -116,7 +156,8 @@ export function statusInputFor(t: Theme, s: SummaryForStatus, o: {
   const prov = displaySoh(soh) == null ? s.sohProvisional ?? null : null;
   const charge = o.charge ?? shownChargeFigure(s, o.nowS);
   const cv = gaugeView(charge.q);
-  const words = healthLabelWords(label);
+  const newBattery = newBatteryOnRating(s, o.nowS);
+  const words = (newBattery ? newBatteryLabelWords(label) : null) ?? healthLabelWords(label);
   // why[0]: the health words, the exact label (Explain shows it), the tier word and why the tier is what it is.
   const provText = prov ? plainFigure(prov.q ? gaugeView(prov.q).label : `${Math.round(prov.soh * 100)}%`) : null;
   const healthText = hq ? plainFigure(hv.label) : provText ? `${provText}, early estimate` : 'no figure yet';
@@ -150,6 +191,7 @@ export function statusInputFor(t: Theme, s: SummaryForStatus, o: {
     chargeAgeHint: chargeClosedHint(cv, charge, !!movedBoard),
     updatedAtS: lastUpdatedAt(s, o.nowS),
     rinRise: o.rinRise ?? false,
+    newBatteryRated: newBattery,
     whyHealthLine,
   };
 }

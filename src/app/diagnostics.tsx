@@ -81,6 +81,14 @@ export const REBOOT_CONFIRM_TITLE = 'Restart the monitor?';
 export const REBOOT_CONFIRM_BODY = 'It drops the connection for about 15 seconds.';
 
 /**
+ * The setup form's line while "Still open" is picked. ⚠️ IT NAMES ONLY WHAT IS LEFT OUT: it said "everything from the
+ * start on is left out", but an open GROUND_TEST or INSTALL_CHANGE (the only kinds the form can leave open) excludes
+ * current, charge and crank resistance (DQ_POLICY), and resting voltage and temperature from that time are still used.
+ * The same words as the closed Research tools row.
+ */
+export const STILL_OPEN_TEXT = 'Still open: current, charge and crank resistance from the start on are left out until you mark it ended.';
+
+/**
  * Setup changes still open: not retracted, an interval with no end. Current, charge and crank resistance from their
  * start on are left out (DQ_POLICY's purposes for GROUND_TEST and INSTALL_CHANGE), so the closed Research tools row
  * says so.
@@ -1379,7 +1387,7 @@ function SetupChangesCard({ deviceId, annotations, onChanged }: {
                 placeholder="now, or YYYY-MM-DD HH:MM local" keyboardType="numbers-and-punctuation" testID="setup-to" />
             ) : (
               <Caption style={{ marginBottom: space.sm }}>
-                Still open: everything from the start on is left out until you mark it ended.
+                {STILL_OPEN_TEXT}
               </Caption>
             )}
           </>

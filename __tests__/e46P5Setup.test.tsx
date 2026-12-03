@@ -240,15 +240,16 @@ describe('Add a monitor', () => {
     expect(text()).toContain('Good signal');
   });
 
-  test('the step strip and the hint (A.9 row 53); the page title stays until P7 (row 55)', async () => {
+  test('the step strip and the hint (A.9 row 53); no page title under the header (row 55)', async () => {
     const { tree, text } = await render(React.createElement(Connect()));
     expect(text()).toContain('1 Find the monitor · 2 Set up the battery');
     expect(textOf(byId(tree, 'connect-steps-current')[0])).toBe('1 Find the monitor');
     expect(text()).toContain('Turn the ignition on once so the monitor wakes up, and stay near the car.');
     expect(text()).not.toContain('awake and advertising');
-    expect(text()).toContain('Nearby monitors');
+    // P7 applied row 55: the header already says "Add a monitor", so the screen has no second title.
+    expect(text()).not.toContain('Nearby monitors');
     const src = fs.readFileSync(path.join(__dirname, '../src/app/connect.tsx'), 'utf8');
-    expect(src).toMatch(/<Title>Nearby monitors<\/Title>/);
+    expect(src).not.toMatch(/<Title>/);
   });
 
   test('[Scan again] is a real 44-pt secondary button, and after 12 s with nothing found the text names the one-device rule', async () => {

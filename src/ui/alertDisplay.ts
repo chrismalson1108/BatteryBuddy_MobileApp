@@ -6,11 +6,11 @@
  * ⚠️ "WHAT TO DO" IS ADVICE, NEVER A MEASUREMENT. The measured claim stays in the alert's body. No line promises an
  * outcome or states a figure.
  */
-import type { AlertKind } from '../domain/alerts';
-import { alertHeadline, GLANCE_TITLE, isOpenAlert, type StatusAlert } from '../domain/batteryStatus';
+import { isNewBatteryRatedAlert, type AlertKind } from '../domain/alerts';
+import { alertHeadline, GLANCE_TITLE, isOpenAlert, NEW_BATTERY_WHAT_TO_DO, type StatusAlert } from '../domain/batteryStatus';
 import type { Tone } from './theme';
 
-export { alertHeadline, GLANCE_TITLE };
+export { alertHeadline, GLANCE_TITLE, NEW_BATTERY_WHAT_TO_DO };
 
 export type AlertSeverity = 'info' | 'warn' | 'critical';
 
@@ -53,6 +53,14 @@ export const WHAT_TO_DO_FALLBACK = 'Open Details for what this means.';
 
 export function whatToDo(kind: string): string | null {
   return Object.prototype.hasOwnProperty.call(WHAT_TO_DO, kind) ? WHAT_TO_DO[kind as AlertKind] : null;
+}
+
+/**
+ * The card's "What to do" for one alert: the label check for a new battery graded on its rating (never "plan to replace
+ * it": alerts.ts newBatteryWording), else its kind's line, else the fallback.
+ */
+export function alertToDo(a: { kind: string; title: string }): string {
+  return isNewBatteryRatedAlert(a) ? NEW_BATTERY_WHAT_TO_DO : whatToDo(a.kind) ?? WHAT_TO_DO_FALLBACK;
 }
 
 const RANK: Readonly<Record<AlertSeverity, number>> = { critical: 3, warn: 2, info: 1 };

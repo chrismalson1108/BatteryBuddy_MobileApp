@@ -15,7 +15,7 @@ import { contentStyle, MEASURE, useLayout } from '../../ui/layout';
 import { useNowS } from '../../ui/clock';
 import { fmtAgo, fmtWhen } from '../../ui/format';
 import {
-  alertHeadline, groupAlerts, OTHER_VEHICLES, SEVERITY_WORDS, severityTone, WHAT_TO_DO_FALLBACK, whatToDo,
+  alertHeadline, alertToDo, groupAlerts, OTHER_VEHICLES, SEVERITY_WORDS, severityTone,
   type AlertGroup, type AlertSeverity,
 } from '../../ui/alertDisplay';
 import { useRenderOnResume } from '../../lib/clock';
@@ -29,21 +29,6 @@ const SEV_RANK: Readonly<Record<string, number>> = { critical: 3, warn: 2, info:
 /** The severity's FILL, for the card's 4-pt edge. ⚠️ FROM severityTone, NOT severityColor: info was the green accent. */
 function severityFill(t: Theme, tone: Tone): string {
   return tone === 'bad' ? t.bad : tone === 'watch' ? t.watch : tone === 'good' ? t.good : t.unknown;
-}
-
-/**
- * ⚠️ E45: A NEW BATTERY GRADED ON ITS RATING IS NOT "WEARING". domain/alerts.ts newBatteryWording raises soh_watch /
- * soh_replace for a battery fitted within NEW_BATTERY_DAYS and graded on the resistance its CCA rating implies, with its
- * own title ("{v}: new battery reads (far) weaker than its rating") and a body that says to check the rating on the
- * label, never to plan a replacement (e45Alerts.test.ts, the E44 Camry). GLANCE_TITLE.soh_watch ("Battery is wearing")
- * and WHAT_TO_DO's soh_watch / soh_replace lines ("plan to replace it") would undo that at Glance, so such a row keeps
- * its domain title as its headline and gets the label check as its What to do. The domain carries no marker for it
- * (src/domain is not P4's), so its title is the marker: the durable fix is a field on the alert.
- */
-const NEW_BATTERY_RATED = /: new battery reads (far )?weaker than its rating$/;
-export const NEW_BATTERY_WHAT_TO_DO = 'Check the CCA rating on the battery\'s label against the one entered. If they match, have the battery load-tested.';
-export function isNewBatteryRatedAlert(a: { kind: string; title: string }): boolean {
-  return (a.kind === 'soh_watch' || a.kind === 'soh_replace') && NEW_BATTERY_RATED.test(a.title ?? '');
 }
 
 /** An alert no longer open (cleared by the alert pass, or dismissed with Got it): listed only in the dismissed view. */
@@ -61,7 +46,7 @@ export function otherVehiclesSummary(worst: AlertSeverity | null, items: readonl
 export default function AlertsScreen() {
   const t = useTheme();
   const L = useLayout();
-  // ⚠️ E46 (spec B.3a): THE CLOCK IS STATE. This screen is compiled by the React Compiler, which cached
+  // ⚠️ E46 (spec B.3a): THE CLOCK IS STATE. At 3f57e5b the React Compiler compiled this screen and cached
   // alertsEmptyBody(alertsCheckedAt, Date.now()) on [alertsCheckedAt, showAll], so "Last checked 5 min ago" never
   // moved on a device. nowS moves on resume and every minute, so whatever reads it is computed again.
   const nowS = useNowS();
@@ -198,9 +183,10 @@ export default function AlertsScreen() {
     const tone: Tone = closed ? 'neutral' : severityTone(a.severity);
     const acked = a.acknowledged_at != null;
     const name = heldName(a.vehicle_id);
-    const newBattery = isNewBatteryRatedAlert(a);
-    const headline = alertHeadline(newBattery ? { title: a.title, kind: '' } : a, name);
-    const todo = newBattery ? NEW_BATTERY_WHAT_TO_DO : (whatToDo(a.kind) ?? WHAT_TO_DO_FALLBACK);
+    // Both know a new battery graded on its rating by the domain's own marker (alerts.isNewBatteryRatedAlert), as the
+    // status line does, so the three agree.
+    const headline = alertHeadline(a, name);
+    const todo = alertToDo(a);
     const when = [
       fmtWhen(a.created_at, 'day', { nowS }), othersText(a, earlier), closed ? `Was: ${SEVERITY_WORDS[a.severity]}` : null,
     ].filter(Boolean).join(' · ');

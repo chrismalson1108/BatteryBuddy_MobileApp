@@ -59,7 +59,8 @@ jest.mock('react-native-safe-area-context', () => require('react-native-safe-are
 
 import * as DB from '../src/db';
 import { decodeWifiLink } from '../src/device/codec';
-import { CONTENT_MAX, layoutFor, type ContentKind } from '../src/ui/layout';
+import { trendSummary } from '../src/ui/chartA11y';
+import { CONTENT_MAX, layoutFor, MEASURE, type ContentKind } from '../src/ui/layout';
 import { RestCurveChart, TrendChart, CHART_TOUCH_PROMPT } from '../src/ui/charts';
 import { Sparkline } from '../src/ui/components';
 import { forgetBoardWifi } from '../src/state/boardWifi';
@@ -278,6 +279,36 @@ describe('charts measure their card: the estimate is the layout\'s, at every wid
     const tree = await renderAt(CASES[4], 390);
     const prompt = tree.root.findAll((n) => n.props?.testID === 'rests-chart-selected')[0];
     expect(textOf(prompt.props.children)).toBe(CHART_TOUCH_PROMPT);
+  });
+
+  test('Rests: VoiceOver reads the plotted volts (trendSummary), never "whose it is" - the chart is one car\'s one series', async () => {
+    const tree = await renderAt(CASES[4], 390);
+    const data = tree.root.findByType(TrendChart).props.data as { t: number; v: number }[];
+    const plot = tree.root.findAll((n) => n.props?.testID === 'rests-chart-plot' && n.props?.accessibilityLabel != null)[0];
+    const want = trendSummary({ title: 'Resting voltage', unit: 'V', points: data, seriesName: 'The reading that counted' });
+    expect(want).toMatch(/^Resting voltage, .*The reading that counted between \d+\.\d\d and \d+\.\d\d volts, latest \d+\.\d\d volts /);
+    expect(plot.props.accessibilityLabel).toBe(want);
+    expect(plot.props.accessibilityLabel).not.toMatch(/whose it is/);
+    expect(plot.props.accessibilityHint).toBe(CHART_TOUCH_PROMPT);
+  });
+
+  test('Rests: the opened "How this works" body is capped at MEASURE at every width (D.1 item 5; MoreText)', async () => {
+    for (const w of QA_WIDTHS) {
+      // eslint-disable-next-line no-await-in-loop
+      const tree = await renderAt(CASES[4], w);
+      const toggle = tree.root.findAll((n) => n.props?.testID === 'rests-how-toggle' && n.props?.accessibilityState)[0];
+      // eslint-disable-next-line no-await-in-loop
+      await act(async () => { toggle.props.onPress(); });
+      const body = tree.root.findAll((n) => typeof n.type === 'string' && n.type !== ('View' as any)
+        && /^The monitor predicts the resting voltage/.test(textOf(n.props.children)))[0];
+      expect(body).toBeDefined();
+      let cap: number | undefined;
+      for (let p = body.parent; p && cap == null; p = p.parent) {
+        if (typeof p.type === 'string') cap = flat(p.props.style).maxWidth;
+      }
+      expect([w, cap]).toEqual([w, MEASURE]);
+      expect(MEASURE).toBe(560);
+    }
   });
 
   test('Rests: a touched point reads its volts to the millivolt and its own label, never a charge', async () => {

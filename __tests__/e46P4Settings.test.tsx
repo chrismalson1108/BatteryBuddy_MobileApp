@@ -236,6 +236,19 @@ describe('Settings: About, Technical info, Advanced', () => {
     expect(text).not.toContain('Problems & events');
     expect(vehicleToggle(r, 'settings-techinfo-toggle').props.accessibilityState).toEqual({ expanded: false });
     expect(vehicleToggle(r, 'settings-advanced-toggle').props.accessibilityState).toEqual({ expanded: false });
+    // ⚠️ THE CRASH SCREEN NAMES THIS PATH (P5's row 56, e46P5Shell): "Settings › Advanced › Problems & events". So the
+    // row must be INSIDE Advanced: that toggle alone reveals it, and closing it takes it away again.
+    const has = (s: string) => flat(r).includes(s);
+    await act(async () => { vehicleToggle(r, 'settings-advanced-toggle').props.onPress(); });
+    expect(vehicleToggle(r, 'settings-advanced-toggle').props.accessibilityState).toEqual({ expanded: true });
+    expect(vehicleToggle(r, 'settings-techinfo-toggle').props.accessibilityState).toEqual({ expanded: false });
+    expect(has('Problems & events')).toBe(true);
+    const advanced = r.root.findAll((n) => n.props?.testID === 'settings-advanced-toggle' && n.props?.title === 'Advanced' && n.props?.onToggle != null)[0];
+    expect(advanced.findAll((n) => n.props?.label === 'Open problems & events' && typeof n.props?.onPress === 'function')).toHaveLength(1);
+    await act(async () => { vehicleToggle(r, 'settings-advanced-toggle').props.onPress(); });
+    expect(has('Problems & events')).toBe(false);
+    expect(require('fs').readFileSync(require('path').join(__dirname, '../src/app/_layout.tsx'), 'utf8'))
+      .toContain('Settings › Advanced › Problems &amp; events');
     await openVehicleDisclosures(r);
     text = flat(r);
     expect(text).toContain('Device contract');

@@ -517,9 +517,9 @@ export default function HistoryScreen() {
               {r && shown.loaded ? <Caption style={{ textAlign: 'right' }}>{LOADED_START_MARK}</Caption> : null}
             </>
           );
-          // "Graph" / "Get graph": labels unchanged until P7 (A.9 row 39); "Get graph" is a 44-pt target (A.4.3).
+          // A.9 row 39: the pill says where the start graph is; "Download graph" is a 44-pt target (A.4.3).
           const graphPill = haveWave.has(`${item.deviceId}:${item.seq}`)
-            ? <Pill label="Graph" color={t.good} />
+            ? <Pill label="Start graph saved" color={t.good} />
             : live && item.deviceId === deviceId
               ? <Pressable
                   testID="history-row-get-graph"
@@ -529,7 +529,7 @@ export default function HistoryScreen() {
                   style={{ minHeight: 28, justifyContent: 'center' }}
                 >
                   <Pill
-                    label={fetching === item.seq ? 'Getting…' : 'Get graph'}
+                    label={fetching === item.seq ? 'Getting…' : 'Download graph'}
                     color={t.textDim}
                   />
                 </Pressable>

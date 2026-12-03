@@ -14,7 +14,7 @@ import { dismissWifiPrompt, rememberBoardWifi } from '../state/boardWifi';
 import { devModeUnlocked, rememberBenchBoard } from '../state/devMode';
 import { enablePermission } from '../lib/permissions';
 import type { WifiLink } from '../device/contract';
-import { Body, Button, Caption, Card, Disclosure, Notice, Screen, SectionHeader, Title } from '../ui/components';
+import { Body, Button, Caption, Card, Disclosure, Notice, Screen, SectionHeader } from '../ui/components';
 import { space, type as T, useTheme } from '../ui/theme';
 import { useSheetColumn } from '../ui/setup/sheet';
 import { StepStrip } from '../ui/setup/StepStrip';
@@ -219,8 +219,7 @@ export default function ConnectScreen() {
     <Screen>
       <ScrollView onLayout={sheet.onLayout}
         contentContainerStyle={[sheet.style, { paddingTop: space.lg, gap: space.md, paddingBottom: 60 }]}>
-        {/* ⚠️ KEPT UNTIL P7 (spec A.9 row 55): the header already says "Add a monitor", and screens.smoke pins this. */}
-        <Title>Nearby monitors</Title>
+        {/* No page title (spec A.9 row 55): the header already says "Add a monitor". */}
         {!devMode && !vehicleId ? <StepStrip steps={['Find the monitor', 'Set up the battery']} current={0} numbered testID="connect-steps" /> : null}
         {devMode ? (
           <Caption style={{ color: t.badText }}>

@@ -14,7 +14,7 @@
  * Pure. It reads no clock (nowS is an input: a value a compiled component derives from Date.now() never moves on a
  * device, spec B.3a) and imports nothing from src/ui (the caller computes the health label with theme.healthLabel).
  */
-import { SOC_GOOD_FROM_PCT, SOC_LOW_PCT } from './alerts';
+import { SOC_GOOD_FROM_PCT, SOC_LOW_PCT, isNewBatteryRatedAlert } from './alerts';
 import { chargeAgoText } from './socEstimation';
 import { MIN_CRANKS_FOR_A_BAND, SOH_REPLACE_BELOW, SOH_WATCH_BELOW } from './sohEstimation';
 import { HEALTH_STALE_AFTER_S } from './vehicleView';
@@ -75,6 +75,12 @@ export interface BatteryStatusInput {
   updatedAtS: number | null;
   /** Vehicle screen only: rinJump?.state === 'rise'. */
   rinRise?: boolean;
+  /**
+   * The health figure is a recent replacement battery's, graded against the rating entered for it
+   * (alerts.newBatteryGradedOnRating). The tone and the rule stay; the words say what that figure supports: check the
+   * rating on the label. Absent: no.
+   */
+  newBatteryRated?: boolean;
   /** The health words + tier word + tierReasonLine, built by the caller (why[0]). */
   whyHealthLine?: string | null;
 }
@@ -94,6 +100,15 @@ export const STATUS_WATCH_PCT = Math.round(SOH_WATCH_BELOW * 100);
  * sentence that says it is below 46 (spec A.5).
  */
 export const STATUS_REPLACE_PCT = Number((SOH_REPLACE_BELOW * 100).toFixed(1));
+
+/**
+ * ⚠️ A NEW BATTERY GRADED ON ITS RATING IS NOT "WEARING" (E45, alerts.ts newBatteryWording; E46 P7). A low figure on a
+ * battery fitted weeks ago most likely means the rating entered for it is not the one on its label, so every Glance
+ * surface says to check the label and none says it is wearing or to plan a replacement. The colour and the glyph are
+ * the ones any battery with that figure gets: only the diagnosis changes. One text for the status line and the Alerts
+ * tab's "What to do". (No "CCA" here: Glance, spec A.2.3. The alert's own body, in Details, names it.)
+ */
+export const NEW_BATTERY_WHAT_TO_DO = 'Check the rating on the battery\'s label against the one entered. If they match, have the battery load-tested.';
 
 /* ------------------------------------------------------------------ alerts */
 
@@ -130,12 +145,13 @@ const GLANCE_REWORD: readonly (readonly [RegExp, string])[] = [
 ];
 
 /**
- * An alert's Glance headline: GLANCE_TITLE[kind] when set; else the title with a leading "{vehicleName}: " (else any
+ * An alert's Glance headline: a new-battery alert keeps its own title (isNewBatteryRatedAlert: GLANCE_TITLE's "Battery
+ * is wearing" is the diagnosis E45 took off it); GLANCE_TITLE[kind] when set; else the title with a leading "{vehicleName}: " (else any
  * prefix of up to 60 characters before ": ") stripped, and its first letter capitalised (GLANCE_REWORD rewords the
  * one domain title that names a line).
  */
 export function alertHeadline(a: { title: string; kind: string }, vehicleName: string | null): string {
-  const glance = GLANCE_TITLE[a.kind];
+  const glance = isNewBatteryRatedAlert(a) ? undefined : GLANCE_TITLE[a.kind];
   if (glance) return glance;
   let s = a.title ?? '';
   const own = vehicleName ? `${vehicleName}: ` : null;
@@ -182,6 +198,12 @@ function learningDetail(i: BatteryStatusInput): string {
   return 'Not certain enough for a number yet';
 }
 
+/** An open alert as the status line's detail: its headline and, for a new battery graded on its rating, the one thing to do. */
+function alertDetail(a: StatusAlert, vehicleName: string): string {
+  const headline = alertHeadline(a, vehicleName);
+  return isNewBatteryRatedAlert(a) ? `${headline}. Check the rating on its label.` : headline;
+}
+
 const withHint = (s: string, hint: string | null) => (hint ? `${s} · ${hint}` : s);
 
 /* ------------------------------------------------------------------ the rules */
@@ -213,8 +235,14 @@ function verdict(i: BatteryStatusInput, open: { critical: StatusAlert[]; warn: S
     return v('R2', 'neutral', 'hourglass', 'Waiting for the first reading', 'Readings start once the monitor is fitted and the car is started.');
   }
 
-  if (open.critical.length) return v('R3', 'bad', 'octagon', 'Needs attention now', alertHeadline(open.critical[0], i.vehicleName));
+  if (open.critical.length) return v('R3', 'bad', 'octagon', 'Needs attention now', alertDetail(open.critical[0], i.vehicleName));
 
+  // ⚠️ R4-R6, R10, R11 ON A NEW BATTERY GRADED ON ITS RATING: the same rule, tone and glyph, with the label check in place
+  // of "wearing" and "replace" (NEW_BATTERY_WHAT_TO_DO). "reads" / "may read" follows the interval, as the pill does.
+  const nb = i.newBatteryRated === true;
+  if (nb && label === 'Replace') return v('R4', 'bad', 'octagon', 'New battery reads far weaker than its rating', NEW_BATTERY_WHAT_TO_DO);
+  if (nb && label === 'At replace line') return v('R5', 'bad', 'triangle', 'New battery may read far weaker than its rating', NEW_BATTERY_WHAT_TO_DO);
+  if (nb && label === 'Watch or replace - undetermined') return v('R6', 'bad', 'triangle', 'Battery health is uncertain', NEW_BATTERY_WHAT_TO_DO);
   if (label === 'Replace') return v('R4', 'bad', 'octagon', 'Plan to replace this battery', `Its health is below ${STATUS_REPLACE_PCT} %.`);
   if (label === 'At replace line') {
     return v('R5', 'bad', 'triangle', 'This battery may need replacing soon', `Its health may be below ${STATUS_REPLACE_PCT} %. Have it tested.`);
@@ -233,13 +261,15 @@ function verdict(i: BatteryStatusInput, open: { critical: StatusAlert[]; warn: S
     return v('R7d', 'watch', 'triangle', 'The monitor can\'t see a battery', 'It reads no battery voltage. Check that it is connected to the battery.');
   }
 
-  if (open.warn.length) return v('R8', 'watch', 'triangle', 'Check soon', alertHeadline(open.warn[0], i.vehicleName));
+  if (open.warn.length) return v('R8', 'watch', 'triangle', 'Check soon', alertDetail(open.warn[0], i.vehicleName));
 
   if (i.rinRise) {
     return v('R9', 'watch', 'triangle', 'Keep an eye on this battery',
       'Its last engine start showed a sudden jump in resistance. Check that the terminals are clean and tight.');
   }
 
+  if (nb && label === 'Watch') return v('R10', 'watch', 'triangle', 'New battery reads weaker than its rating', NEW_BATTERY_WHAT_TO_DO);
+  if (nb && label === 'At watch line') return v('R11', 'watch', 'triangle', 'New battery may read weaker than its rating', NEW_BATTERY_WHAT_TO_DO);
   if (label === 'Watch') return v('R10', 'watch', 'triangle', 'Battery is wearing', `Its health is below ${STATUS_WATCH_PCT} %. No action needed yet.`);
   if (label === 'At watch line') {
     return v('R11', 'watch', 'triangle', 'This battery may be starting to wear', `Its health is close to ${STATUS_WATCH_PCT} %. Keep an eye on it.`);

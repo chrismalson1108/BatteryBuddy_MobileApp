@@ -435,7 +435,10 @@ describe('connect', () => {
   it('renders without promising simulated monitors', async () => {
     const C = require('../src/app/connect').default;
     const { text } = await render(<C />);
-    expect(text).toContain('Nearby monitors');
+    // RE-PINNED (E46 A.9 row 55): the "Nearby monitors" title is gone (the header says "Add a monitor"). The step strip is
+    // the screen's first line now, so the render is still proven.
+    expect(text).toContain('Find the monitor');
+    expect(text).not.toContain('Nearby monitors');
     expect(text.toLowerCase()).not.toContain('simulated monitors');
     expect(text).toContain('development client');
   });

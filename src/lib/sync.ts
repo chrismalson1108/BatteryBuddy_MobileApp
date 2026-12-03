@@ -1569,7 +1569,7 @@ export const crankRow = (
  * WATERMARK, AND A WAVEFORM IS ALWAYS FETCHED LATER THAN ITS SUMMARY. The
  * crank mark advances the moment the summaries upload; waveforms are
  * deliberately not pulled during a device sync, they are fetched on demand
- * when the user opens an event or taps "Get graph". By then the mark is long
+ * when the user opens an event or taps "Download graph". By then the mark is long
  * past that seq, so a 'waveforms' mark would never see the trace - the one
  * artefact this codebase repeatedly calls irreplaceable.
  *

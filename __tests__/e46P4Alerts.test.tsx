@@ -320,7 +320,7 @@ describe('Alerts: review fixes', () => {
       .find((c: { kind: string }) => c.kind === 'soh_replace');
     expect(watch.title).toBe(`${FIX.vehicleName}: new battery reads weaker than its rating`);
     expect(replace.title).toBe(`${FIX.vehicleName}: new battery reads far weaker than its rating`);
-    const { NEW_BATTERY_WHAT_TO_DO } = require('../src/app/(tabs)/alerts');
+    const { NEW_BATTERY_WHAT_TO_DO } = require('../src/ui/alertDisplay');
     const r = await mount([
       row({ id: 'nw', kind: 'soh_watch', severity: watch.severity, title: watch.title, body: watch.body }),
       row({ id: 'nr', vehicle_id: 'veh-x', kind: 'soh_replace', severity: replace.severity, title: replace.title, body: replace.body }),
@@ -340,7 +340,7 @@ describe('Alerts: review fixes', () => {
     expect(textsIn(byID(r, 'alerts-nw')[0])).toContain(SEVERITY_WORDS.warn);
     expect(textsIn(byID(r, 'alerts-nr')[0])).toContain(SEVERITY_WORDS.critical);
     // An ordinary soh_watch still reads GLANCE_TITLE (the first describe pins it); the exception is the title only.
-    const { isNewBatteryRatedAlert } = require('../src/app/(tabs)/alerts');
+    const { isNewBatteryRatedAlert } = require('../src/domain/alerts');
     expect(isNewBatteryRatedAlert({ kind: 'soh_watch', title: 'Car: battery is weakening' })).toBe(false);
     expect(isNewBatteryRatedAlert({ kind: 'soc_low', title: 'Car: new battery reads weaker than its rating' })).toBe(false);
   });

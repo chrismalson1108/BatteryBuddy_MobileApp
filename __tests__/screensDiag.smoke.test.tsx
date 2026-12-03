@@ -526,6 +526,9 @@ describe('Diagnostics (B4.3)', () => {
     const { tree, text } = await render(<Screen />);
     await press(tree, 'Other');
     await press(tree, 'Still open');
+    // E46 P7: the form names what an open change leaves out (DQ_POLICY), as the closed row does - never "everything".
+    expect(text()).toContain('Still open: current, charge and crank resistance from the start on are left out until you mark it ended.');
+    expect(text()).not.toContain('everything from the start on');
     await type(tree, 'setup-from', '2026-10-19 08:00');
     await press(tree, 'Record setup change');
     expect(text()).toContain('Say what changed');

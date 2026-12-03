@@ -35,7 +35,9 @@ import {
 } from '../components';
 import { fmtAgo } from '../format';
 import { MEASURE, useLayout, type Layout } from '../layout';
-import { chargeHintWords, healthDialWords, healthFigureShade, healthLabelWords, statusInputFor } from '../statusWords';
+import {
+  chargeHintWords, healthDialWords, healthFigureShade, healthLabelWords, newBatteryDialWords, newBatteryLabelWords, newBatteryOnRating, statusInputFor,
+} from '../statusWords';
 import {
   chargeColor, chargeWords, healthColor, healthLabel, shownFraction, space, textOn, type as T, useTheme, type HealthLabel,
   type Theme,
@@ -156,6 +158,8 @@ export function fleetCardModel(t: Theme, summary: VehicleSummary, o: {
   const healthHint = prov || healthWide ? 'early estimate'
     : healthFraction == null ? (hq ? 'No number yet' : noHealthWords(soh)) : null;
 
+  // A new battery graded on its rating: the pill and the dial say what the status line says, never "Wearing".
+  const newBattery = newBatteryOnRating(summary, nowS);
   const status = batteryStatus(statusInputFor(t, summary, {
     nowS, alerts: o.alerts, alertsCheckedAtS: o.alertsCheckedAtS, charge,
   }));
@@ -185,7 +189,7 @@ export function fleetCardModel(t: Theme, summary: VehicleSummary, o: {
     hint: healthHint,
     // Only under a number: with none, "Early estimate - too soon to call" would describe an estimate that is not there
     // (the line under it says why there is none).
-    words: healthPrinted != null ? healthDialWords(verdict, healthPrinted, !!prov || healthWide) : null,
+    words: healthPrinted != null ? (newBattery ? newBatteryDialWords : healthDialWords)(verdict, healthPrinted, !!prov || healthWide) : null,
     // The pill's colour, never the number's (spec A.8.2); unknownText while the label is Unknown.
     wordsColor: textOn(t, verdictColor),
   };
@@ -195,7 +199,7 @@ export function fleetCardModel(t: Theme, summary: VehicleSummary, o: {
   ].filter((x): x is string => !!x && !!x.trim()).map(sentence).join(' ');
 
   return {
-    status, verdict, verdictColor, pill: healthLabelWords(verdict), charge: chargeFig, health: healthFig,
+    status, verdict, verdictColor, pill: (newBattery ? newBatteryLabelWords(verdict) : null) ?? healthLabelWords(verdict), charge: chargeFig, health: healthFig,
     updatedText, stale, a11yLabel,
   };
 }

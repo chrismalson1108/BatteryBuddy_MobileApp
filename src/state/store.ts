@@ -46,7 +46,7 @@ import { sortFleet } from './fleetSort';
 import { noteFleetRefreshed } from './refreshClock';
 import { countSeedExclusion } from '../domain/vehicleView';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
-import { AGM_ADVISORY, NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
+import { AGM_ADVISORY, NEW_BATTERY_DAYS, NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { agmChargingEvidence, boardOnCar, chargingHoursCached, isReplacementInstall, movingDuring, type ChargingHour, chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, pointRuleQuietS, type ParkRowCache } from '../domain/alertInputs';
 import { attributedLocations } from '../lib/routeHolds';
 import { armedParkedEpochs, endDrive, forgetDevice, noteBoardFrame, noteParkedLink, sessionDeviceId, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
@@ -126,6 +126,12 @@ export interface VehicleSummary {
    * chargeFigureArgs leaves them out of the live frame too.
    */
   chargeFromS?: number | null;
+  /**
+   * E46: the current battery was fitted as a replacement (alertInputs.isReplacementInstall, the alert pass's own test),
+   * within alerts.NEW_BATTERY_DAYS. Absent otherwise. With the health figure's basis it decides whether a low figure is
+   * worded as wear or as a rating to check on the label (ui/statusWords newBatteryOnRating).
+   */
+  batteryReplaced?: true;
   /** When this board's last sync succeeded and last failed (domain/syncHealth.ts). */
   syncHealth?: SyncHealth | null;
   /**
@@ -2850,6 +2856,12 @@ async function refreshFleetOnce(): Promise<void> {
         learnedRef = h.learnedReference;
       }
 
+      // Read only for a battery that can be new: one query, and a failed one leaves the ordinary wording.
+      let batteryReplaced = false;
+      if (battery?.installed_at != null && startedMs / 1000 - battery.installed_at <= (NEW_BATTERY_DAYS + 1) * 86400) {
+        try { batteryReplaced = isReplacementInstall(battery.installed_at, await DB.batteryHistory(vehicle.id), battery.id); } catch { batteryReplaced = false; }
+      }
+
       let syncHealth: SyncHealth | null = null;
       if (device) {
         try {
@@ -2859,7 +2871,7 @@ async function refreshFleetOnce(): Promise<void> {
         } catch { /* a caption, never worth failing the fleet over */ }
       }
 
-      summaries.push({ ...(eol ? { eol } : {}), ...(earlierBoards.length ? { earlierBoards } : {}), ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS, zeroed: moved.device.zeroed ?? null } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, ...(learnedRef ? { learnedReference: learnedRef } : {}), ...(eolWithheld ? { eolWithheld } : {}), ...(chargeFromS != null ? { chargeFromS } : {}), socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
+      summaries.push({ ...(eol ? { eol } : {}), ...(earlierBoards.length ? { earlierBoards } : {}), ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS, zeroed: moved.device.zeroed ?? null } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, ...(learnedRef ? { learnedReference: learnedRef } : {}), ...(eolWithheld ? { eolWithheld } : {}), ...(chargeFromS != null ? { chargeFromS } : {}), ...(batteryReplaced ? { batteryReplaced } : {}), socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
     }
 
     sortFleet(summaries);
