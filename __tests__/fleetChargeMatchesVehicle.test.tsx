@@ -122,6 +122,18 @@ async function listSoc(name: string): Promise<ShownSoc> {
   return out;
 }
 
+/**
+ * What My Vehicles prints for the vehicle screen's figure (E46 A.9 row 12a): the same text, number, colour and line,
+ * except that chargeClosedHint's no-number words read as plain words at Glance ('withheld' -> "No number yet", 'no
+ * reading yet' -> "No reading yet", 'monitor moved' -> "Monitor moved to another vehicle", 'no battery connected' ->
+ * "No battery connected"). Any other line (an age, a range) is unchanged. Identity once the vehicle screen prints the
+ * same words (package P1a), so this keeps holding through that change.
+ */
+function asFleetShows(v: ShownSoc): ShownSoc {
+  const { chargeHintWords } = require('../src/ui/statusWords') as typeof import('../src/ui/statusWords');
+  return { ...v, hint: chargeHintWords(v.hint) };
+}
+
 /** The text under an instance, words spaced, whitespace collapsed. */
 function spaced(n: ReactTestInstance | string): string {
   return (typeof n === 'string' ? n : n.children.map(spaced).join(' ')).replace(/\s+/g, ' ').trim();
@@ -500,7 +512,9 @@ describe('My Vehicles and the vehicle screen show the same charge in every state
     expect(f.lastRest?.excluded).toMatch(/ground test/);
     expect([fig.kind, fig.pct]).toEqual(['none', null]);
     expect(vehicle).toMatchObject({ text: '—', fraction: null, hint: 'withheld' });
-    expect(list).toEqual(vehicle);
+    // RE-PINNED (E46 A.9 row 12a): the same figure; the card says "No number yet" for 'withheld'.
+    expect(list).toEqual(asFleetShows(vehicle));
+    expect(list.hint).toBe('No number yet');
   });
 
   test('E40: a parked reading 5 h after the stop, past the Rough bar: its number with its range beside it, Withheld in Details', async () => {
@@ -557,14 +571,18 @@ describe('My Vehicles and the vehicle screen show the same charge in every state
     await hh.DB.insertSamples(BOARD, rows as any);
     const { vehicle, list } = await both(hh, vid, 'Bench car');
     expect(vehicle).toMatchObject({ text: '—', hint: 'no battery connected' });
-    expect(list).toEqual(vehicle);
+    // RE-PINNED (E46 A.9 row 12a).
+    expect(list).toEqual(asFleetShows(vehicle));
+    expect(list.hint).toBe('No battery connected');
   });
 
   test('nothing measured yet', async () => {
     const { h: hh, vid } = await car('New car');
     const { vehicle, list } = await both(hh, vid, 'New car');
     expect(vehicle).toMatchObject({ text: '—', hint: 'no reading yet' });
-    expect(list).toEqual(vehicle);
+    // RE-PINNED (E46 A.9 row 12a).
+    expect(list).toEqual(asFleetShows(vehicle));
+    expect(list.hint).toBe('No reading yet');
   });
 
   test('a board that has moved to another car: no charge on the car it left, whatever its rows say', async () => {
@@ -581,7 +599,9 @@ describe('My Vehicles and the vehicle screen show the same charge in every state
     const { f, vehicle, list } = await both(hh, vid, 'Left car');
     expect(f.movedBoard).toBeTruthy();
     expect(vehicle).toMatchObject({ text: '—', hint: 'monitor moved' });
-    expect(list).toEqual(vehicle);
+    // RE-PINNED (E46 A.9 row 12a).
+    expect(list).toEqual(asFleetShows(vehicle));
+    expect(list.hint).toBe('Monitor moved to another vehicle');
   });
 });
 

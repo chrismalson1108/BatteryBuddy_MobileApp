@@ -1234,7 +1234,9 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     });
     const Fs = F();
     const home = flatOf((await render(<Fs />)).text);
-    expect(home).toMatch(/State of charge — withheld/);
+    // RE-PINNED (E46 A.9 row 12a): the Glance word for a withheld charge is "No number yet"; "Withheld" and the reason
+    // stay one tap away (the next line reads the opened card).
+    expect(home).toMatch(/State of charge — No number yet/);
     expect(home).toContain('State of charge Withheld · the temperature was not measured');
     expect(home).not.toMatch(/State of charge \d/);
   });
@@ -2125,8 +2127,10 @@ describe('the fleet card', () => {
       syncHealth: { okAt: nowS - 6 * 86400, failedAt: null },
       lastSample: { epoch_s: nowS - 32 * 60, volts: 12.49, amps: -8.9, temp_c: 37, soc: 0.947 },
     });
-    expect(flat(text)).toContain('Updated 32m ago');
+    // RE-PINNED (E46 A.8.1, B.4): "Updated" uses the one relative format, fmtAgo ("32 min ago"; it read "32m ago").
+    expect(flat(text)).toContain('Updated 32 min ago');
     expect(flat(text)).not.toContain('6d ago');
+    expect(flat(text)).not.toContain('6 days ago');
   });
 
   it('collapsed: both figures named in full, no tier, range or reason; Details has them all', async () => {
@@ -2157,11 +2161,12 @@ describe('the fleet card', () => {
       lastSample: { epoch_s: nowS - 300, volts: 12.61, amps: -0.097, temp_c: 21, soc: null },
       chargeInputs: { stop: { stopS: nowS - 14 * 3600, asOfS: nowS - 60 }, board: null, cal: null },
     });
-    const { lightTheme, chargeColor } = require('../src/ui/theme');
+    const { lightTheme, chargeColor, textOn } = require('../src/ui/theme');
     const num = tree.root.findAll((n) => (n.type as unknown as string) === 'Text' && /^\d+%$/.test(String(n.props.children)))[0];
     const pct = Number(/\d+/.exec(String(num.props.children))![0]);
     const styles = [num.props.style].flat(5).filter(Boolean);
-    expect(styles.some((x: any) => x.color === chargeColor(lightTheme, pct / 100))).toBe(true);
+    // RE-PINNED (E46 A.4.2, A.8.1): the colour is still CHOSEN by chargeColor; the number is its text shade (textOn).
+    expect(styles.some((x: any) => x.color === textOn(lightTheme, chargeColor(lightTheme, pct / 100)))).toBe(true);
   });
 
   // The review of this card, 2026-11-04: a closed view must not say less than the truth about a figure it is showing.
@@ -2172,8 +2177,10 @@ describe('the fleet card', () => {
       lastSample: { epoch_s: nowS - 300, volts: 12.61, amps: -0.097, temp_c: 21, soc: null },
       chargeInputs: { stop: null, board: null, cal: null },
     });
-    expect(flat(text)).toContain('State of charge — withheld');
+    // RE-PINNED (E46 A.9 row 12a): "withheld" reads "No number yet" at Glance ("Withheld" stays in the details).
+    expect(flat(text)).toContain('State of charge — No number yet');
     expect(flat(text)).not.toContain('no reading yet');
+    expect(flat(text)).not.toContain('No reading yet');
   });
 
   it('a board reading ~0 V says no battery connected, not "no reading yet"', async () => {
@@ -2183,13 +2190,16 @@ describe('the fleet card', () => {
       lastSample: { epoch_s: nowS - 300, volts: 0.003, amps: 0, temp_c: 21, soc: null },
       chargeInputs: { stop: null, board: null, cal: null },
     });
-    expect(flat(text)).toContain('no battery connected');
+    // RE-PINNED (E46 A.9 row 12a): "No battery connected".
+    expect(flat(text)).toContain('No battery connected');
     expect(flat(text)).not.toContain('no reading yet');
+    expect(flat(text)).not.toContain('No reading yet');
   });
 
   it('nothing measured at all does say "no reading yet"', async () => {
     const { text } = await card({ lastSample: null, lastRest: null, socState: null, chargeInputs: { stop: null, board: null, cal: null } });
-    expect(flat(text)).toContain('no reading yet');
+    // RE-PINNED (E46 A.9 row 12a): "No reading yet".
+    expect(flat(text)).toContain('No reading yet');
   });
 
   // E24 (Chris, 2026-11-05: "just color by the number anyways"): this used to stay muted. The age stays beside it.
@@ -2208,7 +2218,8 @@ describe('the fleet card', () => {
     expect(num).toBeDefined();
     const styles = [num.props.style].flat(5).filter(Boolean);
     // 12.78 V rested reads full, so the number is green, and the age line is still there to say it is a rest.
-    expect(styles.some((x: any) => x.color === lightTheme.good)).toBe(true);
+    // RE-PINNED (E46 A.4.2, A.8.1): green as TEXT is goodText (textOn of the good fill), not the fill itself.
+    expect(styles.some((x: any) => x.color === lightTheme.goodText)).toBe(true);
     expect(styles.some((x: any) => x.color === lightTheme.textDim)).toBe(false);
   });
 
@@ -2236,7 +2247,9 @@ describe('the fleet card', () => {
       movedBoard: { deviceId: '441d644f733a', movedToName: 'LukesmobileN16', lastCrankS: 1792967460 },
     });
     expect(flat(text)).toMatch(/Last data Oct \d+/);
-    expect(flat(text)).toContain('monitor moved');
+    // RE-PINNED (E46 A.9 row 12a): "Monitor moved to another vehicle".
+    expect(flat(text)).toContain('Monitor moved to another vehicle');
+    expect(flat(text)).not.toContain('No reading yet');
     expect(flat(text)).not.toContain('never connected');
     expect(flat(text)).not.toContain('no reading yet');
   });
@@ -2244,7 +2257,8 @@ describe('the fleet card', () => {
   it('a verdict of Unknown prints no pill; the number stands on its own', async () => {
     const { text } = await card({ soh: null, sohProvisional: null });
     expect(flat(text)).not.toContain('Unknown');
-    expect(flat(text)).toContain('no starts recorded');
+    // RE-PINNED (E46 A.9 row 8): "no starts recorded" reads "No engine starts recorded yet".
+    expect(flat(text)).toContain('No engine starts recorded yet');
   });
 });
 
@@ -2261,7 +2275,8 @@ test('a failed last sync is said on the fleet card and the vehicle screen; a goo
   withHealth({ okAt: nowS - 2 * 86400, failedAt: nowS - 300 });
   const F = require('../src/app/(tabs)/index').default;
   const home = (await render(<F />)).text.replace(/\s+/g, ' ');
-  expect(home).toContain('Updated 2d ago');
+  // RE-PINNED (E46 A.8.1, B.4): fmtAgo, the one relative format ("2 days ago"; it read "2d ago").
+  expect(home).toContain('Updated 2 days ago');
   expect(home).toContain('Last sync failed 5m ago');
   setParams({ id: FIX.vehicleId });
   const V = require('../src/app/vehicle/[id]').default;
