@@ -3,6 +3,9 @@
  * The hourly rollups are the only long-range history store, and they were
  * being built wrong in four ways that each produced a plausible number.
  *
+ * (E46: the production window is now SAMPLE_RETENTION_S, 30 d; these cases pass the 14-day window they were
+ * written against explicitly - the whole-hour mechanism is the same at any window.)
+ *
  * ⚠️ W2-128. rollupAndPrune runs on EVERY sync, with a cutoff of now - 14 d
  * that walks through each hour minute by minute. Each pass aggregated the
  * slice of the hour below the cutoff, pruned it, and the ON CONFLICT clause
@@ -76,10 +79,10 @@ describe('W2-128: an hour rolled up in slices as the cutoff passes through it', 
 
     // Pass 1: the 14-day cutoff falls 20 minutes into the hour.
     setNow(H + 20 * 60 + 14 * DAY);
-    await DB.rollupAndPrune(DEV);
+    await DB.rollupAndPrune(DEV, 14);
     // Pass 2: one day later, the whole hour is behind the cutoff.
     setNow(H + 20 * 60 + 15 * DAY);
-    await DB.rollupAndPrune(DEV);
+    await DB.rollupAndPrune(DEV, 14);
 
     const r = await rollupFor(DB, H);
     expect(r).not.toBeNull();
@@ -99,7 +102,7 @@ describe('W2-128: an hour rolled up in slices as the cutoff passes through it', 
     const DB = fresh();
     await DB.insertSamples(DEV, hourOfSamples());
     setNow(H + 20 * 60 + 14 * DAY);
-    await DB.rollupAndPrune(DEV);
+    await DB.rollupAndPrune(DEV, 14);
     expect(await rawCount(DB)).toBe(60);         // before the fix: 40 (the first 20 deleted)
     expect(await rollupFor(DB, H)).toBeNull();   // and nothing rolled yet - the hour is not complete
   });
@@ -111,7 +114,7 @@ describe('W2-128: an hour rolled up in slices as the cutoff passes through it', 
     // long past retention.
     await DB.setSyncWatermark('samples', DEV, H + 30 * 60);
     setNow(H + 30 * DAY);
-    await DB.rollupAndPrune(DEV);
+    await DB.rollupAndPrune(DEV, 14);
     // Rolled (the hour is complete) but NOT pruned: the delete cutoff is the
     // watermark floored to its hour, which is the START of this hour, so the
     // hour is kept whole until the mirror has seen all of it. Pruning at the
@@ -129,7 +132,7 @@ describe('W1-085: pre-time-sync rows', () => {
     // A junk row already on the phone, as the two in the mirror were made.
     await DB.insertRollups(DEV, [{ hour_s: 0, v_min: 12.5, v_max: 12.5, v_avg: 12.5, a_avg: 0, temp_avg: 20, soc_avg: null, n: 1 }]);
     setNow(H + 15 * DAY);
-    await DB.rollupAndPrune(DEV);
+    await DB.rollupAndPrune(DEV, 14);
 
     const d = await DB.db();
     const zero = await d.getFirstAsync<{ n: number }>('SELECT n FROM sample_rollups WHERE device_id = ? AND hour_s = 0', [DEV]);
@@ -150,7 +153,7 @@ describe('W1-093 / W1-060: a dead-converter frame inside a real hour', () => {
     rows[31] = { ...rows[31], volts: 0.003 };             // the 7 "almost zero" rows
     await DB.insertSamples(DEV, rows);
     setNow(H + 15 * DAY);
-    await DB.rollupAndPrune(DEV);
+    await DB.rollupAndPrune(DEV, 14);
 
     const r = (await rollupFor(DB, H))!;
     expect(r.v_min).toBeCloseTo(12.00, 3);                // before the fix: 0
@@ -166,7 +169,7 @@ describe('W1-093 / W1-060: a dead-converter frame inside a real hour', () => {
     const nulls = await d.getFirstAsync<{ n: number }>('SELECT COUNT(*) n FROM samples WHERE device_id = ? AND temp_c IS NULL', [DEV]);
     expect(nulls!.n).toBe(30);
     setNow(H + 15 * DAY);
-    await DB.rollupAndPrune(DEV);
+    await DB.rollupAndPrune(DEV, 14);
     expect((await rollupFor(DB, H))!.temp_avg).toBeCloseTo(20, 6);   // AVG ignores NULL; a 0 would read 10
   });
 });
@@ -176,7 +179,7 @@ describe('a late partial insert into an hour that is already rolled up', () => {
     const DB = fresh();
     await DB.insertSamples(DEV, hourOfSamples());
     setNow(H + 15 * DAY);
-    await DB.rollupAndPrune(DEV);
+    await DB.rollupAndPrune(DEV, 14);
     expect((await rollupFor(DB, H))!.n).toBe(60);
 
     // Five rows of that hour arrive late - a cloud pull, a re-fetch after a
@@ -188,7 +191,7 @@ describe('a late partial insert into an hour that is already rolled up', () => {
       { epochS: H + 35, volts: 12.33, amps: 0, tempC: 20, soc: null },
       { epochS: H + 45, volts: 12.34, amps: 0, tempC: 20, soc: null },
     ]);
-    await DB.rollupAndPrune(DEV);
+    await DB.rollupAndPrune(DEV, 14);
 
     const r = (await rollupFor(DB, H))!;
     expect(r.n).toBe(60);                        // before the fix: 5
@@ -205,7 +208,7 @@ describe('a late partial insert into an hour that is already rolled up', () => {
     await DB.insertRollups(DEV, [{ hour_s: H, v_min: 12.5, v_max: 12.5, v_avg: 12.5, a_avg: 0, temp_avg: 20, soc_avg: null, n: 1 }]);
     await DB.insertSamples(DEV, hourOfSamples());
     setNow(H + 15 * DAY);
-    await DB.rollupAndPrune(DEV);
+    await DB.rollupAndPrune(DEV, 14);
     const r = (await rollupFor(DB, H))!;
     expect(r.n).toBe(60);
     expect(r.v_avg).toBeCloseTo(12.295, 3);

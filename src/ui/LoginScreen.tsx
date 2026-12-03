@@ -24,6 +24,8 @@ import { signUpWithPassword, signInWithPassword } from '../lib/account';
 import { Body, Button, Caption, Card, Title } from './components';
 import { Mark, Wordmark } from './Wordmark';
 import { radius, space, type as T, useTheme } from './theme';
+import { UpdatePendingNotice } from './UpdatePendingNotice';
+import { versionInfo } from '../lib/versionInfo';
 
 export default function LoginScreen() {
   const t = useTheme();
@@ -101,6 +103,10 @@ export default function LoginScreen() {
             {signingUp ? 'Create an account to get started' : 'Sign in to your batteries'}
           </Caption>
         </View>
+
+        {/* E46: a fresh install runs the binary's built-in code for its first session; when the update it downloaded
+            is waiting, say so before anyone signs in on the older code. */}
+        <UpdatePendingNotice style={{ marginBottom: space.md }} />
 
         <Card>
           <Caption>Email</Caption>
@@ -186,6 +192,8 @@ export default function LoginScreen() {
         <View style={{ alignItems: 'center', marginTop: space.xxl, gap: 4 }}>
           <Caption>Built by</Caption>
           <Wordmark size={17} />
+          {/* E46: which code is about to sign in. */}
+          <Caption testID="login-version" style={{ marginTop: space.sm, fontSize: 11 }}>{versionInfo().label}</Caption>
         </View>
       </ScrollView>
     </KeyboardAvoidingView>

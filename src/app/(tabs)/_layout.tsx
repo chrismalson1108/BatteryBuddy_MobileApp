@@ -21,20 +21,22 @@ import React from 'react';
 import { Tabs } from 'expo-router';
 import { useColorScheme } from 'react-native';
 
-import { useApp } from '../../state/store';
+import { useAlertCounts } from '../../state/alertSelectors';
 import { BellIcon, CarIcon, RouteIcon, SlidersIcon } from '../../ui/icons';
 import { darkTheme, lightTheme } from '../../ui/theme';
 
 export default function TabsLayout() {
   const scheme = useColorScheme();
   const t = scheme === 'dark' ? darkTheme : lightTheme;
-  const alerts = useApp((s) => s.alerts);
-
   // ⚠️ UNRESOLVED ONLY. A badge that counts every alert ever raised is a number
   // that only goes up, which people learn to ignore — the point of the badge is
   // that clearing it is achievable.
-  const open = alerts.filter((a) => !a.acknowledged_at).length;
-  const critical = alerts.some((a) => !a.acknowledged_at && a.severity === 'critical');
+  // ⚠️ E46: AND ONLY WHAT NEEDS ATTENTION ON A VEHICLE STILL IN THE FLEET (state/alertSelectors): warn and
+  // critical, one per vehicle and kind. An archived vehicle's alert is never judged again, so it held the badge up
+  // for good; an info row is not something to clear.
+  const counts = useAlertCounts();
+  const open = counts.attention;
+  const critical = counts.critical > 0;
 
   return (
     <Tabs

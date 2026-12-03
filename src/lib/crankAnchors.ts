@@ -46,6 +46,9 @@ export async function preCrankLogAnchors(
   const out: RestedAnchor[] = [];
   // A crank older than the log the phone keeps (rollupAndPrune, 14 days, plus
   // the 26 h read before it) can never gain a log anchor: remember the miss.
+  // (E46: the log is now SAMPLE_RETENTION_S, 30 days. This floor only decides which MISSES are remembered - a
+  // crank whose log is held and gave no anchor gives none on a re-read - so it stays as the backtest mirrors it;
+  // forgetPreCrankAnchorsFrom drops a remembered miss when a pull grows the log backwards.)
   const logFloorS = Math.floor(Date.now() / 1000) - (14 * 86400 + 26 * 3600);
   let deviceCranks: { seq: number; epochS: number | null }[] | null = null;
   for (const raw of cranks.slice(0, max)) {
@@ -86,6 +89,23 @@ export async function preCrankLogAnchors(
 
 /** Cranks whose log is older than the phone keeps and gave no anchor: never read again. */
 const preCrankAnchorGone = new Set<string>();
+
+/**
+ * ⚠️ E46: FORGET WHAT WAS FOUND IN A LOG THAT HAS SINCE GROWN BACKWARDS. Both sets above are kept for the session on
+ * the assumption that a crank's 26 hours of log only ever shrink (the prune). A pull can now add rows below what
+ * this device held - the one-time read of the 30-day window, or a fresh install's restore racing a screen - and an
+ * anchor read from the shorter log would be kept for the session: on 2026-12-02's rows that moved Luke's health
+ * chart on a device that drew the screen before its first sync. Called by the pull with the oldest epoch it
+ * brought: every kept answer for a crank whose look-back window reaches that far is dropped and read again.
+ */
+export function forgetPreCrankAnchorsFrom(deviceId: string, fromEpochS: number): void {
+  const drop = (key: string) => {
+    const [dev, , epoch] = key.split(':');
+    return dev === deviceId && Number(epoch) > fromEpochS;
+  };
+  for (const k of [...preCrankAnchorCache.keys()]) if (drop(k)) preCrankAnchorCache.delete(k);
+  for (const k of [...preCrankAnchorGone]) if (drop(k)) preCrankAnchorGone.delete(k);
+}
 
 /**
  * The rested-voltage anchors for a battery's WHOLE crank history - for the

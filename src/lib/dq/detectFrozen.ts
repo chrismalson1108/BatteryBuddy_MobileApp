@@ -13,7 +13,7 @@
  * ⚠️ AND A STORED OPEN ROW IS CLOSED BY THIS DETECTOR OR NOT AT ALL.
  * mergeCandidates closes an open TEMP_FROZEN row only when a TEMP_FROZEN
  * candidate starts inside it. If a sensor recovered before the oldest raw row
- * a phone holds (14 days), the run itself is no longer in view, so a detector
+ * a phone holds (SAMPLE_RETENTION_S, 30 days since E46), the run itself is no longer in view, so a detector
  * that only reported runs would emit nothing and the row (733a's continuation
  * among them) would stay open for ever. So for every stored, live, OPEN
  * TEMP_FROZEN row of source 'detector' whose later rows show a temperature

@@ -39,6 +39,21 @@ import { backfillCaptureRevs, markCrankContext, markFrozenAnchors, markFrozenTem
 export const EOL_WITHHELD_LEARNED = 'Not enough history on this battery yet: its health is measured against its own first starts '
   + 'after it was fitted, and where it stands against the replace line needs a longer record of this battery.';
 
+/** E46 (PR #149, question 2, Chris's delegation 2026-12-02): the health figure above is withheld (its range is wider than
+ *  the Rough bar, E12), so the end-of-life card gives no verdict either - its own rule, "must not give a verdict the
+ *  health figure above it withheld", which `soh.band` alone did not keep: a withheld figure still carries a band. */
+export const EOL_WITHHELD_HEALTH = 'No end-of-life estimate while the health figure above is withheld: its range is still too '
+  + 'wide to place this battery against the replace line.';
+
+/** Whether the end-of-life card may be computed beside this health figure, and if not, the reason it shows (or null
+ *  when the card simply has nothing yet). The learned basis has its own reason (E45 d). */
+export function eolGate(soh: Pick<SohResult, 'band' | 'basis' | 'q'> | null, onLearned: boolean): { compute: boolean; withheld: string | null } {
+  if (onLearned) return { compute: false, withheld: EOL_WITHHELD_LEARNED };
+  if (!soh || soh.band === 'unknown' || soh.basis === 'learned') return { compute: false, withheld: null };
+  if (soh.q?.tier === 'withheld') return { compute: false, withheld: EOL_WITHHELD_HEALTH };
+  return { compute: true, withheld: null };
+}
+
 export interface VehicleHealthArgs {
   vehicle: DB.VehicleRow;
   battery: DB.BatteryRow | null;
@@ -263,7 +278,7 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
     });
     // ⚠️ ONLY BESIDE A HEADLINE. computeSoh fills resistance even when it refuses one (a single start, an unknown capture),
     // and this card must not give a verdict the health figure above it withheld.
-    eol = soh.band === 'unknown' || soh.basis === 'learned' ? null : preliminaryEol({
+    eol = !eolGate(soh, false).compute ? null : preliminaryEol({
       rNowOhm: soh.resistance, rRef: battery.baseline_resistance, ratedCca: battery.rated_cca, chemistry: chem, cranks: marked,
       anchors: crankAnchors, boundaries: [...setupBoundaries(await annotationsOf(device.device_id), device.device_id), ...(earlier?.setups ?? [])],
       band: soh.band,
@@ -273,7 +288,8 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
   }
   // E45 (d): a figure on the learned basis (headline or provisional) has no end-of-life card yet, and says why.
   const onLearned = soh?.basis === 'learned' || (learned != null && sohProvisional?.q?.caps.includes('learned-basis') === true);
-  const eolWithheld = onLearned ? EOL_WITHHELD_LEARNED : null;
-  if (onLearned) eol = null;
+  const gate = eolGate(soh ?? null, onLearned);
+  const eolWithheld = gate.withheld;
+  if (!gate.compute) eol = null;
   return { soh, sohProvisional, crankAnchors, wear, eol, eolWithheld, changeSinceStart, learnedReference: learned, chem, ocv, nowS };
 }

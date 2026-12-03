@@ -70,6 +70,10 @@ import { dismissWifiPrompt, rememberBoardWifi, useBoardWifi, wifiPromptDismissed
 import { crankIdentityText } from '../../domain/crankKey';
 import { RecoverStarts } from '../../ui/RecoverStarts';
 import { useRenderOnResume } from '../../lib/clock';
+import { SAMPLE_RETENTION_S } from '../../domain/syncWindows';
+
+/** E46: the raw log every device keeps (rollupAndPrune), in days, for the voltage chart's caption. */
+const RAW_LOG_DAYS = Math.round(SAMPLE_RETENTION_S / 86400);
 
 /** How often the vehicle screen looks for a newer WiFi snapshot while focused and not on BLE. */
 const DEVICE_LIVE_POLL_MS = 30_000;
@@ -423,8 +427,8 @@ export default function VehicleScreen() {
     try {
       const histLog = await DB.listSamples(deviceId, since, loadNowS);
       histClock = restClockFromLog(histLog, CHARGING_VOLTS);
-      // ⚠️ B5.4 (D8): THE LAST 14 DAYS TOO. Rollups exist only for hours older than now - 14 d (rollupAndPrune), so
-      // the chart stopped a fortnight back; the newer whole hours are averaged here from the raw log with the
+      // ⚠️ B5.4 (D8): THE RAW-LOG WINDOW TOO. Rollups exist only for hours older than the retention (rollupAndPrune,
+      // SAMPLE_RETENTION_S, 30 d on every device since E46), so the chart stopped that far back; the newer whole hours are averaged here from the raw log with the
       // rollup's own row rules (terminalTrend.ts).
       const th = terminalTrend(rollups, histLog, { nowS: loadNowS, sinceS: since, annotations: annRows, deviceId });
       trendHours = th.map((h) => ({ t: h.t, v: h.v, lo: h.lo, hi: h.hi }));
@@ -1919,10 +1923,10 @@ export default function VehicleScreen() {
                       { from: 12.0, to: 12.4, color: t.watch },
                     ]}
                   />
-                  {/* ⚠️ NOT BEHIND THE TOGGLE: this says the chart stops 14 days early, which the line itself cannot (D8). */}
+                  {/* ⚠️ NOT BEHIND THE TOGGLE: this says the chart stops RAW_LOG_DAYS early, which the line itself cannot (D8). */}
                   {trendRecent === 'unread' ? (
                     <Caption style={{ marginTop: space.sm, color: t.watch }}>
-                      The last 14 days are not shown: only older hours are kept as hourly summaries, and the raw readings for the recent ones could not be read.
+                      The last {RAW_LOG_DAYS} days are not shown: only older hours are kept as hourly summaries, and the raw readings for the recent ones could not be read.
                     </Caption>
                   ) : null}
                   <MoreText testID="vehicle-voltage-history-about-toggle" style={{ marginTop: space.sm }}>
@@ -1930,7 +1934,7 @@ export default function VehicleScreen() {
                     Shaded band is the average; the lighter fill spans the minimum and maximum in each hour.
                     Below 12.4 V at rest is a partly discharged battery; below 12.0 V it is deeply discharged.
                     {trendRecent === 'raw'
-                      ? ' Hours from the last 14 days are averaged on this phone from the raw readings; older hours come from the stored hourly summaries.'
+                      ? ` Hours from the last ${RAW_LOG_DAYS} days are averaged on this phone from the raw readings; older hours come from the stored hourly summaries.`
                       : ''}
                   </Caption>
                   </MoreText>

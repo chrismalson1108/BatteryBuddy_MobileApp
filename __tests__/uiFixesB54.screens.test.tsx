@@ -515,7 +515,7 @@ describe('D7: a closed park is judged on its own time; D8: the last 14 days are 
     const Vs = V();
     const text = await render(<Vs />);
     expect(text).toContain('Terminal voltage, hourly average');
-    expect(text).toContain('Hours from the last 14 days are averaged on this phone from the raw readings');
+    expect(text).toContain('Hours from the last 30 days are averaged on this phone from the raw readings');
   });
 });
 

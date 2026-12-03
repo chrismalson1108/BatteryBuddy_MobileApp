@@ -73,7 +73,7 @@ export async function boardTrips(
   if (key != null && hit && hit.key === key) return hit.value;
 
   computed += 1;
-  // From 0 on purpose: rollupAndPrune keeps raw samples for 14 days (longer
+  // From 0 on purpose: rollupAndPrune keeps raw samples for SAMPLE_RETENTION_S, 30 days (longer
   // only while the cloud mirror has not seen them), so this is bounded.
   const log = await DB.listSamples(dev, 0, nowS);
   let cal: TripCal = { deviceId: dev };

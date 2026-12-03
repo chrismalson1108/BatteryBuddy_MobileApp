@@ -9,6 +9,7 @@ import { useApp } from '../../state/store';
 import { Body, Button, Caption, Card, Divider, EmptyState, Heading, Pill, Row, Screen, SectionHeader } from '../../ui/components';
 import { severityColor, space, type as T, useTheme } from '../../ui/theme';
 import { useRenderOnResume } from '../../lib/clock';
+import { alertGroupKey, selectOpenAlerts } from '../../domain/openAlerts';
 
 export default function AlertsScreen() {
   const t = useTheme();
@@ -20,19 +21,49 @@ export default function AlertsScreen() {
   const { fleet, refreshFleet, alertsCheckedAt } = useApp(useShallow((s) => ({
     fleet: s.fleet, refreshFleet: s.refreshFleet, alertsCheckedAt: (s.alertsCheckedAt ?? null) as number | null,
   })));
-  const [alerts, setAlerts] = useState<DB.AlertRow[]>([]);
+  const [rows, setRows] = useState<DB.AlertRow[]>([]);
+  const [names, setNames] = useState<Map<string, { name: string; archived: boolean }>>(new Map());
   const [showAll, setShowAll] = useState(false);
 
   const load = useCallback(async () => {
-    setAlerts(await DB.listAlerts(showAll));
+    setRows(await DB.listAlerts(showAll));
+    // Every vehicle's name, archived ones included: "Show acknowledged too" lists their alerts.
+    try {
+      setNames(new Map((await DB.listAllVehicles()).map((v) => [v.id, { name: v.name, archived: v.archived_at != null }])));
+    } catch { /* names from the fleet */ }
   }, [showAll]);
 
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
-  const vehicleName = (id: string | null) => fleet.find((f) => f.vehicle.id === id)?.vehicle.name ?? 'Unknown vehicle';
+  // ⚠️ E46: THE OPEN VIEW IS THE SAME LIST THE BADGE AND THE HOME BANNER COUNT (domain/openAlerts): vehicles still in
+  // the fleet, one card per vehicle and kind, the most severe standing for it. It listed every open row raw, so a
+  // warn on an archived vehicle - which no alert pass ever judges again - sat here with no badge pointing at it, and
+  // the same condition raised on two phones was two cards. Those rows are still listed under "Show acknowledged too".
+  // An alert with no vehicle stays listed here (it can be acknowledged); the badge does not count it.
+  const alerts = showAll ? rows : selectOpenAlerts(rows, fleet, { keepUnassigned: true });
+  const notShown = showAll ? 0 : rows.length - alerts.length;
+
+  const vehicleName = (id: string | null) => {
+    const inFleet = fleet.find((f) => f.vehicle.id === id)?.vehicle.name;
+    if (inFleet) return inFleet;
+    const held = id ? names.get(id) : undefined;
+    if (!held) return 'Unknown vehicle';
+    return held.archived ? `${held.name} (archived)` : held.name;
+  };
+
+  // One card stands for every open row of its vehicle and kind, so "Got it" and "Snooze" act on all of them: acting
+  // on the shown row alone would bring its duplicate up in its place.
+  const group = (a: DB.AlertRow) => (showAll ? [a]
+    : rows.filter((x) => alertGroupKey(x) === alertGroupKey(a) && x.acknowledged_at == null && x.resolved_at == null));
 
   const ack = async (a: DB.AlertRow) => {
-    await DB.acknowledgeAlert(a.id);
+    for (const x of group(a)) await DB.acknowledgeAlert(x.id);
+    await load();
+    await refreshFleet();
+  };
+
+  const snoozeFor = async (a: DB.AlertRow, days: number) => {
+    for (const x of group(a)) await DB.snoozeAlert(x.id, days);
     await load();
     await refreshFleet();
   };
@@ -40,17 +71,21 @@ export default function AlertsScreen() {
   const snooze = (a: DB.AlertRow) => {
     RNAlert.alert('Snooze this alert', 'It will come back if the condition is still there.', [
       { text: 'Cancel', style: 'cancel' },
-      { text: '3 days', onPress: async () => { await DB.snoozeAlert(a.id, 3); await load(); await refreshFleet(); } },
-      { text: '30 days', onPress: async () => { await DB.snoozeAlert(a.id, 30); await load(); await refreshFleet(); } },
+      { text: '3 days', onPress: () => { void snoozeFor(a, 3); } },
+      { text: '30 days', onPress: () => { void snoozeFor(a, 30); } },
     ]);
   };
+
+  const notShownLine = notShown > 0
+    ? `${notShown} more open alert${notShown === 1 ? ' is' : 's are'} not shown: for an archived vehicle, or the same condition raised twice. "Show acknowledged too" lists ${notShown === 1 ? 'it' : 'them'}.`
+    : null;
 
   if (!alerts.length) {
     return (
       <Screen>
         <EmptyState
           title={showAll ? 'No alerts recorded' : 'No open alerts'}
-          body={showAll ? 'Nothing has been raised yet.' : alertsEmptyBody(alertsCheckedAt, Date.now())}
+          body={showAll ? 'Nothing has been raised yet.' : [alertsEmptyBody(alertsCheckedAt, Date.now()), notShownLine].filter(Boolean).join('\n\n')}
           action={<Button label={showAll ? 'Show open only' : 'Show acknowledged too'} variant="ghost" onPress={() => setShowAll((v) => !v)} />}
         />
       </Screen>
@@ -89,6 +124,7 @@ export default function AlertsScreen() {
             </Card>
           );
         })}
+        {notShownLine ? <Caption testID="alerts-not-shown">{notShownLine}</Caption> : null}
         <Button label={showAll ? 'Show open only' : 'Show acknowledged too'} variant="ghost" onPress={() => setShowAll((v) => !v)} />
       </ScrollView>
     </Screen>

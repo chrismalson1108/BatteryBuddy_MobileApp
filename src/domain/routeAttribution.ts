@@ -154,7 +154,7 @@ function anyIn(xs: readonly number[], lo: number, hi: number): boolean {
 /**
  * Was the window [fromS, toS] (a session's first and last fix) this car
  * driving? From the board's prepared evidence; the hourly rollups only when
- * the raw log has no row in the window (pruned after 14 days).
+ * the raw log has no row in the window (pruned after SAMPLE_RETENTION_S, 30 days since E46).
  *
  * ⚠️ 'not-car' NEEDS POSITIVE COVERAGE. No row is not "no engine": a board
  * that was not logging, not synced yet, or pruned says nothing. And any row at

@@ -384,7 +384,7 @@ describe('the repository', () => {
       created_at: H, updated_at: H,
     });
     await DB.upsertAnnotation(ann(null));
-    await DB.rollupAndPrune(dev);
+    await DB.rollupAndPrune(dev, 14);
     const r = (await DB.listRollups(dev, 0)).find((x) => x.hour_s === H)!;
     expect(r.n).toBe(50);
     expect(r.v_max).toBeCloseTo(12.5, 6);
@@ -393,7 +393,7 @@ describe('the repository', () => {
     const { DB: DB2 } = fresh();
     await DB2.insertSamples(other, Array.from({ length: 60 }, (_, i) => ({ epochS: H + i * 60, volts: 12.5, amps: 0, tempC: 20, soc: null })));
     await DB2.upsertAnnotation({ ...ann(H + 1), id: `${other}:INTERLEAVED:${H}`, device_id: other });
-    await DB2.rollupAndPrune(other);
+    await DB2.rollupAndPrune(other, 14);
     expect((await DB2.listRollups(other, 0)).find((x) => x.hour_s === H)!.n).toBe(60);
   });
 
