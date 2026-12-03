@@ -164,8 +164,8 @@ function clockReadsInMemoBlocks(compiled: string): ClockRead[] {
  * (so a fixed file leaves the list in the same PR).
  */
 const EXPECTED_FAILURES: readonly string[] = [
-  // P4 (spec C.6): alertsEmptyBody(alertsCheckedAt, Date.now()) is cached on [alertsCheckedAt, showAll].
-  'src/app/(tabs)/alerts.tsx',
+  // (empty) P4 removed the last one, 'src/app/(tabs)/alerts.tsx' (spec C.6): its alertsEmptyBody(alertsCheckedAt,
+  // Date.now()) was cached on [alertsCheckedAt, showAll]; the screen now reads nowS from useNowS().
 ];
 
 describe('no clock read inside a memo-guarded block of compiled code', () => {

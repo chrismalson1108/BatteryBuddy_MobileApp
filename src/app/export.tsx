@@ -10,7 +10,8 @@ import {
   DEFAULT_SELECTION, EXPORT_KINDS, has, toggle,
   type ExportSelection, type ExportKind,
 } from '../domain/exportSelection';
-import { Body, Button, Caption, Card, Divider, Heading, Row, Screen, SectionHeader } from '../ui/components';
+import { Body, Button, Caption, Card, ChoiceChips, Divider, Heading, Row, Screen, SectionHeader } from '../ui/components';
+import { contentStyle, MEASURE, useLayout } from '../ui/layout';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 
 /** A tappable row with a tick. Plain, because there are a lot of them. */
@@ -32,17 +33,26 @@ function Check({ on, label, hint, onPress }: {
         backgroundColor: on ? t.accent : 'transparent',
         alignItems: 'center', justifyContent: 'center',
       }}>
-        {on ? <Body style={{ color: '#fff', fontWeight: '800', lineHeight: 20 }}>✓</Body> : null}
+        {on ? <Body style={{ color: t.onAccent, fontWeight: '800', lineHeight: 20 }}>✓</Body> : null}
       </View>
       <View style={{ flex: 1 }}>
         <Body>{label}</Body>
-        {hint ? <Caption>{hint}</Caption> : null}
+        {hint ? <Caption style={{ maxWidth: MEASURE }}>{hint}</Caption> : null}
       </View>
     </Pressable>
   );
 }
 
 const DAY = 86400;
+
+/** The date-range choices (spec A.8.12: ChoiceChips). Values are days, as strings; 'all' is no start date. */
+export const EXPORT_RANGES: readonly { value: string; label: string; days: number | null }[] = [
+  { value: 'all', label: 'Everything', days: null },
+  { value: '7', label: 'Last 7 days', days: 7 },
+  { value: '30', label: 'Last 30 days', days: 30 },
+  { value: '90', label: 'Last 90 days', days: 90 },
+  { value: '365', label: 'Last year', days: 365 },
+];
 
 /**
  * Choosing what to export.
@@ -56,6 +66,7 @@ const DAY = 86400;
  */
 export default function ExportScreen() {
   const t = useTheme();
+  const L = useLayout();
   const nav = useNavigation();
   const fleet = useApp((s) => s.fleet);
 
@@ -98,7 +109,7 @@ export default function ExportScreen() {
 
   return (
     <Screen>
-      <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 80 }}>
+      <ScrollView testID="export-scroll" contentContainerStyle={[contentStyle(L, 'reading'), { paddingTop: L.pad, gap: space.md, paddingBottom: 80 }]}>
         <Card>
           <SectionHeader title="Vehicles" />
           <Check
@@ -137,7 +148,7 @@ export default function ExportScreen() {
             /* !! SAY IT AT THE MOMENT OF CHOOSING. Every other kind in this
                list describes a battery; this one describes where the driver
                went, and the archive is a file that gets emailed. */
-            <Caption style={{ color: t.watch }}>
+            <Caption style={{ color: t.watchText, maxWidth: MEASURE }}>
               Drive routes include where the vehicle was driven. Leave this off if the archive is
               going to anyone outside the project.
             </Caption>
@@ -150,7 +161,7 @@ export default function ExportScreen() {
               onPress={() => setSel((s) => ({ ...s, kinds: [] }))} />
           </Row>
           {heavy ? (
-            <Caption style={{ color: t.watch }}>
+            <Caption style={{ color: t.watchText, maxWidth: MEASURE }}>
               Waveforms are 8,192 points per start, so this can run to hundreds of megabytes.
               The archive is uncompressed — a spreadsheet will still open it, it is just large.
             </Caption>
@@ -159,18 +170,14 @@ export default function ExportScreen() {
 
         <Card>
           <SectionHeader title="Date range" />
-          <Row style={{ gap: space.sm, flexWrap: 'wrap' }}>
-            {[['Everything', null], ['Last 7 days', 7], ['Last 30 days', 30],
-              ['Last 90 days', 90], ['Last year', 365]].map(([label, days]) => (
-              <Button
-                key={String(label)}
-                label={String(label)}
-                variant={rangeLabel === label ? 'secondary' : 'ghost'}
-                onPress={() => setRange(days as number | null)}
-              />
-            ))}
-          </Row>
-          <Caption>
+          <ChoiceChips
+            testID="export-range"
+            accessibilityLabel="Date range"
+            options={EXPORT_RANGES}
+            value={EXPORT_RANGES.find((r) => r.label === rangeLabel)?.value ?? null}
+            onChange={(v) => setRange(EXPORT_RANGES.find((r) => r.value === v)?.days ?? null)}
+          />
+          <Caption style={{ marginTop: space.sm, maxWidth: MEASURE }}>
             {/* ⚠️ SAY THIS OUT LOUD. Cranks captured before the monitor had a
                 time sync carry no timestamp, and those are the earliest
                 measurements on any install — a date filter that dropped them
@@ -182,11 +189,11 @@ export default function ExportScreen() {
 
         <Card>
           <SectionHeader title="Format" />
-          <Body>
+          <Body style={{ maxWidth: MEASURE }}>
             One .zip containing a folder per data type, plus a README describing every column
             and its units.
           </Body>
-          <Caption>
+          <Caption style={{ maxWidth: MEASURE }}>
             Measurements are exported as recorded — resistance in ohms at the temperature it was
             measured at — alongside the derived values, and both temperature normalisations, so
             the numbers can be re-analysed rather than only read.
@@ -197,7 +204,7 @@ export default function ExportScreen() {
           <Card>
             <Heading>Exported</Heading>
             <Body>{done.files} files, {(done.bytes / 1024 / 1024).toFixed(1)} MB.</Body>
-            <Caption>If the share sheet closed before you picked somewhere, run it again.</Caption>
+            <Caption style={{ maxWidth: MEASURE }}>If the share sheet closed before you picked somewhere, run it again.</Caption>
           </Card>
         ) : null}
 
@@ -207,7 +214,7 @@ export default function ExportScreen() {
           loading={busy}
           disabled={busy || sel.kinds.length === 0}
         />
-        {sel.kinds.length === 0 ? <Caption>Pick at least one thing to include.</Caption> : null}
+        {sel.kinds.length === 0 ? <Caption style={{ maxWidth: MEASURE }}>Pick at least one thing to include.</Caption> : null}
       </ScrollView>
     </Screen>
   );

@@ -19,6 +19,7 @@ jest.mock('expo-router', () => {
 
 import * as DB from '../src/db';
 import { FIX, fixtureStore, resetFixture, seedDatabase } from '../test-utils/storeFixture';
+import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 
 async function settle() {
   for (let i = 0; i < 6; i++) {
@@ -34,6 +35,9 @@ const press = async (r: ReactTestRenderer, label: string, nth = 0) => {
   const b = r.root.findAll((n) => n.props?.label === label && typeof n.props?.onPress === 'function')[nth];
   await act(async () => { b.props.onPress(); });
   await settle();
+  // E46 (spec A.8.7): an alert's domain title is the first line of its Details, closed for every kind, and rows
+  // outside the fleet sit under the closed "Other vehicles": every read below is of the opened screen.
+  await openVehicleDisclosures(r);
 };
 
 describe('Alerts tab: the open view agrees with the badge', () => {
@@ -60,6 +64,7 @@ describe('Alerts tab: the open view agrees with the badge', () => {
     let r!: ReactTestRenderer;
     await act(async () => { r = TestRenderer.create(<Screen />); });
     await settle();
+    await openVehicleDisclosures(r);
     let all = texts(r);
     expect(all).toContain('Drain: critical');
     expect(all).not.toContain('Drain: warn');
@@ -75,11 +80,16 @@ describe('Alerts tab: the open view agrees with the badge', () => {
     expect(open.filter((a) => a.kind === 'parasitic_drain')).toEqual([]);
 
     // The archived vehicle's alert is still reachable, with its own name.
-    await press(r, 'Show acknowledged too');
+    // E46 (spec A.8.7): "Show acknowledged too" is "Show alerts you've dismissed", the same toggle.
+    expect(r.root.findAll((n) => n.props?.label === 'Show acknowledged too')).toHaveLength(0);
+    await press(r, 'Show alerts you\'ve dismissed');
     all = texts(r);
     expect(all).toContain('Bat test: engine bay hot');
     expect(all.some((t) => t.startsWith('Bat test (archived)'))).toBe(true);
     expect(all.some((t) => t.startsWith('Unknown vehicle'))).toBe(false);
+    // E46 (spec A.8.7): the placeholder is now "No vehicle" (alerts.tsx), so the old check above can no longer fail on
+    // its own. Every row here has a vehicle, so an archived vehicle's alert must not fall back to it.
+    expect(all).not.toContain('No vehicle');
     act(() => r.unmount());
     expect(fixtureStore.getState().refreshFleet).toHaveBeenCalled();
   });

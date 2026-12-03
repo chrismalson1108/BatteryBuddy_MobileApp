@@ -14,12 +14,18 @@ import {
 } from '../lib/account';
 import { chooseSignInPath } from '../lib/signInFlow';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader, Stat } from '../ui/components';
-import { space, useTheme } from '../ui/theme';
+import { contentStyle, MEASURE, useLayout } from '../ui/layout';
+import { radius, space, useTheme } from '../ui/theme';
+
+/** The note at the foot of the screen (spec A.9 row 45): what reaches the account, and by which route. */
+export const ACCOUNT_FOOT_TEXT = 'This app reads the monitor over Bluetooth and backs up what it reads, so it works without signal and '
+  + 'catches up later. A monitor with WiFi set up can also send readings to your account directly.';
 
 type Stage = 'idle' | 'code-sent';
 
 export default function AccountScreen() {
   const t = useTheme();
+  const L = useLayout();
   const nav = useNavigation();
   const router = useRouter();
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
@@ -270,20 +276,20 @@ export default function AccountScreen() {
   };
 
   const field = {
-    backgroundColor: t.surfaceAlt, color: t.text, borderRadius: 10,
-    padding: space.md, fontSize: 16, marginTop: space.sm,
+    backgroundColor: t.surfaceAlt, color: t.text, borderRadius: radius.md,
+    padding: space.md, fontSize: 16, marginTop: space.sm, minHeight: 48,
   } as const;
 
   return (
     <Screen>
-      <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}>
+      <ScrollView testID="account-scroll" contentContainerStyle={[contentStyle(L, 'reading'), { paddingTop: L.pad, gap: space.md, paddingBottom: 60 }]}>
         {state.kind === 'no-cloud' ? (
           <Card><Body dim>Cloud sync is not configured for this build.</Body></Card>
         ) : state.kind === 'linked' ? (
           <>
             <Card>
               <KeyValue k="Signed in as" v={state.email} />
-              <Caption style={{ marginTop: space.sm }}>
+              <Caption style={{ marginTop: space.sm, maxWidth: MEASURE }}>
                 Your vehicles, crank history, waveforms and resting-voltage readings are stored under this account and
                 can be restored by signing in on another device.
               </Caption>
@@ -291,26 +297,27 @@ export default function AccountScreen() {
             <Card>
               <Heading>What is backed up</Heading>
               {invErr ? (
-                <Caption style={{ color: t.watch, marginTop: space.sm }}>
+                <Caption style={{ color: t.watchText, marginTop: space.sm, maxWidth: MEASURE }}>
                   Could not read the backup: {invErr}
                 </Caption>
               ) : inv ? (
                 <>
-                  <Row gap={space.lg} style={{ marginTop: space.sm }}>
+                  {/* E46 (spec A.9 row 46): the app's words for each. The counts are unchanged. */}
+                  <Row gap={space.lg} style={{ marginTop: space.sm, flexWrap: 'wrap', rowGap: space.md }}>
                     <Stat label="Vehicles" value={String(inv.vehicles)} />
-                    <Stat label="Cranks" value={String(inv.cranks)} />
-                    <Stat label="Graphs" value={String(inv.waveforms)} />
+                    <Stat label="Engine starts" value={String(inv.cranks)} />
+                    <Stat label="Start graphs" value={String(inv.waveforms)} />
                   </Row>
                   <Divider />
-                  <Row gap={space.lg}>
+                  <Row gap={space.lg} style={{ flexWrap: 'wrap', rowGap: space.md }}>
                     <Stat label="Batteries" value={String(inv.batteries)} />
-                    <Stat label="Resting reads" value={String(inv.ocv)} />
-                    <Stat label="Log rows" value={String(inv.samples)} />
+                    <Stat label="Resting readings" value={String(inv.ocv)} />
+                    <Stat label="Readings" value={String(inv.samples)} />
                   </Row>
                   {/* ⚠️ COUNTED IN POSTGRES, NOT ON THIS PHONE. "Last mirrored
                       2 minutes ago" only says a sync RAN. These are what the
                       server actually holds for this account. */}
-                  <Caption style={{ marginTop: space.sm }}>
+                  <Caption style={{ marginTop: space.sm, maxWidth: MEASURE }}>
                     Counted on the server just now, under this account. Sign in anywhere else and this is what comes
                     back.
                   </Caption>
@@ -322,7 +329,7 @@ export default function AccountScreen() {
 
             <Card>
               <Heading>Password</Heading>
-              <Body dim style={{ marginTop: space.xs }}>
+              <Body dim style={{ marginTop: space.xs, maxWidth: MEASURE }}>
                 Set one to sign in without waiting for an email. An account created by saving your data to an email
                 does not have one until you do this.
               </Body>
@@ -364,19 +371,19 @@ export default function AccountScreen() {
         ) : (
           <>
             <Card>
-              <Body style={{ fontWeight: '600', color: linking ? t.watch : t.text }}>
+              <Body style={{ fontWeight: '600', color: linking ? t.watchText : t.text }}>
                 {linking ? 'Your backup cannot be recovered yet' : 'Sign in to restore a fleet'}
               </Body>
-              <Body dim style={{ marginTop: space.sm }}>
+              <Body dim style={{ marginTop: space.sm, maxWidth: MEASURE }}>
                 {linking
                   ? 'Everything is being uploaded, but it is tied to this install. Reinstall the app or change phones '
                     + 'and it becomes unreachable — by you and by us. Adding an email keeps the data exactly as it is '
                     + 'and makes it recoverable.'
                   : 'Enter the email this fleet was saved under. We will send a six-digit code.'}
               </Body>
-              <Caption style={{ marginTop: space.sm }}>
-                No password — there is nothing for this app to store or leak.
-              </Caption>
+              {/* E46 (spec A.9 row 44): "No password — there is nothing for this app to store or leak." sat above a
+                  password field, and every account made here now has a password. It is gone; the field's own
+                  caption below says what leaving it blank does. */}
 
               <TextInput
                 style={field}
@@ -401,7 +408,7 @@ export default function AccountScreen() {
                 secureTextEntry
                 editable={stage === 'idle' && !busy}
               />
-              <Caption style={{ marginTop: space.xs }}>
+              <Caption style={{ marginTop: space.xs, maxWidth: MEASURE }}>
                 {linking
                   ? 'At least 6 characters. You sign in with this email and password on any device — no code, no second step.'
                   : 'Leave it blank and we will email you a six-digit code instead.'}
@@ -409,7 +416,7 @@ export default function AccountScreen() {
 
               {stage === 'code-sent' ? (
                 <>
-                  <Caption style={{ marginTop: space.md }}>
+                  <Caption style={{ marginTop: space.md, maxWidth: MEASURE }}>
                     Check your email. If it has a six-digit code, enter it below. If it only has a link, open the
                     link and then tap the button underneath — the link may land on a page that does not load, which
                     is harmless and does not mean it failed.
@@ -472,7 +479,7 @@ export default function AccountScreen() {
                     }}
                   />
                   ) : (
-                    <Caption style={{ marginTop: space.sm, color: t.watch }}>
+                    <Caption style={{ marginTop: space.sm, color: t.watchText, maxWidth: MEASURE }}>
                       Signing in needs the six-digit code from the email — a link will not work here, because it
                       signs in the browser rather than this app. If the email only has a link, use a different
                       address with a password instead; nothing on this phone is lost.
@@ -512,7 +519,7 @@ export default function AccountScreen() {
                       you. Only rows already pushed under the throwaway
                       anonymous id stay behind, and those are duplicates of what
                       is still on the device. */}
-                  <Body dim>
+                  <Body dim style={{ maxWidth: MEASURE }}>
                     Sign in and everything on this phone is saved to that account — the vehicles, the crank history
                     and the waveforms all upload again under it.
                   </Body>
@@ -527,10 +534,9 @@ export default function AccountScreen() {
         )}
 
         <Divider />
-        <Caption>
-          The monitor never talks to the cloud. This phone reads it over Bluetooth and mirrors what it reads, so the
-          app keeps working with no signal — in a garage, or out of coverage — and catches up afterwards.
-        </Caption>
+        {/* E46 (spec A.9 row 45): "The monitor never talks to the cloud" stopped being true with the WiFi uplink
+            (firmware 0.35.0, device-ingest). */}
+        <Caption testID="account-foot" style={{ maxWidth: MEASURE }}>{ACCOUNT_FOOT_TEXT}</Caption>
       </ScrollView>
     </Screen>
   );
