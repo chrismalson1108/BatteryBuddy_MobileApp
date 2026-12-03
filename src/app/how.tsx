@@ -1,15 +1,18 @@
 /**
  * How BatteryBuddy measures (E46 spec C.6, reached from Settings › Advanced): three short cards and what the app does
  * not claim yet. ⚠️ NO LIVE NUMBERS, AND NO TIER SENTENCE RETYPED: the tiers are rendered from TIER_LABEL / TIER_TEXT
- * (domain/qualifier.ts), so this page can never describe a tier differently from the figure that carries it. The
- * current offset comes from CURRENT_OFFSET_WORST_CASE_A, the same constant the parked-current verdict uses.
+ * (domain/qualifier.ts), so this page can never describe a tier differently from the figure that carries it.
+ *
+ * ⚠️ NO FIXED CURRENT-OFFSET FIGURE. The spec's draft said "about ±0.2 A", which is the deprecated
+ * CURRENT_OFFSET_WORST_CASE_A (domain/parasitic.ts, B3.4): the unzeroed band scales with the shunt and the temperature
+ * (bands.ts currentOffsetBandA) and was 0.40-0.80 A on the unzeroed 733a. A page about what is not claimed must not
+ * understate it, so it names no number; each live reading carries its own band (liveCurrentText).
  * Every sentence is pinned by __tests__/e46P4How.test.tsx.
  */
 import React, { useEffect } from 'react';
 import { ScrollView, View } from 'react-native';
 import { useNavigation } from 'expo-router';
 
-import { CURRENT_OFFSET_WORST_CASE_A } from '../domain/parasitic';
 import { TIER_LABEL, TIER_TEXT, type Tier } from '../domain/qualifier';
 import { Body, Card, Heading, Screen } from '../ui/components';
 import { contentStyle, MEASURE, useLayout } from '../ui/layout';
@@ -24,7 +27,7 @@ export const HOW_CHARGE = [
   'A resting reading is refused when the settling curve does not look like a battery\'s.',
 ] as const;
 export const HOW_NOT_CLAIMED = [
-  `Current readings can be out by about ±${CURRENT_OFFSET_WORST_CASE_A.toFixed(1)} A until the monitor is zeroed.`,
+  'Current readings can be off until the monitor is zeroed, by an amount that depends on the monitor and its temperature.',
   'A new battery\'s health starts as an early estimate, and the app says how sure it is each time.',
 ] as const;
 

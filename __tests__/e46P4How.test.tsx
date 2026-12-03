@@ -1,8 +1,8 @@
 /**
  * E46 P4 (spec C.6, optional): "How BatteryBuddy measures", reached from Settings › Advanced. Every sentence on the
  * page is pinned here, word for word, so a change to what the app says about its own method is a deliberate one (and
- * Chris reads it in the PR). The tiers are rendered from TIER_LABEL / TIER_TEXT, never retyped; the current offset from
- * CURRENT_OFFSET_WORST_CASE_A; and the page carries no live number.
+ * Chris reads it in the PR). The tiers are rendered from TIER_LABEL / TIER_TEXT, never retyped, and the page carries no
+ * number at all: no live one, and no fixed current offset (the deprecated 0.2 A understates the unzeroed band).
  */
 import React from 'react';
 import { StyleSheet } from 'react-native';
@@ -10,7 +10,6 @@ import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 
 jest.mock('expo-router', () => ({ useNavigation: () => ({ setOptions: jest.fn() }) }));
 
-import { CURRENT_OFFSET_WORST_CASE_A } from '../src/domain/parasitic';
 import { TIER_LABEL, TIER_TEXT } from '../src/domain/qualifier';
 import { MEASURE } from '../src/ui/layout';
 import { setWindow } from '../test-utils/window';
@@ -36,7 +35,7 @@ const PAGE = [
   'Rough', 'An indication only; the true value may lie outside the range on this battery.',
   'Withheld', 'No number.',
   'What we don\'t claim yet',
-  'Current readings can be out by about ±0.2 A until the monitor is zeroed.',
+  'Current readings can be off until the monitor is zeroed, by an amount that depends on the monitor and its temperature.',
   'A new battery\'s health starts as an early estimate, and the app says how sure it is each time.',
 ];
 
@@ -60,10 +59,9 @@ describe('How BatteryBuddy measures', () => {
     expect(howTierSentence('withheld')).toBe('No number.');
   });
 
-  it('the ±0.2 A is the constant the parked-current verdict uses; no other number on the page', () => {
-    expect(CURRENT_OFFSET_WORST_CASE_A.toFixed(1)).toBe('0.2');
-    const numbers = PAGE.join(' ').match(/\d+(\.\d+)?/g) ?? [];
-    expect(numbers).toEqual(['0.2']);
+  it('no number on the page: not live, and no fixed current offset (bands.ts sizes it per monitor and temperature)', () => {
+    expect(PAGE.join(' ').match(/\d/g)).toBeNull();
+    expect(PAGE.join(' ')).not.toMatch(/±|\bmA\b/);
   });
 
   it('the reading column, every sentence capped at MEASURE, at 1032', async () => {
