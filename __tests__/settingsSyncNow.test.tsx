@@ -43,6 +43,7 @@ jest.mock('expo-router', () => {
 
 import type { SyncResult } from '../src/lib/sync';
 import { fixtureStore, resetFixture } from '../test-utils/storeFixture';
+import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 
 const PUSHED_NONE: SyncResult['pushed'] = {
   vehicles: 0, batteries: 0, cranks: 0, rollups: 0, alerts: 0, waveforms: 0, samples: 0, ocv: 0,
@@ -169,13 +170,19 @@ describe('Problems & events (JS build 40)', () => {
     const S = require('../src/app/(tabs)/settings').default;
     await act(async () => { tree = TestRenderer.create(<S />); });
     await settle();
+    // E46 (spec A.8.8 item 7): Problems & events is under Advanced, closed by default, after About.
+    expect(textOf(tree!.toJSON())).not.toContain('Problems & events');
+    await openVehicleDisclosures(tree!);
     // textOf joins JSX pieces with spaces ("1  new problem  since"), so collapse them.
     const text = textOf(tree!.toJSON()).replace(/\s+/g, ' ');
     expect(text).toContain('Problems & events');
     expect(text).toContain('1 new problem since you last looked');
-    // The card sits below everything except About (and About's content).
-    expect(text.indexOf('Problems & events')).toBeLessThan(text.indexOf('App version'));
-    expect(text.indexOf('Problems & events')).toBeGreaterThan(text.indexOf('Cloud sync'));
+    // The card sits at the bottom: below Sync (was "Cloud sync"), and since E46 below About too (spec A.8.8).
+    expect(text.indexOf('Problems & events')).toBeGreaterThan(text.indexOf('App version'));
+    expect(text.indexOf('Problems & events')).toBeGreaterThan(text.indexOf('Sync now'));
+    // Row 43: the same words, no longer red.
+    const fresh = tree!.root.findAll((n) => n.props?.testID === 'settings-problems-new' && typeof n.type === 'string')[0];
+    expect(require('react-native').StyleSheet.flatten(fresh.props.style).color).toBe(require('../src/ui/theme').lightTheme.textDim);
     const open = tree!.root.findAll((n) => n.props?.label === 'Open problems & events' && typeof n.props?.onPress === 'function')[0];
     expect(open).toBeDefined();
     await act(async () => { open.props.onPress(); });
