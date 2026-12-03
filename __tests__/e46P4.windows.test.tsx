@@ -96,7 +96,7 @@ const scrollStyle = (r: ReactTestRenderer, id: string) => {
 
 /** Every host Text with a sentence (>= 60 characters), and whether it or an ancestor caps it at MEASURE or less. */
 function proseBlocks(r: ReactTestRenderer, minLength = 60): { text: string; capped: boolean }[] {
-  const texts = r.root.findAll((n) => n.type === 'Text' && !(n.parent && n.parent.type === 'Text'));
+  const texts = r.root.findAll((n) => (n.type as unknown) === 'Text' && !(n.parent && (n.parent.type as unknown) === 'Text'));
   return texts.map((n) => {
     const text = textOf(n);
     let capped = false;
@@ -184,7 +184,7 @@ describe('Login at the QA widths', () => {
       expect(flat(col.props.style).maxWidth).toBe(LOGIN_CARD_MAX);
       expect(LOGIN_CARD_MAX).toBeLessThanOrEqual(440);
       expect(flat(col.props.style).alignSelf).toBe('center');
-      const all = r.root.findAll((n) => n.type === 'Text').map((n) => textOf(n));
+      const all = r.root.findAll((n) => (n.type as unknown) === 'Text').map((n) => textOf(n));
       expect(all).toContain(LOGIN_VALUE_LINE);
       expect(all).toContain('Sign in to see your vehicles');
       expect(all).toContain('Signing in brings back your vehicles and their history.');
@@ -212,7 +212,7 @@ describe('Login at the QA widths', () => {
     const p = sw.findAll((n) => n.props?.accessibilityRole === 'button' && typeof n.props?.style === 'function')[0];
     expect(flat(p.props.style({ pressed: false })).minHeight).toBeGreaterThanOrEqual(44);
     await act(async () => { sw.props.onPress(); });
-    const all = r.root.findAll((n) => n.type === 'Text').map((n) => textOf(n));
+    const all = r.root.findAll((n) => (n.type as unknown) === 'Text').map((n) => textOf(n));
     expect(all).toContain('Your vehicles and their history are saved to this account, on any phone or iPad you sign in on.');
     expect(all).toContain('Create an account to get started');
     // Still no forgot-password, by design (LoginScreen.tsx header).
@@ -225,7 +225,7 @@ describe('Account: rows 44-46', () => {
     const r = await render(React.createElement(require('../src/app/account').default));
     const labels = r.root.findAll((n) => typeof n.props?.label === 'string' && typeof n.props?.value === 'string').map((n) => n.props.label);
     expect(labels).toEqual(['Vehicles', 'Engine starts', 'Start graphs', 'Batteries', 'Resting readings', 'Readings']);
-    const all = r.root.findAll((n) => n.type === 'Text').map((n) => textOf(n)).join(' ');
+    const all = r.root.findAll((n) => (n.type as unknown) === 'Text').map((n) => textOf(n)).join(' ');
     expect(all).toContain('This app reads the monitor over Bluetooth and backs up what it reads, so it works without signal and catches up later. A monitor with WiFi set up can also send readings to your account directly.');
     expect(all).not.toContain('The monitor never talks to the cloud');
     expect(all).not.toMatch(/Resting reads|Log rows|\bCranks\b|\bGraphs\b/);
@@ -235,7 +235,7 @@ describe('Account: rows 44-46', () => {
   it('not linked: the false "No password" caption is gone above the password field', async () => {
     account.current = { kind: 'anonymous', userId: 'u' };
     const r = await render(React.createElement(require('../src/app/account').default));
-    const all = r.root.findAll((n) => n.type === 'Text').map((n) => textOf(n)).join(' ');
+    const all = r.root.findAll((n) => (n.type as unknown) === 'Text').map((n) => textOf(n)).join(' ');
     expect(all).not.toContain('No password — there is nothing for this app to store or leak.');
     expect(r.root.findAll((n) => n.props?.placeholder === 'Choose a password' && typeof n.type === 'string')).toHaveLength(1);
   });

@@ -396,6 +396,8 @@ export default function SettingsScreen() {
             ) : null}
             <Button label="Open problems & events" variant="secondary" style={{ marginTop: space.md }}
               onPress={() => router.push('/problems')} />
+            <Button testID="settings-how-link" label="How BatteryBuddy measures" variant="link" chevron fullWidth={false}
+              style={{ marginTop: space.sm }} onPress={() => router.push('/how')} />
           </Disclosure>
         </Card>
 

@@ -222,6 +222,11 @@ describe('Settings: About, Technical info, Advanced', () => {
     expect(text).toContain('captured by an ESP32 with a 24-bit simultaneous-sampling ADC.');
     expect(text).toContain('Problems & events');
     expect(r.root.findAll((n) => n.props?.label === 'Open problems & events' && typeof n.props?.onPress === 'function')).toHaveLength(1);
+    // How BatteryBuddy measures (spec C.6), from Advanced.
+    const how = r.root.findAll((n) => n.props?.testID === 'settings-how-link' && n.props?.label === 'How BatteryBuddy measures'
+      && typeof n.props?.onPress === 'function')[0];
+    await act(async () => { how.props.onPress(); });
+    expect(require('expo-router').__router.push).toHaveBeenCalledWith('/how');
   });
 
   it('seven taps on the app version unlock Developer Mode', async () => {
