@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, View, Text } from 'react-native';
+import { ActivityIndicator, Alert, Platform, ScrollView, Text } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import Constants from 'expo-constants';
 import * as Device from 'expo-device';
@@ -8,14 +8,17 @@ import { useShallow } from 'zustand/react/shallow';
 import { useApp } from '../state/store';
 import * as DB from '../db';
 import type { DiscoveredDevice, Scanner } from '../device/transport';
-import { isDeviceId, shouldRetireReplaced } from '../domain/transport';
+import { shouldRetireReplaced } from '../domain/transport';
 import { wifiSetupOffer } from '../domain/wifiUplink';
 import { dismissWifiPrompt, rememberBoardWifi } from '../state/boardWifi';
-import { rememberBenchBoard } from '../state/devMode';
+import { devModeUnlocked, rememberBenchBoard } from '../state/devMode';
 import { enablePermission } from '../lib/permissions';
 import type { WifiLink } from '../device/contract';
-import { Body, Button, Caption, Card, Divider, Heading, Row, Screen, SectionHeader, Title } from '../ui/components';
-import { radius, space, type as T, useTheme } from '../ui/theme';
+import { Body, Button, Caption, Card, Disclosure, Notice, Screen, SectionHeader, Title } from '../ui/components';
+import { space, type as T, useTheme } from '../ui/theme';
+import { useSheetColumn } from '../ui/setup/sheet';
+import { StepStrip } from '../ui/setup/StepStrip';
+import { MonitorCard } from '../ui/setup/MonitorCard';
 
 /**
  * Expo Go has no BLE native module, the iOS Simulator has no radio, and web has
@@ -27,6 +30,8 @@ const BLE_AVAILABLE =
 
 export default function ConnectScreen() {
   const t = useTheme();
+  // E46 (spec A.3.1, A.8.10): the content column is capped at 560, measured from the sheet.
+  const sheet = useSheetColumn();
   const router = useRouter();
   // `devMode` ('1'): opened from Developer Mode (Settings' hidden row, or
   // /developer itself). The pair lands on /developer instead of /commission,
@@ -40,7 +45,8 @@ export default function ConnectScreen() {
   const [found, setFound] = useState<DiscoveredDevice[]>([]);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
-  const [connectError, setConnectError] = useState<string | null>(null);
+  // The board's name and the raw error. The person reads a plain sentence; the raw text is Developer Mode's (A.9 row 54a).
+  const [connectError, setConnectError] = useState<{ name: string; raw: string } | null>(null);
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const scanners = useRef<Scanner[]>([]);
   // ⚠️ ONE SCAN TIMER. Each scan's 12 s stop used to be a bare setTimeout, so
@@ -193,91 +199,91 @@ export default function ConnectScreen() {
       if (vehicleId) router.back();
       else router.replace({ pathname: '/commission', params: { deviceId: connectedId ?? '' } });
     } catch (e: any) {
-      setConnectError(e?.message ?? String(e));
+      setConnectError({ name: d.name, raw: e?.message ?? String(e) });
     } finally {
       picking.current = false;
       setConnectingId(null);
     }
   };
 
+  // Developer Mode: opened from it, or unlocked this session. Only it sees board IDs and dBm, and the raw connect error
+  // inline (everyone else has it under "Details").
+  const expert = devMode || devModeUnlocked();
+  const rawError = connectError ? (
+    <Text testID="connect-error-raw" selectable maxFontSizeMultiplier={2} style={[T.mono, { color: t.textDim, marginTop: space.xs }]}>
+      {connectError.raw}
+    </Text>
+  ) : null;
+
   return (
     <Screen>
-      <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}>
+      <ScrollView onLayout={sheet.onLayout}
+        contentContainerStyle={[sheet.style, { paddingTop: space.lg, gap: space.md, paddingBottom: 60 }]}>
+        {/* ⚠️ KEPT UNTIL P7 (spec A.9 row 55): the header already says "Add a monitor", and screens.smoke pins this. */}
         <Title>Nearby monitors</Title>
+        {!devMode && !vehicleId ? <StepStrip steps={['Find the monitor', 'Set up the battery']} current={0} numbered testID="connect-steps" /> : null}
         {devMode ? (
-          <Caption style={{ color: t.bad }}>
+          <Caption style={{ color: t.badText }}>
             ⚠️ Developer Mode: the board you pick opens in the bench calibration screen, not battery setup.
           </Caption>
         ) : null}
-        <Body dim>
-          Make sure the vehicle's ignition has been on at least once so the monitor is awake and advertising.
-        </Body>
+        <Body dim>Turn the ignition on once so the monitor wakes up, and stay near the car.</Body>
 
         {!BLE_AVAILABLE ? (
-          <Card style={{ borderColor: t.watch + '55' }}>
-            <Heading>Bluetooth is not available here</Heading>
-            <Caption style={{ marginTop: 4 }}>
-              {Platform.OS === 'web'
+          <Notice tone="watch" title="Bluetooth is not available here" testID="connect-no-ble">
+            {/* The Expo Go / Simulator explanation is for whoever is running a development build (A.8.10). */}
+            {__DEV__
+              ? `${Platform.OS === 'web'
                 ? 'The web build cannot use Bluetooth. '
-                : 'Expo Go and the iOS Simulator have no Bluetooth radio. '}
-              Build and install the development client on an iPhone to talk to real hardware.
-            </Caption>
-          </Card>
+                : 'Expo Go and the iOS Simulator have no Bluetooth radio. '}Build and install the development client on an iPhone to talk to real hardware.`
+              : undefined}
+          </Notice>
         ) : null}
 
         {scanError ? (
-          <Card style={{ borderColor: t.watch + '55' }}>
-            <Heading>Can't search for hardware</Heading>
-            <Caption style={{ marginTop: 4 }}>
-              {scanError}. Check that Bluetooth is on and that BatteryBuddy has Bluetooth permission in Settings,
-              then tap Scan again.
-            </Caption>
-            {/* E41: the refusal (bleTransport's 'Bluetooth permission denied') gets a way to Settings, through
-                enablePermission like every other permission control. */}
-            {scanError === 'Bluetooth permission denied' ? (
-              <Button label="Open Settings" variant="secondary" style={{ marginTop: space.md }}
+          <Notice tone="watch" title="Can't search for monitors" testID="connect-scan-error"
+            action={scanError === 'Bluetooth permission denied' ? (
+              // E41: the refusal (bleTransport's 'Bluetooth permission denied') gets a way to Settings, through
+              // enablePermission like every other permission control.
+              <Button label="Open Settings" variant="secondary" fullWidth={false}
                 onPress={() => { void enablePermission('bluetooth').catch(() => {}); }} />
-            ) : null}
-          </Card>
+            ) : undefined}>
+            {`${scanError}. Check that Bluetooth is on and that BatteryBuddy has Bluetooth permission in Settings, then tap Scan again.`}
+          </Notice>
         ) : null}
 
         {connectError ? (
-          <Card style={{ borderColor: t.bad + '55' }}>
-            <Heading>Could not connect</Heading>
-            <Caption style={{ marginTop: 4, color: t.bad }}>{connectError}</Caption>
-          </Card>
+          <Notice tone="watch" title="Couldn't connect" testID="connect-error">
+            <Text maxFontSizeMultiplier={2} style={[T.subhead, { color: t.textDim }]}>
+              Couldn't connect to {connectError.name}. Move closer and try again. If another phone or iPad is connected
+              to it, close the app there.
+            </Text>
+            {/* ⚠️ THE REASON STAYS IN REACH FOR EVERYONE (decision 5: a refusal never leaves reach). Not every failure is
+                range or another phone: a contract mismatch from readInfo, a SQLite failure or a mid-handshake drop
+                is logged nowhere the person can see, and first setup has no vehicle screen to show lastError. So
+                Developer Mode sees it inline, everyone else one tap away under "Details", as on the crash screen. */}
+            {expert ? rawError : <Disclosure testID="connect-error-details-toggle" title="Details">{rawError}</Disclosure>}
+          </Notice>
         ) : null}
 
         <SectionHeader
           title={scanning ? 'Scanning…' : `${found.length} found`}
-          action={scanning ? <ActivityIndicator size="small" /> : <Pressable onPress={() => void startScan()}><Caption>Scan again</Caption></Pressable>}
+          action={scanning ? <ActivityIndicator size="small" color={t.textDim} />
+            : <Button label="Scan again" variant="secondary" fullWidth={false} testID="connect-scan-again" onPress={() => void startScan()} />}
         />
 
         {found.map((d) => (
-          <Card key={d.id} onPress={() => void pick(d)}>
-            <Row style={{ justifyContent: 'space-between' }}>
-              <View style={{ flex: 1 }}>
-                <Heading>{d.name}</Heading>
-                {/* ⚠️ ONLY A REAL DEVICE ID IS LABELLED "ID". The BLE scan
-                    carries the advert suffix, which the name already shows and
-                    which is not the id the rest of the app uses; nothing offers
-                    simulated monitors any more, so the "Simulated" pill that
-                    lived here could never render and is gone. */}
-                <Caption>
-                  {d.kind === 'sim' ? 'Simulated board (Developer Mode, Simulator only) · ' : ''}
-                  {isDeviceId(d.deviceId) ? `ID ${d.deviceId}` : d.name}
-                  {d.rssi != null ? ` · ${d.rssi} dBm` : ''}
-                </Caption>
-              </View>
-              {connectingId === d.id ? <ActivityIndicator size="small" />
-                : <Caption style={connectingId ? { opacity: 0.4 } : undefined}>Connect ›</Caption>}
-            </Row>
-          </Card>
+          <MonitorCard key={d.id} device={d} expert={expert} connecting={connectingId === d.id}
+            busy={connectingId != null && connectingId !== d.id} onConnect={() => void pick(d)} />
         ))}
 
         {!scanning && found.length === 0 ? (
-          <Card>
-            <Body dim>Nothing found. Check that the monitor has power and is within a few metres.</Body>
+          <Card testID="connect-nothing-found">
+            <Body dim>
+              No monitors found. Turn the ignition on once, stay within a few metres of the car, then scan again. A
+              monitor connects to one phone or iPad at a time; if another device is connected to it, close the app
+              there first.
+            </Body>
           </Card>
         ) : null}
 

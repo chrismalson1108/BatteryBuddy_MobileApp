@@ -14,7 +14,7 @@ import { logError } from '../lib/eventLog';
 import { isCloudConfigured, supabase } from '../lib/supabase';
 import LoginScreen from '../ui/LoginScreen';
 import { darkTheme, lightTheme } from '../ui/theme';
-import { LayoutRoot } from '../ui/layout';
+import { LayoutRoot, MEASURE } from '../ui/layout';
 
 // Before any screen renders, so the first crash is caught too.
 installCrashCapture();
@@ -22,25 +22,46 @@ installCrashCapture();
 /**
  * ⚠️ A SCREEN THAT THROWS WHILE RENDERING USED TO TAKE THE WHOLE APP DOWN
  * WITH NO RECORD. expo-router renders this instead and the error goes to
- * Settings -> Problems & events. Plain React Native only: the theme and the
- * shared components are exactly what might have thrown.
+ * Settings -> Problems & events. Plain React Native only: the shared
+ * components and useTheme are exactly what might have thrown, so it reads the
+ * two theme OBJECTS directly (plain data, already loaded by this file) through
+ * the system colour scheme. E46 (spec A.9 row 56): it follows the theme rather
+ * than a hard-coded #111, and the raw message waits behind "Details".
  */
 export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   useEffect(() => {
     logError(error, { category: 'app', severity: 'error', code: 'screen.crashed',
       message: 'A screen crashed while drawing' });
   }, [error]);
+  const scheme = useColorScheme();
+  const [details, setDetails] = useState(false);
+  const c = scheme === 'dark' ? darkTheme : lightTheme;
   return (
-    <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: '#111' }}>
-      <Text style={{ color: '#fff', fontSize: 18, fontWeight: '600', marginBottom: 8 }}>Something went wrong</Text>
-      <Text style={{ color: '#bbb', textAlign: 'center', marginBottom: 20 }}>
-        This screen hit an error. It has been recorded under Settings, Problems &amp; events.
-      </Text>
-      <Text style={{ color: '#888', textAlign: 'center', marginBottom: 20 }} numberOfLines={4}>{error.message}</Text>
-      <Pressable onPress={retry} accessibilityRole="button"
-        style={{ paddingVertical: 12, paddingHorizontal: 24, borderRadius: 10, backgroundColor: '#60BD78' }}>
-        <Text style={{ color: '#000', fontWeight: '600' }}>Try again</Text>
-      </Pressable>
+    <View testID="crash-screen" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: c.bg }}>
+      <View style={{ width: '100%', maxWidth: MEASURE, alignItems: 'center' }}>
+        <Text maxFontSizeMultiplier={2} style={{ color: c.text, fontSize: 20, lineHeight: 26, fontWeight: '700', marginBottom: 8, textAlign: 'center' }}>
+          Something went wrong
+        </Text>
+        <Text maxFontSizeMultiplier={2} style={{ color: c.textDim, fontSize: 16, lineHeight: 22, textAlign: 'center', marginBottom: 20 }}>
+          This screen hit an error. Your data is safe, and the error is saved in Settings › Advanced › Problems &amp; events.
+        </Text>
+        <Pressable onPress={retry} accessibilityRole="button" testID="crash-retry"
+          style={{ minHeight: 44, justifyContent: 'center', paddingVertical: 12, paddingHorizontal: 24, borderRadius: 12, backgroundColor: c.accent }}>
+          <Text maxFontSizeMultiplier={2} style={{ color: c.onAccent, fontSize: 16, lineHeight: 22, fontWeight: '600' }}>Try again</Text>
+        </Pressable>
+        <Pressable onPress={() => setDetails((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: details }}
+          testID="crash-details-toggle" style={{ minHeight: 44, justifyContent: 'center', marginTop: 8, paddingHorizontal: 12 }}>
+          <Text maxFontSizeMultiplier={2} style={{ color: c.link, fontSize: 15, lineHeight: 20, fontWeight: '600' }}>
+            {details ? 'Hide details' : 'Details'}
+          </Text>
+        </Pressable>
+        {details ? (
+          <Text testID="crash-message" selectable maxFontSizeMultiplier={2} numberOfLines={8}
+            style={{ color: c.textDim, fontSize: 13, lineHeight: 18, textAlign: 'center' }}>
+            {error.message}
+          </Text>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -151,7 +172,7 @@ export default function RootLayout() {
             from the vehicle screen goes back to the vehicle's name). */}
         <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'Back' }} />
         <Stack.Screen name="vehicle/[id]" options={{ title: '' }} />
-        <Stack.Screen name="crank/[id]" options={{ title: 'Crank event' }} />
+        <Stack.Screen name="crank/[id]" options={{ title: 'Engine start' }} />
         <Stack.Screen name="connect" options={{ title: 'Add a monitor', presentation: 'modal' }} />
         <Stack.Screen name="commission" options={{ title: 'Set up battery', presentation: 'modal' }} />
         <Stack.Screen name="scan" options={{ title: 'Scan battery label', presentation: 'modal' }} />
@@ -159,7 +180,8 @@ export default function RootLayout() {
         <Stack.Screen name="diagnostics" options={{ title: 'Live diagnostics' }} />
         {/* Hidden: reached only through the seven-tap unlock in Settings > About. */}
         <Stack.Screen name="developer" options={{ title: '⚠️ Developer Mode — Bench Only' }} />
-        <Stack.Screen name="history/[id]" options={{ title: 'History' }} />
+        {/* E46 A.9 row 3a: shown before the screen's own setOptions runs, so it says what the screen is. */}
+        <Stack.Screen name="history/[id]" options={{ title: 'Engine starts' }} />
         <Stack.Screen name="rests/[id]" options={{ title: 'Resting voltage' }} />
         <Stack.Screen name="rest/[id]" options={{ title: 'Rest' }} />
         <Stack.Screen name="problems" options={{ title: 'Problems & events', headerBackTitle: 'Settings' }} />

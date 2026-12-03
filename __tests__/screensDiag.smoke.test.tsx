@@ -714,6 +714,8 @@ describe('Commissioning (B4.3, SOH-9)', () => {
     await act(async () => { row.props.onPress(); });
     await press(tree, 'Next');
     expect(text()).toContain('The middle of group 94R');
+    // E46 (spec A.8.11): the rating standard is under the closed "More details" (commission-more-toggle).
+    await openVehicleDisclosures(tree); await settle();
     await press(tree, 'EN');
     await press(tree, 'Finish setup');
     const b = await DB.currentBattery(FIX.vehicleId);
@@ -754,6 +756,8 @@ describe('Commissioning (B4.3, SOH-9)', () => {
     await press(tree, 'Next');
     const field = tree.root.findAll((n) => n.props?.placeholder === '650' && typeof n.props?.onChangeText === 'function')[0];
     await act(async () => { field.props.onChangeText('640'); });
+    // E46 (spec A.8.11): "Read off the label / My own figure" is under the closed "More details" (commission-more-toggle).
+    await openVehicleDisclosures(tree); await settle();
     await press(tree, 'Read off the label');
     await press(tree, 'Finish setup');
     const b = await DB.currentBattery(FIX.vehicleId);
