@@ -20,10 +20,33 @@ import { useLayoutEffect, useState } from 'react';
 import { PanResponder, type GestureResponderEvent, type GestureResponderHandlers, type PanResponderGestureState } from 'react-native';
 
 /**
- * The one prompt for every chart that can be read by touch (A.9 rows 29-30), and the plot's accessibilityHint (A.5).
- * charts.tsx re-exports it.
+ * The one prompt for every chart that scrubs (`interactive`, and the stacked engine-start graph), and the plot's
+ * accessibilityHint (A.5). charts.tsx re-exports it.
+ *
+ * ⚠️ IT DOES NOT SAY "DRAG" (P3 acceptance 7, spec §E.4 fallback). A.9 rows 29-30 wrote "Touch and drag to read the
+ * chart.", on the condition that a rightward drag on a pushed screen scrubs rather than pops the screen. On the iOS 26
+ * simulator it popped it: react-native-screens turns the native full-screen back swipe on by default from iOS 26
+ * (`fullScreenSwipeEnabled`, node_modules/react-native-screens/src/types.tsx), and a JS PanResponder cannot pre-empt a
+ * native recognizer. The scrub stays (a short or leftward drag works); the copy promises only the touch, which always
+ * works. Put the drag wording back only together with `fullScreenGestureEnabled: false` on every screen that carries
+ * an interactive chart, and the simulator check passing against it.
  */
-export const CHART_TOUCH_PROMPT = 'Touch and drag to read the chart.';
+export const CHART_TOUCH_PROMPT = 'Touch the chart to read a point.';
+
+/** Apple's least touch target (A.5 "Readout line": its Pressable gets hitSlop up to 44 pt). */
+export const MIN_TOUCH_PT = 44;
+
+/**
+ * The readout's tap-to-clear hit slop (A.5): enough to make a `boxPt`-tall line a 44-pt target, all of it on the side
+ * AWAY from the plot. On the plot's side it would be useless or harmful: with readout='top' the plot is the later
+ * sibling, so iOS hit-tests it first and it keeps its own touches anyway; with the readout below, slop over the plot
+ * would turn the bottom of the plot into a "clear" button instead of a tap that picks a point.
+ */
+export function readoutHitSlop(boxPt: number, plot: 'below' | 'above'): { top: number; bottom: number } {
+  const box = Number.isFinite(boxPt) && boxPt > 0 ? boxPt : 0;
+  const need = Math.max(0, Math.ceil(MIN_TOUCH_PT - box));
+  return plot === 'below' ? { top: need, bottom: 0 } : { top: 0, bottom: need };
+}
 
 /** A drag must move this far before it is judged horizontal or vertical (A.5). */
 export const SCRUB_SLOP_PT = 6;

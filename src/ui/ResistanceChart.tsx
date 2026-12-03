@@ -3,7 +3,7 @@ import { View, Text, Pressable, useWindowDimensions, type AccessibilityActionEve
 import Svg, { Circle, Line, Path, Text as SvgText } from 'react-native-svg';
 
 import type { ResistanceChartPoint } from '../domain/history';
-import { CHART_TOUCH_PROMPT, accessibilitySteps, dayBoundaries, stepFrom, useChartScrub } from './chartScrub';
+import { CHART_TOUCH_PROMPT, accessibilitySteps, dayBoundaries, readoutHitSlop, stepFrom, useChartScrub } from './chartScrub';
 import {
   MarkerLines, axisText, chartFontScale, labelText, markerLayout, markersOnAxis, nearestByX, placeXLabels, readoutReserve,
   selectedWhen, type AxisText, type ChartMarker, type LabelText, type XLabel,
@@ -197,14 +197,20 @@ export function ResistanceChart({
   // the line clears the selection (review N7).
   const said = picked
     ? `${selectedWhen(picked.t)} · ${picked.v.toFixed(2)} ± ${picked.whisker.toFixed(2)} mΩ at 25 °C${picked.rested ? ' (after 8 h or more of rest)' : ''}${picked.batteryLabel ? ` · ${picked.batteryLabel}` : ''} (tap here to clear)`
-    : CHART_TOUCH_PROMPT;
+    // Idle: the touch prompt only on a chart that scrubs (A.5, A.9 row 30 "only when `interactive`"); otherwise 3f57e5b's tap line.
+    : interactive === true ? CHART_TOUCH_PROMPT : 'Tap the chart to see a start and which battery it belongs to.';
   const compact = L.sizeClass === 'compact';
+  const clear = picked ? () => setPicked(null) : undefined;
+  // The Pressable only widens the clear target to 44 pt while there is something to clear (A.5), away from the plot.
   const readoutText = (
-    <Text testID="resistance-chart-selected" onPress={picked ? () => setPicked(null) : undefined}
-      numberOfLines={readout === 'top' && scrub.scrubbing ? (compact ? 2 : 1) : undefined}
-      style={[T.caption, readout === 'top' ? { color: t.textDim, marginBottom: 2, minHeight: readoutReserve(compact, fontScale) } : { color: t.textDim, marginTop: 2 }]}>
-      {said}
-    </Text>
+    <Pressable testID="resistance-chart-selected-hit" accessible={false} disabled={!picked} onPress={clear}
+      hitSlop={picked ? readoutHitSlop(readoutReserve(readout === 'top' && compact, fontScale), readout === 'top' ? 'below' : 'above') : undefined}>
+      <Text testID="resistance-chart-selected" onPress={clear}
+        numberOfLines={readout === 'top' && scrub.scrubbing ? (compact ? 2 : 1) : undefined}
+        style={[T.caption, readout === 'top' ? { color: t.textDim, marginBottom: 2, minHeight: readoutReserve(compact, fontScale) } : { color: t.textDim, marginTop: 2 }]}>
+        {said}
+      </Text>
+    </Pressable>
   );
   const onAccessibilityAction = (e: AccessibilityActionEvent) => {
     const dir = e.nativeEvent.actionName === 'increment' ? 1 : e.nativeEvent.actionName === 'decrement' ? -1 : 0;

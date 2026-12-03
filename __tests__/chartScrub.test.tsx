@@ -16,8 +16,10 @@ import TestRenderer, { act } from 'react-test-renderer';
 
 import { TrendChart, type TrendPoint } from '../src/ui/charts';
 import {
-  CHART_TOUCH_PROMPT, HAPTIC_SPACING_MS, accessibilitySteps, crossedStop, dayBoundaries, isHorizontalScrub, stepFrom,
+  CHART_TOUCH_PROMPT, HAPTIC_SPACING_MS, MIN_TOUCH_PT, accessibilitySteps, crossedStop, dayBoundaries, isHorizontalScrub,
+  readoutHitSlop, stepFrom,
 } from '../src/ui/chartScrub';
+import { CrankWaveformChart } from '../src/ui/charts';
 import { ResistanceChart } from '../src/ui/ResistanceChart';
 import type { ResistanceChartPoint } from '../src/domain/history';
 import { setWindow } from '../test-utils/window';
@@ -273,6 +275,55 @@ describe('the readout while a finger is down (A.5)', () => {
   });
 });
 
+describe('the readout\'s tap-to-clear target reaches 44 pt (A.5 "Readout line")', () => {
+  const hit = (tree: TestRenderer.ReactTestRenderer, id: string) => tree.root.findAll((n) => n.props.testID === id && 'hitSlop' in n.props)[0];
+  const tall = (box: number, s: { top: number; bottom: number }) => box + s.top + s.bottom;
+
+  test('readoutHitSlop: the whole shortfall, on the side away from the plot', () => {
+    expect(readoutHitSlop(18, 'above')).toEqual({ top: 0, bottom: 26 });
+    expect(readoutHitSlop(18, 'below')).toEqual({ top: 26, bottom: 0 });
+    expect(readoutHitSlop(36, 'below')).toEqual({ top: 8, bottom: 0 });
+    expect(readoutHitSlop(60, 'above')).toEqual({ top: 0, bottom: 0 });
+    expect(readoutHitSlop(NaN, 'above')).toEqual({ top: 0, bottom: MIN_TOUCH_PT });
+  });
+
+  test.each([
+    ['bottom', 18, 'bottom'],
+    ['top', 36, 'top'],
+  ] as const)('TrendChart readout="%s": no slop while idle; with a point picked, >= 44 pt, none over the plot', (readout, box, away) => {
+    const tree = render(chart({ readout }));
+    expect(hit(tree, 'c-selected-hit').props.hitSlop).toBeUndefined();
+    expect(hit(tree, 'c-selected-hit').props.disabled).toBe(true);
+    act(() => { plotOf(tree, 'c-plot').props.onPress({ nativeEvent: { locationX: 120 } }); });
+    const h = hit(tree, 'c-selected-hit');
+    expect(tall(box, h.props.hitSlop)).toBeGreaterThanOrEqual(MIN_TOUCH_PT);
+    expect(h.props.hitSlop[away === 'top' ? 'bottom' : 'top']).toBe(0);
+    expect(h.props.accessible).toBe(false);
+    // It clears exactly as the line's own onPress does, which the Text keeps.
+    act(() => { h.props.onPress(); });
+    expect(said(tree, 'c-selected')).toBe(CHART_TOUCH_PROMPT);
+    expect(hit(tree, 'c-selected-hit').props.hitSlop).toBeUndefined();
+    expect(plotOf(tree, 'c-selected')).toBeUndefined();
+  });
+
+  test('ResistanceChart and the stacked engine-start graph: the same', () => {
+    const res = render(<ResistanceChart points={[0, 1, 2].map((k) => ({
+      t: T0 + k * DAY, v: 5, u: 0, segment: 'D', restClass: null, seq: k, whisker: 0.1, breakBefore: false, rested: false,
+    } as ResistanceChartPoint))} width={326} interactive />);
+    expect(hit(res, 'resistance-chart-selected-hit').props.hitSlop).toBeUndefined();
+    act(() => { plotOf(res, 'resistance-chart-plot').props.onPress({ nativeEvent: { locationX: 150 } }); });
+    expect(tall(18, hit(res, 'resistance-chart-selected-hit').props.hitSlop)).toBeGreaterThanOrEqual(MIN_TOUCH_PT);
+    expect(hit(res, 'resistance-chart-selected-hit').props.hitSlop.top).toBe(0);
+
+    const wave = Array.from({ length: 40 }, (_, i) => ({ tMs: i * 10, volts: i === 10 ? 8 : 12.4, amps: i === 10 ? -700 : -20 }));
+    const crank = render(<CrankWaveformChart points={wave} width={326} layout="stacked" />);
+    expect(hit(crank, 'crank-chart-selected-hit').props.hitSlop).toBeUndefined();
+    act(() => { plotOf(crank, 'crank-chart-plot').props.onPress({ nativeEvent: { locationX: 150 } }); });
+    expect(tall(18, hit(crank, 'crank-chart-selected-hit').props.hitSlop)).toBeGreaterThanOrEqual(MIN_TOUCH_PT);
+    expect(hit(crank, 'crank-chart-selected-hit').props.hitSlop.top).toBe(0);
+  });
+});
+
 describe('haptics (A.4.5): the start, then a dot, marker or day crossed, at most once per 150 ms', () => {
   test('one tick when the scrub starts; crossings tick no faster than the spacing; plain moves never', () => {
     const marker = { t: T0 + 50 * H, label: 'New battery · Oct 3' };
@@ -313,7 +364,9 @@ describe('VoiceOver (A.5 Accessibility)', () => {
     const tree = render(chart({ accessibilityLabel: 'State of charge, 40 to 85 %' }));
     const plot = plotOf(tree, 'c-plot');
     expect(plot.props.accessibilityRole).toBe('adjustable');
-    expect(plot.props.accessibilityHint).toBe('Touch and drag to read the chart.');
+    // A.5 wrote "Touch and drag to read the chart."; P3 acceptance 7 / §E.4 take the drag out (src/ui/chartScrub.ts).
+    expect(plot.props.accessibilityHint).toBe('Touch the chart to read a point.');
+    expect(plot.props.accessibilityHint).not.toMatch(/drag/i);
     expect(plot.props.accessibilityLabel).toBe('State of charge, 40 to 85 %');
     expect(plot.props.accessibilityValue).toEqual({ text: CHART_TOUCH_PROMPT });
     act(() => { plot.props.onAccessibilityAction({ nativeEvent: { actionName: 'increment' } }); });

@@ -47,13 +47,16 @@ const pts: ResistanceChartPoint[] = [0, 1, 2, 3].map((k) => ({
 } as ResistanceChartPoint));
 
 describe('in-chart copy (A.9 rows 29-34)', () => {
-  it('row 29 / 30: one prompt, "Touch and drag to read the chart.", on every chart that can be read by touch', () => {
-    expect(CHART_TOUCH_PROMPT).toBe('Touch and drag to read the chart.');
+  // Rows 29 / 30 wrote "Touch and drag to read the chart."; P3 acceptance 7 and the spec's §E.4 tap-only fallback take
+  // the drag out, because on iOS 26 a rightward drag on a pushed screen pops it (src/ui/chartScrub.ts).
+  it('row 29 / 30: one prompt, "Touch the chart to read a point.", on every chart that scrubs - never a drag', () => {
+    expect(CHART_TOUCH_PROMPT).toBe('Touch the chart to read a point.');
     const trend = render(e(TrendChart, { testID: 'c', data, width: 326, interactive: true }));
-    expect(flat(byTestID(trend, 'c-selected')[0].props.children)).toBe('Touch and drag to read the chart.');
+    expect(flat(byTestID(trend, 'c-selected')[0].props.children)).toBe('Touch the chart to read a point.');
     const res = render(e(ResistanceChart, { points: pts, width: 326, interactive: true }));
-    expect(flat(byTestID(res, 'resistance-chart-selected')[0].props.children)).toBe('Touch and drag to read the chart.');
+    expect(flat(byTestID(res, 'resistance-chart-selected')[0].props.children)).toBe('Touch the chart to read a point.');
     for (const tree of [trend, res]) expect(flat(tree.toJSON())).not.toContain('Tap the chart');
+    for (const tree of [trend, res]) expect(flat(tree.toJSON())).not.toMatch(/drag/i);
   });
   it('row 31: "Not enough readings to draw yet"', () => {
     const tree = render(e(TrendChart, { data: data.slice(0, 1), width: 326 }));
@@ -100,7 +103,15 @@ describe('interactive and readout', () => {
     expect(byTestID(tree, 'c-plot')).toHaveLength(0);
   });
   it('readout="top" puts the -selected text above the plot and reserves 2 lines compact, 1 from medium', () => {
-    const order = (tree: TestRenderer.ReactTestRenderer) => (tree.toJSON() as { children: { props: { testID?: string } }[] }).children.map((c) => c.props.testID);
+    // The readout Text sits inside its 44-pt clear target, `${id}-hit` (P3, A.5 "Readout line": hitSlop up to 44 pt), so
+    // the order reads through that wrapper to the -selected Text it holds - and fails if the wrapper holds anything else.
+    type J = { props: { testID?: string }; children?: J[] | null };
+    const order = (tree: TestRenderer.ReactTestRenderer) => (tree.toJSON() as J).children!.map((c) => {
+      if (!/-selected-hit$/.test(c.props.testID ?? '')) return c.props.testID;
+      expect(c.children).toHaveLength(1);
+      expect(`${c.children![0].props.testID}-hit`).toBe(c.props.testID);
+      return c.children![0].props.testID;
+    });
     const top = render(e(TrendChart, { testID: 'c', data, width: 326, interactive: true, readout: 'top' }));
     expect(order(top)).toEqual(['c-selected', 'c-plot']);
     expect(byTestID(top, 'c-selected')[0].props.style[1].minHeight).toBe(2 * 18);

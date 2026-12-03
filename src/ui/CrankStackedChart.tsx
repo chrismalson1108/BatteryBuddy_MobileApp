@@ -4,7 +4,7 @@ import Svg, { Circle, Line, Path, Rect, Text as SvgText } from 'react-native-svg
 
 import { INRUSH_MS } from '../domain/crankQuality';
 import type { WaveformPoint } from '../device/contract';
-import { CHART_TOUCH_PROMPT, useChartScrub } from './chartScrub';
+import { CHART_TOUCH_PROMPT, readoutHitSlop, useChartScrub } from './chartScrub';
 import { space, type as T, useTheme } from './theme';
 import { axisText, chartFontScale, labelText, labelW, placeXLabels, type AxisText, type LabelText, type XLabel } from './TrendPlot';
 
@@ -333,6 +333,7 @@ export function CrankStackedChart({
   }
 
   const said = picked ? crankPointText(picked) : CHART_TOUCH_PROMPT;
+  const clear = picked ? () => setPicked(null) : undefined;
   // VoiceOver steps through the moments that matter: the start, the same instant (else the lowest sample), the
   // judged window's edges, the end.
   const onAccessibilityAction = (e: AccessibilityActionEvent) => {
@@ -375,10 +376,14 @@ export function CrankStackedChart({
         <Text testID="crank-no-line-reason" style={[T.caption, { color: t.textDim, marginTop: space.xs, maxWidth: 560 }]}>{noLineReason}</Text>
       ) : null}
 
-      <Text testID={`${testID}-selected`} onPress={picked ? () => setPicked(null) : undefined} numberOfLines={scrub.scrubbing ? 1 : undefined}
-        style={[T.caption, { color: t.textDim, marginTop: space.xs }]}>
-        {said}
-      </Text>
+      {/* The Pressable only widens the clear target to 44 pt while there is something to clear (A.5), below the line. */}
+      <Pressable testID={`${testID}-selected-hit`} accessible={false} disabled={!picked} onPress={clear}
+        hitSlop={picked ? readoutHitSlop(((T.caption.lineHeight as number | undefined) ?? 18) * Math.min(Number.isFinite(fontScale) && fontScale > 0 ? fontScale : 1, 2), 'above') : undefined}>
+        <Text testID={`${testID}-selected`} onPress={clear} numberOfLines={scrub.scrubbing ? 1 : undefined}
+          style={[T.caption, { color: t.textDim, marginTop: space.xs }]}>
+          {said}
+        </Text>
+      </Pressable>
 
       <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
         style={{ flexDirection: 'row', gap: space.lg, marginTop: space.sm, flexWrap: 'wrap' }}>

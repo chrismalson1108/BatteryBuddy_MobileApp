@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { View, Text, Pressable, PixelRatio, useWindowDimensions, type AccessibilityActionEvent, type GestureResponderEvent } from 'react-native';
 import Svg, { Circle, Line, Path, Rect, Text as SvgText, Defs, LinearGradient, Stop } from 'react-native-svg';
 
-import { CHART_TOUCH_PROMPT, accessibilitySteps, dayBoundaries, stepFrom, useChartScrub } from './chartScrub';
+import { CHART_TOUCH_PROMPT, accessibilitySteps, dayBoundaries, readoutHitSlop, stepFrom, useChartScrub } from './chartScrub';
 import { CrankStackedChart } from './CrankStackedChart';
 import { useLayout } from './layout';
 import { space, type as T, useTheme } from './theme';
@@ -312,17 +312,25 @@ export function TrendChart({
     return accessibilityLabel ? <View testID={testID} accessible accessibilityRole="image" accessibilityLabel={accessibilityLabel}>{plot}</View> : plot;
   }
   const onPress = (e: GestureResponderEvent) => pickAt(e?.nativeEvent?.locationX);
+  // Idle: the touch prompt only on a chart that scrubs (A.5, A.9 row 29 "only when `interactive`"). A chart that is
+  // selectable by today's rule but not interactive keeps 3f57e5b's tap line: it must never offer a drag it ignores.
   const said = picked
     ? `${selectedWhen(picked.t)} · ${picked.detail ?? geo.fmtV(picked.v)}${picked.label ? ` · ${picked.label}` : ''} (tap here to clear)`
-    : CHART_TOUCH_PROMPT;
+    : interactive === true ? CHART_TOUCH_PROMPT : 'Tap the chart to see a point and which battery it belongs to.';
   const compact = L.sizeClass === 'compact';
-  // Tapping the line clears the selection (review N7).
+  const clear = picked ? () => setPicked(null) : undefined;
+  const selectedID = testID ? `${testID}-selected` : 'trend-chart-selected';
+  // Tapping the line clears the selection (review N7). The Text keeps its own onPress; the Pressable around it only
+  // widens the target to 44 pt while there is something to clear (A.5), on the side away from the plot.
   const readoutText = (
-    <Text testID={testID ? `${testID}-selected` : 'trend-chart-selected'} onPress={picked ? () => setPicked(null) : undefined}
-      numberOfLines={readout === 'top' && scrub.scrubbing ? (compact ? 2 : 1) : undefined}
-      style={[T.caption, readout === 'top' ? { color: t.textDim, marginBottom: 2, minHeight: readoutReserve(compact, fontScale) } : { color: t.textDim, marginTop: 2 }]}>
-      {said}
-    </Text>
+    <Pressable testID={`${selectedID}-hit`} accessible={false} disabled={!picked} onPress={clear}
+      hitSlop={picked ? readoutHitSlop(readoutReserve(readout === 'top' && compact, fontScale), readout === 'top' ? 'below' : 'above') : undefined}>
+      <Text testID={selectedID} onPress={clear}
+        numberOfLines={readout === 'top' && scrub.scrubbing ? (compact ? 2 : 1) : undefined}
+        style={[T.caption, readout === 'top' ? { color: t.textDim, marginBottom: 2, minHeight: readoutReserve(compact, fontScale) } : { color: t.textDim, marginTop: 2 }]}>
+        {said}
+      </Text>
+    </Pressable>
   );
   // VoiceOver: increment and decrement step by resting reading, marker and day; the value is the readout.
   const onAccessibilityAction = (e: AccessibilityActionEvent) => {
