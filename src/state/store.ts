@@ -2998,8 +2998,8 @@ export async function runAlertPass(): Promise<number> {
     let movingDuringFault: boolean | null = null;
     if (firstSeen.alternator_fault != null) {
       try {
-        const fixes = (await attributedLocations(f.device.device_id, firstSeen.alternator_fault, now)).fixes;
-        movingDuringFault = movingDuring(fixes, firstSeen.alternator_fault, now);
+        const att = await attributedLocations(f.device.device_id, firstSeen.alternator_fault, now);
+        movingDuringFault = att.failed ? null : movingDuring(att.fixes, firstSeen.alternator_fault, now);
       } catch { movingDuringFault = null; }
     }
     const ctx: AlertContext = { ...base, firstSeen, altLowMeanAmps: trackerMeanA(altLowAmps), movingDuringFault };

@@ -3176,14 +3176,16 @@ export async function upsertAnnotation(a: DqAnnotation): Promise<boolean> {
  * E48: the record that a route released under a board was another car's (routeAttribution ROUTE_REFUSAL_KIND),
  * written into data_annotations so the normal annotation push carries it to the cloud and every phone. Not a
  * data-quality kind, so it has its own gate here instead of annotationProblem: that kind, a 'detector' row from
- * judgeHeldRoute, the plain deterministic id, integer epochs, and a fix list. INSERT OR IGNORE: a refusal already
+ * judgeHeldRoute, the plain deterministic id, integer epochs, and a list of [epoch_s, fixKey]. INSERT OR IGNORE: a refusal already
  * stored - or retracted by the owner - is never rewritten. Returns true when it was inserted.
  */
 export async function insertRouteRefusal(a: DqAnnotation): Promise<boolean> {
   const fixes = a.params?.fixes;
   if ((a.kind as string) !== ROUTE_REFUSAL_KIND || a.source !== 'detector' || a.detector !== ROUTE_REFUSAL_DETECTOR
       || a.id !== expectedAnnotationId(a) || !Number.isInteger(a.from_s) || a.to_s == null || !Number.isInteger(a.to_s)
-      || a.to_s < a.from_s || !Array.isArray(fixes) || !fixes.length) {
+      || a.to_s < a.from_s || !Array.isArray(fixes) || !fixes.length
+      // [epoch_s, fixKey] each - never a position (E48 review: an annotation is not location data).
+      || !fixes.every((f) => Array.isArray(f) && f.length === 2 && Number.isInteger(f[0]) && Number.isInteger(f[1]))) {
     throw new Error('not a route refusal');
   }
   const res = await (await db()).runAsync(

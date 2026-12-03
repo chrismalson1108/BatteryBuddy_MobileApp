@@ -299,12 +299,15 @@ describe('fixes already stored: the cloud\'s ghosts, or a phone on an older buil
     expect(readme).toContain(`${fixesIn(GHOST).length} stored fixes in 1 session are left out as not this car's`);
   });
 
-  it('a phone that cannot read the board\'s context keeps showing what it stored (never a blank on a read error)', async () => {
+  it('a phone that cannot read the board\'s context shows no route and says the read failed (E48 review: never another car\'s)', async () => {
+    // Before E48 this showed every stored fix - the ghost session too, another car's route. A route refusal is now an
+    // annotation, so a read error would draw exactly what the refusals hide; "No route recorded" is the honest failure.
     const { DB, holds } = load(null);
     await stored(DB);
     jest.spyOn(DB, 'listRollups').mockRejectedValueOnce(new Error('disk'));
-    const shown = await holds.attributedLocations(COROLLA, 0, 2e9);
-    expect(shown.fixes.length).toBe(fixesIn(GHOST).length + fixesIn(REAL).length);
+    expect(await holds.attributedLocations(COROLLA, 0, 2e9)).toEqual({ fixes: [], excluded: [], failed: true });
+    // The next read, which succeeds, shows the car's.
+    expect((await holds.attributedLocations(COROLLA, 0, 2e9)).fixes.length).toBe(fixesIn(REAL).length);
   });
 });
 

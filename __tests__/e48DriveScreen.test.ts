@@ -8,7 +8,7 @@
  */
 import { loadStore, type StoreHarness } from '../test-utils/storeHarness';
 import { fixtureClockS, seedFixture } from '../test-utils/fixtureDb';
-import { ROUTE_REFUSAL_DETECTOR, ROUTE_REFUSAL_KIND } from '../src/domain/routeAttribution';
+import { fixKey, ROUTE_REFUSAL_DETECTOR, ROUTE_REFUSAL_KIND } from '../src/domain/routeAttribution';
 
 jest.setTimeout(300_000);
 jest.mock('expo-router', () => {
@@ -71,7 +71,7 @@ test('a drive whose only route was another car\'s: "No route recorded for this d
   await h.DB.insertRouteRefusal({
     id: `${s.deviceId}:${ROUTE_REFUSAL_KIND}:${fixes[0][0]}`, device_id: s.deviceId, kind: ROUTE_REFUSAL_KIND as any,
     from_s: fixes[0][0], to_s: fixes[fixes.length - 1][0], source: 'detector', detector: ROUTE_REFUSAL_DETECTOR,
-    detector_version: 1, params: { fixes }, note: null, retracted_at: null, created_at: 1, updated_at: 1,
+    detector_version: 1, params: { fixes: fixes.map(([e, lat, lng]) => [e, fixKey(lat, lng)]) }, note: null, retracted_at: null, created_at: 1, updated_at: 1,
   });
   // A republish with the same samples: the inputs key (annotations included) differs, so the drive reloads.
   const fleet = h.useApp.getState().fleet;

@@ -25,12 +25,14 @@
  *     owner's rule): they are left out.
  *
  * Never throws to its callers: a failed read keeps what was there before
- * (eligibility unknown; every stored fix shown; a hold left as it was).
+ * (eligibility unknown; a hold left as it was) - except the fixes: a failed read
+ * shows NONE of them (E48 review: the refusals that hide another car's route
+ * are in the annotations, so a read that could not see them would draw it).
  */
 import * as DB from '../db';
 import type { DqAnnotation } from '../domain/dataQuality';
 import {
-  attributeFixes, drivingFixesOf, engineRuns, isRefusedFix, judgeHeldRoute, prepareEvidence, refusedFixIndex, retiredFromS,
+  attributeFixes, drivingFixesOf, engineRuns, fixKey, isRefusedFix, judgeHeldRoute, prepareEvidence, refusedFixIndex, retiredFromS,
   ROUTE_REFUSAL_DETECTOR, ROUTE_REFUSAL_KIND, routeEligibility, sameFix, SESSION_GAP_S,
   type Attribution, type Eligibility, type HeldJudgement, type HeldSessionFacts, type HourRow, type LogRow,
 } from '../domain/routeAttribution';
@@ -112,11 +114,14 @@ async function crankEpochsOf(deviceId: string): Promise<(number | null)[]> {
   try { return (await DB.listCranks(deviceId, 100_000, null)).map((c) => c.epochS ?? null); } catch { return []; }
 }
 
+/**
+ * ⚠️ THROWS WHEN THE ANNOTATIONS CANNOT BE READ (E48 review). They carry the route refusals: read as none, another
+ * car's route would be shown as this car's. The callers fail closed - no fixes shown, the export fails, nothing pushed.
+ */
 export async function boardRouteContext(deviceId: string): Promise<BoardRouteContext> {
   let retired: number | null = null;
-  let annotations: DqAnnotation[] = [];
   try { const { device, vehicle } = await boardRows(deviceId); retired = retiredFromS(device, vehicle); } catch { /* none */ }
-  try { annotations = await DB.listAnnotations(deviceId); } catch { /* none: the log at face value */ }
+  const annotations = await DB.listAnnotations(deviceId);
   return { retiredFromS: retired, annotations, crankEpochs: await crankEpochsOf(deviceId) };
 }
 
@@ -152,12 +157,17 @@ export async function evidenceOver(deviceId: string, fromS: number, toS: number)
 /**
  * The fixes stored under `deviceId` in [fromS, toS] that are that car's
  * (routeAttribution.attributeFixes). `log`: the board's log if the caller has
- * already read it (ascending); otherwise it is read here. On any failure every
- * stored fix is returned, as before this filter existed.
+ * already read it (ascending); otherwise it is read here.
+ *
+ * ⚠️ ON ANY FAILURE, NO FIXES AND `failed` (E48 review). It used to return every
+ * stored fix "as before this filter existed" - which, since a route refusal is
+ * an annotation, drew another car's route whenever a read failed. The honest
+ * failure is "No route recorded". A caller that must not take "none" for an
+ * answer (the push, which advances its mark past what it read) checks `failed`.
  */
 export async function attributedLocations(
   deviceId: string, fromS: number, toS: number, opts: { log?: readonly LogRow[] } = {},
-): Promise<{ fixes: DB.LocationPoint[]; excluded: Attribution<DB.LocationPoint>['excluded'] }> {
+): Promise<{ fixes: DB.LocationPoint[]; excluded: Attribution<DB.LocationPoint>['excluded']; failed?: true }> {
   const raw = await DB.listLocations(deviceId, fromS - ATTRIBUTION_PAD_S, toS + ATTRIBUTION_PAD_S);
   const inRange = (f: DB.LocationPoint) => f.epoch_s >= fromS && f.epoch_s <= toS;
   try {
@@ -172,7 +182,7 @@ export async function attributedLocations(
       excluded: r.excluded.filter((x) => x.toS >= fromS && x.fromS <= toS),
     };
   } catch {
-    return { fixes: raw.filter(inRange), excluded: [] };
+    return { fixes: [], excluded: [], failed: true };
   }
 }
 
@@ -216,6 +226,8 @@ const VERDICT_REASON: Record<HeldJudgement['why'], string> = {
   timing: "this phone drove when the board's engine ran, from its start to its stop",
   mistimed: "not this car's: this phone's drive does not match the board's engine run",
   unsettled: "the board's log has not gone past the engine run yet, or its timing there is in doubt",
+  contested: "another phone with this car was somewhere else at the same time, but this phone's drive matches the engine run: "
+    + 'left for the next pass',
 };
 
 /** The live hint a hold's session ended with (closeRouteHold), kept in its reason until the log decides. */
@@ -288,14 +300,19 @@ async function othersAround(
 
 /** Diary rows the tracker wrote when a geofence session ended (lib/tripTracker noteEnded). */
 const ENDED_CODES = new Set(['trip.ended', 'trip.left_without_car']);
+/** The left-without-the-car signature (E45): a phone passing the parked car while the board said its engine was off. */
+const LEFT_WITHOUT_CAR = /(^|\s)live_hint=left_without_car\b/;
 /** How far the session's end diary row may be from the hold's closed_at (both stamped by one stop). */
 export const ENDED_ROW_SLACK_S = 15;
 
 /**
  * A hold closed before v27 has no link counts. Its session's end row in the diary says driven_while_linked - two or
- * more driving fixes with the board heard - and that is taken as heard. Only an unambiguous match counts: one row (or
- * rows that agree) for a geofence session of this board, stamped within ENDED_ROW_SLACK_S of the close. No match: not
- * heard, so the rule needs the timing.
+ * more driving fixes with the board heard (judgeHeldRoute's diaryLinked, weaker than the counts). Only an unambiguous
+ * match counts: one row (or rows that agree) for a geofence session of this board, stamped within ENDED_ROW_SLACK_S of
+ * the close. No match: null, unknown - not heard, so the rule needs the timing, and not known unheard either.
+ *
+ * ⚠️ A LEFT-WITHOUT-THE-CAR ROW SAYING "LINKED" IS UNKNOWN, NOT HEARD (E48 review): its two linked fixes are as likely
+ * the phone passing the parked car. Saying "not linked" it is as good as any row.
  */
 export function heardFromDiary(
   h: Pick<DB.RouteHoldRow, 'device_id' | 'closed_at'>, rows: readonly Pick<DB.AppEventRow, 'epoch_ms' | 'code' | 'detail' | 'device_id'>[],
@@ -306,9 +323,11 @@ export function heardFromDiary(
     if (r.device_id !== h.device_id || !ENDED_CODES.has(r.code) || !/started_by=geofence/.test(r.detail ?? '')) continue;
     if (Math.abs(r.epoch_ms / 1000 - h.closed_at) > ENDED_ROW_SLACK_S) continue;
     const m = /driven_while_linked=(true|false)/.exec(r.detail ?? '');
-    if (m) said.add(m[1]);
+    if (!m) continue;
+    const left = r.code === 'trip.left_without_car' || LEFT_WITHOUT_CAR.test(r.detail ?? '');
+    said.add(m[1] === 'true' && left ? 'unknown' : m[1]);
   }
-  return said.size === 1 ? said.has('true') : null;
+  return said.size === 1 && !said.has('unknown') ? said.has('true') : null;
 }
 
 /** The route-refusal annotation for a revoked hold (routeAttribution ROUTE_REFUSAL_KIND): its fixes, one by one. */
@@ -317,7 +336,8 @@ function refusalOf(h: DB.RouteHoldRow, fixes: readonly DB.LocationPoint[], j: He
   return {
     id: `${h.device_id}:${ROUTE_REFUSAL_KIND}:${fromS}`, device_id: h.device_id, kind: ROUTE_REFUSAL_KIND as DqAnnotation['kind'],
     from_s: fromS, to_s: toS, source: 'detector', detector: ROUTE_REFUSAL_DETECTOR, detector_version: 1,
-    params: { hold_id: h.id, why: j.why, detail: j.detail, fixes: fixes.map((f) => [f.epoch_s, f.lat, f.lng]) },
+    // No positions (E48 review): each fix by its second and fixKey - an annotation is not location data.
+    params: { hold_id: h.id, why: j.why, detail: j.detail, fixes: fixes.map((f) => [f.epoch_s, fixKey(f.lat, f.lng)]) },
     note: `A phone's route kept under this board was another car's: ${VERDICT_REASON[j.why]}. Its fixes stay stored and are not shown as this car's.`,
     retracted_at: null, created_at: at, updated_at: at,
   };
@@ -344,8 +364,10 @@ export async function resolveRouteHolds(deviceId: string): Promise<HoldDecision[
     ];
   } catch { return out; }
   if (!holds.length) return out;
-  let anns: DqAnnotation[] = [];
-  try { anns = await DB.listAnnotations(deviceId); } catch { /* the log at face value */ }
+  // Not read, no pass (E48 review): without them a clock shift reads at face value and another car's refused fixes
+  // count as another phone's track.
+  let anns: DqAnnotation[];
+  try { anns = await DB.listAnnotations(deviceId); } catch { return out; }
   const cranks = await crankEpochsOf(deviceId);
   const shift = maxClockShiftS(anns);
   let dqMark = 0;
@@ -365,9 +387,9 @@ export async function resolveRouteHolds(deviceId: string): Promise<HoldDecision[
       const ev = await evidenceOver(deviceId, lo - 3600 - shift, hi + 3600 + shift);
       let facts: HeldSessionFacts = { drivingFixes: h.driving_fixes, linkedDrivingFixes: h.linked_driving_fixes };
       if (h.linked_driving_fixes == null) {
+        // Before v27: what its diary row says, as itself - "two linked fixes" is not "half the drive" (E48 review).
         try { diary ??= await DB.listAppEventsOfDevice(deviceId, DB.APP_EVENT_KEEP_ROWS); } catch { diary = []; }
-        const n = drivingFixesOf(fixes).length;
-        facts = { drivingFixes: n, linkedDrivingFixes: heardFromDiary(h, diary) ? n : 0 };
+        facts = { drivingFixes: drivingFixesOf(fixes).length, linkedDrivingFixes: null, diaryLinked: heardFromDiary(h, diary) };
       }
       const j = judgeHeldRoute(prepareEvidence(ev.log, ev.hours, anns, deviceId, cranks), fixes,
         await othersAround(deviceId, fixes, lo, hi, anns), facts);
@@ -377,7 +399,8 @@ export async function resolveRouteHolds(deviceId: string): Promise<HoldDecision[
       // from a stale clock floor, and they can land in a held window and look like its engine until detectClock
       // places them.
       // E48: a refusal on the log's timing (driving while parked, a mistimed run) waits for them too; "parked
-      // throughout" never did, and another phone's track does not read the log.
+      // throughout" never did, and another phone's track does not read the log - which is why a release made before
+      // E48 can still be revoked on it once the raw log is pruned (judgeHeldRoute, no run in the log).
       if ((v === 'car' || h.verdict === 'car' || j.why === 'drove-while-parked' || j.why === 'mistimed') && dqMark < hi) {
         v = 'pending';
       }

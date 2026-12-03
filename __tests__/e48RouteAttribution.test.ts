@@ -15,7 +15,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { FakeSupabase, supabaseModule } from '../test-utils/fakeSupabase';
 import {
-  attributeFixes, DIVERGED_M, divergence, HELD_END_EARLY_S, HELD_START_LATE_S, judgeHeldRoute, prepareEvidence,
+  attributeFixes, DIVERGED_M, divergence, fixKey, HELD_END_EARLY_S, HELD_START_LATE_S, judgeHeldRoute, prepareEvidence,
   ROUTE_REFUSAL_DETECTOR, ROUTE_REFUSAL_KIND, type HeldFix, type HeldSessionFacts,
 } from '../src/domain/routeAttribution';
 
@@ -169,8 +169,52 @@ describe('judgeHeldRoute: released only with evidence this phone was in this car
     const mine = track({ from: T0 + 160, driveTo: T0 + 1400, to: T0 + 1500 });
     const wrong = track({ from: T0 + 500, driveTo: T0 + 2500, start: { lat: HOME.lat - 0.06, lng: HOME.lng }, bearingDeg: 0 });
     const ev = evOf([run], [T0 - 10]);
-    expect(judgeHeldRoute(ev, mine, wrong, NOT_HEARD(mine))).toMatchObject({ verdict: 'not-car', why: 'elsewhere' });
     expect(judgeHeldRoute(ev, mine, wrong, { drivingFixes: mine.length, linkedDrivingFixes: mine.length }).verdict).toBe('car');
+    // Not heard, but timed to the run (+160 s / -100 s): the other track may be the wrong one, not yet refused by its
+    // own phone - "elsewhere" is symmetric. Held, never refused (E48 review).
+    expect(judgeHeldRoute(ev, mine, wrong, NOT_HEARD(mine))).toMatchObject({ verdict: 'pending', why: 'contested' });
+    // Not heard and not timed to the run: refused.
+    const late = track({ from: T0 + 600, driveTo: T0 + 1400, to: T0 + 1500 });
+    expect(judgeHeldRoute(ev, late, wrong, NOT_HEARD(late))).toMatchObject({ verdict: 'not-car', why: 'elsewhere' });
+  });
+
+  it('a diary row saying "linked" (a hold from before v27) outweighs a diverging track only with the timing (E48 review)', () => {
+    const run = { from: T0, to: T0 + 1500 };
+    const wrong = track({ from: T0 + 500, driveTo: T0 + 2500, start: { lat: HOME.lat - 0.06, lng: HOME.lng }, bearingDeg: 0 });
+    const ev = evOf([run], [T0 - 10]);
+    const diary = (fixes: readonly HeldFix[], said: boolean | null): HeldSessionFacts =>
+      ({ drivingFixes: fixes.length, linkedDrivingFixes: null, diaryLinked: said });
+    const timed = track({ from: T0 + 160, driveTo: T0 + 1400, to: T0 + 1500 });
+    const late = track({ from: T0 + 600, driveTo: T0 + 1400, to: T0 + 1500 });
+    expect(judgeHeldRoute(ev, timed, wrong, diary(timed, true))).toMatchObject({ verdict: 'car', why: 'heard' });
+    // Two linked fixes are not half the drive: against another phone's track, without the timing, it is refused.
+    expect(judgeHeldRoute(ev, late, wrong, diary(late, true))).toMatchObject({ verdict: 'not-car', why: 'elsewhere' });
+    // With nothing against it, the diary's word releases it (a late pick-up that was linked).
+    expect(judgeHeldRoute(ev, late, [], diary(late, true))).toMatchObject({ verdict: 'car', why: 'heard' });
+    expect(judgeHeldRoute(ev, late, [], diary(late, null))).toMatchObject({ verdict: 'not-car', why: 'mistimed' });
+  });
+
+  it('with no run in the log (pruned to rollups): refused only on another phone\'s track, and only if known not heard', () => {
+    // The raw log is gone; the hourly rollups show the engine charging, so verdictOn cannot place a run.
+    const hours = [0, 1, 2].map((k) => ({ hour_s: Math.floor(T0 / 3600) * 3600 + k * 3600, v_max: 14.1, n: 60 }));
+    const ev = prepareEvidence([], hours, [], DEV, []);
+    const mine = TODAY.mine();
+    const facts = (said: boolean | null): HeldSessionFacts => ({ drivingFixes: mine.length, linkedDrivingFixes: null, diaryLinked: said });
+    expect(judgeHeldRoute(ev, mine, TODAY.theirs(), facts(false))).toMatchObject({ verdict: 'not-car', why: 'elsewhere' });
+    expect(judgeHeldRoute(ev, mine, TODAY.theirs(), facts(null))).toMatchObject({ verdict: 'pending', why: 'no-run' });
+    expect(judgeHeldRoute(ev, mine, TODAY.theirs(), facts(true))).toMatchObject({ verdict: 'pending', why: 'no-run' });
+    expect(judgeHeldRoute(ev, mine, [], facts(false))).toMatchObject({ verdict: 'pending', why: 'no-run' });
+    // Counted (v27): below the share is known.
+    expect(judgeHeldRoute(ev, mine, TODAY.theirs(), { drivingFixes: mine.length, linkedDrivingFixes: 0 }).verdict).toBe('not-car');
+  });
+
+  it('a release on timing waits until the log has gone past the run (its end may still move)', () => {
+    const run = { from: T0, to: T0 + 1500 };
+    const mine = track({ from: T0 + 150, driveTo: T0 + 1470, to: T0 + 1500 });
+    // The log so far ends inside the run: the run's end is the last row, and a route stopping there "matches" it.
+    expect(judgeHeldRoute(evOf([run], [T0 - 10], T0 - 7200, T0 + 1500), mine, [], NOT_HEARD(mine)))
+      .toMatchObject({ verdict: 'pending', why: 'unsettled' });
+    expect(judgeHeldRoute(evOf([run], [T0 - 10]), mine, [], NOT_HEARD(mine))).toMatchObject({ verdict: 'car', why: 'timing' });
   });
 
   it('a mistimed route on a log that has not gone past the run yet waits', () => {
@@ -190,7 +234,7 @@ describe('judgeHeldRoute: released only with evidence this phone was in this car
 
 /* ---- the database: holds, the repair, the read filter --------------------- */
 
-async function seed(DB: Repo, runs: Run[], cranks: number[]) {
+async function seed(DB: Repo, runs: Run[], cranks: number[], opts: { log?: boolean } = {}) {
   await DB.setSyncWatermark('dq:detected', DEV, NOW_S);
   await DB.createVehicle({ id: VID, name: 'Synthetic Corolla' });
   await DB.upsertDevice({ device_id: DEV, vehicle_id: VID, transport: 'ble', firmware: '0.46.0' });
@@ -199,8 +243,18 @@ async function seed(DB: Repo, runs: Run[], cranks: number[]) {
     tempC: 20, sampleCount: 4000, bucketMs: 0.256, vMax: 12.6, iMax: 1, iAtVmin: -500, tVminMs: 0, tIpeakMs: 0,
     tRecoverMs: 500, tCatchMs: null, prePoints: 900, flags: 0,
   })));
+  if (opts.log === false) return;                                       // pruned to rollups (none here)
   await DB.insertSamples(DEV, boardLog(T0 - 7200, T0 + 10_800, runs)
     .map((r) => ({ epochS: r.epoch_s, volts: r.volts, amps: r.amps, tempC: 20, soc: null })));
+}
+
+/** The session's own end row in the diary, as lib/tripTracker writes it. */
+async function diaryEnd(DB: Repo, atS: number, linked: boolean, code = 'trip.ended', extra = '') {
+  await DB.insertPulledAppEvents([{
+    id: `e48-${atS}-${code}`, epoch_ms: atS * 1000, category: 'trip', severity: 'info', code, message: 'Route recording ended',
+    detail: `started_by=geofence confirmed=true minutes=30 driven_while_linked=${linked} engine_heard=false${extra}`,
+    device_id: DEV, js_build: 80, firmware: '0.46.0',
+  } as any]);
 }
 
 async function hold(DB: Repo, holds: Holds, fixes: readonly HeldFix[], session: { drivingFixes: number; linkedDrivingFixes: number } | null) {
@@ -292,6 +346,9 @@ describe('the repair: a route released before E48 on the log\'s word alone is ju
     const ann = (await DB.listAnnotations(DEV)).find((a) => (a.kind as string) === ROUTE_REFUSAL_KIND)!;
     expect(ann).toMatchObject({ source: 'detector', detector: ROUTE_REFUSAL_DETECTOR, retracted_at: null, from_s: mine[0].epoch_s });
     expect((ann.params!.fixes as number[][]).length).toBe(mine.length);
+    // No position in it (E48 review): each fix is [second, fixKey], two integers.
+    expect((ann.params!.fixes as number[][]).every((f) => f.length === 2 && f.every(Number.isInteger))).toBe(true);
+    expect(JSON.stringify(ann.params)).not.toMatch(/\d\.\d/);
     // Final: judged no more.
     expect(await holds.resolveRouteHolds(DEV)).toEqual([]);
 
@@ -339,6 +396,46 @@ describe('the repair: a route released before E48 on the log\'s word alone is ju
     expect(holds.heardFromDiary(h, [row(1, true, { device_id: 'other' })])).toBeNull();
     expect(holds.heardFromDiary(h, [{ ...row(1, true), detail: 'started_by=engine driven_while_linked=true' }])).toBeNull();
     expect(holds.heardFromDiary({ device_id: DEV, closed_at: null }, [row(0, true)])).toBeNull();
+    // E48 review: a left-without-the-car row saying "linked" is unknown (two linked fixes passing the parked car);
+    // saying "not linked" it is as good as any.
+    expect(holds.heardFromDiary(h, [row(1, true, { code: 'trip.left_without_car' })])).toBeNull();
+    expect(holds.heardFromDiary(h, [{ ...row(1, true), detail: `${row(1, true).detail} live_hint=left_without_car` }])).toBeNull();
+    expect(holds.heardFromDiary(h, [row(1, false, { code: 'trip.left_without_car' })])).toBe(false);
+    expect(holds.heardFromDiary(h, [row(1, true, { code: 'trip.left_without_car' }), row(2, true)])).toBeNull();
+  });
+
+  it('after the raw log is pruned: a release its diary says was not linked is still revoked on the other phone\'s track', async () => {
+    const { DB, holds } = load();
+    await seed(DB, [TODAY.run], [TODAY.crank], { log: false });
+    const mine = TODAY.mine();
+    await stored(DB, TODAY.theirs());
+    const id = await releasedTheOldWay(DB, holds, mine);
+    // No diary row: unknown - left as it was.
+    expect(await holds.resolveRouteHolds(DEV)).toEqual([]);
+    expect((await DB.getRouteHold(id))!.verdict).toBe('car');
+    // Its session's own end row: driven_while_linked=false.
+    await diaryEnd(DB, mine[mine.length - 1].epoch_s + 5, false);
+    expect(await holds.resolveRouteHolds(DEV)).toEqual([{ id, verdict: 'not-car', fixes: mine.length, revoked: true }]);
+    expect((await DB.getRouteHold(id))!.reason).toMatch(/^revoked: not this car's: another phone/);
+    expect((await holds.attributedLocations(DEV, T0 - 600, T0 + 4000)).fixes.map((f) => f.epoch_s))
+      .toEqual(TODAY.theirs().map((f) => f.epoch_s));
+  });
+
+  it('a right release with no diary row, beside another phone\'s wrong route, is not revoked: its timing matches the run', async () => {
+    const { DB, holds } = load();
+    const run = { from: T0, to: T0 + 1500 };
+    await seed(DB, [run], [T0 - 10]);
+    const right = track({ from: T0 + 160, driveTo: T0 + 1400, to: T0 + 1500 });
+    // Another phone's route, released the old way on that phone and pulled here: kilometres away the whole time.
+    // (Two seconds off this phone's fixes: one fix per board and second is stored.)
+    const wrong = track({ from: T0 + 102, driveTo: T0 + 1502, start: { lat: HOME.lat - 0.06, lng: HOME.lng }, bearingDeg: 0 });
+    await stored(DB, wrong);
+    const id = await releasedTheOldWay(DB, holds, right);
+    expect(await holds.resolveRouteHolds(DEV)).toEqual([]);
+    expect((await DB.getRouteHold(id))!).toMatchObject({ verdict: 'car', reason: holds.LOG_RELEASE_REASON });
+    expect((await DB.listAnnotations(DEV)).filter((a) => (a.kind as string) === ROUTE_REFUSAL_KIND)).toEqual([]);
+    const shown = new Set((await holds.attributedLocations(DEV, T0 - 600, T0 + 4000)).fixes.map((f) => `${f.epoch_s}:${f.lat}`));
+    expect(right.every((f) => shown.has(`${f.epoch_s}:${f.lat}`))).toBe(true);
   });
 
   it('a hold the board was heard on live is never re-judged', async () => {
@@ -362,7 +459,7 @@ describe('the route-refusal annotation', () => {
     const ann = {
       id: `${DEV}:${ROUTE_REFUSAL_KIND}:${T0 + 1}`, device_id: DEV, kind: ROUTE_REFUSAL_KIND as any, from_s: T0 + 1, to_s: T0 + 1,
       source: 'detector' as const, detector: ROUTE_REFUSAL_DETECTOR, detector_version: 1,
-      params: { fixes: [[T0 + 1, 40.05, -100]] }, note: null, retracted_at: null, created_at: T0, updated_at: T0,
+      params: { fixes: [[T0 + 1, fixKey(40.05, -100)]] }, note: null, retracted_at: null, created_at: T0, updated_at: T0,
     };
     const log = boardLog(T0 - 3600, T0 + 3600, [{ from: T0 - 100, to: T0 + 600 }]);
     const r = attributeFixes(DEV, fixes, log, [], { annotations: [ann] });
@@ -378,9 +475,12 @@ describe('the route-refusal annotation', () => {
     const a = {
       id: `${DEV}:${ROUTE_REFUSAL_KIND}:${T0}`, device_id: DEV, kind: ROUTE_REFUSAL_KIND as any, from_s: T0, to_s: T0 + 10,
       source: 'detector' as const, detector: ROUTE_REFUSAL_DETECTOR, detector_version: 1,
-      params: { fixes: [[T0, 40, -100]] }, note: null, retracted_at: null, created_at: T0, updated_at: T0,
+      params: { fixes: [[T0, fixKey(40, -100)]] }, note: null, retracted_at: null, created_at: T0, updated_at: T0,
     };
     await expect(DB.insertRouteRefusal({ ...a, id: 'wrong' })).rejects.toThrow();
+    // Never a position (E48 review).
+    await expect(DB.insertRouteRefusal({ ...a, params: { fixes: [[T0, 40, -100]] } })).rejects.toThrow();
+    await expect(DB.insertRouteRefusal({ ...a, params: { fixes: [[T0, 40.5]] } })).rejects.toThrow();
     await expect(DB.insertRouteRefusal({ ...a, kind: 'BENCH' })).rejects.toThrow();
     await expect(DB.insertRouteRefusal({ ...a, params: { fixes: [] } })).rejects.toThrow();
     expect(await DB.insertRouteRefusal(a)).toBe(true);
@@ -390,6 +490,97 @@ describe('the route-refusal annotation', () => {
     // Every data-quality reader ignores it: it is not a data-quality kind.
     const { isDqKind } = require('../src/domain/dataQuality') as typeof import('../src/domain/dataQuality');
     expect(isDqKind(ROUTE_REFUSAL_KIND)).toBe(false);
+  });
+});
+
+describe('a window refusal: every fix in a span where two phones\' fixes cannot be told apart (E48 review)', () => {
+  it('pulled from the cloud as an analysis row, it hides every fix in its window - the car\'s own too - and nothing outside', async () => {
+    const { DB, holds } = load();
+    const run = { from: T0, to: T0 + 1500 };
+    await seed(DB, [run], [T0 - 10]);
+    const real = track({ from: T0 + 150, driveTo: T0 + 1470, to: T0 + 1500 });
+    const wrong = track({ from: T0 + 302, driveTo: T0 + 1102, start: { lat: HOME.lat - 0.06, lng: HOME.lng }, bearingDeg: 0 });
+    await stored(DB, real);
+    await stored(DB, wrong);
+    const from = wrong[0].epoch_s, to = wrong[wrong.length - 1].epoch_s;
+    expect(await DB.insertPulledAnnotations([{
+      id: `${DEV}:${ROUTE_REFUSAL_KIND}:${from}`, device_id: DEV, kind: ROUTE_REFUSAL_KIND, from_s: from, to_s: to,
+      source: 'analysis', detector: null, detector_version: 1, params: { window: true },
+      note: 'Another car\'s route interleaved with this one, stored before holds existed', retracted_at: null, created_at: NOW_S, updated_at: NOW_S,
+    }])).toBe(1);
+    const shown = await holds.attributedLocations(DEV, T0 - 600, T0 + 4000);
+    expect(shown.fixes.every((f) => f.epoch_s < from || f.epoch_s > to)).toBe(true);
+    expect(shown.fixes.map((f) => f.epoch_s)).toEqual(real.filter((f) => f.epoch_s < from || f.epoch_s > to).map((f) => f.epoch_s));
+    expect(shown.excluded).toEqual([expect.objectContaining({ why: 'another-car' })]);
+  });
+});
+
+describe('a failed read shows no route, never another car\'s (E48 review)', () => {
+  it('attributedLocations: no fixes and `failed` when the annotations cannot be read; resolveRouteHolds makes no pass', async () => {
+    const { DB, holds } = load();
+    await seed(DB, [TODAY.run], [TODAY.crank]);
+    await stored(DB, TODAY.theirs());
+    const id = await releasedTheOldWay(DB, holds, TODAY.mine());
+    jest.spyOn(DB, 'listAnnotations').mockRejectedValue(new Error('disk'));
+    expect(await holds.attributedLocations(DEV, T0 - 600, T0 + 4000)).toEqual({ fixes: [], excluded: [], failed: true });
+    expect(await holds.resolveRouteHolds(DEV)).toEqual([]);
+    expect((await DB.getRouteHold(id))!.verdict).toBe('car');
+  });
+
+  it('the push sends nothing and keeps its mark, so the fixes are offered again', async () => {
+    const cloud = new FakeSupabase({ userId: OWNER, clock: () => NOW_S * 1000 });
+    const { DB, sync } = load(cloud);
+    await seed(DB, [TODAY.run], [TODAY.crank]);
+    await stored(DB, TODAY.theirs());
+    const spy = jest.spyOn(DB, 'listRollups').mockRejectedValue(new Error('disk'));
+    await sync.syncToCloud();
+    expect(cloud.rows('location_points')).toHaveLength(0);
+    spy.mockRestore();
+    await sync.syncToCloud();
+    expect(cloud.rows('location_points')).toHaveLength(TODAY.theirs().length);
+  });
+});
+
+describe('the export: a route refusal never puts a drive in an archive the routes were not chosen for (E48 review)', () => {
+  async function exportOf(sel: any) {
+    let exp!: typeof import('../src/lib/export'); let DB!: Repo; let holds!: Holds;
+    jest.isolateModules(() => {
+      jest.doMock('../src/lib/supabase', () => supabaseModule(null));
+      jest.doMock('../src/state/store', () => ({ useApp: { getState: () => ({ transport: null, activeDeviceId: null }) } }));
+      DB = require('../src/db'); holds = require('../src/lib/routeHolds'); exp = require('../src/lib/export');
+    });
+    await seed(DB, [TODAY.run], [TODAY.crank]);
+    await stored(DB, TODAY.theirs());
+    await releasedTheOldWay(DB, holds, TODAY.mine());
+    expect(await holds.resolveRouteHolds(DEV)).toHaveLength(1);
+    const { buildExport } = require('../src/domain/exportBuilder') as typeof import('../src/domain/exportBuilder');
+    const entries = buildExport(sel, await exp.gatherExportInput(sel, 'test'));
+    return entries.map((e) => ({ name: e.name, text: Buffer.from(e.data).toString('utf8') }));
+  }
+  const coordinates = (text: string) => [...TODAY.mine(), ...TODAY.theirs()].slice(0, 400)
+    .filter((f) => text.includes(f.lat.toFixed(5)) || text.includes(f.lng.toFixed(5)));
+
+  it('the default export (routes off): no refusal row and no coordinate anywhere in the archive', async () => {
+    const { DEFAULT_SELECTION } = require('../src/domain/exportSelection') as typeof import('../src/domain/exportSelection');
+    expect(DEFAULT_SELECTION.kinds).not.toContain('locations');
+    const files = await exportOf(DEFAULT_SELECTION);
+    expect(files.some((f) => f.name.startsWith('locations/'))).toBe(false);
+    const ann = files.find((f) => f.name === 'annotations.csv');
+    expect(ann?.text ?? '').not.toContain(`,${ROUTE_REFUSAL_KIND},`);
+    for (const f of files) expect(coordinates(f.text)).toEqual([]);
+  });
+
+  it('with the routes chosen: the row is there with a fix count, never the fix list', async () => {
+    const { DEFAULT_SELECTION } = require('../src/domain/exportSelection') as typeof import('../src/domain/exportSelection');
+    const files = await exportOf({ ...DEFAULT_SELECTION, kinds: [...DEFAULT_SELECTION.kinds, 'locations'] });
+    const ann = files.find((f) => f.name === 'annotations.csv')!;
+    const line = ann.text.split('\n').find((l) => l.includes(ROUTE_REFUSAL_KIND))!;
+    expect(line).toContain(`""fixes_count"":${TODAY.mine().length}`);
+    expect(line).not.toContain('""fixes""');
+    // The refused route is not in the routes either; the other phone's is.
+    const csv = files.find((f) => /^locations\/.*\.csv$/.test(f.name))!;
+    expect(csv.text.split('\n').slice(1).filter(Boolean).map((r) => Number(r.split(',')[1])))
+      .toEqual(TODAY.theirs().map((f) => f.epoch_s));
   });
 });
 

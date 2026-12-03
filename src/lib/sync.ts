@@ -1194,7 +1194,10 @@ async function pushLocations(ownerId: string, deviceId: string): Promise<void> {
   const since = pushSince(mark, LOCATION_PUSH_OVERLAP_S, 0);
   const fixes = await DB.locationsForSync(deviceId, since);
   if (!fixes.length) return;
-  const { fixes: theCars } = await attributedLocations(deviceId, since + 1, fixes[fixes.length - 1].epoch_s);
+  const { fixes: theCars, failed } = await attributedLocations(deviceId, since + 1, fixes[fixes.length - 1].epoch_s);
+  // E48 review: a read that failed says nothing about which fixes are the car's - nothing goes up, and the mark stays
+  // where it is so that the next push offers them again.
+  if (failed) return;
   if (theCars.length) {
     await upsertChunked('location_points', theCars.map((p) => locationRow(p, ownerId)), 'owner_id,device_id,epoch_s');
   }

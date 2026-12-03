@@ -58,6 +58,7 @@ import {
   withheldCharge, type ChargeCal,
 } from './socCharge';
 import { isImplausibleCurrentSample } from './plausibility';
+import { ROUTE_REFUSAL_KIND } from './routeAttribution';
 import { boardZeroState, type ZeroState } from './zeroState';
 import { wearTrend } from './wearTrend';
 import { eolMethods } from './methodsSoh';
@@ -924,6 +925,17 @@ export const ANNOTATION_COLUMNS = [
   'detector_version', 'params_json', 'note', 'retracted_at', 'created_at', 'updated_at',
 ] as const;
 
+/**
+ * ⚠️ A ROUTE REFUSAL (E48) DESCRIBES A PERSON'S DRIVE, NOT A BATTERY. Its row is in annotations.csv only when the drive
+ * routes are selected (exportSelection: `locations` is off by default because an export gets emailed), and even then
+ * without its fix list - a count instead. The README already says how many fixes were left out and why.
+ */
+function exportedAnnotation(a: DqAnnotation): DqAnnotation {
+  if ((a.kind as string) !== ROUTE_REFUSAL_KIND || a.params == null) return a;
+  const { fixes, ...rest } = a.params as Record<string, unknown>;
+  return { ...a, params: Array.isArray(fixes) ? { ...rest, fixes_count: fixes.length } : rest };
+}
+
 function annotationsCsv(anns: readonly DqAnnotation[]): string {
   const lines = [row(...ANNOTATION_COLUMNS)];
   for (const a of anns) {
@@ -998,8 +1010,9 @@ const LOCATION_EXCLUDED_WHY: Record<'not-car' | 'known' | 'retired' | 'another-c
   'not-car': "the board's own log shows the car parked through the whole session: the phone left in another vehicle",
   known: "a session the E44 audit found the board's log shows parked throughout: the phone left in another vehicle",
   retired: 'recorded after the board left this car, with no engine run in its log',
-  'another-car': 'a phone\'s route its own phone judged another car\'s (E48): it drove while the board\'s log showed the car parked, '
-    + 'or was kilometres from the phone that was with the car, or its timing did not match the engine run',
+  'another-car': 'a phone\'s route judged another car\'s (E48): it drove while the board\'s log showed the car parked, '
+    + 'or was kilometres from the phone that was with the car, or its timing did not match the engine run; where the two '
+    + 'phones\' fixes could not be told apart, every fix of that span is left out, this car\'s too',
 };
 
 export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
@@ -1926,7 +1939,11 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
   // (B1.3, plan 4.2). Like devices.csv it is the provenance of the per-device files - the dq_flags and
   // fault columns are this table evaluated at each row - so it is written whatever is selected, and it
   // parses back into exactly the rows it was written from (params as JSON). Times are the board clock.
-  const annRows = devices.flatMap((dv) => (d.annotations?.[dv.device_id] ?? []).map((a) => ({ dv, a })));
+  // E48 review: except a route refusal, which is not a data-quality annotation - only with the routes, and without
+  // its fix list (exportedAnnotation).
+  const withRoutes = has(sel, 'locations');
+  const annRows = devices.flatMap((dv) => (d.annotations?.[dv.device_id] ?? [])
+    .filter((a) => withRoutes || (a.kind as string) !== ROUTE_REFUSAL_KIND).map((a) => ({ dv, a: exportedAnnotation(a) })));
   if (annRows.length) {
     out.push(textEntry('annotations.csv', annotationsCsv(annRows.map((x) => x.a))));
     counts.push(`annotations.csv  ${annRows.length} row${annRows.length === 1 ? '' : 's'}`);
@@ -2296,7 +2313,9 @@ function readme(
     '                    annotation covering the row (rollups: overlapping the hour;',
     '                    estimator: also every one overlapping the spans its',
     `                    integrals cover, see park_dq_flags): ${dqBitDoc()}.`,
-    '                    annotations.csv holds the annotations themselves.',
+    '                    annotations.csv holds the annotations themselves (and,',
+    '                    only with the drive routes, the ROUTE_NOT_THIS_CAR rows',
+    '                    naming a route that was another car\'s, by fix count).',
     '  fault dq_kinds    the annotation kinds covering the row, by name',
     '  current_implausible  samples: 1 = the current is excluded there (a dq kind',
     '                    excluding current) or the current guard refuses it;',

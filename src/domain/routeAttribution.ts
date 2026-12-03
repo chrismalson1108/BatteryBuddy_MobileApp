@@ -217,11 +217,14 @@ export function sessionVerdict(
  *      be moving with its engine off - 12-02 drove 16 min before the Corolla's engine started;
  *   3. REFUSED if, while this phone did NOT hear the board, another phone's fixes under the board were somewhere
  *      else at the same moments (DIVERGED_*): the car was there, not here - the only signal that catches 12-01, where
- *      the engine ran the whole time;
+ *      the engine ran the whole time. Held instead ('contested') when this route's timing matches the run: the other
+ *      track may be the wrong one, not yet refused by its own phone;
  *   4. then RELEASED on one of: this phone heard the board while it drove (HEARD_SHARE of its driving fixes) - the
  *      strongest yes, as the live release; or it started driving 0-5 min after the engine started and stopped
- *      driving 0-7 min before it stopped (HELD_*_S), which no route in another car did;
+ *      driving 0-7 min before it stopped (HELD_*_S), which no route in another car did, once the log has gone past
+ *      the run;
  *   5. otherwise REFUSED ("not this car's") once the board's log has gone past the run, and pending until then.
+ *   With no run in the log at all (pruned), only rule 3 can refuse, and only a route known not to have heard the board.
  *
  * Tolerances from 30 days of production (E48 investigation B; 33 routes with fixes classified by hand, 6 of them
  * another car's): the phone's first driving fix came -10 to +261 s from the run's first charging row on every right
@@ -271,9 +274,16 @@ export interface OtherFix { epoch_s: number; lat: number; lng: number; accuracy_
 
 /** What the hold's own session knew (route_holds, v27): its driving fixes, and how many were made with the board heard. */
 export interface HeldSessionFacts {
-  /** null = not recorded (a hold made before v27): judged as not heard. */
+  /** null = not recorded (a hold closed before v27): then diaryLinked is all that is known. */
   linkedDrivingFixes: number | null;
   drivingFixes: number | null;
+  /**
+   * A hold closed before v27: its session's own diary end row, driven_while_linked (lib/routeHolds heardFromDiary) -
+   * true = at least CONFIRM_FIXES driving fixes with the board heard, false = fewer, null = no unambiguous row.
+   * WEAKER THAN THE COUNTS (E48 review): two linked fixes are not half the drive, so it releases a route nothing
+   * contradicts, but it outweighs another phone's track only together with the timing.
+   */
+  diaryLinked?: boolean | null;
 }
 
 export type HeldRouteWhy =
@@ -284,7 +294,8 @@ export type HeldRouteWhy =
   | 'heard'               // car: this phone heard the board while it drove
   | 'timing'              // car: it drove when the engine ran, from start to stop
   | 'mistimed'            // not-car: an engine run, but not this phone's drive's
-  | 'unsettled';          // pending: mistimed, but the log has not gone past the run yet, or its timing is in doubt
+  | 'unsettled'           // pending: the log has not gone past the run yet, or its timing is in doubt
+  | 'contested';          // pending: another phone was elsewhere, but this one's timing matches the run
 
 export interface HeldJudgement {
   verdict: RouteVerdict;
@@ -371,10 +382,32 @@ export function divergence(fixes: readonly HeldFix[], others: readonly OtherFix[
   return { apart, with: withN, spanS: apart ? last - first : 0, medianM: ds.length ? Math.round(ds[ds.length >> 1]) : null };
 }
 
+/** When this route drove against the run it overlaps: its first and last driving fix less the run's first and last row. */
+function timingOf(ev: Evidence, driving: readonly HeldFix[]): { startOff: number; endOff: number; runEndS: number; ok: boolean } | null {
+  if (driving.length < CONFIRM_FIXES) return null;
+  const dep = driving[0].epoch_s, arr = driving[driving.length - 1].epoch_s;
+  const near = ev.runs.filter((r) => r.fromS <= arr + EVIDENCE_MARGIN_S && r.toS >= dep - EVIDENCE_MARGIN_S);
+  if (!near.length) return null;
+  const startOff = dep - near[0].fromS, endOff = arr - near[near.length - 1].toS;
+  const ok = startOff >= -HELD_START_EARLY_S && startOff <= HELD_START_LATE_S && endOff >= -HELD_END_EARLY_S && endOff <= HELD_END_LATE_S;
+  return { startOff, endOff, runEndS: near[near.length - 1].toS, ok };
+}
+
 /**
  * Is this held route the car's? `fixes`: the hold's own, ascending. `others`: every OTHER fix stored under the board
  * around it (another phone's route, synced) - never this hold's own copies (sameFix), nor fixes already refused.
  * `facts`: what the session knew. Pure; see the section header for the rule and where each number comes from.
+ *
+ * ⚠️ "ELSEWHERE" IS SYMMETRIC (E48 review). Each of two tracks kilometres apart is elsewhere from the other, and the
+ * other may be a wrong route its own phone has not refused yet (11-30: the right 19:39 route beside the wrong 19:45
+ * one). So it refuses only a route with nothing for it: not heard by the counts, and not timed to the run. A route
+ * timed to the run is 'contested' - held, or left as it was - until the other track is refused or the log changes.
+ * No wrong route in 30 days passed the timing.
+ *
+ * ⚠️ WITH NO RUN IN THE LOG (pruned to rollups after 14 days, or rows the annotations leave out) the timing cannot be
+ * read, so the only refusal left is another phone's track against a route KNOWN not to have heard the board (counts
+ * below the share, or its diary row saying driven_while_linked=false): without it a release made before E48 could
+ * never be repaired once the log was pruned.
  */
 export function judgeHeldRoute(
   ev: Evidence, fixes: readonly HeldFix[], others: readonly OtherFix[], facts: HeldSessionFacts,
@@ -383,9 +416,24 @@ export function judgeHeldRoute(
   const from = fixes[0].epoch_s, to = fixes[fixes.length - 1].epoch_s;
   const base = verdictOn(ev, from, to);
   if (base === 'not-car') return { verdict: 'not-car', why: 'parked', detail: '' };
-  if (base === 'pending') return { verdict: 'pending', why: 'no-run', detail: '' };
 
   const driving = drivingFixesOf(fixes);
+  const linked = facts.linkedDrivingFixes;
+  const ofAll = Math.max(facts.drivingFixes ?? 0, driving.length);
+  const heardCounted = linked != null && linked >= CONFIRM_FIXES && linked >= HEARD_SHARE * ofAll;
+  const heardDiary = linked == null && facts.diaryLinked === true;
+  const knownUnheard = linked != null ? !heardCounted : facts.diaryLinked === false;
+  const heardDetail = linked != null ? `linked_driving_fixes=${linked}/${ofAll}` : `diary_driven_while_linked=${facts.diaryLinked ?? 'unknown'}`;
+  // Another phone, under this board, elsewhere at the same moments.
+  const dv = divergence(fixes, others);
+  const elsewhere = dv.apart >= DIVERGED_MIN_PAIRS && dv.spanS >= DIVERGED_MIN_S && dv.apart > dv.with;
+  const dvDetail = `apart=${dv.apart} with=${dv.with} median_m=${dv.medianM}`;
+
+  if (base === 'pending') {
+    if (elsewhere && knownUnheard) return { verdict: 'not-car', why: 'elsewhere', detail: `${dvDetail} ${heardDetail} no_run_in_log` };
+    return { verdict: 'pending', why: 'no-run', detail: '' };
+  }
+
   // ⚠️ R-FINAL, AS verdictOn: a crank record or a row the evidence had to leave out near the route, and the log's
   // timing around it is not trusted to refuse on - a stale-clock boot can stamp a real drive's rows 40 min away and
   // leave parked-looking rows where it drove. Then only another phone's track can refuse it; else it waits.
@@ -394,27 +442,31 @@ export function judgeHeldRoute(
   // 2. Driving while the car was parked.
   const off = doubt ? null : droveWhileParked(ev, driving);
   if (off) return { verdict: 'not-car', why: 'drove-while-parked', detail: `drove_while_parked_s=${off.spanS} fixes=${off.fixes}` };
-  const linked = facts.linkedDrivingFixes ?? 0;
-  const ofAll = Math.max(facts.drivingFixes ?? 0, driving.length);
-  const heard = linked >= CONFIRM_FIXES && linked >= HEARD_SHARE * ofAll;
-  // 3. Another phone, under this board, elsewhere at the same moments - unless this is the phone that heard it.
-  const dv = divergence(fixes, others);
-  const elsewhere = dv.apart >= DIVERGED_MIN_PAIRS && dv.spanS >= DIVERGED_MIN_S && dv.apart > dv.with;
-  if (elsewhere && !heard) {
-    return { verdict: 'not-car', why: 'elsewhere', detail: `apart=${dv.apart} with=${dv.with} median_m=${dv.medianM}` };
+  const t = timingOf(ev, driving);
+  const timingDetail = t ? `start_offset_s=${t.startOff} end_offset_s=${t.endOff}` : '';
+  // 3. Another phone elsewhere: refused unless this phone heard the board while it drove (its route is preferred), or
+  // its diary says so and its timing agrees; contested when only its timing speaks for it.
+  if (elsewhere && !heardCounted) {
+    if (heardDiary && t?.ok) return { verdict: 'car', why: 'heard', detail: `${heardDetail} ${timingDetail}` };
+    if (t?.ok) return { verdict: 'pending', why: 'contested', detail: `${dvDetail} ${timingDetail}` };
+    return { verdict: 'not-car', why: 'elsewhere', detail: dvDetail };
   }
   // 4. Positive evidence.
-  if (heard) return { verdict: 'car', why: 'heard', detail: `linked_driving_fixes=${linked}/${ofAll}` };
+  if (heardCounted || heardDiary) return { verdict: 'car', why: 'heard', detail: heardDetail };
   if (driving.length < CONFIRM_FIXES) return settledOr(ev, to, doubt, { verdict: 'not-car', why: 'mistimed', detail: 'never drove' });
-  const dep = driving[0].epoch_s, arr = driving[driving.length - 1].epoch_s;
-  const near = ev.runs.filter((r) => r.fromS <= arr + EVIDENCE_MARGIN_S && r.toS >= dep - EVIDENCE_MARGIN_S);
-  if (!near.length) return settledOr(ev, to, doubt, { verdict: 'not-car', why: 'mistimed', detail: 'drove outside every run' });
-  const startOff = dep - near[0].fromS, endOff = arr - near[near.length - 1].toS;
-  const detail = `start_offset_s=${startOff} end_offset_s=${endOff}`;
-  if (startOff >= -HELD_START_EARLY_S && startOff <= HELD_START_LATE_S && endOff >= -HELD_END_EARLY_S && endOff <= HELD_END_LATE_S) {
-    return { verdict: 'car', why: 'timing', detail };
+  if (!t) return settledOr(ev, to, doubt, { verdict: 'not-car', why: 'mistimed', detail: 'drove outside every run' });
+  if (t.ok) {
+    // A release is one-way: on timing only once the log has gone past the run (until then its end may still move).
+    return settled(ev, t.runEndS) ? { verdict: 'car', why: 'timing', detail: timingDetail }
+      : { verdict: 'pending', why: 'unsettled', detail: timingDetail };
   }
-  return settledOr(ev, Math.max(to, near[near.length - 1].toS), doubt, { verdict: 'not-car', why: 'mistimed', detail });
+  return settledOr(ev, Math.max(to, t.runEndS), doubt, { verdict: 'not-car', why: 'mistimed', detail: timingDetail });
+}
+
+/** Has the log gone a cover gap past `t` (so a run ending before it cannot still grow)? */
+function settled(ev: Evidence, t: number): boolean {
+  const last = ev.rows.length ? ev.rows[ev.rows.length - 1].epoch_s : -Infinity;
+  return last >= t + LOG_COVER_GAP_S;
 }
 
 /**
@@ -422,8 +474,7 @@ export function judgeHeldRoute(
  * and never on a log whose timing is in doubt there (R-FINAL): either way the route stays held, pending.
  */
 function settledOr(ev: Evidence, t: number, doubt: boolean, j: HeldJudgement): HeldJudgement {
-  const last = ev.rows.length ? ev.rows[ev.rows.length - 1].epoch_s : -Infinity;
-  return last >= t + LOG_COVER_GAP_S && !doubt ? j : { verdict: 'pending', why: 'unsettled', detail: j.detail };
+  return settled(ev, t) && !doubt ? j : { verdict: 'pending', why: 'unsettled', detail: j.detail };
 }
 
 /* ---- another car's route, named fix by fix (E48) --------------------------- */
@@ -432,35 +483,74 @@ function settledOr(ev: Evidence, t: number, doubt: boolean, j: HeldJudgement): H
  * The record that a route released under this board was another car's, for EVERY phone: a data_annotations row of
  * this kind (not a data-quality kind - it excludes no board row, isDqKind is false, and every data-quality reader
  * ignores it), written by the phone that held the route when it re-judges a release (lib/routeHolds), synced as any
- * annotation is. params.fixes names each fix [epoch_s, lat, lng]: another phone's fixes of the real drive are
- * interleaved in the same seconds and must stay (E48: 142 switches between the two phones in 15 min). from_s / to_s
- * are the route's first and last fix, on the phone's clock. Never deleted; retracting it shows the fixes again.
+ * annotation is. from_s / to_s are the route's first and last fix, on the phone's clock. Never deleted; retracting it
+ * shows the fixes again. Two shapes:
+ *
+ *   - params.fixes = [[epoch_s, fixKey], ...]: the fixes one by one. Another phone's fixes of the real drive are
+ *     interleaved in the same seconds and must stay (E48: 142 switches between the two phones in 15 min).
+ *   - params.window = true, no fixes: EVERY fix stored under the board in [from_s, to_s] - for a route stored before
+ *     holds existed (build 80), where no phone knows which interleaved fixes were whose. The car's own fixes in that
+ *     span go too: when in doubt, no route, never another car's. Written by hand ('analysis' or 'owner'), never here.
+ *
+ * ⚠️ NO POSITION IN THE ANNOTATION (E48 review). An annotation is not location data: annotations.csv is in every
+ * export, and the default export leaves the routes out on purpose (exportSelection). A fix is named by its second
+ * and fixKey, a hash of its position to 1e-7 degree - enough to match the stored fix, not to draw it. It is not a
+ * secret either: someone who guesses the area could search it. The export leaves the list out entirely.
  */
 export const ROUTE_REFUSAL_KIND = 'ROUTE_NOT_THIS_CAR';
 export const ROUTE_REFUSAL_DETECTOR = 'judgeHeldRoute';
 
-/** The fixes the live route-refusal annotations of `deviceId` name, by second. */
-export function refusedFixIndex(annotations: readonly DqAnnotation[], deviceId: string): Map<number, [number, number][]> {
-  const out = new Map<number, [number, number][]>();
+/**
+ * A stored fix's position as an integer key: a 53-bit hash (cyrb53) of its latitude and longitude rounded to 1e-7
+ * degree. The same double always gives the same key, and a fix round-trips location_points exactly (double precision
+ * in the cloud, REAL here), so every phone computes the key the writer did.
+ */
+export function fixKey(lat: number, lng: number): number {
+  const s = `${Math.round(lat * 1e7)},${Math.round(lng * 1e7)}`;
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+
+/** The fixes the live route-refusal annotations of one board name: by second, their keys; and whole windows. */
+export interface RefusalIndex {
+  fixes: Map<number, Set<number>>;
+  windows: (readonly [number, number])[];
+}
+
+export function refusedFixIndex(annotations: readonly DqAnnotation[], deviceId: string): RefusalIndex {
+  const out: RefusalIndex = { fixes: new Map(), windows: [] };
   for (const a of annotations) {
     if ((a.kind as string) !== ROUTE_REFUSAL_KIND || a.retracted_at != null || a.device_id !== deviceId) continue;
     const fs = a.params?.fixes;
-    if (!Array.isArray(fs)) continue;
-    for (const f of fs) {
-      if (!Array.isArray(f) || f.length < 3 || !f.every((x) => typeof x === 'number' && Number.isFinite(x))) continue;
-      const at = out.get(f[0]);
-      if (at) at.push([f[1], f[2]]); else out.set(f[0], [[f[1], f[2]]]);
+    if (Array.isArray(fs)) {
+      for (const f of fs) {
+        if (!Array.isArray(f) || f.length !== 2 || !f.every((x) => typeof x === 'number' && Number.isFinite(x))) continue;
+        const at = out.fixes.get(f[0]);
+        if (at) at.add(f[1]); else out.fixes.set(f[0], new Set([f[1]]));
+      }
+    } else if (a.params?.window === true && a.to_s != null && Number.isFinite(a.from_s) && Number.isFinite(a.to_s)) {
+      out.windows.push([a.from_s, a.to_s]);
     }
   }
   return out;
 }
 
+export const refusesAny = (idx: RefusalIndex) => idx.fixes.size > 0 || idx.windows.length > 0;
+
 const hasPosition = (f: object): f is { epoch_s: number; lat: number; lng: number } =>
   typeof (f as { lat?: unknown }).lat === 'number' && typeof (f as { lng?: unknown }).lng === 'number';
 
-export function isRefusedFix(idx: ReadonlyMap<number, readonly (readonly [number, number])[]>, f: { epoch_s: number; lat: number; lng: number }): boolean {
-  const at = idx.get(f.epoch_s);
-  return !!at && at.some(([lat, lng]) => Math.abs(lat - f.lat) < 1e-7 && Math.abs(lng - f.lng) < 1e-7);
+export function isRefusedFix(idx: RefusalIndex, f: { epoch_s: number; lat: number; lng: number }): boolean {
+  if (idx.windows.some(([a, b]) => f.epoch_s >= a && f.epoch_s <= b)) return true;
+  const at = idx.fixes.get(f.epoch_s);
+  return !!at && at.has(fixKey(f.lat, f.lng));
 }
 
 /* ---- the fixes ------------------------------------------------------------- */
@@ -532,7 +622,8 @@ export interface Attribution<F extends FixRow> {
  * the board was in it: on 12-02 another car's route sat interleaved with the
  * Corolla's real one through the Corolla's own run. Those fixes - and only
  * those, matched on second and position - are left out first ('another-car');
- * the real drive's fixes around them are judged as before.
+ * the real drive's fixes around them are judged as before. A window refusal
+ * (no fix list) leaves out every fix in its window the same way.
  *
  * @param fixes  ascending; read wider than the range shown (a session is judged
  *               whole: its tail alone, after the engine stopped, would look parked)
@@ -555,7 +646,7 @@ export function attributeFixes<F extends FixRow>(
   const retired = board.retiredFromS != null && Number.isFinite(board.retiredFromS) ? board.retiredFromS : null;
   const refused = refusedFixIndex(board.annotations ?? [], deviceId);
   let mine: readonly F[] = fixes;
-  if (refused.size) {
+  if (refusesAny(refused)) {
     const out: F[] = [];
     for (const cluster of clusterFixes(fixes)) {
       const theirs = new Set(cluster.filter((f) => hasPosition(f) && isRefusedFix(refused, f)));
