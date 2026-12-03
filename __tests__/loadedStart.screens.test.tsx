@@ -363,9 +363,15 @@ describe('review 118-2: the health card explains itself', () => {
     const r = await mount(<V />);
     const why = r.root.findAll((n) => n.props && n.props.testID === 'gauge-health-why');
     expect(why.length).toBeGreaterThan(0);
-    expect(textOf(why[0].props.children)).toBe('2 starts, neither graded yet: loaded start with no rested reading for its charge.');
+    // E46 P1a (A.9 rows 13-14): under the dial, the Glance form; the sentence itself, verbatim, in "How sure is this?".
+    expect(textOf(why[0].props.children)).toBe('2 engine starts so far; none could be measured yet');
     const text = flat(r);
-    expect(text).toContain('no health figure yet');
+    expect(text).toContain('No health reading yet');
+    const toggle = r.root.findAll((n) => n.props?.testID === 'vehicle-gauge-details-toggle' && typeof n.props?.onPress === 'function' && n.props?.accessibilityState != null)[0];
+    if (!toggle.props.accessibilityState.expanded) await act(async () => { toggle.props.onPress(); });
+    const detail = r.root.findAll((n) => n.props && n.props.testID === 'gauge-health-why-detail');
+    expect(detail.length).toBeGreaterThan(0);
+    expect(textOf(detail[0].props.children)).toBe('2 starts, neither graded yet: loaded start with no rested reading for its charge.');
     expect(text).not.toMatch(/will grade/);
   });
 

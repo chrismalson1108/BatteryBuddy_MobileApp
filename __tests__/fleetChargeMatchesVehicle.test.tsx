@@ -81,6 +81,10 @@ function treeText(node: any): string {
   return treeText(node.children ?? null);
 }
 
+// E46 P1a: the Glance wording of chargeClosedHint's no-number outputs (A.9 row 12a). Required when called (after loadStore).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const chargeHintWords = (h: string | null): string | null => require('../src/ui/statusWords').chargeHintWords(h);
+
 /** What a screen shows for State of charge: the figure, its colour, the bar or arc, and the line under it. */
 interface ShownSoc { text: string; color: string; fraction: number | null; hint: string | null }
 
@@ -499,8 +503,11 @@ describe('My Vehicles and the vehicle screen show the same charge in every state
     const { f, fig, vehicle, list } = await both(hh, vid, 'Withheld car');
     expect(f.lastRest?.excluded).toMatch(/ground test/);
     expect([fig.kind, fig.pct]).toEqual(['none', null]);
-    expect(vehicle).toMatchObject({ text: '—', fraction: null, hint: 'withheld' });
-    expect(list).toEqual(vehicle);
+    expect(vehicle).toMatchObject({ text: '—', fraction: null, hint: 'No number yet' });
+    // E46 P1a (A.9 row 12a): the vehicle screen words chargeClosedHint's 'withheld' as "No number yet" at Glance. The same
+    // figure, colour and fraction on both screens; the fleet card's words are compared through the same wording
+    // (chargeHintWords), so this holds before and after P1b words the card (row 12a is P1a / P1b).
+    expect({ ...list, hint: chargeHintWords(list.hint) }).toEqual(vehicle);
   });
 
   test('E40: a parked reading 5 h after the stop, past the Rough bar: its number with its range beside it, Withheld in Details', async () => {
@@ -556,15 +563,21 @@ describe('My Vehicles and the vehicle screen show the same charge in every state
     for (let s = NOW - H; s <= NOW - 600; s += 60) rows.push({ epochS: s, volts: 0.003, amps: 0, tempC: tempAt(s), soc: null });
     await hh.DB.insertSamples(BOARD, rows as any);
     const { vehicle, list } = await both(hh, vid, 'Bench car');
-    expect(vehicle).toMatchObject({ text: '—', hint: 'no battery connected' });
-    expect(list).toEqual(vehicle);
+    expect(vehicle).toMatchObject({ text: '—', hint: 'No battery connected' });
+    // E46 P1a (A.9 row 12a): the vehicle screen words chargeClosedHint's 'no battery connected' as "No battery connected" at Glance. The same
+    // figure, colour and fraction on both screens; the fleet card's words are compared through the same wording
+    // (chargeHintWords), so this holds before and after P1b words the card (row 12a is P1a / P1b).
+    expect({ ...list, hint: chargeHintWords(list.hint) }).toEqual(vehicle);
   });
 
   test('nothing measured yet', async () => {
     const { h: hh, vid } = await car('New car');
     const { vehicle, list } = await both(hh, vid, 'New car');
-    expect(vehicle).toMatchObject({ text: '—', hint: 'no reading yet' });
-    expect(list).toEqual(vehicle);
+    expect(vehicle).toMatchObject({ text: '—', hint: 'No reading yet' });
+    // E46 P1a (A.9 row 12a): the vehicle screen words chargeClosedHint's 'no reading yet' as "No reading yet" at Glance. The same
+    // figure, colour and fraction on both screens; the fleet card's words are compared through the same wording
+    // (chargeHintWords), so this holds before and after P1b words the card (row 12a is P1a / P1b).
+    expect({ ...list, hint: chargeHintWords(list.hint) }).toEqual(vehicle);
   });
 
   test('a board that has moved to another car: no charge on the car it left, whatever its rows say', async () => {
@@ -580,8 +593,11 @@ describe('My Vehicles and the vehicle screen show the same charge in every state
     await hh.DB.upsertDevice({ device_id: BOARD, vehicle_id: other, transport: 'ble' });
     const { f, vehicle, list } = await both(hh, vid, 'Left car');
     expect(f.movedBoard).toBeTruthy();
-    expect(vehicle).toMatchObject({ text: '—', hint: 'monitor moved' });
-    expect(list).toEqual(vehicle);
+    expect(vehicle).toMatchObject({ text: '—', hint: 'Monitor moved to another vehicle' });
+    // E46 P1a (A.9 row 12a): the vehicle screen words chargeClosedHint's 'monitor moved' as "Monitor moved to another vehicle" at Glance. The same
+    // figure, colour and fraction on both screens; the fleet card's words are compared through the same wording
+    // (chargeHintWords), so this holds before and after P1b words the card (row 12a is P1a / P1b).
+    expect({ ...list, hint: chargeHintWords(list.hint) }).toEqual(vehicle);
   });
 });
 

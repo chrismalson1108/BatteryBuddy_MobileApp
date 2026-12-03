@@ -146,7 +146,26 @@ describe('one battery: the charts are as they were', () => {
     }
     expect(res[0].props.markers ?? []).toEqual([]);
     expect(t.root.findAll((n) => n.props?.testID === 'chart-battery-marker')).toHaveLength(0);
-    expect(t.root.findAll((n) => /-plot$/.test(n.props?.testID ?? ''))).toHaveLength(0);
+    // RE-PINNED by E46 P1a (spec A.5 "Touch and scrub", C.1.2): the vehicle's two history charts pass `interactive`, so
+    // they have a tap layer (`-plot`) on one battery too. This was "no -plot": the layer existed only to name a battery.
+    // What it guarded is pinned directly: on one battery, no readout ever names a battery, wherever the chart is tapped.
+    const plots = new Map<string, any>();
+    for (const n of t.root.findAll((x) => /-plot$/.test(x.props?.testID ?? '') && typeof x.props?.onPress === 'function')) {
+      if (!plots.has(n.props.testID)) plots.set(n.props.testID, n);
+    }
+    expect([...plots.keys()]).toEqual(expect.arrayContaining(['vehicle-soc-chart-plot', 'vehicle-soh-chart-plot']));
+    for (const [plotID, plot] of plots) {
+      const id = plotID.replace(/-plot$/, '');
+      const chart = trend.find((c) => c.props.testID === id);
+      expect(chart).toBeDefined();
+      const w = chart!.props.width as number;
+      for (const f of [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1]) {
+        await act(async () => { plot.props.onPress({ nativeEvent: { locationX: f * w } }); });
+        const said = t.root.findAll((n) => n.props?.testID === `${id}-selected` && typeof n.props?.children === 'string')[0];
+        expect(said.props.children).toMatch(/\(tap here to clear\)$/);
+        expect(said.props.children).not.toMatch(/Current battery|Battery \d|New battery/);
+      }
+    }
     const text = flatText(t);
     expect(text).not.toContain('Tap the chart');
     expect(text).not.toContain('This car has had');
