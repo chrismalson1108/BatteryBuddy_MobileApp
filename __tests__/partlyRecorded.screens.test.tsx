@@ -279,8 +279,10 @@ describe('the crank screen', () => {
     expect(text).not.toContain('therefore the resistance — is softer than usual');
     expect(text).toContain('Not a health measurement: The monitor missed part of this event');
     // Its timings are what it recorded, not the start's; the "lowest point before the trigger" story is not told.
+    // RE-PINNED (E46 QA-D): the story's plain words; e46QaFixesD.test.tsx shows them on a whole record.
     expect(text).toContain('these are the times of what it did record');
-    expect(text).not.toContain('before the recorder triggered');
+    expect(text).not.toContain('before the monitor recognised the start');
+    expect(r.root.findAll((n) => n.props?.testID === 'crank-before-trigger')).toHaveLength(0);
   });
 
   it('control, #13\'s numbers and trace at class 4: the sustained and held-above values do appear', async () => {

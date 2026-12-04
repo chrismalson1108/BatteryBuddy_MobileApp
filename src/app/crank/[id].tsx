@@ -669,6 +669,22 @@ export default function CrankDetailScreen() {
                   {`Not a health measurement: ${refusalText} ${healthUse}`}
                 </Caption>
               ) : null}
+              {/* ⚠️ E46 QA-D: THE RECORDING ITSELF IS HOW IT WAS MEASURED. These three rows sat under "What happened, and
+                  when", which is open by default on an iPad, so its default view printed "Raw samples" and "Trace
+                  resolution … ms/point". Here they are one tap away, never removed, on the same condition as before. */}
+              {event.tVminMs != null ? (
+                <View testID="crank-recording">
+                  <Divider />
+                  <KeyValue k="Total recorded" v={`${event.durationMs} ms`} />
+                  <KeyValue k="Raw samples" v={`${event.sampleCount}`} />
+                  {event.bucketMs != null ? (
+                    <KeyValue
+                      k="Trace resolution"
+                      v={`${event.bucketMs.toFixed(3)} ms/point${event.prePoints ? `, ${(event.prePoints * event.bucketMs).toFixed(0)} ms before the trigger` : ''}`}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
             </Card>
             </StartSection>
             <StartSection testID="crank-voltage-toggle" title="Voltage" summary={voltageSummary}
@@ -746,15 +762,7 @@ export default function CrankDetailScreen() {
                     v={event.tCatchMs != null ? `${event.tCatchMs} ms`
                       : notAStart(event) ? 'not applicable - this was not a start' : 'no catch — the engine did not start'}
                   />
-                  <Divider />
-                  <KeyValue k="Total recorded" v={`${event.durationMs} ms`} />
-                  <KeyValue k="Raw samples" v={`${event.sampleCount}`} />
-                  {event.bucketMs != null ? (
-                    <KeyValue
-                      k="Trace resolution"
-                      v={`${event.bucketMs.toFixed(3)} ms/point${event.prePoints ? `, ${(event.prePoints * event.bucketMs).toFixed(0)} ms before the trigger` : ''}`}
-                    />
-                  ) : null}
+                  {/* E46 QA-D: Total recorded, Raw samples and Trace resolution are under "How this was measured". */}
                   {/* ⚠️ A negative time is correct, not a bug. The detector needs
                       ~80 ms of fall before it fires, so the pre-trigger history can
                       hold the deepest point of a sharp dip. */}
@@ -764,9 +772,8 @@ export default function CrankDetailScreen() {
                       start's own dip and peak draw.
                     </Caption>
                   ) : (event.tVminMs ?? 0) < 0 ? (
-                    <Caption style={{ marginTop: space.sm }}>
-                      The lowest point came {Math.abs(event.tVminMs!)} ms before the recorder triggered — the board keeps a
-                      rolling history because a crank is only recognisable once it is already under way.
+                    <Caption testID="crank-before-trigger" style={{ marginTop: space.sm }}>
+                      {`The lowest point came ${Math.abs(event.tVminMs!)} ms before the monitor recognised the start. It always keeps the moments just before, so the dip is still on the record.`}
                     </Caption>
                   ) : null}
                 </>
