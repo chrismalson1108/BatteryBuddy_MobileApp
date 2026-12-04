@@ -131,7 +131,11 @@ describe('(f) Live Diagnostics and Developer Mode on the board that is already l
     expect(ios.log.slice(calls).filter((l) => /^(connect|cancel|unlinked)/.test(l))).toEqual([]);
     // 2 Hz: ~2,450 frames in 20 min 10 s of foreground.
     expect(ios.counters.notifications - notif0).toBeGreaterThan(2_300);
-  });
+    // The time limit below is for the machine, not the app (2026-12-04). This test plays twenty fake minutes, about
+    // 2,450 telemetry frames through the real store and screens. Alone it takes about 1 s on the Mac mini, but in the
+    // full suite it went past jest's default 5 s on a loaded mini (from 2026-11-20) and on the CI runner (PR #163,
+    // 5.2 s). Nothing it asserts changed.
+  }, 30_000);
 });
 
 describe('rule 1: one connection manager', () => {

@@ -6,12 +6,16 @@ import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
 import { useShallow } from 'zustand/react/shallow';
 import { appVersionLabel } from '../../version';
+import { testflightLine, versionInfo } from '../../lib/versionInfo';
+import { UpdatePendingNotice } from '../../ui/UpdatePendingNotice';
 import { devModeUnlocked, tapForDevMode } from '../../state/devMode';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { CONTRACT_VERSION } from '../../device/contract';
-import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader } from '../../ui/components';
+import { Body, Button, Caption, Card, Disclosure, Divider, Heading, KeyValue, Row, Screen, SectionHeader } from '../../ui/components';
+import { contentStyle, MEASURE, useLayout } from '../../ui/layout';
+import { fmtWhen } from '../../ui/format';
 import { space, useTheme } from '../../ui/theme';
 import { Wordmark } from '../../ui/Wordmark';
 import { exportCsv } from '../../lib/export';
@@ -68,8 +72,18 @@ function sentAnything(r: SyncResult): boolean {
   return p.cranks + p.waveforms + p.samples + p.rollups + p.ocv > 0;
 }
 
+/** The Sync card's text while the account state is not known to be linked, anonymous or signed out (today's text). */
+export const SYNC_TEXT_NOT_CONFIGURED = 'Mirrors your vehicles, batteries, crank history, waveforms, resting-voltage readings and the last 30 '
+  + 'days of minute-by-minute log. It runs by itself after every download from the monitor — this button is only for '
+  + 'forcing it.';
+
+/** About, at Glance (spec A.9 row 42). The hardware sentence it replaces is under Technical info, verbatim. */
+export const ABOUT_TEXT = 'BatteryBuddy measures your battery\'s voltage and current at the same instant, with its temperature, and '
+  + 'estimates how charged and how healthy it is, and how sure it is of each.';
+
 export default function SettingsScreen() {
   const t = useTheme();
+  const L = useLayout();
   const router = useRouter();
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
   // screen on every store write, including 2 Hz telemetry it never shows.
@@ -99,6 +113,8 @@ export default function SettingsScreen() {
       .then(([list, seen]) => setProblems({ total: list.length, fresh: countNew(list, seen) }))
       .catch(() => setProblems(null));
   }, []));
+  // Advanced is controlled so its closed row can still say when a problem is new (spec A.2.3).
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const doExport = async () => {
     setBusy(true);
@@ -116,31 +132,25 @@ export default function SettingsScreen() {
     void DB.listArchivedVehicles().then(setArchived).catch(() => {});
   }, [fleet]);
 
+  // E46 (spec A.8.8): what Sync says follows the account, because the anonymous state is a warning, not a backup.
+  // ⚠️ THE ANONYMOUS AND SIGNED-OUT TEXTS NEVER SAY "BACKED UP TO YOUR ACCOUNT": an anonymous backup can be read only by
+  // this install, and a signed-out device backs up nothing.
+  const syncText = account.kind === 'linked'
+    ? 'Your vehicles and history are backed up to your account automatically.'
+    : account.kind === 'anonymous'
+      ? 'Backed up, but only this install can read the backup until you add an email (Account, above).'
+      : account.kind === 'signed-out'
+        ? 'Not backed up while you are signed out.'
+        : SYNC_TEXT_NOT_CONFIGURED;
+
   return (
     <Screen>
-      <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}>
+      <ScrollView testID="settings-scroll" contentContainerStyle={[contentStyle(L, 'reading'), { paddingTop: L.pad, gap: space.md, paddingBottom: 60 }]}>
         {/* E41 (Chris, 2026-11-12): first, so everything the app can use is one screen from turned on. It replaces the
-            Trip routes card, whose location row and "Open Settings" are now its Location row. */}
+            Trip routes card, whose location row and "Open Settings" are now its Location row. E46: one row while
+            everything it needs is on; the whole card whenever anything needs attention. */}
         <SectionHeader title="Permissions" />
-        <PermissionsCard />
-
-        <SectionHeader title="Data" />
-        <Card>
-          <View style={{ gap: space.sm }}>
-            {/* ⚠️ "Remove demo vehicles" WAS HERE AND IS GONE ON PURPOSE.
-                Simulated vehicles are no longer offered when pairing, so there
-                is nothing for it to remove and a button that reports "no demo
-                data" every time is worse than no button. removeDemoData() is
-                kept in the data layer for anyone who paired one before this
-                and still needs it out. */}
-            <Button label="Export data" variant="secondary" onPress={() => router.push('/export')} />
-            <Button label="Quick CSV (everything, one file)" variant="ghost" onPress={doExport} loading={busy} />
-          </View>
-          <Divider />
-          <Caption>
-            Everything this app records lives on this phone. Nothing leaves it unless you turn on cloud sync below.
-          </Caption>
-        </Card>
+        <PermissionsCard collapsible />
 
         <SectionHeader title="Account" />
         <Card>
@@ -153,16 +163,20 @@ export default function SettingsScreen() {
           {account.kind === 'linked' ? (
             <>
               <KeyValue k="Signed in as" v={account.email} />
-              <Caption style={{ marginTop: space.sm }}>
-                Your vehicles and crank history are recoverable on any device you sign in from.
+              <Caption style={{ marginTop: space.sm, maxWidth: MEASURE }}>
+                Sign in on any phone or iPad to see the same vehicles.
               </Caption>
+              {/* E46: the account screen (sign out, password, what is backed up) was reachable only from the
+                  anonymous and signed-out states; a linked account had no way in. */}
+              <Button testID="settings-account-link" label="Account" variant="link" chevron fullWidth={false}
+                onPress={() => router.push('/account')} />
             </>
           ) : account.kind === 'anonymous' ? (
             <>
-              <Body style={{ color: t.watch, fontWeight: '600' }}>
+              <Body style={{ color: t.watchText, fontWeight: '600' }}>
                 This data cannot be recovered yet
               </Body>
-              <Body dim style={{ marginTop: space.sm }}>
+              <Body dim style={{ marginTop: space.sm, maxWidth: MEASURE }}>
                 Everything is being backed up, but the backup is tied to this install. If you reinstall the app or
                 change phones it becomes unreachable — including by us. Adding an email keeps the same data and makes
                 it recoverable.
@@ -179,7 +193,7 @@ export default function SettingsScreen() {
             </>
           ) : account.kind === 'signed-out' ? (
             <>
-              <Body dim>Signed out. Sign in to restore a fleet from another device.</Body>
+              <Body dim style={{ maxWidth: MEASURE }}>Signed out. Sign in to restore a fleet from another device.</Body>
               <View style={{ marginTop: space.md }}>
                 <Button label="Sign in" variant="secondary" onPress={() => router.push('/account?mode=signin')} />
               </View>
@@ -189,17 +203,13 @@ export default function SettingsScreen() {
           )}
         </Card>
 
-        <SectionHeader title="Cloud sync" />
+        <SectionHeader title="Sync" />
         <Card>
           {cloudReady ? (
             <>
-              <Body dim style={{ marginBottom: space.md }}>
-                Mirrors your vehicles, batteries, crank history, waveforms, resting-voltage readings and the last 30
-                days of minute-by-minute log. It runs by itself after every download from the monitor — this button is
-                only for forcing it.
-              </Body>
+              <View testID="settings-sync-text"><Body dim style={{ marginBottom: space.md, maxWidth: MEASURE }}>{syncText}</Body></View>
               {cloudSyncedAt ? (
-                <KeyValue k="Last mirrored" v={new Date(cloudSyncedAt).toLocaleString()} />
+                <KeyValue k="Last synced" v={fmtWhen(cloudSyncedAt / 1000, 'dayTime')} />
               ) : null}
               {/* ⚠️ "WAITING" IS NOT "FAILED". Offline is the expected state in
                   a car park or out of coverage, and the phone did the right
@@ -209,7 +219,7 @@ export default function SettingsScreen() {
                 <KeyValue k="Status" v="Waiting for a connection — nothing is lost" />
               ) : null}
               {cloudError ? (
-                <Caption style={{ color: t.watch, marginBottom: space.sm }}>{cloudError}</Caption>
+                <Caption style={{ color: t.watchText, marginBottom: space.sm, maxWidth: MEASURE }}>{cloudError}</Caption>
               ) : null}
               <Button
                 label="Sync now"
@@ -259,13 +269,31 @@ export default function SettingsScreen() {
           ) : (
             <>
               <Heading>Not configured</Heading>
-              <Caption style={{ marginTop: 4 }}>
+              <Caption style={{ marginTop: 4, maxWidth: MEASURE }}>
                 The app works fully without this. To turn it on, put your project URL and anon key in
                 {' '}<Text style={{ fontWeight: '700' }}>.env.local</Text> and restart the dev server —
                 see docs/SUPABASE.md. Nothing is uploaded until you do.
               </Caption>
             </>
           )}
+        </Card>
+
+        <SectionHeader title="Data" />
+        <Card>
+          <View style={{ gap: space.sm }}>
+            {/* ⚠️ "Remove demo vehicles" WAS HERE AND IS GONE ON PURPOSE.
+                Simulated vehicles are no longer offered when pairing, so there
+                is nothing for it to remove and a button that reports "no demo
+                data" every time is worse than no button. removeDemoData() is
+                kept in the data layer for anyone who paired one before this
+                and still needs it out. */}
+            <Button label="Export data" variant="secondary" onPress={() => router.push('/export')} />
+            <Button label="Quick CSV (everything, one file)" variant="ghost" onPress={doExport} loading={busy} />
+          </View>
+          <Divider />
+          {/* E46 (spec A.9 row 40): it said everything stays on this phone unless cloud sync is turned on - false
+              once signed in, when sync is on by itself. What is backed up is said under Sync, by account. */}
+          <Caption style={{ maxWidth: MEASURE }}>Export makes a copy you can share or keep.</Caption>
         </Card>
 
         {/* ⚠️ ARCHIVED VEHICLES MUST BE VISIBLE, OR ARCHIVING IS INDISTINGUISHABLE
@@ -278,7 +306,7 @@ export default function SettingsScreen() {
           <>
             <SectionHeader title={`Archived (${archived.length})`} />
             <Card>
-              <Body dim style={{ marginBottom: space.md }}>
+              <Body dim style={{ marginBottom: space.md, maxWidth: MEASURE }}>
                 Out of your fleet list, with every measurement kept. Restoring one brings back its crank history,
                 battery record and monitor pairing.
               </Body>
@@ -294,6 +322,7 @@ export default function SettingsScreen() {
                   <Button
                     label="Restore"
                     variant="secondary"
+                    fullWidth={false}
                     onPress={async () => {
                       await DB.unarchiveVehicle(v.id);
                       await refreshFleet();
@@ -305,24 +334,6 @@ export default function SettingsScreen() {
             </Card>
           </>
         ) : null}
-
-        {/* At the bottom, by request: where to look when something went wrong. */}
-        <SectionHeader title="Problems & events" />
-        <Card>
-          <Body dim>
-            Board restarts and crashes, connection drops, failed downloads and uploads, firmware updates and app
-            errors, with the detail of each.
-          </Body>
-          {problems && problems.fresh > 0 ? (
-            <Caption style={{ color: t.bad, marginTop: space.sm }}>
-              {problems.fresh} new problem{problems.fresh === 1 ? '' : 's'} since you last looked.
-            </Caption>
-          ) : problems ? (
-            <Caption style={{ marginTop: space.sm }}>Nothing new since you last looked.</Caption>
-          ) : null}
-          <Button label="Open problems & events" variant="secondary" style={{ marginTop: space.md }}
-            onPress={() => router.push('/problems')} />
-        </Card>
 
         <SectionHeader title="About" />
         <Card>
@@ -342,30 +353,68 @@ export default function SettingsScreen() {
           }}>
             <KeyValue k="App version" v={appVersionLabel()} />
           </Pressable>
-          <KeyValue
-            k="Update"
-            v={Updates.isEmbeddedLaunch
-              ? 'built in (no OTA yet)'
-              : (Updates.updateId ?? 'unknown').slice(0, 8)}
-          />
-          {Updates.createdAt ? (
-            <KeyValue k="Update published" v={Updates.createdAt.toLocaleString()} />
-          ) : null}
-          <KeyValue k="Device contract" v={`v${CONTRACT_VERSION}`} />
+          {/* E46: the binary this OTA runs on, by its runtime (lib/versionInfo): build 11's first session runs the
+              October bundle built into it, so "which TestFlight build" is half of "which code". */}
+          <KeyValue k="TestFlight build" v={testflightLine(versionInfo())} />
+          <UpdatePendingNotice style={{ marginTop: space.sm }} />
           <KeyValue k="Vehicles tracked" v={String(fleet.length)} />
           <Divider />
-          <Body dim>
-            BatteryBuddy estimates the charge and health of a 12 V lead-acid starter battery from three measured
-            signals — terminal voltage, current, and temperature — captured by an ESP32 with a 24-bit
-            simultaneous-sampling ADC.
-          </Body>
+          {/* E46 (spec A.9 row 42): what it does, in plain words. The hardware sentence is under Technical info. */}
+          <Body dim style={{ maxWidth: MEASURE }}>{ABOUT_TEXT}</Body>
+          {/* E46 (spec A.8.8 item 6): the update id and its date are under Technical info, moved unedited: "OTA" and
+              an 8-hex id are not words for the default view. UpdatePendingNotice stays above, in About. */}
+          <Disclosure testID="settings-techinfo-toggle" title="Technical info">
+            <KeyValue
+              k="Update"
+              v={Updates.isEmbeddedLaunch
+                ? 'built in (no OTA yet)'
+                : (Updates.updateId ?? 'unknown').slice(0, 8)}
+            />
+            {Updates.createdAt ? (
+              <KeyValue k="Update published" v={Updates.createdAt.toLocaleString()} />
+            ) : null}
+            <KeyValue k="Device contract" v={`v${CONTRACT_VERSION}`} />
+            <Body dim>
+              BatteryBuddy estimates the charge and health of a 12 V lead-acid starter battery from three measured
+              signals — terminal voltage, current, and temperature — captured by an ESP32 with a 24-bit
+              simultaneous-sampling ADC.
+            </Body>
+          </Disclosure>
+        </Card>
+
+        {/* E46 (spec A.8.8): where to look when something went wrong, one tap down. A closed row still says when
+            something is new (spec A.2.3): the count sits under it, calm (textDim), until Advanced is opened. */}
+        <Card>
+          <Disclosure testID="settings-advanced-toggle" title="Advanced" open={advancedOpen} onToggle={setAdvancedOpen}>
+            <Heading style={{ marginTop: space.xs }}>Problems & events</Heading>
+            <Body dim>
+              Board restarts and crashes, connection drops, failed downloads and uploads, firmware updates and app
+              errors, with the detail of each.
+            </Body>
+            {problems && problems.fresh > 0 ? (
+              <Caption testID="settings-problems-new" style={{ color: t.textDim, marginTop: space.sm }}>
+                {problems.fresh} new problem{problems.fresh === 1 ? '' : 's'} since you last looked.
+              </Caption>
+            ) : problems ? (
+              <Caption style={{ marginTop: space.sm }}>Nothing new since you last looked.</Caption>
+            ) : null}
+            <Button label="Open problems & events" variant="secondary" style={{ marginTop: space.md }}
+              onPress={() => router.push('/problems')} />
+            <Button testID="settings-how-link" label="How BatteryBuddy measures" variant="link" chevron fullWidth={false}
+              style={{ marginTop: space.sm }} onPress={() => router.push('/how')} />
+          </Disclosure>
+          {!advancedOpen && problems && problems.fresh > 0 ? (
+            <Caption testID="settings-advanced-new" style={{ color: t.textDim, maxWidth: MEASURE }}>
+              {problems.fresh} new problem{problems.fresh === 1 ? '' : 's'} since you last looked.
+            </Caption>
+          ) : null}
         </Card>
 
         {devMode ? (
           <>
             <SectionHeader title="⚠️ Developer Mode" />
             <Card style={{ borderColor: t.bad }}>
-              <Body dim>
+              <Body dim style={{ maxWidth: MEASURE }}>
                 Bench calibration over Bluetooth (cal volts / shunt / self / itc / temp / reset, zero), the live readout
                 and a console terminal on one screen, for a board with no vehicle set up and no serial cable. Not for an
                 installed car.

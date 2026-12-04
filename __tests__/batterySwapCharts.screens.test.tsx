@@ -287,6 +287,9 @@ describe('Luke v2.2 after its battery swap: an earlier battery\'s start opened f
       setParams(params);
       const t = await mount(React.createElement(R('../src/app/crank/[id]')));
       await settle();
+      // E46 A.8.3: "How this was measured" is a closed row on a phone; both assertions read the opened screen.
+      await openVehicleDisclosures(t);
+      await settle();
       return flat(t);
     };
     const asOld = await open({ id: `${LUKE.board}:32`, vehicle: LUKE.vehicle, battery: LUKE.oldBattery });

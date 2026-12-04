@@ -116,7 +116,7 @@ describe('crank/[id] with a re-keyed start', () => {
     setParams({ id: `${FIX.deviceId}:${KEY}` });
     fixtureStore.setState({ transport: t });
     const C = Crank();
-    const text = await render(<C />);
+    const text = await render(<C />, true);   // E46 A.8.3: the crank screen's sections are closed rows; read it opened
     expect(text).toContain('Board #1 after the monitor restarted its numbering');
     expect(text).not.toMatch(/Event #\s*-/);
     expect(text).not.toContain(String(KEY));
@@ -134,7 +134,7 @@ describe('crank/[id] with a re-keyed start', () => {
     setParams({ id: `${FIX.deviceId}:1` });
     fixtureStore.setState({ transport: t });
     const C = Crank();
-    const text = await render(<C />);
+    const text = await render(<C />, true);   // E46 A.8.3: the crank screen's sections are closed rows; read it opened
     expect(getWaveform).not.toHaveBeenCalled();
     expect(text).toContain(NUMBER_REUSED_NOTE);
     expect(text).toMatch(/Event #\s*1/);

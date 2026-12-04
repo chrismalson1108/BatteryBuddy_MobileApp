@@ -24,6 +24,7 @@ import {
 import { logError } from '../lib/eventLog';
 import { Body, Button, Caption, Card, EmptyState, Screen } from '../ui/components';
 import { radius, space, type as T, useTheme, type Theme } from '../ui/theme';
+import { contentStyle, useLayout } from '../ui/layout';
 
 const FILTERS: (ProblemCategory | 'all')[] = ['all', 'board', 'connection', 'sync', 'cloud', 'firmware', 'trip', 'app'];
 
@@ -43,6 +44,8 @@ const SEVERITY_WORD: Record<ProblemEntry['severity'], string> = {
 
 export default function ProblemsScreen() {
   const t = useTheme();
+  // E46 (spec A.8.12): the reading width.
+  const L = useLayout();
   const [entries, setEntries] = useState<ProblemEntry[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filter, setFilter] = useState<ProblemCategory | 'all'>('all');
@@ -183,7 +186,7 @@ export default function ProblemsScreen() {
         testID="problems-list"
         data={shown}
         keyExtractor={(e) => e.key}
-        contentContainerStyle={{ padding: space.lg, paddingBottom: space.xxl }}
+        contentContainerStyle={[contentStyle(L, 'reading'), { paddingTop: L.pad, paddingBottom: space.xxl }]}
         ListHeaderComponent={header}
         refreshControl={<RefreshControl refreshing={refreshing}
           onRefresh={async () => { setRefreshing(true); await load(); setRefreshing(false); }} />}

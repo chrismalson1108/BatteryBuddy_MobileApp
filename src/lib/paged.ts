@@ -43,3 +43,32 @@ export async function selectPaged<T = any>(
   return out;
 }
 
+
+/**
+ * ⚠️ E46: EVERY ROW BETWEEN A FLOOR AND NOW, NEWEST FIRST, WITH NO ROW CAP. selectPaged stops at `hardCap` rows
+ * (100,000) and an offset page past it is never asked for - so a 30-day samples pull for 1c8f5733cfae (112,538 rows on
+ * 2026-12-02) silently lost its oldest 12,538, and a board's whole route history would do the same. This pages by the
+ * key instead: each page asks for rows strictly older than the oldest the previous page returned, so it can only end
+ * on a short page, and the key must be unique within the query (epoch_s is, per device, for samples and
+ * location_points). `page(before)` builds the query with `.lt(key, before)` when `before` is not null, ordered by the
+ * key descending, limited to `pageSize`. A page that does not move the key down ends the read rather than loop.
+ */
+export async function selectKeysetDesc<T extends Record<string, any>>(
+  page: (before: number | null, pageSize: number) => PromiseLike<{ data: T[] | null; error: any }>,
+  key: string,
+  pageSize = 1000,
+): Promise<T[]> {
+  const out: T[] = [];
+  let before: number | null = null;
+  for (;;) {
+    const { data, error } = await page(before, pageSize);
+    if (error) throw error;
+    const got = data ?? [];
+    out.push(...got);
+    if (got.length < pageSize) break;
+    const oldest = got.reduce((m, r) => Math.min(m, Number(r[key])), Infinity);
+    if (!Number.isFinite(oldest) || (before != null && oldest >= before)) break;
+    before = oldest;
+  }
+  return out;
+}

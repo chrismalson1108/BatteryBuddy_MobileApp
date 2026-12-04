@@ -859,7 +859,15 @@ export function restClockFromLog(rows: readonly { epoch_s: number; volts: number
 
 /** The resting card's log window: a day (B5.4, D4). */
 export const REST_LOG_WINDOW_S = 86400;
-/** How far back the resting card looks for the drive before a rest longer than its window: the raw retention. */
+/**
+ * How far back the resting card looks for the drive before a rest longer than its window (loadRestInputs).
+ *
+ * ⚠️ E46: 14 DAYS ON PURPOSE, NO LONGER "THE RAW RETENTION" (which is SAMPLE_RETENTION_S, 30 days, since E46). Tied to
+ * the retention, a drive 20 days back across a silent log made the card count a 480-hour rest with the stop "seen",
+ * where it says the stop was not seen (screens.smoke B4.1 pins that), and rowsBackToLastDrive does not split a rest at
+ * a log gap. So the card's reach is unchanged here. Known consequence, for Chris to decide: for a rest of
+ * 15-30 days the rests list, which reads the whole log, can build a longer rest than the card.
+ */
 export const REST_LOG_LOOKBACK_S = 14 * 86400;
 
 /**

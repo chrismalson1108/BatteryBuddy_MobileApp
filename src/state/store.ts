@@ -35,6 +35,7 @@ import type { PreliminaryEol } from '../domain/eolPreliminary';
 import { gapShowsActivity, type ChargeInputs } from '../domain/socCharge';
 import { pointRuleZeroed } from '../domain/zeroState';
 import { noteLiveEngine, resetLiveEngine } from './liveEngine';
+import { engineOffHeardEvent } from '../lib/engineEvents';
 import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
 import { clearGapUnverified, loadPersistedSocState, markGapUnverified, persistSocState, unverifiedGapFrom } from './socPersist';
 import { vehicleHealth } from './fleetHealth';
@@ -45,8 +46,9 @@ import { sortFleet } from './fleetSort';
 import { noteFleetRefreshed } from './refreshClock';
 import { countSeedExclusion } from '../domain/vehicleView';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
-import { AGM_ADVISORY, NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
+import { AGM_ADVISORY, NEW_BATTERY_DAYS, NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { agmChargingEvidence, boardOnCar, chargingHoursCached, isReplacementInstall, movingDuring, type ChargingHour, chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, pointRuleQuietS, type ParkRowCache } from '../domain/alertInputs';
+import { attributedLocations } from '../lib/routeHolds';
 import { armedParkedEpochs, endDrive, forgetDevice, noteBoardFrame, noteParkedLink, sessionDeviceId, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import * as keeper from './linkKeeper';
 import { APP_RESTED_PARKED, APP_YIELDED } from '../domain/problems';
@@ -124,6 +126,12 @@ export interface VehicleSummary {
    * chargeFigureArgs leaves them out of the live frame too.
    */
   chargeFromS?: number | null;
+  /**
+   * E46: the current battery was fitted as a replacement (alertInputs.isReplacementInstall, the alert pass's own test),
+   * within alerts.NEW_BATTERY_DAYS. Absent otherwise. With the health figure's basis it decides whether a low figure is
+   * worded as wear or as a rating to check on the label (ui/statusWords newBatteryOnRating).
+   */
+  batteryReplaced?: true;
   /** When this board's last sync succeeded and last failed (domain/syncHealth.ts). */
   syncHealth?: SyncHealth | null;
   /**
@@ -2476,7 +2484,11 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     const dt = Math.min(60, (now - lastAt) / 1000);
     lastAt = now;
     if (elapsedS > 60) unobservedS += elapsedS - 60;
-    noteLiveEngine(info.deviceId, Math.floor(now / 1000), elapsedS, t.flags, t.volts);
+    // E47: a stop this phone heard and saw hold for 30 s is the board's engine off, written for every phone and for the
+    // drive's end (lib/engineEvents.ts). Here, not in the route recorder: a phone without location access records no
+    // route but hears the stop all the same.
+    const heldStop = noteLiveEngine(info.deviceId, Math.floor(now / 1000), elapsedS, t.flags, t.volts);
+    if (heldStop) logEvent({ ...engineOffHeardEvent(heldStop), deviceId: info.deviceId });
     // E45 (review B1): a non-quiet frame on this link (|I| >= 0.5 A, the engine, charging, or no current reading)
     // ends the board park clock's say for the parasitic point rule until the next link (alertInputs.pointRuleQuietS).
     if (t.amps == null || !(Math.abs(t.amps) < REST.currentThresholdA) || (t.flags & (TFlag.ENGINE_RUNNING | TFlag.CHARGING)) !== 0) {
@@ -2844,6 +2856,12 @@ async function refreshFleetOnce(): Promise<void> {
         learnedRef = h.learnedReference;
       }
 
+      // Read only for a battery that can be new: one query, and a failed one leaves the ordinary wording.
+      let batteryReplaced = false;
+      if (battery?.installed_at != null && startedMs / 1000 - battery.installed_at <= (NEW_BATTERY_DAYS + 1) * 86400) {
+        try { batteryReplaced = isReplacementInstall(battery.installed_at, await DB.batteryHistory(vehicle.id), battery.id); } catch { batteryReplaced = false; }
+      }
+
       let syncHealth: SyncHealth | null = null;
       if (device) {
         try {
@@ -2853,7 +2871,7 @@ async function refreshFleetOnce(): Promise<void> {
         } catch { /* a caption, never worth failing the fleet over */ }
       }
 
-      summaries.push({ ...(eol ? { eol } : {}), ...(earlierBoards.length ? { earlierBoards } : {}), ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS, zeroed: moved.device.zeroed ?? null } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, ...(learnedRef ? { learnedReference: learnedRef } : {}), ...(eolWithheld ? { eolWithheld } : {}), ...(chargeFromS != null ? { chargeFromS } : {}), socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
+      summaries.push({ ...(eol ? { eol } : {}), ...(earlierBoards.length ? { earlierBoards } : {}), ...(moved ? { movedBoard: { deviceId: moved.device.device_id, movedToName: moved.movedToName, lastCrankS: moved.lastCrankS, zeroed: moved.device.zeroed ?? null } } : {}), vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, ...(learnedRef ? { learnedReference: learnedRef } : {}), ...(eolWithheld ? { eolWithheld } : {}), ...(chargeFromS != null ? { chargeFromS } : {}), ...(batteryReplaced ? { batteryReplaced } : {}), socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
     }
 
     sortFleet(summaries);
@@ -2992,10 +3010,13 @@ export async function runAlertPass(): Promise<number> {
     alertAltLowAmps.set(f.vehicle.id, altLowAmps);
     // E45 (review S3): alternator_fault is critical only with the car seen moving while its condition held - fixes at
     // driving speed this phone recorded under this board since the condition was first seen. A failed read: not seen.
+    // E48: only the fixes that are this car's (attributedLocations) - another car's route under the board is not this
+    // car moving.
     let movingDuringFault: boolean | null = null;
     if (firstSeen.alternator_fault != null) {
       try {
-        movingDuringFault = movingDuring(await DB.listLocations(f.device.device_id, firstSeen.alternator_fault, now), firstSeen.alternator_fault, now);
+        const att = await attributedLocations(f.device.device_id, firstSeen.alternator_fault, now);
+        movingDuringFault = att.failed ? null : movingDuring(att.fixes, firstSeen.alternator_fault, now);
       } catch { movingDuringFault = null; }
     }
     const ctx: AlertContext = { ...base, firstSeen, altLowMeanAmps: trackerMeanA(altLowAmps), movingDuringFault };
@@ -3156,7 +3177,7 @@ async function alertQualifiedInputs(
     try {
       const since = Math.max(now - AGM_ADVISORY.windowDays * 86400, f.battery.installed_at ?? 0);
       // Review S2d: closed hours are cached per device; only the last AGM_RESCAN_S are re-read each pass. Hours older
-      // than the 14-day sample retention come from the rollups (their temp_avg is the whole hour's).
+      // than the sample retention (SAMPLE_RETENTION_S, 30 days) come from the rollups (their temp_avg is the whole hour's).
       const [ocv, hours] = await Promise.all([
         DB.listOcv(id, since, 500),
         chargingHoursCached(agmHourCache, id, since, now, async (a, b) => {

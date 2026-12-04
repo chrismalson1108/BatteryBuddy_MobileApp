@@ -167,10 +167,13 @@ describe('Vehicle screen: "Updated ..." on the connection banner', () => {
     require('expo-router').__params.current = { id: FIX.vehicleId };
     const V = require('../src/app/vehicle/[id]').default;
     const r = await mount(<V />);
-    expect(flat(r)).toContain('Updated 5m ago');
+    // E46 P1a (spec B.4 fmtAgo, A.7 "Why this status" item 5): the one relative format, "5 min ago" / "3 h ago", so the
+    // hero's "Updated" reads the same number as "Why this status" (one floored the age and the other rounded it).
+    expect(flat(r)).toContain('Updated 5 min ago');
     hoursPass(3);
     await appState('active');
-    expect(flat(r)).toContain('Updated 3h ago');
+    expect(flat(r)).toContain('Updated 3 h ago');
+    expect(flat(r)).not.toContain('Updated 5 min ago');
     expect(flat(r)).not.toContain('Updated 5m ago');
   });
 });

@@ -41,6 +41,18 @@ test('the scan actually found the app source', () => {
 describe('no surface re-derives the weak verdict from vMin', () => {
   // crankQuality.ts owns the comparison; chemistry.ts owns the constant.
   const OWNS = ['domain/crankQuality.ts', 'domain/chemistry.ts'];
+  const OFFENDING = /\bvMin\b[^\n]{0,40}<[^\n]{0,20}CRANK_FLOOR_V|CRANK_FLOOR_V[^\n]{0,20}>[^\n]{0,40}\bvMin\b/;
+  // The same comparison written as a difference (E46 P2 review: one had been, and the pattern above could not see it).
+  // A surface that needs the dip beside a verdict asks crankQuality.unjudgedDipV.
+  const DIFFERENCE = /CRANK_FLOOR_V\s*-\s*[\w.!?]*\bvMin\b|\bvMin\b\s*-\s*CRANK_FLOOR_V/;
+
+  test('the patterns see each form of the comparison', () => {
+    expect(OFFENDING.test('lastCrank.vMin < CRANK_FLOOR_V')).toBe(true);
+    expect(OFFENDING.test('CRANK_FLOOR_V > event.vMin')).toBe(true);
+    expect(DIFFERENCE.test('CRANK_FLOOR_V - vMin > 0')).toBe(true);
+    expect(DIFFERENCE.test('CRANK_FLOOR_V - event.vMin > 0')).toBe(true);
+    expect(DIFFERENCE.test('event.vMin - CRANK_FLOOR_V < 0')).toBe(true);
+  });
 
   for (const f of FILES) {
     const rel = path.relative(ROOT, f).replace(/\\/g, '/');
@@ -50,8 +62,8 @@ describe('no surface re-derives the weak verdict from vMin', () => {
       // Strip comments - the fix is explained in prose in several files, and
       // the explanation must not trip the guard that enforces it.
       const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-      const offending = /\bvMin\b[^\n]{0,40}<[^\n]{0,20}CRANK_FLOOR_V|CRANK_FLOOR_V[^\n]{0,20}>[^\n]{0,40}\bvMin\b/;
-      expect(offending.test(code)).toBe(false);
+      expect(OFFENDING.test(code)).toBe(false);
+      expect(DIFFERENCE.test(code)).toBe(false);
     });
   }
 });

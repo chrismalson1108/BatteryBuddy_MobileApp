@@ -3,6 +3,7 @@
  * reads as one car. Its health, trend and card take every board's starts, and each board's charge and voltage lines are
  * built from its own rows with a bench session left out.
  */
+import { EOL_WITHHELD_HEALTH } from '../src/state/fleetHealth';
 import { loadStore, type StoreHarness } from '../test-utils/storeHarness';
 import { fixtureClockS, seedFixture } from '../test-utils/fixtureDb';
 
@@ -88,8 +89,13 @@ describe('an earlier monitor\'s charts', () => {
     expect(new Set(seqs).size).toBe(seqs.length);
     expect(seqs.every((q) => q > 10_000_000)).toBe(true);
     expect(after.crankAnchors?.length).toBeGreaterThan(0);
-    expect(after.eol?.rNowOhm).toBe(after.soh?.resistance);
-    expect(after.eol?.trend?.nStarts).toBeGreaterThan(20);
+    // E46 (PR #149, question 2): this fixture's health figure is WITHHELD (its range is wider than the Rough bar), so
+    // the end-of-life card gives no verdict and says why. Before, it read "at the replace line" beside the withheld
+    // figure. The pool it read is the health figure's own: every admitted start, the earlier monitor's included.
+    expect(after.soh?.q?.tier).toBe('withheld');
+    expect(after.eol ?? null).toBeNull();
+    expect(after.eolWithheld).toBe(EOL_WITHHELD_HEALTH);
+    expect(after.soh?.cranksUsable).toBeGreaterThan(20);
   });
 
   it('a frozen sensor\'s starts are marked and refused in the pool, as they are for a live board', async () => {
@@ -101,7 +107,8 @@ describe('an earlier monitor\'s charts', () => {
     expect(frozen.length).toBeGreaterThan(5);
     for (const c of frozen) expect(measurementRefusal(c, 0 as any, restedAnchorBefore(anchors, c.epochS))?.reason).toMatch(/temp-frozen|dq-temperature/);
     const admitted = cranks.filter((c) => measurementRefusal(c, 0 as any, restedAnchorBefore(anchors, c.epochS)) == null);
-    expect(after.eol?.trend?.nStarts).toBe(admitted.length);
+    // The pool the health figure grades (cranksUsable); the end-of-life card is withheld for this fixture (above).
+    expect(after.soh?.cranksUsable).toBe(admitted.length);
     expect(admitted.some((c) => c.tempFrozen)).toBe(false);
   });
 

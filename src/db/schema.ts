@@ -939,4 +939,17 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (hold_id, epoch_s)
   );
   `,
+
+  /* v27 - what a held route's own session knew about the board (OPEN_WORK E48).
+   * A board's engine running across a held window is not this phone in that
+   * car: on 2026-12-02 another phone drove the Corolla while Chris's held route
+   * was another car's, and the window rule released it. The session's count of
+   * driving fixes, and of those made with the board's BLE link up, is the one
+   * piece of evidence only this phone has (link_events do not say which phone),
+   * so it is kept with the hold when the session closes it. NULL on a hold
+   * closed before this build. LOCAL ONLY, like the table. */
+  `
+  ALTER TABLE route_holds ADD COLUMN driving_fixes INTEGER;
+  ALTER TABLE route_holds ADD COLUMN linked_driving_fixes INTEGER;
+  `,
 ];

@@ -21,12 +21,21 @@ import {
 } from 'react-native';
 
 import { signUpWithPassword, signInWithPassword } from '../lib/account';
-import { Body, Button, Caption, Card, Title } from './components';
+import { Body, Button, Caption, Card, MAX_FONT_SCALE, Title } from './components';
+import { MEASURE, useLayout } from './layout';
 import { Mark, Wordmark } from './Wordmark';
 import { radius, space, type as T, useTheme } from './theme';
 
+/** The sign-in card's width cap at every size (spec A.8.9): a form, not a page. */
+export const LOGIN_CARD_MAX = 440;
+/** The line under the name: what the app is for, before anyone is asked for anything. */
+export const LOGIN_VALUE_LINE = 'Know your car battery\'s charge and health.';
+import { UpdatePendingNotice } from './UpdatePendingNotice';
+import { versionInfo } from '../lib/versionInfo';
+
 export default function LoginScreen() {
   const t = useTheme();
+  const L = useLayout();
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [email, setEmail] = useState('');
   const [pw, setPw] = useState('');
@@ -41,6 +50,7 @@ export default function LoginScreen() {
   const signingUp = mode === 'signup';
   const canSubmit = email.includes('@') && pw.length >= 6 && !busy;
 
+  // Fields at least 48 pt (spec A.8.9).
   const field = {
     backgroundColor: t.surfaceAlt,
     color: t.text,
@@ -48,6 +58,7 @@ export default function LoginScreen() {
     paddingHorizontal: 14,
     paddingVertical: 13,
     fontSize: 16,
+    minHeight: 48,
   } as const;
 
   const swap = () => {
@@ -91,101 +102,111 @@ export default function LoginScreen() {
       style={{ flex: 1, backgroundColor: t.bg }}
     >
       <ScrollView
-        contentContainerStyle={{ padding: space.lg, flexGrow: 1, justifyContent: 'center' }}
+        testID="login-scroll"
+        contentContainerStyle={{ padding: L.pad, flexGrow: 1, justifyContent: 'center' }}
         keyboardShouldPersistTaps="handled"
       >
-        <View style={{ alignItems: 'center', marginBottom: space.xl }}>
-          <Mark size={56} />
-          <Title style={{ marginTop: space.md }}>BatteryBuddy</Title>
-          <Caption style={{ marginTop: 2 }}>
-            {signingUp ? 'Create an account to get started' : 'Sign in to your batteries'}
-          </Caption>
-        </View>
+        {/* E46 (spec A.8.9): one centred column, never wider than 440, at every size; centred vertically too. */}
+        <View testID="login-column" style={{ width: '100%', maxWidth: LOGIN_CARD_MAX, alignSelf: 'center' }}>
+          <View style={{ alignItems: 'center', marginBottom: space.xl }}>
+            <Mark size={56} />
+            <Title style={{ marginTop: space.md }}>BatteryBuddy</Title>
+            <Body dim style={{ marginTop: space.xs, textAlign: 'center', maxWidth: MEASURE }}>{LOGIN_VALUE_LINE}</Body>
+            <Caption style={{ marginTop: space.xs }}>
+              {signingUp ? 'Create an account to get started' : 'Sign in to see your vehicles'}
+            </Caption>
+          </View>
 
-        <Card>
-          <Caption>Email</Caption>
-          <TextInput
-            style={[field, { marginTop: space.xs }]}
-            placeholder="you@example.com"
-            placeholderTextColor={t.textDim}
-            value={email}
-            onChangeText={(v) => { setEmail(v); setError(null); }}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="email-address"
-            // iOS keychain autofill — the thing that makes a login screen feel
-            // native rather than hand-rolled.
-            textContentType="emailAddress"
-            autoComplete="email"
-            editable={!busy}
-            returnKeyType="next"
-          />
+          {/* E46: a fresh install runs the binary's built-in code for its first session; when the update it downloaded
+              is waiting, say so before anyone signs in on the older code. */}
+          <UpdatePendingNotice style={{ marginBottom: space.md }} />
 
-          <Caption style={{ marginTop: space.md }}>Password</Caption>
-          <View style={{ justifyContent: 'center' }}>
+          <Card>
+            <Caption>Email</Caption>
             <TextInput
-              style={[field, { marginTop: space.xs, paddingRight: 64 }]}
-              placeholder={signingUp ? 'At least 6 characters' : 'Your password'}
+              style={[field, { marginTop: space.xs }]}
+              placeholder="you@example.com"
               placeholderTextColor={t.textDim}
-              value={pw}
-              onChangeText={(v) => { setPw(v); setError(null); }}
+              value={email}
+              onChangeText={(v) => { setEmail(v); setError(null); }}
               autoCapitalize="none"
               autoCorrect={false}
-              secureTextEntry={!show}
-              textContentType={signingUp ? 'newPassword' : 'password'}
-              autoComplete={signingUp ? 'new-password' : 'current-password'}
+              keyboardType="email-address"
+              // iOS keychain autofill — the thing that makes a login screen feel
+              // native rather than hand-rolled.
+              textContentType="emailAddress"
+              autoComplete="email"
               editable={!busy}
-              returnKeyType="go"
-              onSubmitEditing={() => { if (canSubmit) void submit(); }}
+              returnKeyType="next"
             />
-            <Pressable
-              onPress={() => setShow((v) => !v)}
-              hitSlop={10}
-              style={{ position: 'absolute', right: 12, top: space.xs + 12 }}
-              accessibilityRole="button"
-              accessibilityLabel={show ? 'Hide password' : 'Show password'}
-            >
-              <Text style={[T.caption, { color: t.accent, fontWeight: '700' }]}>
-                {show ? 'Hide' : 'Show'}
-              </Text>
-            </Pressable>
+
+            <Caption style={{ marginTop: space.md }}>Password</Caption>
+            <View style={{ justifyContent: 'center' }}>
+              <TextInput
+                style={[field, { marginTop: space.xs, paddingRight: 64 }]}
+                placeholder={signingUp ? 'At least 6 characters' : 'Your password'}
+                placeholderTextColor={t.textDim}
+                value={pw}
+                onChangeText={(v) => { setPw(v); setError(null); }}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry={!show}
+                textContentType={signingUp ? 'newPassword' : 'password'}
+                autoComplete={signingUp ? 'new-password' : 'current-password'}
+                editable={!busy}
+                returnKeyType="go"
+                onSubmitEditing={() => { if (canSubmit) void submit(); }}
+              />
+              {/* A 44 x 44 target (spec A.8.9), in the link colour: green is for the primary button. */}
+              <Pressable
+                testID="login-show-password"
+                onPress={() => setShow((v) => !v)}
+                style={{ position: 'absolute', right: 4, top: space.xs + 2, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
+                accessibilityRole="button"
+                accessibilityLabel={show ? 'Hide password' : 'Show password'}
+              >
+                <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.label, { color: t.link }]}>
+                  {show ? 'Hide' : 'Show'}
+                </Text>
+              </Pressable>
+            </View>
+
+            {error ? (
+              <Body style={{ color: t.badText, marginTop: space.md }}>{error}</Body>
+            ) : notice ? (
+              <Body style={{ color: t.goodText, marginTop: space.md }}>{notice}</Body>
+            ) : (
+              <Caption testID="login-note" style={{ marginTop: space.md }}>
+                {/* E46 (spec A.8.9, row 50): the same promise, in the words of the rest of the app. */}
+                {signingUp
+                  ? 'Your vehicles and their history are saved to this account, on any phone or iPad you sign in on.'
+                  : 'Signing in brings back your vehicles and their history.'}
+              </Caption>
+            )}
+
+            <View style={{ marginTop: space.lg }}>
+              <Button
+                label={signingUp ? 'Create account' : 'Sign in'}
+                loading={busy}
+                disabled={!canSubmit}
+                onPress={() => void submit()}
+              />
+            </View>
+          </Card>
+
+          <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', flexWrap: 'wrap', marginTop: space.md, columnGap: 6 }}>
+            <Caption>{signingUp ? 'Already have an account?' : 'New here?'}</Caption>
+            {/* A 44-pt link button (spec A.8.9). */}
+            <Button testID="login-switch" label={signingUp ? 'Sign in' : 'Create an account'} variant="link" fullWidth={false}
+              style={{ alignSelf: 'center' }} onPress={swap} />
           </View>
 
-          {error ? (
-            <Body style={{ color: t.bad, marginTop: space.md }}>{error}</Body>
-          ) : notice ? (
-            <Body style={{ color: t.good, marginTop: space.md }}>{notice}</Body>
-          ) : (
-            <Caption style={{ marginTop: space.md }}>
-              {signingUp
-                ? 'Your batteries, cranks and history are saved to this account and come back on any device you '
-                  + 'sign in from.'
-                : 'Signing in restores the vehicles and crank history saved to your account.'}
-            </Caption>
-          )}
-
-          <View style={{ marginTop: space.lg }}>
-            <Button
-              label={signingUp ? 'Create account' : 'Sign in'}
-              loading={busy}
-              disabled={!canSubmit}
-              onPress={() => void submit()}
-            />
+          <View style={{ alignItems: 'center', marginTop: space.xxl, gap: 4 }}>
+            <Caption>Built by</Caption>
+            <Wordmark size={17} />
+            {/* E46: which code is about to sign in. */}
+            <Caption testID="login-version" style={{ marginTop: space.sm, fontSize: 11 }}>{versionInfo().label}</Caption>
           </View>
-        </Card>
-
-        <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginTop: space.lg }}>
-          <Caption>{signingUp ? 'Already have an account?' : 'New here?'}</Caption>
-          <Pressable onPress={swap} hitSlop={10} style={{ marginLeft: 6 }} accessibilityRole="button">
-            <Text style={[T.caption, { color: t.accent, fontWeight: '700' }]}>
-              {signingUp ? 'Sign in' : 'Create an account'}
-            </Text>
-          </Pressable>
-        </View>
-
-        <View style={{ alignItems: 'center', marginTop: space.xxl, gap: 4 }}>
-          <Caption>Built by</Caption>
-          <Wordmark size={17} />
         </View>
       </ScrollView>
     </KeyboardAvoidingView>

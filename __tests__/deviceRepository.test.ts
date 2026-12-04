@@ -187,7 +187,9 @@ describe('listOpenAlertKinds', () => {
     await DB.raiseAlert({ ...base, kind: 'parasitic' });
     await DB.raiseAlert({ ...base, vehicle_id: w, kind: 'alternator_fault' });
     await DB.acknowledgeAlert(a);                       // acknowledged: still open
-    await DB.resolveMissingAlerts(v, ['weak_start', 'low_charge']);  // parasitic resolved
+    // parasitic resolved. These are stand-in kinds, not real AlertKinds, so the pass's evaluated set is named (E46:
+    // resolveMissingAlerts closes only kinds the caller evaluates; by default the kinds domain/alerts knows).
+    await DB.resolveMissingAlerts(v, ['weak_start', 'low_charge'], ['weak_start', 'low_charge', 'parasitic']);
 
     expect((await DB.listOpenAlertKinds(v)).sort()).toEqual(['low_charge', 'weak_start']);
     expect(await DB.listOpenAlertKinds(w)).toEqual(['alternator_fault']);
