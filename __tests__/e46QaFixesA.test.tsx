@@ -321,6 +321,42 @@ describe('the fleet card', () => {
     expect(host(grid, 'fleet-card-wide-row')).toHaveLength(0);
     expect(footerOf(grid).marginTop).toBe('auto');
   });
+
+  it('QA pass 2: the wide card\'s left column flows top-down (nothing grows into the dials\' height); the pill sits with the health figure', async () => {
+    const soh = sohAt(1.0, NOW() - 3600);
+    const wide = await fleetAt(1032, { soh, sohProvisional: null });
+    // The defect-11 fix pinned the footer's margin, but the open-the-vehicle Pressable above it still had flexGrow 1
+    // and took the column's stretched height, pushing "Updated" to the card's bottom (ipad13-light-fleet-1).
+    const open = host(wide, 'fleet-card-open');
+    expect(open).toHaveLength(1);
+    expect(flat(open[0].props.style).flexGrow ?? 0).toBe(0);
+    // Between the footer and the wide row, nothing pushes it down: no 'auto' margin, no growth on a sibling above it,
+    // no space-between / flex-end on the column.
+    expect(footerOf(wide).marginTop).toBe(0);
+    const row = host(wide, 'fleet-card-wide-row')[0];
+    let col: ReactTestInstance | null = host(wide, 'fleet-card-updated')[0].parent;
+    while (col && col.parent !== row) col = col.parent;
+    expect(col).not.toBeNull();
+    // `col` is the left column's element; its host View holds the Pressable and the footer.
+    const colHost = typeof col!.type === 'string' ? col! : col!.findAll((n) => typeof n.type === 'string')[0];
+    expect(['space-between', 'space-around', 'space-evenly', 'flex-end']).not.toContain(flat(colHost.props.style).justifyContent);
+    const kids = colHost.children as ReactTestInstance[];
+    expect(kids.length).toBe(2);
+    for (const child of kids) {
+      expect(flat(child.props.style).flexGrow ?? 0).toBe(0);
+      expect(flat(child.props.style).flex ?? 0).toBe(0);
+    }
+    // A.8.1: the pill goes with the health figure it coarsens, not under the State of charge dial.
+    const pill = host(wide, 'fleet-card-health-pill');
+    expect(pill).toHaveLength(1);
+    const within = (n: ReactTestInstance, id: string) => { for (let p = n.parent; p; p = p.parent) if (p.props?.testID === id) return true; return false; };
+    expect(within(pill[0], 'fleet-card-health')).toBe(true);
+    expect(within(pill[0], 'fleet-card-charge')).toBe(false);
+    // The grid card is unchanged: its Pressable still grows (equal heights, no dead zone), the pill on its own line.
+    const grid = await fleetAt(834, { soh, sohProvisional: null });
+    expect(flat(host(grid, 'fleet-card-open')[0].props.style).flexGrow).toBe(1);
+    expect(within(host(grid, 'fleet-card-health-pill')[0], 'fleet-card-health')).toBe(false);
+  });
 });
 
 /* ================================================================== the vehicle screen */

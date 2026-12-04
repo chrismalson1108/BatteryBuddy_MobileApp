@@ -294,7 +294,7 @@ export function FleetFigure({ title, text, fraction, color, hint, testID }: {
 }
 
 /** One figure on the wide card: its label, the ArcGauge at L.gauge.size, the words and the same line under it. */
-function WideFigure({ fig, L, testID }: { fig: FleetFigureModel; L: Layout; testID: string }) {
+function WideFigure({ fig, L, testID, below }: { fig: FleetFigureModel; L: Layout; testID: string; below?: React.ReactNode }) {
   return (
     <View testID={testID} style={{ width: L.gauge.size + 24, alignItems: 'center' }}>
       <Caption style={{ textAlign: 'center' }}>{fig.title}</Caption>
@@ -308,6 +308,7 @@ function WideFigure({ fig, L, testID }: { fig: FleetFigureModel; L: Layout; test
           style={[T.label, { color: fig.wordsColor, textAlign: 'center', marginTop: space.xs }]}>{fig.words}</Text>
       ) : null}
       {fig.hint ? <Caption testID={`${testID}-hint`} style={{ textAlign: 'center', marginTop: 2 }}>{fig.hint}</Caption> : null}
+      {below}
     </View>
   );
 }
@@ -377,7 +378,11 @@ export function VehicleCard({ summary, onPress, nowS, alerts, alertsCheckedAtS, 
 
   // ⚠️ flexGrow: a grid card is stretched to its row's tallest card, and the Pressable takes that height, so no blank
   // part of the card is dead to a tap. The footer stays outside it (its marginTop 'auto' then resolves to 0).
-  const pressStyle = ({ pressed }: { pressed: boolean }) => ({ flexGrow: 1, opacity: pressed ? 0.75 : 1, padding: pad, paddingBottom: 0 });
+  // ⚠️ NOT ON THE WIDE CARD (QA pass 2): its left column is stretched to the dials' height, and a growing Pressable
+  // took all of it, so "Updated" and "How sure is this?" were still pushed to the card's bottom under a ~280-pt blank
+  // even with the footer's marginTop at 0 (the defect-11 fix pinned the margin, not the growth). There the left column
+  // flows top-down: name, status, then the footer straight under it.
+  const pressStyle = ({ pressed }: { pressed: boolean }) => ({ flexGrow: wide ? 0 : 1, opacity: pressed ? 0.75 : 1, padding: pad, paddingBottom: 0 });
   const cardPress = (children: React.ReactNode) => (
     <Pressable testID="fleet-card-open" onPress={onPress} accessibilityRole="button"
       accessibilityLabel={m.a11yLabel} accessibilityHint="Opens the vehicle" style={pressStyle}>
@@ -396,7 +401,7 @@ export function VehicleCard({ summary, onPress, nowS, alerts, alertsCheckedAtS, 
         ) : null}
         {wide ? (
           // A.8.1: the hero's composition. Left: name, year/make/model, status and footer. Right: the two gauges with
-          // their words, the pill, and the chevron at the trailing edge.
+          // their words, the pill under the health figure, and the chevron at the trailing edge.
           <View testID="fleet-card-wide-row" style={{ flex: 1, minWidth: 0, flexDirection: 'row' }}>
             <View style={{ flex: 1, minWidth: 0 }}>
               {cardPress(<>{nameRow}{status}</>)}
@@ -410,9 +415,12 @@ export function VehicleCard({ summary, onPress, nowS, alerts, alertsCheckedAtS, 
               <View>
                 <View style={{ flexDirection: 'row', gap: space.md }}>
                   <WideFigure fig={m.charge} L={L} testID="fleet-card-charge" />
-                  <WideFigure fig={m.health} L={L} testID="fleet-card-health" />
+                  {/* The pill goes WITH THE HEALTH FIGURE it coarsens (A.8.1), under its words: left-aligned under the
+                      pair it sat under the State of charge dial and read as the charge's verdict (QA pass 2). The
+                      health column is L.gauge.size + 24 wide, so "May need replacing" fits on one line there. */}
+                  <WideFigure fig={m.health} L={L} testID="fleet-card-health"
+                    below={m.pill ? <View style={{ marginTop: space.sm }}><Pill testID="fleet-card-health-pill" label={m.pill} color={m.verdictColor} /></View> : null} />
                 </View>
-                {pill}
               </View>
               {chevron}
             </Pressable>
