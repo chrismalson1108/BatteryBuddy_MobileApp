@@ -237,7 +237,9 @@ describe.each(QA_WIDTHS)('at %i pt', (W) => {
     expect(hero).toContain('Watch or replace - undetermined');
   });
 
-  it('Good health last measured 20 days ago, data from today: R13b, neutral, past tense', async () => {
+  // Chris, 2026-12-03: "Nothing should turn grey after day old". The headline keeps the good shade; the past tense and
+  // the clock glyph say the figure is old.
+  it('Good health last measured 20 days ago, data from today: R13b, green, past tense', async () => {
     const nowS = NOW_S();
     // A computed figure, its interval narrowed to wholly above the watch line (as batteryStatus.test's fixture 6 does),
     // so the label is Good; the headline last measured 20 days ago.
@@ -251,8 +253,8 @@ describe.each(QA_WIDTHS)('at %i pt', (W) => {
     expect(textById(tree, 'vehicle-status-headline')).toBe('Health was good when last measured');
     const headline = byId(tree, 'vehicle-status-headline');
     const headColor = [].concat(headline.props.style).map((s: any) => s?.color).filter(Boolean).pop();
-    expect(headColor).toBe(lightTheme.unknownText);
-    expect(headColor).not.toBe(lightTheme.goodText);
+    expect(headColor).toBe(lightTheme.goodText);
+    expect(headColor).not.toBe(lightTheme.unknownText);
   });
 
   /* ---------------------------------------------------------------- charge */

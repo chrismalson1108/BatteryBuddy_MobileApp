@@ -2,10 +2,15 @@
  * "Is my battery OK?" (E46 spec A.7): ONE status for a vehicle, for the fleet card and the vehicle hero alike.
  *
  * ⚠️ GREEN NEEDS EVERYTHING ELSE TO HAVE FAILED. The rules run in order and the first that matches wins; a 'good' tone
- * is reached only by R14-R16, which need a health label of 'Good' (the whole DISPLAYED interval at or above the watch
- * line), no open warn or critical alert, data under STATUS_FRESH_S old, a health figure re-measured within
- * HEALTH_STALE_AFTER_S, a charge that is not low and a monitor that can see a battery. Provisional, withheld, wide and
- * Unknown health is never green (R12 is neutral; the green rules also refuse those flags outright, R17).
+ * is reached only by R13, R13b and R14-R16, which need a health label of 'Good' (the whole DISPLAYED interval at or
+ * above the watch line), no open warn or critical alert, a charge that is not low and a monitor that can see a battery.
+ * Provisional, withheld, wide and Unknown health is never green (R12 is neutral; the green rules also refuse those
+ * flags outright, R17).
+ *
+ * ⚠️ AGE CHANGES THE WORDS, NEVER THE COLOUR (Chris, 2026-12-03: "Nothing should turn grey after day old"). Data over
+ * STATUS_FRESH_S old (R13) and a health figure not re-measured within HEALTH_STALE_AFTER_S (R13b) keep the good tone of
+ * the health they report, and say that it is old: the clock glyph and the past tense ("No recent readings · Last data
+ * 2 days ago. Health was good then."). Only fresh data and a recent health figure say "looks healthy" (R14-R16).
  *
  * ⚠️ NO SENTENCE PROMISES WHAT HAPPENS NEXT (vehicleView.ts noHealthFigureLine). "Have it tested", never "more starts
  * will tell". And no headline or detail names a line ("watch line", "replace line", "threshold"): the zones are given
@@ -281,14 +286,15 @@ function verdict(i: BatteryStatusInput, open: { critical: StatusAlert[]; warn: S
   // withheld have no interval, so healthLabel is Unknown), but if a caller ever passes one, nothing below may be green.
   if (label !== 'Good' || i.provisional || i.healthWithheld || i.healthWide) return v('R17', 'neutral', 'hourglass', 'No verdict yet', null);
 
+  // Old data keeps the good tone; the clock glyph and the past tense say it is old (Chris, 2026-12-03, header).
   if (i.updatedAtS == null) {
-    return v('R13', 'neutral', 'clock', 'No recent readings', 'When this data arrived is not known. Health was good when last measured.');
+    return v('R13', 'good', 'clock', 'No recent readings', 'When this data arrived is not known. Health was good when last measured.');
   }
   if (i.nowS - i.updatedAtS > STATUS_FRESH_S) {
-    return v('R13', 'neutral', 'clock', 'No recent readings', `Last data ${agoText(i.updatedAtS, i.nowS)}. Health was good then.`);
+    return v('R13', 'good', 'clock', 'No recent readings', `Last data ${agoText(i.updatedAtS, i.nowS)}. Health was good then.`);
   }
   if (i.healthAsOfS != null && i.nowS - i.healthAsOfS > HEALTH_STALE_AFTER_S) {
-    return v('R13b', 'neutral', 'clock', 'Health was good when last measured',
+    return v('R13b', 'good', 'clock', 'Health was good when last measured',
       `Last measured ${dayText(i.healthAsOfS, i.nowS)}. No engine start since then has been used for health.`);
   }
 

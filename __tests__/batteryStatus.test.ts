@@ -188,16 +188,19 @@ describe('the rules, first match wins', () => {
     expect(u({ cranksSeen: 12, cranksUsable: 8 }).detail).toBe('Not certain enough for a number yet');
   });
 
-  it('R13 / R13b: old data and an old health figure are in the past tense, never green', () => {
+  // Chris, 2026-12-03: "Nothing should turn grey after day old". The age is in the words and the glyph, not the colour.
+  it('R13 / R13b: old data and an old health figure are in the past tense, and keep the good tone', () => {
     expect(batteryStatus(base({ updatedAtS: null }))).toMatchObject({
-      rule: 'R13', tone: 'neutral', glyph: 'clock', headline: 'No recent readings',
+      rule: 'R13', tone: 'good', glyph: 'clock', headline: 'No recent readings',
       detail: 'When this data arrived is not known. Health was good when last measured.',
     });
     const old = NOW - 3 * 86400;
-    expect(batteryStatus(base({ updatedAtS: old }))).toMatchObject({ rule: 'R13', detail: `Last data ${fmtAgo(old, NOW)}. Health was good then.` });
+    expect(batteryStatus(base({ updatedAtS: old }))).toMatchObject({
+      rule: 'R13', tone: 'good', glyph: 'clock', detail: `Last data ${fmtAgo(old, NOW)}. Health was good then.`,
+    });
     const asOf = NOW - 20 * 86400;
     expect(batteryStatus(base({ healthAsOfS: asOf }))).toMatchObject({
-      rule: 'R13b', tone: 'neutral', glyph: 'clock', headline: 'Health was good when last measured',
+      rule: 'R13b', tone: 'good', glyph: 'clock', headline: 'Health was good when last measured',
       detail: `Last measured ${fmtWhen(asOf, 'day', { nowS: NOW })}. No engine start since then has been used for health.`,
     });
   });
@@ -387,19 +390,40 @@ describe('the honesty properties, over 2,000 random inputs', () => {
     }
   });
 
-  it('good implies: a Good label, no open warn or critical alert, fresh data, health re-measured within 14 days, a battery seen', () => {
+  it('good implies: a Good label, no open warn or critical alert, a battery seen, a charge that is not low', () => {
     for (const { i, s } of cases) {
       if (s.tone !== 'good') continue;
       const open = openAttention(i.alerts, i.vehicleId, i.nowS);
       expect(i.healthLabel).toBe('Good');
       expect(open.critical.length + open.warn.length).toBe(0);
-      expect(i.updatedAtS).not.toBeNull();
-      expect(i.nowS - i.updatedAtS!).toBeLessThanOrEqual(STATUS_FRESH_S);
-      expect(i.healthAsOfS == null || i.nowS - i.healthAsOfS <= HEALTH_STALE_AFTER_S).toBe(true);
       expect(i.chargeAgeHint).not.toBe('no battery connected');
       expect(i.movedBoardText).toBeNull();
       expect(i.charge01 == null || i.charge01 * 100 >= SOC_LOW_PCT).toBe(true);
     }
+  });
+
+  // Chris, 2026-12-03: old data keeps the good tone (R13, R13b), so the honesty is in the words: only fresh data and a
+  // health figure re-measured within 14 days say "looks healthy" / "health looks good" in the present tense.
+  it('old data or an old health figure is good only in the past tense, with the clock glyph (R13, R13b)', () => {
+    let old = 0; let present = 0;
+    for (const { i, s } of cases) {
+      if (s.tone !== 'good') continue;
+      const dataOld = i.updatedAtS == null || i.nowS - i.updatedAtS > STATUS_FRESH_S;
+      const healthOld = i.healthAsOfS != null && i.nowS - i.healthAsOfS > HEALTH_STALE_AFTER_S;
+      if (dataOld || healthOld) {
+        old += 1;
+        expect([s.rule, s.glyph]).toEqual([dataOld ? 'R13' : 'R13b', 'clock']);
+        expect(s.headline).not.toMatch(/looks|is good|healthy/i);
+        expect(s.detail ?? '').toMatch(/Health was good (then|when last measured)\.|No engine start since then/);
+      } else {
+        present += 1;
+        expect(['R14', 'R15', 'R16']).toContain(s.rule);
+        expect(s.glyph).toBe('check');
+      }
+    }
+    // Both branches are exercised, or this test proves nothing.
+    expect(old).toBeGreaterThan(0);
+    expect(present).toBeGreaterThan(0);
   });
 
   it('provisional, withheld, wide or Unknown health never gives good', () => {
@@ -575,7 +599,7 @@ describe('the ten A.7 fixtures, on real rows', () => {
     const { input, s } = statusOf({ ...f, soh: { ...f.soh, asOfEpochS: asOf } });
     expect(input).toMatchObject({ healthLabel: 'Good', healthAsOfS: asOf });
     expect(NOW - input.updatedAtS!).toBeLessThan(STATUS_FRESH_S);
-    expect(s).toMatchObject({ rule: 'R13b', tone: 'neutral', glyph: 'clock', headline: 'Health was good when last measured' });
+    expect(s).toMatchObject({ rule: 'R13b', tone: 'good', glyph: 'clock', headline: 'Health was good when last measured' });
   });
 
   describe('on the committed bbfx fixtures', () => {
