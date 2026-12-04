@@ -19,6 +19,26 @@ section Z for the current state.
 
 ---
 
+## E51. Asked for by Chris, 2026-12-04: the expo screenshots with the cars named Luke's Camry and Madison's Corolla, the same names in the app itself, phone only. DONE (data change, no code)
+
+"Did you take all the screen shots of the new mobile app redesign? IF so, where are they stored" / "Can you fix the name on the screen shots so it just says Lukes Camry and Madisons Corolla instead of the current names" / "Can you also rename them on the actual mobile app itself. idk if you can do this through the database or what but I want the names updated on the actual mobile app as well" / "no need for ipad. just phone"
+
+- **Renamed in the cloud, 2026-12-04 at 15:38:54Z.** One guarded UPDATE through the Supabase MCP, which Chris approved: "Luke v2.2" became "Luke’s Camry" and "Silverback Corolla" became "Madison’s Corolla".
+  - Each row matched on its id AND its old name, so nothing else could change; `updated_at` was set to now.
+  - Phones adopt the newer cloud row on their next pull: last write wins on `updated_at`, and `guard_stale_row_update` refuses an older write.
+  - bb-read showed both names right after the update, and again at about 16:00Z.
+  - Undo: the statement, with the pre-image, is in `/Users/claw/bb-work/e46/rename-2026-12-04.sql` on the Mac mini. It was not run.
+  - The apostrophes are typographic (’), as in the app's own text. Chris typed none; drop them if he prefers.
+  - A phone that edits one of these vehicles before its next pull would put the old name back (last write wins). If a name reverts, look there first.
+- **Screenshots retaken on the published app (JS 82),** iPhone 17 simulator only, light and dark, real data with the new names:
+  - 8 screens × 2 = 16 PNGs at 1206 × 2622, plus a contact sheet, in `/Users/claw/battery-buddy-expo-shots/out-js82/` on the Mac mini.
+  - Alerts and Settings are set aside in `simulator-only/`: the simulator has no Bluetooth and nothing to check.
+  - Shown to Chris on a private page with the drive's route map covered. The files keep the map.
+  - The iPad shots were taken, then deleted on "just phone". Both simulators were restored to their state before the capture.
+  - This retake comes before answer 5 (repeated words). If that answer changes a screen, retake it.
+- **Needs Chris:** the JS 81 set on the public branch `assets/expo-screenshots-2026-12-02` is now stale: it has the old names, and a real route map. Delete the branch?
+- **Still to do:** delete the local real-data folders once Chris has the new set.
+
 ## E50. Asked for by Chris, 2026-12-03 (evening, while JS 82 was being published): remove the "No recent readings" and "Still learning" lines from My Vehicles. SHIPPED in JS 82
 
 "Can you get rid of those no recent readings or still learning part on the vehicles page"
@@ -127,8 +147,8 @@ His screenshot: Silverback Corolla, today 2:06 PM, about 6.4 mi, 13 min, 1 start
   - After Chris accepts: `bb-testflight --skip-sim-check`, then merge its `release/ios-build-12` PR before the next OTA. Chris and Luke install build 12 from TestFlight; later OTAs target its runtime.
   - The stale `NSLocalNetworkUsageDescription` stays for a later native build. Merging that app.json change ahead of build 12 would have moved main off build 11's runtime, and every OTA would be refused while the build cannot upload.
 - **Still to do:**
-  - retake the expo screenshots after answer 5. The current set (`/Users/claw/battery-buddy-expo-shots/out/`) shows the JS 81 UI with real data, and is pushed on the images-only branch `assets/expo-screenshots-2026-12-02`;
-  - delete the local real-data folders after that retake.
+  - ~~retake the expo screenshots after answer 5~~ Retaken on JS 82, 2026-12-04, on Chris's ask (E51), before answer 5. The JS 81 set (`/Users/claw/battery-buddy-expo-shots/out/`, and the images-only branch `assets/expo-screenshots-2026-12-02`) is stale;
+  - delete the local real-data folders once Chris has the new set (E51).
 
 **Phase 1 findings (2026-12-02, five parallel investigations; reports in `/Users/claw/bb-work/e46/phase1-*.md` on the Mac mini):**
 - **Items 3 and 4 have one cause: the iPad ran JS build 50 on its first launch.** JS 50 is the bundle embedded in TestFlight build 11 (built from 35dfefc). Evidence:
