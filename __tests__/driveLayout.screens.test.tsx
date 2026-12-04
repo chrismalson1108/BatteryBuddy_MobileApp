@@ -396,17 +396,24 @@ describe('E37: the drive screen, collapsed', () => {
     expect(flat(r)).not.toContain('dipped to 11.38');
   });
 
-  it('a drive in an excluded window: "Charge not judged" on top, the window on its closed row, the refusal in full under it', async () => {
+  it('a drive in an excluded window: "Charge not judged" on top and on its closed row, the refusal in full under it', async () => {
     const r = await mount(tExcluded);
     // No direction and no figure on top: only that its charge is not judged, in the neutral colour.
     expect(summaryPills(r)).toEqual([{ label: 'Charge not judged on this drive', color: lightTheme.textDim }]);
     expect(summaryText(r)).not.toMatch(/gained|lost|gain or loss/);
     expect(flat(r)).not.toContain('This drive falls in a window excluded for current');
-    // Closed, its row names the window in the watch colour (the Trips tab's line).
-    expect(summaryOf(r, 'trip-charge-toggle')).toEqual({ text: 'In a window excluded for current (ground test) - not comparable', color: lightTheme.watchText });
+    // RE-PINNED by E46 QA pass 2 (was: the closed row named the window in the watch colour, "In a window excluded for
+    // current (ground test) - not comparable"; Chris: "Can you just remove the warnings period"). Closed, the row says
+    // the Drives list's neutral phrase in the dim colour, and no window jargon.
+    expect(summaryOf(r, 'trip-charge-toggle')).toEqual({ text: 'Charge not judged on this drive', color: lightTheme.textDim });
+    expect(flat(r)).not.toContain('In a window excluded for current');
     await open(r, 'trip-charge-toggle');
     const text = flat(r);
+    // Opened, the reason in full - unchanged words, nothing dropped - as a plain caption, not an amber one.
     expect(text).toContain('This drive falls in a window excluded for current (ground test): its amps and amp-hours come from a different measurement setup and are not comparable with other drives.');
+    const reason = r.root.findAll((n) => n.props?.testID === 'trip-charge-excluded' && (n.type as unknown) === 'Text');
+    expect(reason).toHaveLength(1);
+    expect(StyleSheet.flatten(reason[0].props.style).color).not.toBe(lightTheme.watchText);
     expect(text).toContain('No direction is read off this drive: its current was measured under a different setup.');
   });
 

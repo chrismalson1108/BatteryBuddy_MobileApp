@@ -589,11 +589,11 @@ export default function TripScreen() {
   // E37: the drive's direction in words and its colour, from ONE verdict (ui/driveVerdict.ts, the Trips tab's): the
   // pill on the summary and the net figure under "Charge in and out" never disagree, and both follow the printed
   // number - a net that prints 0.0 is not a gain or a loss. A drive in an excluded window says only that its charge
-  // is not judged; its refusal is under "Charge in and out", whose closed row names the window (driveExcludedText).
+  // is not judged; so does the closed "Charge in and out" row, and its refusal in full is the first line inside it.
   const netVerdict = driveNetVerdict(trip, bands);
   const netColor = driveNetColor(t, netVerdict);
   const summaryWords = `${driveSummaryWords(netVerdict)}${soFar}`;
-  const excludedText = driveExcludedText(bands);
+  const excluded = driveExcludedText(bands) != null;
   // The Started section's "Start" line, also its closed row's summary, so the two never disagree.
   // A partly recorded start's lowest voltage is not its dip (sohEstimation.partlyRecorded).
   const startPartial = !!story?.start.crank && cranks.some((c) => c.seq === story.start.crank!.seq && partlyRecorded(c));
@@ -751,8 +751,10 @@ export default function TripScreen() {
           left={(
             <>
             <SectionRow testID="trip-charge-toggle" title="Charge in and out"
-              summary={excludedText ?? (bands ? 'Net, put in and taken out, each with its band' : 'Net, put in and taken out')}
-              summaryColor={excludedText ? textOn(t, t.watch) : undefined}
+              // ⚠️ NO WARNING ON THE CLOSED ROW (Chris, 2026-12-02: "Can you just remove the warnings period"; QA pass 2):
+              // it read, in amber, "In a window excluded for current (interleaved, boot burst) - not comparable". Now the
+              // Drives list's neutral phrase, in the dim colour; the reason in full is the first line inside the row.
+              summary={excluded ? driveSummaryWords('excluded') : (bands ? 'Net, put in and taken out, each with its band' : 'Net, put in and taken out')}
               open={isOpen('charge')} onToggle={() => toggleSection('charge')} />
             {isOpen('charge') ? (
               <View testID="trip-charge" style={inset}>
@@ -768,9 +770,11 @@ export default function TripScreen() {
                       hint={bands ? bandText(bands.discharge, 'Ah') : undefined} />
                   </Row>
                   {/* D20: a drive inside a window excluded for current (the 10-18 ground test) is from another setup. Its
-                      refusal in full, beside the figures it refuses; the summary says only "Charge not judged". */}
+                      refusal in full, beside the figures it refuses; the summary and the closed row say only "Charge not
+                      judged". A plain caption, not an amber one (QA pass 2, as the Drives list's Details line): it is the
+                      reason, said in full, and nothing on it is weakened - the figures still get no direction below. */}
                   {bands && bands.currentExcludedBy.length ? (
-                    <Caption style={{ marginTop: space.sm, color: textOn(t, t.watch) }}>{`This drive falls in a window excluded for current (${bands.currentExcludedBy.map((k) => k.toLowerCase().replace(/_/g, ' ')).join(', ')}): its amps and amp-hours come from a different measurement setup and are not comparable with other drives.`}</Caption>
+                    <Caption testID="trip-charge-excluded" style={{ marginTop: space.sm }}>{`This drive falls in a window excluded for current (${bands.currentExcludedBy.map((k) => k.toLowerCase().replace(/_/g, ' ')).join(', ')}): its amps and amp-hours come from a different measurement setup and are not comparable with other drives.`}</Caption>
                   ) : null}
                   {/* SOC-8: a refused row's current is left out of every amp-hour, and the drive says how many. */}
                   {trip.flaggedSamples > 0 ? (
