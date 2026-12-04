@@ -41,21 +41,50 @@ export interface FreshnessInput {
 }
 
 /**
- * When this car's data on THIS phone was last current, from ANY phone on the account.
+ * When this car's data was last current: the newest reading this device holds, which every device that has synced
+ * holds too.
  *
  * ⚠️ okAt ALONE IS ONE PHONE'S STORY (Chris, 2026-11-04). It is a local row written only when this phone
  * finishes its own Bluetooth sync, so with the car feeding the cloud through someone else's phone the card read
- * "Updated 6d ago" beside a charge "as of 15 min ago". A family has several phones and several vehicles. The
- * newest reading held here is the same fact from whichever phone took it, so the later of the two wins.
- * last_seen_at stays the last resort only: it is written at connect, before any data arrives (audit #26).
+ * "Updated 6d ago" beside a charge "as of 15 min ago". A family has several phones and several vehicles.
+ *
+ * ⚠️ E46: AND SO IT NO LONGER COMPETES WITH THE READINGS. It was the later of okAt and the newest reading, so the
+ * phone that synced over Bluetooth said "just now" while the iPad, holding exactly the same rows from the cloud, said
+ * "12m ago". The newest synced sample is shared evidence - the same on every device that holds the same rows - so two
+ * devices show the same age. okAt and failedAt still drive "Last sync failed" (staleSyncLine / staleSyncShort): that
+ * one is a true fact about THIS device. Only a board with no reading at all on this device falls back: to this
+ * device's own last good sync, then to last_seen_at - which is written at connect, before any data arrives, so it is
+ * never preferred to a completed sync (audit #26).
  */
 export function lastUpdatedAt(s: FreshnessInput, nowS: number): number | null {
   const usable = (x: number | null | undefined): x is number =>
     x != null && Number.isFinite(x) && x > 0 && x <= nowS + FUTURE_SKEW_S;
-  const held = [s.syncHealth?.okAt, s.lastSample?.epoch_s].filter(usable);
-  if (held.length) return Math.max(...held);
+  const newest = s.lastSample?.epoch_s;
+  if (usable(newest)) return newest;
+  const ok = s.syncHealth?.okAt;
+  if (usable(ok)) return ok;
   const seen = s.device?.last_seen_at;
   return usable(seen) ? seen : null;
+}
+
+/**
+ * ⚠️ A LIVE FRAME IS A READING (E46). Samples are written only at a board sync, so on a car not synced for a day the
+ * stored newest reading is old while the monitor streams: the status said "No recent readings · Last data 2 days ago"
+ * beside a "Live" chip. While THIS device holds the link to the car's own board, the receipt time of its newest frame
+ * is a reading, on the vehicle screen and on My Vehicles alike. ⚠️ ONLY A FRAME WITH A VOLTAGE: a board whose ADC does
+ * not answer streams frames that measure nothing, and they must not make old data current. Seconds (receivedAt is the
+ * phone's own clock, so no skew guard), or null when the frame is not a reading. The caller decides whose board it is.
+ */
+export function liveReadingS(frame: { volts: number | null; receivedAt: number } | null | undefined): number | null {
+  if (!frame || frame.volts == null || !Number.isFinite(frame.volts) || !Number.isFinite(frame.receivedAt)) return null;
+  return Math.floor(frame.receivedAt / 1000);
+}
+
+/** The newer of two reading times, either of which may be absent (null, undefined or not finite). */
+export function newerReadingS(a: number | null | undefined, b: number | null | undefined): number | null {
+  const ok = (x: number | null | undefined): x is number => x != null && Number.isFinite(x);
+  if (ok(a) && ok(b)) return Math.max(a, b);
+  return ok(a) ? a : ok(b) ? b : null;
 }
 
 /**

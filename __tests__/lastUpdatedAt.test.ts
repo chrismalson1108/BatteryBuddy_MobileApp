@@ -15,8 +15,19 @@ describe('lastUpdatedAt', () => {
       syncHealth: { okAt: NOW - 6 * D }, lastSample: { epoch_s: NOW - 900 }, device: { last_seen_at: NOW - 6 * D },
     }, NOW)).toBe(NOW - 900);
   });
-  it('this phone\'s sync wins when it is the newer', () => {
-    expect(lastUpdatedAt({ syncHealth: { okAt: NOW - 60 }, lastSample: { epoch_s: NOW - 900 } }, NOW)).toBe(NOW - 60);
+  // E46 (was: "this phone's sync wins when it is the newer"). okAt is this device's own story: the phone that synced
+  // over Bluetooth said "just now" while an iPad holding the same rows said "15m ago". The newest synced reading is
+  // the same on every device that holds it.
+  it('E46: this phone\'s own newer sync does not move "Updated": two devices holding the same rows show the same age', () => {
+    const phone = { syncHealth: { okAt: NOW - 60 }, lastSample: { epoch_s: NOW - 900 }, device: { last_seen_at: NOW - 60 } };
+    const ipad = { syncHealth: null, lastSample: { epoch_s: NOW - 900 }, device: { last_seen_at: NOW - 60 } };
+    expect(lastUpdatedAt(phone, NOW)).toBe(NOW - 900);
+    expect(lastUpdatedAt(ipad, NOW)).toBe(lastUpdatedAt(phone, NOW));
+  });
+  it('E46: a failed sync is still this device\'s own warning', () => {
+    const h = { okAt: NOW - 3 * D, failedAt: NOW - 60 };
+    expect(staleSyncShort(h, NOW, NOW - 3 * D)).toBe('Last sync failed just now');
+    expect(staleSyncShort(null, NOW, NOW - 3 * D)).toBeNull();
   });
   it('last_seen_at alone is not data: a connect that then failed cannot read as fresh (audit #26)', () => {
     expect(lastUpdatedAt({ syncHealth: { okAt: NOW - 3 * D }, device: { last_seen_at: NOW - 5 } }, NOW)).toBe(NOW - 3 * D);

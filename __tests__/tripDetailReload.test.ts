@@ -186,7 +186,9 @@ test('a drive still in progress reloads on every republish, so "in progress" end
   expect([trip.startedAt, trip.endedAt]).toEqual([t0, endedAt]);
   const m = await mountDrive(trip.id);
   expect(m.reads()).toBe(1);
-  expect(m.text()).toContain('Drive in progress');
+  // E47: a neutral "In progress" on the summary, not a card (domain/driveEnd.ts).
+  expect(m.text()).toContain('In progress');
+  expect(m.text()).toContain('so far');
 
   // Five minutes on and nothing new: the same fleet republished, same rows in the database. The drive reloads
   // because it was in progress, and its end is now read as where the readings stop.
@@ -195,8 +197,11 @@ test('a drive still in progress reloads on every republish, so "in progress" end
   await m.TR.act(async () => { h!.useApp.setState({ fleet: fleet.map((f) => ({ ...f })) }); });
   await m.settle();
   expect(m.reads()).toBe(2);
-  expect(m.text()).not.toContain('Drive in progress');
-  expect(m.text()).toContain('The rest of this drive is not here yet');
+  expect(m.text()).not.toContain('In progress');
+  // RE-PINNED by E47: this was the "The rest of this drive is not here yet" card; the duration now says it.
+  expect(m.text()).not.toContain('The rest of this drive is not here yet');
+  expect(m.text()).toContain('at least');
+  expect(m.text()).toContain('Last reading');
 
   // No longer in progress: the next republish with nothing new is a key check, not a load.
   await m.TR.act(async () => { h!.useApp.setState({ fleet: fleet.map((f) => ({ ...f })) }); });

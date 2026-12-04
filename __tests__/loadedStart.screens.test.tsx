@@ -171,6 +171,9 @@ describe('the crank screen', () => {
     expect(text).toContain(`Resistance at 25 °C ${(resistanceAt25C_Cdr(0.003879, 44.31) * 1000).toFixed(2)} mΩ (CDR temperature curve)`);
     expect(text).toMatch(/Implied cranking ability not from a start the health figure refuses/);
     expect(text).toContain('A load was already drawing current when the starter engaged, so the rest voltage was read under load.');
+    // E46 QA defect 16: the caveat says what it needs in plain words, not "the charge the health gate needs".
+    expect(text).toContain('The health figure also needs the battery\'s charge, and that comes only from a rested reading before the start, never from this voltage.');
+    expect(text).not.toContain('health gate');
     expect(text).not.toContain('softer than usual');
   });
 
@@ -363,9 +366,15 @@ describe('review 118-2: the health card explains itself', () => {
     const r = await mount(<V />);
     const why = r.root.findAll((n) => n.props && n.props.testID === 'gauge-health-why');
     expect(why.length).toBeGreaterThan(0);
-    expect(textOf(why[0].props.children)).toBe('2 starts, neither graded yet: loaded start with no rested reading for its charge.');
+    // E46 P1a (A.9 rows 13-14): under the dial, the Glance form; the sentence itself, verbatim, in "How sure is this?".
+    expect(textOf(why[0].props.children)).toBe('2 engine starts so far; none could be measured yet');
     const text = flat(r);
-    expect(text).toContain('no health figure yet');
+    expect(text).toContain('No health reading yet');
+    const toggle = r.root.findAll((n) => n.props?.testID === 'vehicle-gauge-details-toggle' && typeof n.props?.onPress === 'function' && n.props?.accessibilityState != null)[0];
+    if (!toggle.props.accessibilityState.expanded) await act(async () => { toggle.props.onPress(); });
+    const detail = r.root.findAll((n) => n.props && n.props.testID === 'gauge-health-why-detail');
+    expect(detail.length).toBeGreaterThan(0);
+    expect(textOf(detail[0].props.children)).toBe('2 starts, neither graded yet: loaded start with no rested reading for its charge.');
     expect(text).not.toMatch(/will grade/);
   });
 
@@ -410,6 +419,8 @@ describe('the vehicle screen and the history list', () => {
     const text = flat(await mount(<Hst />, false));
     expect(text).toContain('3.8 mΩ loaded start');
     expect(text).toContain('3.9 mΩ loaded start');
+    // E46 QA defect 16: the mark is explained once, over the list, in plain words.
+    expect(text).toContain('"Loaded start": a load was already drawing current when the starter engaged, so the resistance is taken from the change in current.');
     // #3: REST_UNCERTAIN 30 s after #2, a re-crank: no R.
     expect(text).toMatch(/rest uncertain/);
   });

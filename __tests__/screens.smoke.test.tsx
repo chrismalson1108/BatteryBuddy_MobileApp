@@ -201,7 +201,9 @@ describe('vehicle/[id]', () => {
     // to charge: a figure withheld for width alone shows its number with its range beside it, its tier still Withheld
     // and the same reason stated. A withheld figure with NO number is still '—' (the B4.1 test below).
     expect(text).toContain('Shown only with its range: the range is wider than the Rough bar');
-    expect(text.replace(/\s+/g, ' ')).toMatch(/State of charge \d+% \d+–\d+% · estimate, reads high · engine-off time unknown \(taken as 65 min\)/);
+    // E46 P1a (spec A.8.2 "Under State of charge: chargeWords, then the age hint. Plain words first"): the plain words
+    // now sit between the number and its range; the range is still beside the number at Glance (E40).
+    expect(text.replace(/\s+/g, ' ')).toMatch(/State of charge \d+% (Well charged|Partly charged|Low - drive or charge it soon) \(wide range\) \d+–\d+% · estimate, reads high · engine-off time unknown \(taken as 65 min\)/);
   });
 
   it('B3.2 review: the methods panel\'s phone row is the SOC-7 count, never the legacy fields (alerts only, D51)', async () => {
@@ -433,7 +435,10 @@ describe('connect', () => {
   it('renders without promising simulated monitors', async () => {
     const C = require('../src/app/connect').default;
     const { text } = await render(<C />);
-    expect(text).toContain('Nearby monitors');
+    // RE-PINNED (E46 A.9 row 55): the "Nearby monitors" title is gone (the header says "Add a monitor"). The step strip is
+    // the screen's first line now, so the render is still proven.
+    expect(text).toContain('Find the monitor');
+    expect(text).not.toContain('Nearby monitors');
     expect(text.toLowerCase()).not.toContain('simulated monitors');
     expect(text).toContain('development client');
   });
@@ -560,16 +565,27 @@ describe('history/[id] and the drive list', () => {
     expect(text).toMatch(/Net charge \+\d+\.\d Ah ± \d\.\d\d Ah/);
     expect(text).toContain('the board kept recording on its own, so');
     expect(text).not.toContain('The rest of this drive is not here yet');
+    // E47: an ended drive carries no end label at all.
+    expect(text).not.toContain('at least');
+    expect(text).not.toContain('so far');
+    expect(text).not.toContain('Last reading');
   });
 
-  it('build 46: control - when the board\'s own readings stop with the engine running, the page says so', async () => {
+  it('E47: control - when the board\'s own readings stop with the engine running, the figures say so, with no card', async () => {
+    // RE-PINNED by E47 (Chris, 2026-12-02: "Can you just remove the warnings period"): this was the "The rest of this
+    // drive is not here yet" card. The end is still not known, and the figures carry it: "at least" on the duration,
+    // "so far" on the battery words, and the last reading with its reason one tap away (domain/driveEnd.ts).
     const t0 = Math.floor(Date.now() / 1000) - 3600;
     await seedDrive(t0, 15, 0);
     setParams({ id: `${FIX.deviceId}:${t0}` });
     const D = require('../src/app/trip/[id]').default;
     const { text } = await render(<D />);
-    expect(text).toContain('The rest of this drive is not here yet');
+    expect(text).not.toContain('The rest of this drive is not here yet');
+    expect(text).not.toContain('Drive in progress');
+    expect(text).toContain('at least 15 min');
+    expect(text).toContain('so far');
     expect(text).toContain('Last reading');
+    expect(text).toContain('details below');
   });
 });
 
@@ -715,7 +731,10 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     // band is about [54, 77] and is shown on the 5-point grid as "Range 50–80%", which touches the watch line.
     // It read "At replace line" beside a range reaching 80; it now reads "Watch or replace - undetermined",
     // the less definite label (theme.healthInterval uses displayEdges).
-    expect(flat).toMatch(/State of health \d+% Watch or replace - undetermined/);
+    // E46 P1a (spec A.7 dial words, A.9 rows 16-17): the hero prints the interval's plain words; the exact label is in
+    // "How sure is this?" (opened by render()).
+    expect(flat).toMatch(/State of health \d+% Uncertain - have it tested/);
+    expect(flat).toContain('Watch or replace - undetermined');
     expect(flat).not.toContain('At replace line');
     // E8: the h = 0.70 figure's range is shown "40–95%" on the 5-point grid (the ratio 0.64 showed "50–80%").
     // E21 (Chris, 2026-11-05): no health range on screen. The tier stays.
@@ -733,7 +752,13 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     // The plan's refusals: no "N% confident", no Arrhenius range under the headline, no Confirmed with caps.
     expect(flat).not.toMatch(/\d+% confident/);
     expect(flat).not.toContain('depending on the temperature curve');
-    expect(flat).not.toContain('Confirmed');
+    // E46 P1a (A.9 row 7, spec A.5): the charge chart's "About this chart" now opens with the legend's tier mapping,
+    // "Measured directly means the Confirmed or Good tier; ...", which names the word without giving any figure that
+    // tier. The refusal pinned here (no Confirmed for this capped figure) is checked on everything else on the screen.
+    const { SOC_ABOUT_LEAD } = require('../src/ui/vehicle/HistoryCard');
+    expect(flat).toContain(SOC_ABOUT_LEAD);
+    expect(flat.split(SOC_ABOUT_LEAD).join(' ')).not.toContain('Confirmed');
+    expect(tree.root.findAll((n) => n.props?.label === 'Confirmed')).toHaveLength(0);
     // E21: the health gauge's arc no longer draws the range.
     const healthArc = tree.root.findAll((n) => n.props?.testID === 'gauge-health')[0];
     expect(healthArc.findAll((n) => n.props?.testID === 'arc-band')).toHaveLength(0);
@@ -796,19 +821,28 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     setParams({ id: FIX.vehicleId });
     const Vs = V();
     const { tree, text } = await render(<Vs />, { collapsed: true });
-    expect(flatOf(text)).not.toContain('Health evidence');
+    // The Health evidence row itself is not on the closed screen (it is inside Technical details).
+    expect(tree.root.findAll((n) => n.props?.testID === 'vehicle-health-toggle')).toHaveLength(0);
     const row = () => tree.root.findAll((n) => n.props?.testID === 'vehicle-technical-toggle' && typeof n.props?.summary === 'string')[0];
-    const warning = row().props.summary as string;
-    expect(warning).toMatch(/^No (measurement-grade start|start known to follow 8 h of rest) since [^:]+: .*refused, mostly /);
+    // E46 P1a (spec A.8.2 "Technical details", A.9 row 24): the closed summary counts the items to review, in watchText
+    // (it was healthWarnings[0], in the watch fill); the sentence itself is the first line inside Health evidence.
+    expect(row().props.summary).toMatch(/^Health evidence: \d+ items? to review$/);
     const { lightTheme, darkTheme } = require('../src/ui/theme');
-    expect([lightTheme.watch, darkTheme.watch]).toContain(row().props.summaryColor);
-    expect(flatOf(text)).toContain(warning.replace(/\s+/g, ' '));
-    // The same text the Health evidence row leads with, once the group is open.
+    expect([lightTheme.watchText, darkTheme.watchText]).toContain(row().props.summaryColor);
+    expect(flatOf(text)).toContain(row().props.summary);
+    expect(flatOf(text)).not.toMatch(/No (measurement-grade start|start known to follow 8 h of rest) since /);
+    // The same sentence the Health evidence row leads with, once the group is open, in the same colour.
     const toggle = vehicleToggle(tree, 'vehicle-technical-toggle');
     await act(async () => { toggle.props.onPress(); });
     const health = tree.root.findAll((n) => n.props?.testID === 'vehicle-health-toggle' && typeof n.props?.summary === 'string')[0];
-    expect((health.props.summary as string).startsWith(warning)).toBe(true);
+    const warning = health.props.summary as string;
+    expect(warning).toMatch(/^No (measurement-grade start|start known to follow 8 h of rest) since [^:]+: .*refused, mostly /);
     expect(health.props.summaryColor).toBe(row().props.summaryColor);
+    // And opening Health evidence shows the sentence in full as its first line.
+    const hToggle = vehicleToggle(tree, 'vehicle-health-toggle');
+    await act(async () => { hToggle.props.onPress(); });
+    const stale = tree.root.findAll((n) => n.props?.testID === 'vehicle-health-stale' && typeof n.props?.children === 'string')[0];
+    expect(warning.startsWith(stale.props.children)).toBe(true);
   });
 
   it('control: with no health warning the Technical details summary is neutral and uncoloured', async () => {
@@ -833,16 +867,20 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     setParams({ id: FIX.vehicleId });
     const Vs = V();
     const { tree } = await render(<Vs />, { collapsed: true });
-    const { chargeWords, healthFigureWords } = require('../src/ui/theme');
+    const { chargeWords, healthLabel } = require('../src/ui/theme');
+    const { healthDialWords } = require('../src/ui/statusWords');
     const textOfId = (id: string) => tree.root.findAll((n) => n.props?.testID === id && typeof n.props?.children === 'string')[0]?.props.children;
     const chargeArc = tree.root.findAll((n) => n.props?.testID === 'gauge-charge' && n.props?.value !== undefined)[0];
     const healthArc = tree.root.findAll((n) => n.props?.testID === 'gauge-health' && n.props?.value !== undefined)[0];
     expect(chargeArc.props.value).not.toBeNull();
     expect(healthArc.props.value).not.toBeNull();
     expect(textOfId('gauge-charge-words')).toBe(chargeWords(chargeArc.props.value));
-    expect(textOfId('gauge-health-words')).toBe(healthFigureWords(healthArc.props.value, soh.q?.tier === 'withheld'));
+    // E46 P1a (spec A.7 "Plain words for each health label", A.9 row 16): the words follow the interval (healthDialWords),
+    // never "Healthy" unless the label is Good. This 85 % reads "At watch line": it read "Healthy" beside that pill.
+    expect(textOfId('gauge-health-words')).toBe(healthDialWords(healthLabel(soh.q), healthArc.props.value, soh.q?.tier === 'withheld'));
     expect(['Well charged', 'Partly charged', 'Low - drive or charge it soon']).toContain(textOfId('gauge-charge-words'));
-    expect(textOfId('gauge-health-words')).toMatch(/^(Healthy|Wearing - keep an eye on it|Worn - plan to replace it)( \(early estimate\))?$/);
+    expect(textOfId('gauge-health-words')).toMatch(/^(Healthy|Wearing - keep an eye on it|Worn - plan to replace it|May be wearing - keep an eye on it|Uncertain - have it tested|May need replacing - have it tested)( \(early estimate\))?$/);
+    if (healthLabel(soh.q) !== 'Good') expect(textOfId('gauge-health-words')).not.toContain('Healthy');
   });
 
   it('a provisional health figure says "(early estimate)"; no number, no line', async () => {
@@ -855,7 +893,12 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     let Vs = V();
     let tree = (await render(<Vs />, { collapsed: true })).tree;
     const words = tree.root.findAll((n) => n.props?.testID === 'gauge-health-words' && typeof n.props?.children === 'string')[0];
-    expect(words.props.children).toMatch(/ \(early estimate\)$/);
+    // E46 P1a (spec A.7, A.9 row 16): a provisional figure at or above the watch line is "too soon to call", never
+    // "Healthy (early estimate)" (it read so in green on the Corolla). Below the watch line it keeps "(early estimate)".
+    const { SOH_WATCH_BELOW } = require('../src/domain/sohEstimation');
+    expect(sohProvisional.soh).toBeGreaterThanOrEqual(SOH_WATCH_BELOW);
+    expect(words.props.children).toBe('Early estimate - too soon to call');
+    expect(words.props.children).not.toContain('Healthy');
     withSummary({ soh: null, sohProvisional: null });
     Vs = V();
     tree = (await render(<Vs />, { collapsed: true })).tree;
@@ -914,14 +957,15 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     withSummary({ tempValid: true });
     let Vs = V();
     let flat = flatOf((await render(<Vs />)).text);
-    expect(flat).toMatch(/Temperature 19\.5 °C/);
+    // E46 P1a (A.9 row 26b): the tile is "Monitor temp" (the board's own sensor).
+    expect(flat).toMatch(/Monitor temp 19\.5 °C/);
     expect(flat).toContain('either way at the current temperature (20 °C)');
     // The fleet's gate closed (TEMP_STUCK, an open temperature annotation or an open frozen run): the same
     // frame's 19.5 °C is not a measurement, so the band takes its unknown-temperature form.
     withSummary({ tempValid: false });
     Vs = V();
     flat = flatOf((await render(<Vs />)).text);
-    expect(flat).toContain('Temperature — °C not a measurement right now');
+    expect(flat).toContain('Monitor temp — °C not a measurement right now');
     expect(flat).toContain('either way at an unknown board temperature');
     expect(flat).not.toContain('at the current temperature (');
   });
@@ -938,7 +982,8 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     // number: the range is wider than the Rough bar.": the unknown-stop voltage figure (a 313 mV settling bound) is
     // withheld for width alone. E40 shows that number with its range beside it (E12's rule); the tier, the reason and
     // "To improve" stay. The '—' with "No number:" is pinned on a figure that has no number, in the next test.
-    expect(flat).toMatch(/State of charge \d+% \d+–\d+% · estimate, reads high/);
+    // E46 P1a (spec A.8.2: plain words first, then the age hint with E40's range).
+    expect(flat).toMatch(/State of charge \d+% [A-Z][^·%]* \(wide range\) \d+–\d+% · estimate, reads high/);
     expect(flat).toContain('Withheld');
     expect(flat).toContain('Shown only with its range: the range is wider than the Rough bar.');
     expect(flat).not.toContain('No number: the range is wider than the Rough bar.');
@@ -956,7 +1001,9 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     setParams({ id: FIX.vehicleId });
     const Vs = V();
     const flat = flatOf((await render(<Vs />)).text);
-    expect(flat).toMatch(/State of charge — withheld/);
+    // E46 P1a (A.9 row 12a): chargeClosedHint's 'withheld' reads "No number yet" at Glance; the tier pill keeps
+    // "Withheld" and the reason, one tap away (render() opens it).
+    expect(flat).toMatch(/State of charge — No number yet/);
     expect(flat).toContain('Withheld');
     expect(flat).toContain('No number: the temperature was not measured.');
     expect(flat).toMatch(/To improve: \S/);
@@ -1117,7 +1164,9 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     const Vs = V();
     const { text, tree } = await render(<Vs />);
     const flat = flatOf(text);
-    expect(flat).toContain(`State of health ${pv.label.replace(/^≈/, '')} Provisional`);
+    // E46 P1a (A.9 row 11): "Early estimate" under the dial; "Provisional" and the reason are in "How sure is this?".
+    expect(flat).toContain(`State of health ${pv.label.replace(/^≈/, '')} Early estimate`);
+    expect(flat).toContain('State of health Rough Provisional');
     // E21: the tier stays, the range does not.
     expect(flat).toContain('State of health Rough');
     expect(flat).not.toContain(`Range ${pv.range}`);
@@ -1153,7 +1202,9 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     const flat = flatOf((await render(<Vs />)).text);
     expect(flat).toContain(sohProvisional.reason);
     expect(flat).not.toContain(UNTIERED_PROVISIONAL_TEXT);
-    expect(flat).toContain(`State of health ${pv.label.replace(/^≈/, '')} Provisional`);
+    // E46 P1a (A.9 row 11): "Early estimate" under the dial; "Provisional" and the reason are in "How sure is this?".
+    expect(flat).toContain(`State of health ${pv.label.replace(/^≈/, '')} Early estimate`);
+    expect(flat).toContain('State of health Rough Provisional');
     // E21: the tier stays, the range does not.
     expect(flat).toContain('State of health Rough');
     expect(flat).not.toContain(`Range ${pv.range}`);
@@ -1223,7 +1274,9 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     });
     const Fs = F();
     const home = flatOf((await render(<Fs />)).text);
-    expect(home).toMatch(/State of charge — withheld/);
+    // RE-PINNED (E46 A.9 row 12a): the Glance word for a withheld charge is "No number yet"; "Withheld" and the reason
+    // stay one tap away (the next line reads the opened card).
+    expect(home).toMatch(/State of charge — No number yet/);
     expect(home).toContain('State of charge Withheld · the temperature was not measured');
     expect(home).not.toMatch(/State of charge \d/);
   });
@@ -1255,7 +1308,8 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
       setParams({ id: FIX.vehicleId });
       const V = Screen();
       const { tree } = await render(<V />);
-      const button = tree.root.findAll((n) => n.props?.label === 'Sync now' && typeof n.props?.onPress === 'function')[0];
+      // E46 P1a (A.9 row 22): the Bluetooth pull is "Download from monitor" ("Sync" is device <-> account).
+      const button = tree.root.findAll((n) => n.props?.label === 'Download from monitor' && typeof n.props?.onPress === 'function')[0];
       expect(button).toBeDefined();
       await act(async () => { await button.props.onPress(); });
       const [, body] = alert.mock.calls[alert.mock.calls.length - 1];
@@ -1272,7 +1326,8 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
       setParams({ id: FIX.vehicleId });
       const V = Screen();
       const { tree } = await render(<V />);
-      const button = tree.root.findAll((n) => n.props?.label === 'Sync now' && typeof n.props?.onPress === 'function')[0];
+      // E46 P1a (A.9 row 22): the Bluetooth pull is "Download from monitor" ("Sync" is device <-> account).
+      const button = tree.root.findAll((n) => n.props?.label === 'Download from monitor' && typeof n.props?.onPress === 'function')[0];
       await act(async () => { await button.props.onPress(); });
       const [, body] = alert.mock.calls[alert.mock.calls.length - 1];
       expect(body).not.toContain('could not be downloaded');
@@ -1330,7 +1385,8 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
     setParams({ id: FIX.vehicleId });
     const V = Screen();
     const { text } = await render(<V />);
-    expect(text).toContain('Reconnecting');
+    // E46 P1a (A.9 row 19): "Looking for the monitor…" in grey with [Stop]; the attempt count is in Explain.
+    expect(text).toContain('Looking for the monitor');
     // RE-PINNED: the line now says "reported" and when that boot was, because the
     // stored code is an earlier boot's cause, not this drop's (lastRestart.ts).
     expect(text).toContain('Last reported restart: task watchdog');
@@ -1343,7 +1399,7 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
     setParams({ id: FIX.vehicleId });
     const V = Screen();
     const { text } = await render(<V />);        // fixture: 0.25.0, code 6
-    expect(text).toContain('Reconnecting');
+    expect(text).toContain('Looking for the monitor');
     expect(text).not.toContain('Last reported restart');
 
     patchFixtureDevice({ firmware: '0.27.0', last_error_code: 1 });
@@ -1366,7 +1422,8 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
       const { text, tree } = await render(<V />);
       const flat = text.replace(/\s+/g, ' ');
       expect(flat).toContain('Parked current');
-      expect(flat).toMatch(/Parked current — · Not judged — Not judged/);
+      // E46 P1a (A.9 row 26c): the closed row says the pill's words; the figure (here "—") and its pill are in the card.
+      expect(flat).toMatch(/Parked current Not judged — Not judged/);
       expect(flat).toContain('no parked-draw figure is published for it');
       expect(flat).not.toContain('Too high');
       expect(flat).not.toContain('Elevated');
@@ -1389,7 +1446,9 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
     const V = Screen();
     const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
     // On the live card itself, right under the instant reading (the sentence also appears elsewhere).
-    expect(flat).toMatch(/\(not a verdict\) This monitor's current channel has never been zeroed/);
+    // E46 P1a (A.9 row 26d): the plain ± line follows the instant reading; the verbatim sentence is behind "About this
+    // reading" (render() opens it), directly after it.
+    expect(flat).toMatch(/\(not a verdict\) Current readings can be off by up to ± [\d.]+ m?A until the monitor's current sensor is zeroed\. About this reading This monitor's current channel has never been zeroed/);
   });
 
   it('B4.1 review round 2: with no zeroed in the charge inputs, the newest Config snapshot decides before the devices row', async () => {
@@ -1405,7 +1464,8 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
       setParams({ id: FIX.vehicleId });
       const V = Screen();
       const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
-      expect(flat).toMatch(/\(not a verdict\) This monitor's current channel has never been zeroed/);
+      // E46 P1a (A.9 row 26d): as above, the verbatim sentence behind "About this reading".
+      expect(flat).toMatch(/\(not a verdict\) Current readings can be off by up to ± [\d.]+ m?A until the monitor's current sensor is zeroed\. About this reading This monitor's current channel has never been zeroed/);
     } finally {
       spy.mockRestore();
       fixtureStore.setState({ fleet: [base] });
@@ -2086,12 +2146,13 @@ test('vehicle survives missing -> loaded -> missing fleet without changing hook 
   fixtureStore.setState({ fleet: [] });
   const C = require('../src/app/vehicle/[id]').default;
   const { tree } = await render(<C />);
-  expect(textOf(tree.toJSON())).toContain('Vehicle not found');
+  // E46 P1a (A.9 row 27): "Vehicle not found." became a sentence that says what is probably true, and the way back.
+  expect(textOf(tree.toJSON())).toContain("This vehicle isn't on this device. It may have been archived.");
   await act(async () => { fixtureStore.setState({ fleet }); });
   await settle();
   expect(textOf(tree.toJSON())).toContain('Manage this vehicle');
   await act(async () => { fixtureStore.setState({ fleet: [] }); });
-  expect(textOf(tree.toJSON())).toContain('Vehicle not found');
+  expect(textOf(tree.toJSON())).toContain("This vehicle isn't on this device. It may have been archived.");
 });
 
 /*
@@ -2110,12 +2171,18 @@ describe('the fleet card', () => {
 
   it('says when the newest data is from, not when this phone last synced', async () => {
     const nowS = NOW();
+    // RE-SCOPED (E46 QA-D): the fixture holds a live link whose frame was received now, and a live frame is a reading on
+    // My Vehicles too ("Updated just now", e46QaFixesD.test.tsx). This case is about data ANOTHER phone took, so it runs
+    // with no link here; its assertions are unchanged.
+    fixtureStore.setState({ activeDeviceId: null, connection: { phase: 'idle' } as any });
     const { text } = await card({
       syncHealth: { okAt: nowS - 6 * 86400, failedAt: null },
       lastSample: { epoch_s: nowS - 32 * 60, volts: 12.49, amps: -8.9, temp_c: 37, soc: 0.947 },
     });
-    expect(flat(text)).toContain('Updated 32m ago');
+    // RE-PINNED (E46 A.8.1, B.4): "Updated" uses the one relative format, fmtAgo ("32 min ago"; it read "32m ago").
+    expect(flat(text)).toContain('Updated 32 min ago');
     expect(flat(text)).not.toContain('6d ago');
+    expect(flat(text)).not.toContain('6 days ago');
   });
 
   it('collapsed: both figures named in full, no tier, range or reason; Details has them all', async () => {
@@ -2146,11 +2213,12 @@ describe('the fleet card', () => {
       lastSample: { epoch_s: nowS - 300, volts: 12.61, amps: -0.097, temp_c: 21, soc: null },
       chargeInputs: { stop: { stopS: nowS - 14 * 3600, asOfS: nowS - 60 }, board: null, cal: null },
     });
-    const { lightTheme, chargeColor } = require('../src/ui/theme');
+    const { lightTheme, chargeColor, textOn } = require('../src/ui/theme');
     const num = tree.root.findAll((n) => (n.type as unknown as string) === 'Text' && /^\d+%$/.test(String(n.props.children)))[0];
     const pct = Number(/\d+/.exec(String(num.props.children))![0]);
     const styles = [num.props.style].flat(5).filter(Boolean);
-    expect(styles.some((x: any) => x.color === chargeColor(lightTheme, pct / 100))).toBe(true);
+    // RE-PINNED (E46 A.4.2, A.8.1): the colour is still CHOSEN by chargeColor; the number is its text shade (textOn).
+    expect(styles.some((x: any) => x.color === textOn(lightTheme, chargeColor(lightTheme, pct / 100)))).toBe(true);
   });
 
   // The review of this card, 2026-11-04: a closed view must not say less than the truth about a figure it is showing.
@@ -2161,8 +2229,10 @@ describe('the fleet card', () => {
       lastSample: { epoch_s: nowS - 300, volts: 12.61, amps: -0.097, temp_c: 21, soc: null },
       chargeInputs: { stop: null, board: null, cal: null },
     });
-    expect(flat(text)).toContain('State of charge — withheld');
+    // RE-PINNED (E46 A.9 row 12a): "withheld" reads "No number yet" at Glance ("Withheld" stays in the details).
+    expect(flat(text)).toContain('State of charge — No number yet');
     expect(flat(text)).not.toContain('no reading yet');
+    expect(flat(text)).not.toContain('No reading yet');
   });
 
   it('a board reading ~0 V says no battery connected, not "no reading yet"', async () => {
@@ -2172,13 +2242,16 @@ describe('the fleet card', () => {
       lastSample: { epoch_s: nowS - 300, volts: 0.003, amps: 0, temp_c: 21, soc: null },
       chargeInputs: { stop: null, board: null, cal: null },
     });
-    expect(flat(text)).toContain('no battery connected');
+    // RE-PINNED (E46 A.9 row 12a): "No battery connected".
+    expect(flat(text)).toContain('No battery connected');
     expect(flat(text)).not.toContain('no reading yet');
+    expect(flat(text)).not.toContain('No reading yet');
   });
 
   it('nothing measured at all does say "no reading yet"', async () => {
     const { text } = await card({ lastSample: null, lastRest: null, socState: null, chargeInputs: { stop: null, board: null, cal: null } });
-    expect(flat(text)).toContain('no reading yet');
+    // RE-PINNED (E46 A.9 row 12a): "No reading yet".
+    expect(flat(text)).toContain('No reading yet');
   });
 
   // E24 (Chris, 2026-11-05: "just color by the number anyways"): this used to stay muted. The age stays beside it.
@@ -2197,7 +2270,8 @@ describe('the fleet card', () => {
     expect(num).toBeDefined();
     const styles = [num.props.style].flat(5).filter(Boolean);
     // 12.78 V rested reads full, so the number is green, and the age line is still there to say it is a rest.
-    expect(styles.some((x: any) => x.color === lightTheme.good)).toBe(true);
+    // RE-PINNED (E46 A.4.2, A.8.1): green as TEXT is goodText (textOn of the good fill), not the fill itself.
+    expect(styles.some((x: any) => x.color === lightTheme.goodText)).toBe(true);
     expect(styles.some((x: any) => x.color === lightTheme.textDim)).toBe(false);
   });
 
@@ -2225,7 +2299,9 @@ describe('the fleet card', () => {
       movedBoard: { deviceId: '441d644f733a', movedToName: 'LukesmobileN16', lastCrankS: 1792967460 },
     });
     expect(flat(text)).toMatch(/Last data Oct \d+/);
-    expect(flat(text)).toContain('monitor moved');
+    // RE-PINNED (E46 A.9 row 12a): "Monitor moved to another vehicle".
+    expect(flat(text)).toContain('Monitor moved to another vehicle');
+    expect(flat(text)).not.toContain('No reading yet');
     expect(flat(text)).not.toContain('never connected');
     expect(flat(text)).not.toContain('no reading yet');
   });
@@ -2233,7 +2309,8 @@ describe('the fleet card', () => {
   it('a verdict of Unknown prints no pill; the number stands on its own', async () => {
     const { text } = await card({ soh: null, sohProvisional: null });
     expect(flat(text)).not.toContain('Unknown');
-    expect(flat(text)).toContain('no starts recorded');
+    // RE-PINNED (E46 A.9 row 8): "no starts recorded" reads "No engine starts recorded yet".
+    expect(flat(text)).toContain('No engine starts recorded yet');
   });
 });
 
@@ -2248,9 +2325,13 @@ test('a failed last sync is said on the fleet card and the vehicle screen; a goo
     fleet: fixtureStore.getState().fleet.map((f: any) => ({ ...f, syncHealth })),
   });
   withHealth({ okAt: nowS - 2 * 86400, failedAt: nowS - 300 });
+  // RE-SCOPED (E46 QA-D): no link, so "Updated" is the last good sync's; with the fixture's live frame it would read
+  // "Updated just now" (a live frame is a reading). e46QaFixesD.test.tsx shows the failure is still said while live.
+  fixtureStore.setState({ activeDeviceId: null, connection: { phase: 'idle' } as any });
   const F = require('../src/app/(tabs)/index').default;
   const home = (await render(<F />)).text.replace(/\s+/g, ' ');
-  expect(home).toContain('Updated 2d ago');
+  // RE-PINNED (E46 A.8.1, B.4): fmtAgo, the one relative format ("2 days ago"; it read "2d ago").
+  expect(home).toContain('Updated 2 days ago');
   expect(home).toContain('Last sync failed 5m ago');
   setParams({ id: FIX.vehicleId });
   const V = require('../src/app/vehicle/[id]').default;
@@ -2297,14 +2378,21 @@ describe('charge and health over time on the vehicle screen', () => {
     try {
       setParams({ id: FIX.vehicleId });
       const V = require('../src/app/vehicle/[id]').default;
-      const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
-      expect(flat).toContain('State of charge over time');
+      const { text: shown, tree } = await render(<V />);
+      const flat = shown.replace(/\s+/g, ' ');
+      // E46 P1a (A.9 rows 5-7): each chart is a ChartFrame titled "State of charge, %" / "State of health, %", and the
+      // legend says "measured directly" / "estimated"; the tier mapping is the first line of the charge chart's About.
+      expect(flat).toContain('State of charge, % How full the battery has been.');
+      expect(tree.root.findAll((n) => n.props?.testID === 'vehicle-soc-chart').length).toBeGreaterThan(0);
       expect(flat).toContain("The line is the monitor's own coulomb count");
       expect(flat).toContain('never been zeroed');
-      expect(flat).toContain('State of health over time');
+      expect(flat).toContain('State of health, % Measured at engine starts that could be measured cleanly.');
+      expect(tree.root.findAll((n) => n.props?.testID === 'vehicle-soh-chart').length).toBeGreaterThan(0);
       expect(flat).toMatch(/Health as the headline stood after each usable crank: \d+ points/);
       // B4.2 hand-off: the legend names the dots by tier (OCV-1), not by rest length.
-      expect(flat).toContain('resting reading, Good or better');
+      expect(flat).toContain('Resting reading, measured directly');
+      expect(flat).toContain('Resting reading, estimated');
+      expect(flat).toContain('Measured directly means the Confirmed or Good tier; estimated means Estimated or Rough.');
       expect(flat).not.toContain('resting 12 h+');
     } finally {
       mk.mockRestore();
@@ -2316,9 +2404,14 @@ describe('charge and health over time on the vehicle screen', () => {
     // only now, so every older crank sits in an ambiguity window and the headline would refuse it (B3.3).
     setParams({ id: FIX.vehicleId });
     const V = require('../src/app/vehicle/[id]').default;
-    const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
-    expect(flat).toContain('State of charge over time');
+    const { text, tree } = await render(<V />);
+    const flat = text.replace(/\s+/g, ' ');
+    // E46 P1a (A.9 rows 5-6, spec A.6): the health chart's frame and title stay, with its empty text instead of a plot.
+    expect(flat).toContain('State of charge, %');
+    expect(tree.root.findAll((n) => n.props?.testID === 'vehicle-soc-chart').length).toBeGreaterThan(0);
     expect(flat).not.toContain('State of health over time');
+    expect(tree.root.findAll((n) => n.props?.testID === 'vehicle-soh-chart')).toHaveLength(0);
+    expect(flat).toMatch(/No health history yet\. The chart needs two health readings; there (is|are) \d+ so far\./);
     expect(flat).not.toMatch(/Health as the headline stood after each usable crank/);
   });
 
@@ -2410,7 +2503,8 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     expect(flat).toContain('State of health');
     expect(tree.root.findAll((n) => n.props?.testID === 'gauge-charge' && n.props?.value !== undefined).length).toBeGreaterThan(0);
     expect(tree.root.findAll((n) => n.props?.testID === 'gauge-health' && n.props?.value !== undefined).length).toBeGreaterThan(0);
-    expect(flat).toContain('Details');
+    // E46 P1a (A.9 row 23): the gauge card's "Details" is "How sure is this?" (same testID).
+    expect(flat).toContain('How sure is this?');
     // Chris, 2026-11-05 ("easy to read for customers ... but also allow for detail that is for us testers"): Resting
     // voltage, Health evidence and How this is calculated moved into one closed Technical details group, deliberately.
     for (const row of ['Last start', 'Parked current', 'Technical details', 'Battery and monitor', 'Manage this vehicle']) expect(flat).toContain(row);

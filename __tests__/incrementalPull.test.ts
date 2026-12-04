@@ -92,7 +92,9 @@ function seedCloud(): FakeSupabase {
     owner_id: OWNER, device_id: DEV, seq, n_points: 3, points: [[-0.256, 12.6, 0], [0, 12.4, -200], [0.256, 10.1, -400]],
   })));
   cloud.seed('samples', [
-    { owner_id: OWNER, device_id: DEV, epoch_s: T - 20 * D, volts: 12.4, amps: -0.1, temp_c: 18, soc: 85 },   // past the prune
+    { owner_id: OWNER, device_id: DEV, epoch_s: T - 40 * D, volts: 12.3, amps: -0.1, temp_c: 17, soc: 84 },   // past the prune
+    // E46: inside the 30-day window every device now keeps (SAMPLE_RETENTION_S); past the old 14-day floor.
+    { owner_id: OWNER, device_id: DEV, epoch_s: T - 20 * D, volts: 12.4, amps: -0.1, temp_c: 18, soc: 85 },
     { owner_id: OWNER, device_id: DEV, epoch_s: T - 13 * D, volts: 12.5, amps: -0.1, temp_c: 19, soc: 88 },
     { owner_id: OWNER, device_id: DEV, epoch_s: T - 2 * H, volts: 12.7, amps: -0.2, temp_c: 21, soc: 92 },
     { owner_id: OWNER, device_id: SIM, epoch_s: T - H, volts: 12.0, amps: 0, temp_c: 20, soc: 50 },
@@ -184,17 +186,17 @@ describe('(1) a first pull is a full restore; a second with nothing new filters 
 });
 
 describe('(2) the samples pull never reaches below the local prune floor', () => {
-  test('a cloud sample older than 14 days is neither requested nor inserted', async () => {
+  test('a cloud sample older than the 30-day window is neither requested nor inserted; one 20 days old is (E46)', async () => {
     const cloud = seedCloud();
     const { sync, DB } = load(cloud);
     await sync.syncToCloud();
     const epochs = (await DB.listSamples(DEV, 0)).map((s) => s.epoch_s);
-    expect(epochs).toEqual([T - 13 * D, T - 2 * H]);
-    expect(epochs).not.toContain(T - 20 * D);
+    expect(epochs).toEqual([T - 20 * D, T - 13 * D, T - 2 * H]);
+    expect(epochs).not.toContain(T - 40 * D);
     const floor = hourFloor(T - SAMPLE_PULL_FLOOR_S);
     for (const q of selectsOn(cloud, 'samples')) expect(q.filters).toContain(`epoch_s=gte.${floor}`);
-    // Descending, so a capped read keeps the newest rows.
-    expect(SAMPLE_PULL_FLOOR_S).toBe(14 * D);
+    // The cloud's window, the same on every device (E46), and the local prune's.
+    expect(SAMPLE_PULL_FLOOR_S).toBe(30 * D);
   });
 });
 

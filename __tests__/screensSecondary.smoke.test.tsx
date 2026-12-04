@@ -312,7 +312,7 @@ describe('crank/[id] (PRE-4, TEM-9, D49)', () => {
       await act(async () => { tree = TestRenderer.create(<C />); });
       mounted.add(tree!);
       await settle();
-      const btn = (tree as unknown as ReactTestRenderer).root.findAll((n: any) => n.props?.label === 'Export CSV + graph' && typeof n.props?.onPress === 'function')[0];
+      const btn = (tree as unknown as ReactTestRenderer).root.findAll((n: any) => n.props?.label === 'Share graph and data' && typeof n.props?.onPress === 'function')[0];
       expect(btn).toBeDefined();
       await act(async () => { await btn.props.onPress(); });
       expect(spy).toHaveBeenCalledTimes(1);
@@ -412,13 +412,16 @@ describe('history/[id] (SOH-14)', () => {
     setParams({ id: FIX.vehicleId });
     const Hs = require('../src/app/history/[id]').default;
     const text = await render(<Hs />);
-    expect(text).toContain('Internal resistance over time (at 25 °C)');
+    // E46 A.8.4: the chart card is "Internal resistance at 25 °C, mΩ" (was "Internal resistance over time (at 25 °C)").
+    expect(text).toContain('Internal resistance at 25 °C, mΩ');
     expect(text).toContain('normalised to 25 °C on the CDR temperature curve');
     expect(text).toContain('twice the 1.2 % back-to-back repeatability plus the cold-curve width below 21 °C');
     // One capture segment here (the fixture board's firmware timeline knows no change): the update is named, no break.
     expect(text).toMatch(/[Ff]irmware 0\.29 (changed how starts are captured and )?moved readings about 5 %/);
     expect(text).toContain('Filled points (');
     expect(text).toMatch(/\d+ starts? (is|are) not plotted: the health figure refuses/);
+    // E46 A.9 row 38b: the not-plotted line at Glance in plain words (the original, above, under About).
+    expect(text).toMatch(/\d+ starts? (isn't|aren't) on the chart because (it|they) couldn't be measured cleanly\. Open one to see why\./);
     expect(text).not.toContain('normally a few percent');
   });
 
@@ -455,7 +458,7 @@ describe('history/[id] (SOH-14)', () => {
     const mOhm = (x: string) => (x.match(/\d+\.\d mΩ/g) ?? []).length;
     const before = await render(<Hs />);
     expect(mOhm(before)).toBeGreaterThan(0);
-    expect(before).toContain('Internal resistance over time (at 25 °C)');
+    expect(before).toContain('Internal resistance at 25 °C, mΩ');
     const th = require('../src/lib/tempHealth');
     const fail = jest.spyOn(th, 'markCrankContext').mockImplementation(async () => { throw new Error('B42fix5 test: no marks'); });
     try {
@@ -463,6 +466,7 @@ describe('history/[id] (SOH-14)', () => {
       const { HISTORY_MARKS_FAILED_TEXT } = require('../src/app/history/[id]');
       expect(text).toContain(HISTORY_MARKS_FAILED_TEXT);
       expect(text).not.toContain('Internal resistance over time (at 25 °C)');
+      expect(text).not.toContain('Internal resistance at 25 °C, mΩ');
       expect(mOhm(text)).toBe(0);
     } finally { fail.mockRestore(); }
   });
@@ -675,7 +679,7 @@ describe('trip/[id] and (tabs)/trips (TEM-5, SOC-8)', () => {
     const T = require('../src/app/(tabs)/trips').default;
     const text = await render(<T />);
     expect(text).toMatch(/Net charge \+ ?\d+\.\d\d Ah ± \d\.\d\d Ah/);
-    expect(text).toContain('1 implausible reading excluded');
+    expect(text).toContain('1 odd reading left out');   // E46 A.9 row 37a (was "1 implausible reading excluded")
     expect(text).toContain('Zeroed at 25 °C; the current channel drifts about');
     expect(text).toContain('In a window excluded for current (ground test) - not comparable');
   });
@@ -693,7 +697,7 @@ describe('trip/[id] and (tabs)/trips (TEM-5, SOC-8)', () => {
     expect(text).not.toContain('Zeroed at 25 °C');
   });
 
-  it('a drive BEFORE the zero keeps the unzeroed band, precision and caveat; the list names which drives each caveat covers (B4.2 review)', async () => {
+  it('a drive BEFORE the zero keeps the unzeroed band, precision and caveat; on the list each drive carries its own (B4.2 review, E47)', async () => {
     patchFixtureDevice({ zeroed: 1 });
     const early = t0 - 3 * 86400;   // the zero took effect at t0 - 86400 + 60
     const rows: Row[] = [];
@@ -708,8 +712,11 @@ describe('trip/[id] and (tabs)/trips (TEM-5, SOC-8)', () => {
     expect(text).toMatch(/Net charge \+\d+\.\d Ah ± \d\.\d\d Ah/);   // one decimal: measured unzeroed
     const T = require('../src/app/(tabs)/trips').default;
     const list = await render(<T />);
-    expect(list).toMatch(/Drives (on|from) .{3,40}?: This monitor's current channel has never been zeroed/);
-    expect(list).toMatch(/Drives (on|from) .{3,40}?: Zeroed at 25 °C; the current channel drifts about/);
+    // RE-PINNED by E47: the list-level card named which drives each caveat covered ("Drives on ...: ..."); each drive
+    // now carries the caveat of the calibration it was measured under, under its own Details.
+    expect(list).not.toContain('Amp-hours are approximate');
+    expect(list).toMatch(/Net charge \+ ?\d+\.\d Ah ± \d\.\d\d Ah Alternator [\d.]+ V Starts \S+ About these numbers This monitor's current channel has never been zeroed/);
+    expect(list).toMatch(/Net charge \+ ?\d+\.\d\d Ah ± \d\.\d\d Ah Alternator [\d.]+ V Starts \S+ About these numbers Zeroed at 25 °C; the current channel drifts about/);
     // The early drive's net is at one decimal (measured unzeroed); the zeroed drives' at two.
     expect(list).toMatch(/Net charge \+ ?\d+\.\d Ah/);
     expect(list).toMatch(/Net charge \+ ?\d+\.\d\d Ah/);

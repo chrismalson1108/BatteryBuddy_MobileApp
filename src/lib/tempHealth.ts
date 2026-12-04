@@ -99,7 +99,7 @@ async function judge(deviceId: string, probes: Probe[]): Promise<Map<string, boo
     // kept its history dot on a phone whose detectors had not run - while
     // tempValidAt refused the same reading and sync stored its soc null.
     // frozenRuns (both rules) once over the whole log read, then each probe as
-    // ocvTempValid tests it. The hourly fallback (raw pruned after 14 days)
+    // ocvTempValid tests it. The hourly fallback (raw pruned after SAMPLE_RETENTION_S, 30 days)
     // keeps the engine rule only: with no engine, a working sensor dithering
     // one LSB in a stable garage averages the same to a hundredth hour after
     // hour, so "identical hourly averages" is not evidence of a freeze there.
@@ -330,6 +330,25 @@ const revWritten = new Set<string>();
 const preTempJudged = new Map<string, { medianC: number; n: number }>();
 /** TEMP_INVALID rows markCrankContext has written (or found stored) this session, per crank. */
 const tempInvalidWritten = new Set<string>();
+
+/**
+ * ⚠️ E46: FORGET THE VERDICTS TAKEN ON A LOG THAT HAS SINCE GROWN BACKWARDS. restVerdicts and preTempJudged are kept
+ * for the session because a crank's log "cannot change" - true while the log only grows at its new end and shrinks
+ * at its old one. A pull can now add rows below what this device held (the one-time read of the 30-day window, a
+ * restore racing a screen), and a verdict taken on the hourly fallback before them would be kept over the raw rows
+ * now held: on 2026-12-02's rows it moved the inner band of Luke's health chart on a device that drew the screen
+ * before its first sync. Called by the pull with the oldest epoch it brought; every crank after it is judged again.
+ */
+export function forgetLogVerdictsFrom(deviceId: string, fromEpochS: number): void {
+  let dropped = false;
+  for (const m of [restVerdicts, preTempJudged] as Map<string, unknown>[]) {
+    for (const k of [...m.keys()]) {
+      const [dev, , epoch] = k.split(':');
+      if (dev === deviceId && Number(epoch) > fromEpochS) { m.delete(k); dropped = true; }
+    }
+  }
+  if (dropped) cacheGen++;
+}
 
 /** The detector name and version on the TEMP_INVALID rows markCrankContext writes. */
 export const TEMP_IMPLAUSIBLE_DETECTOR = 'markCrankContext';

@@ -537,7 +537,10 @@ describe('replaySohAtEachCrank mirrors fleetHealth.ts', () => {
       /markCrankContext\(device\.device_id,\s*await markFrozenTemps\(device\.device_id, all\), \{ timeline, deviceCranks \}\)/,
       /headlineWindow\(marked, nowS\)/,
       /ratedCca: battery\.rated_cca,/,
-      /computeSoh\(sohInput\)/,
+      // E46 D1: fleetHealth adds isWeakCrank's verdicts for the factor "Cranking voltage" only. They move no figure
+      // (crankingVoltageFactor.test.ts: soh, band, q and every other factor are identical), so the replay, which reads
+      // figures and never factors, still mirrors it without them.
+      /computeSoh\(\{ \.\.\.sohInput, crankVerdictOf \}\)/,
       /provisionalSoh\(sohInput, soh\)/,
     ];
     const orderB22 = [

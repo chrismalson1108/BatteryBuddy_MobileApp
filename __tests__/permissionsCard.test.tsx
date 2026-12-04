@@ -96,7 +96,9 @@ describe('the Permissions card', () => {
     expect(row(r, 'camera')).toMatchObject({ status: 'Allowed', button: null });
     const text = flat(r);
     expect(text).toContain('Connect to your monitor');
-    expect(text).toContain('Trip routes: record where each drive went');
+    // RE-PINNED by E46 QA defect 23 (A.2.4: "drive", never the retired "trip"). Was 'Trip routes: record where each drive went'.
+    expect(text).toContain('Routes: record where each drive went');
+    expect(text).not.toMatch(/\btrip\b/i);
     expect(text).toContain('Scan your battery label');
     expect(text).toContain('Battery alerts');
   });

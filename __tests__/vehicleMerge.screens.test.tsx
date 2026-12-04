@@ -205,6 +205,7 @@ describe('the start history', () => {
     const text = await render(React.createElement(R('../src/app/history/[id]')));
     expect(text).toContain('These 5 starts');
     expect(text).not.toContain('not plotted');
+    expect(text).not.toMatch(/(isn't|aren't) on the chart because/);   // E46 row 38b: the Glance wording, duplicated (C.0)
   });
 
   it('a start refused on the earlier board is counted as refused, not lost', async () => {
@@ -214,6 +215,8 @@ describe('the start history', () => {
     await c.show();
     const text = await render(React.createElement(R('../src/app/history/[id]')));
     expect(text).toContain('1 start is not plotted');
+    // The positive control for the absence pins above: the Glance line is there when a start is left off.
+    expect(text).toMatch(/1 start isn't on the chart because it couldn't be measured cleanly/);
     expect(text).toContain('the health figure refuses it');
     expect(text).toContain('5 recorded starts');
   });
@@ -241,7 +244,7 @@ describe('the start history', () => {
     expect(text.indexOf('dipped to 8.10 V')).toBeLessThan(text.indexOf('dipped to 8.40 V'));
   });
 
-  it('offers "Get graph" only on the live board, and a trace on one board does not mark the same seq on another', async () => {
+  it('offers "Download graph" only on the live board, and a trace on one board does not mark the same seq on another', async () => {
     const c = await mergedCar('hist0008');
     await DB.insertCranks(c.dev, { id: c.bid, startEpoch: null }, [crankAt(1, NOW - 20 * H, { vMin: 8.4 })] as any);
     await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 200 * H, { vMin: 8.1 }), crankAt(2, NOW - 201 * H, { vMin: 8.2 })] as any);
@@ -249,12 +252,14 @@ describe('the start history', () => {
     await c.show();
     const count = (t: string, w: string) => t.split(w).length - 1;
     const idle = flat(await mount(React.createElement(R('../src/app/history/[id]'))));
-    expect(count(idle, 'Graph')).toBe(1);
+    // E46 A.9 row 39: "Graph" -> "Start graph saved", "Get graph" -> "Download graph"; the old words are gone too.
+    expect(count(idle, 'Start graph saved')).toBe(1);
+    expect(count(idle, 'Download graph')).toBe(0);
     expect(count(idle, 'Get graph')).toBe(0);
     await c.show();
     fixtureStore.setState({ activeDeviceId: c.dev, connection: { ...fixtureStore.getState().connection, phase: 'ready' }, transport: {} } as any);
     const live = flat(await mount(React.createElement(R('../src/app/history/[id]'))));
-    expect(count(live, 'Get graph')).toBe(1);
+    expect(count(live, 'Download graph')).toBe(1);
   });
 
   it('fails closed when an earlier board\'s marks cannot be read: no chart, no R, as with the live board\'s', async () => {
@@ -327,6 +332,7 @@ describe('the start history', () => {
       const text = await render(React.createElement(R('../src/app/history/[id]')));
       expect(text).toContain('These 5 starts');
       expect(text).not.toContain('not plotted');
+      expect(text).not.toMatch(/(isn't|aren't) on the chart because/);   // E46 row 38b: the Glance wording, duplicated (C.0)
     });
   });
 });
@@ -679,7 +685,7 @@ describe('drives', () => {
     expect(seen[1]).toContain('3 drives');
     expect(seen[1]).toContain('Other car');
   });
-  it('dates the earlier board\'s caveat, so two lines under one name say which drives they cover', async () => {
+  it('each drive carries its own board\'s caveat, so two caveats under one name never need dating (E47)', async () => {
     const c = await mergedCar('trip0004', { oldZeroed: 1, oldAh: 80 });
     await DB.insertCranks(c.oldDev, { id: c.oldBid, startEpoch: null }, [crankAt(1, NOW - 100 * H, { tempC: 33 })] as any);
     await DB.insertSamples(c.oldDev, drive(NOW - 100 * H) as any);
@@ -688,8 +694,12 @@ describe('drives', () => {
     await c.show();
     const text = await render(React.createElement(R('../src/app/(tabs)/trips')));
     expect(text).not.toContain('(earlier monitor)');
-    expect(text).toMatch(/Car trip0004: Drives on /);
-    expect(text).toMatch(/Car trip0004: This monitor/);
+    // RE-PINNED by E47 (Chris, 2026-12-02: the amber "Amp-hours are approximate" card, "Can you also remove this"): the
+    // list-level card dated the earlier board's line ("Car trip0004: Drives on ..."). Each drive now has its own
+    // caveat under its Details, beside its own date, so neither board's caveat can be read as the other's.
+    expect(text).not.toContain('Amp-hours are approximate');
+    expect(text).not.toMatch(/Car trip0004: Drives on /);
+    expect(text.match(/About these numbers This monitor/g)).toHaveLength(2);
   });
   describe('a zeroed earlier board beside a live board that never was', () => {
     const setup = async (tag: string) => {

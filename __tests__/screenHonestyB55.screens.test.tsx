@@ -336,7 +336,8 @@ describe('round 6: 733a\'s newest settled rest (inside GROUND_TEST, at the froze
     const newerAgo = chargeAgoText(NOW - car.summary.lastRest.epochS);
     const priorAgo = chargeAgoText(NOW - car.summary.lastRest.prior.epochS);
     expect(text).toContain(`A newer rest, ${newerAgo}, gives no number: it is ${GT}, and its temperature was not a measurement.`);
-    expect(text).toMatch(new RegExp(`State of charge\\s+\\d+%\\s+last rest, ${priorAgo} · has been driven since`));
+    // E46 P1a (spec A.8.2: chargeWords first, then the age hint): the plain words sit between the number and its age.
+    expect(text).toMatch(new RegExp(`State of charge\\s+\\d+%\\s+(Well charged|Partly charged|Low - drive or charge it soon)\\s+last rest, ${priorAgo} · has been driven since`));
     expect(text).toContain(`withheld - ${GT}; the temperature was not measured either`);
     expect(text).toMatch(/To improve: [^]*Fix or replace the temperature sensor\./);
     expect(text).not.toMatch(/Implies\s+\d/);
@@ -364,7 +365,8 @@ describe('NEW-2: the trips list does not call a fault or a 0.00 V capture a star
     const text = await render(<Tr />);
     expect(text).toContain('1 start with no drive');
     expect(text).toContain('They are full crank measurements either way.');
-    expect(text).toContain('2 events that were not a start');
+    // E46 A.8.5: the foot row is "records that were not a start" everywhere (was "events that were not a start").
+    expect(text).toContain('2 records that were not a start');
     expect(text).toContain('not a start - the current sensor read current flowing into the battery, a fault in the monitor');
     expect(text).toContain('not a start - the voltage fell to 0.00 V, which no battery does');
     expect(text).not.toContain('3 starts with no drive');

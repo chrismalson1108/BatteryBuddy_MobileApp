@@ -53,6 +53,7 @@ import { LOG_GAP_S, TRUE_REST_S } from './restClock';
 import { emaAt, ocvEma } from './ocvEma';
 import { frozenRuns, ocvTempValid } from './frozenTemp';
 import { firmwareAtLeast } from './resetReason';
+import { SAMPLE_RETENTION_S } from './syncWindows';
 import {
   OCV_LOAD_MERGE_S, OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_SHUTDOWN_S, OCV_WINDOWS_MIN, boardSettledBranch,
 } from './ocvFit';
@@ -1439,7 +1440,8 @@ function buildRestsInner(a: {
         method: b.method, aligned: null, windowsAgree: null, boardFate: null,
       });
     }
-    const notes = ['The board\'s readings only - this phone holds no logged readings for this rest (they are kept for 14 days).'];
+    // E46: the retention, not a copy of it (it said 14 days after the log became 30).
+    const notes = [`The board's readings only - this phone holds no logged readings for this rest (they are kept for ${Math.round(SAMPLE_RETENTION_S / 86400)} days).`];
     for (const r of readings65) {
       if (r.todayVerdict?.kind === 'refused' && r.verdict && r.verdict.kind !== 'refused') {
         notes.push(`Today's firmware would not publish the board's ${clock(r.atS)} reading (${REFUSAL_TEXT[r.todayVerdict.why]}); `

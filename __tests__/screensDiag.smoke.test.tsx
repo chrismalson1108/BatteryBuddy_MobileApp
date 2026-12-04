@@ -74,6 +74,7 @@ import { ZERO_REFUSAL_HEAD, fmtLocalDateTimeExact, parseLocalDateTime } from '..
 import { seedSocFromOcv, stepSoc } from '../src/domain/socEstimation';
 import { phoneCountQualified } from '../src/domain/socCharge';
 import { displayRange, displayText } from '../src/domain/qualifier';
+import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
 
 const setParams = (p: Record<string, string>) => { require('expo-router').__params.current = p; };
 
@@ -107,6 +108,10 @@ async function render(el: React.ReactElement): Promise<{ tree: ReactTestRenderer
   const r = tree as ReactTestRenderer | null;
   if (r) mounted.add(r);
   await settle();
+  // E46 (spec A.8.12, C.8): the research forms sit under Diagnostics' closed "Research tools" row
+  // (diagnostics-research-toggle, which IS_TOGGLE matches), so every test reads the screen with it open. The closed
+  // default is pinned in e46P6Diagnostics.test.tsx.
+  if (r) { await openVehicleDisclosures(r); await settle(); }
   expect(r!.toJSON()).not.toBeNull();
   return { tree: r!, text: () => textOf(r!.toJSON()).replace(/\s+/g, ' ') };
 }
@@ -521,6 +526,9 @@ describe('Diagnostics (B4.3)', () => {
     const { tree, text } = await render(<Screen />);
     await press(tree, 'Other');
     await press(tree, 'Still open');
+    // E46 P7: the form names what an open change leaves out (DQ_POLICY), as the closed row does - never "everything".
+    expect(text()).toContain('Still open: current, charge and crank resistance from the start on are left out until you mark it ended.');
+    expect(text()).not.toContain('everything from the start on');
     await type(tree, 'setup-from', '2026-10-19 08:00');
     await press(tree, 'Record setup change');
     expect(text()).toContain('Say what changed');
@@ -709,6 +717,8 @@ describe('Commissioning (B4.3, SOH-9)', () => {
     await act(async () => { row.props.onPress(); });
     await press(tree, 'Next');
     expect(text()).toContain('The middle of group 94R');
+    // E46 (spec A.8.11): the rating standard is under the closed "More details" (commission-more-toggle).
+    await openVehicleDisclosures(tree); await settle();
     await press(tree, 'EN');
     await press(tree, 'Finish setup');
     const b = await DB.currentBattery(FIX.vehicleId);
@@ -749,6 +759,8 @@ describe('Commissioning (B4.3, SOH-9)', () => {
     await press(tree, 'Next');
     const field = tree.root.findAll((n) => n.props?.placeholder === '650' && typeof n.props?.onChangeText === 'function')[0];
     await act(async () => { field.props.onChangeText('640'); });
+    // E46 (spec A.8.11): "Read off the label / My own figure" is under the closed "More details" (commission-more-toggle).
+    await openVehicleDisclosures(tree); await settle();
     await press(tree, 'Read off the label');
     await press(tree, 'Finish setup');
     const b = await DB.currentBattery(FIX.vehicleId);

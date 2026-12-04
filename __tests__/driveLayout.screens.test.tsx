@@ -83,6 +83,7 @@ import { FIX, resetFixture, seedDatabase } from '../test-utils/storeFixture';
 import { openVehicleDisclosures, vehicleToggle } from '../test-utils/vehicleDisclosures';
 import { lightTheme } from '../src/ui/theme';
 import { Stat } from '../src/ui/components';
+import { ChartLegend } from '../src/ui/ChartFrame';
 import { driveNetWords, driveSummaryWords, type DriveNetVerdict } from '../src/ui/driveVerdict';
 import { whenLabel } from '../src/app/(tabs)/trips';
 import type { CrankEvent } from '../src/device/contract';
@@ -225,6 +226,27 @@ describe('E37: the drive screen, collapsed', () => {
     expect(r.root.findAll((n) => n.props?.testID === 'trip-caveat-toggle')).toHaveLength(0);
   });
 
+  it('E46 QA defect 3: at the largest text size each tile in the wrapping row is wide enough for its figure', async () => {
+    const { PixelRatio } = require('react-native');
+    const { statFigureWidth } = require('../src/ui/drive/summaryStats');
+    const spy = jest.spyOn(PixelRatio, 'getFontScale').mockReturnValue(3.1);
+    try {
+      const r = await mount(tGained);
+      const cell = (k: string) => StyleSheet.flatten(r.root.findAll((n) => n.props?.testID === `trip-summary-stat-${k}`
+        && (n.type as unknown) === 'View')[0].props.style);
+      const [d, du, st] = tiles(r);
+      expect(cell('distance').flexBasis).toBe(statFigureWidth({ prefix: d.prefix, value: d.value, unit: d.unit }, 3.1));
+      expect(cell('duration').flexBasis).toBe(statFigureWidth({ value: du.value, unit: du.unit }, 3.1));
+      expect(cell('starts').flexBasis).toBe(statFigureWidth({ value: st.value }, 3.1));
+      // A cell wraps rather than shrink below its basis, and never runs past the card.
+      for (const k of ['distance', 'duration', 'starts']) expect(cell(k)).toMatchObject({ flexGrow: 1, maxWidth: '100%', flexDirection: 'row' });
+      // The number is still there: the Distance tile keeps its prefix, figure and unit.
+      expect(d).toEqual({ label: 'Distance', prefix: 'about', value: expect.stringMatching(/^\d+\.\d$/), unit: 'mi', hint: undefined });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('Details is below the map, under a quiet header: the summary, the map, then the rows', async () => {
     const r = await mount(tGained);
     const text = flat(r);
@@ -249,8 +271,11 @@ describe('E37: the drive screen, collapsed', () => {
     const mapCard = r.root.findAll((n) => n.props?.testID === 'trip-map' && (n.type as unknown) === 'View')[0];
     const legend = mapCard.findAll((n) => n.props?.testID === 'trip-map-legend' && (n.type as unknown) === 'View')[0];
     expect(legend.findAll((n) => (n.type as unknown) === 'Text').map(hostText)).toEqual(['Alternator charging', 'Battery drawn down']);
-    const swatches = legend.findAll((n) => (n.type as unknown) === 'View' && StyleSheet.flatten(n.props.style)?.width === 14);
-    expect(swatches.map((n) => StyleSheet.flatten(n.props.style).backgroundColor)).toEqual([lightTheme.good, lightTheme.bad]);
+    // E46 A.5 / C.1.2 (P2): the hand-built swatches became the one ChartLegend; its items carry the direction colours
+    // (A.4.2), drawn as the route's own line.
+    const chartLegend = mapCard.findAllByType(ChartLegend)[0];
+    expect(chartLegend.props.items.map((i: any) => [i.kind, i.color, i.label])).toEqual([
+      ['line', lightTheme.good, 'Alternator charging'], ['line', lightTheme.bad, 'Battery drawn down']]);
     expect(flat(r)).not.toContain('location fixes · about');
     // The Distance tile is the caption's figure.
     await open(r, 'trip-route-toggle');
@@ -272,12 +297,14 @@ describe('E37: the drive screen, collapsed', () => {
     expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: '121 location fixes', color: lightTheme.textDim });
     expect(summaryOf(r, 'trip-ended-toggle').text).toMatch(/^Engine off /);
     expect(summaryOf(r, 'trip-electrical-toggle')).toEqual({ text: 'Alternator, average 14.10 V', color: lightTheme.textDim });
-    expect(summaryOf(r, 'trip-starts-toggle').text).toBe('No crank was recorded for this drive');
+    // RE-PINNED by E46 QA defect 15 (A.2.4: "start", never the retired "crank"). Was 'No crank was recorded for this drive'.
+    expect(summaryOf(r, 'trip-starts-toggle').text).toBe('No start was recorded for this drive');
   });
 
   it('a closed row still says the bad news: the alternator caution, in its colour', async () => {
     const r = await mount(tLow);
-    expect(summaryOf(r, 'trip-electrical-toggle')).toEqual({ text: expect.stringMatching(/^The alternator averaged below 13\.\d\d V$/), color: lightTheme.watch });
+    // E46 A.4.2 (P2): a closed row's warning summary is coloured text, so it is watchText (light watch is 2.49:1).
+    expect(summaryOf(r, 'trip-electrical-toggle')).toEqual({ text: expect.stringMatching(/^The alternator averaged below 13\.\d\d V$/), color: lightTheme.watchText });
     expect(flat(r)).not.toContain('That is low for a running engine');
   });
 
@@ -307,7 +334,7 @@ describe('E37: the drive screen, collapsed', () => {
   it('a location setting that cuts the route short is the Route row\'s closed summary, in the watch colour', async () => {
     Object.assign(require('expo-location').__perm, { bg: 'denied' });
     const r = await mount(tGained);
-    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location is set to "While Using"', color: lightTheme.watch });
+    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location is set to "While Using"', color: lightTheme.watchText });
     expect(flat(r)).not.toContain('so the route stops whenever the phone is locked');
     await open(r, 'trip-route-toggle');
     expect(flat(r)).toContain('Location is set to "While Using", so the route stops whenever the phone is locked. Allow "Always" for BatteryBuddy to record whole drives - tap here.');
@@ -336,7 +363,7 @@ describe('E37: the drive screen, collapsed', () => {
   it('E41: location never asked - the Route row says so, and offers to allow it, rather than calling it off', async () => {
     Object.assign(require('expo-location').__perm, { fg: 'undetermined', bg: 'undetermined' });
     const r = await mount(tGained);
-    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location not allowed yet', color: lightTheme.watch });
+    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location not allowed yet', color: lightTheme.watchText });
     await open(r, 'trip-route-toggle');
     expect(flat(r)).toContain('BatteryBuddy has not asked for location on this phone yet, so no route can be recorded. Tap here to allow it.');
   });
@@ -348,7 +375,7 @@ describe('E37: the drive screen, collapsed', () => {
     Location.requestForegroundPermissionsAsync.mockClear();
     Linking.openSettings.mockClear();
     const r = await mount(tGained);
-    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location is off for BatteryBuddy', color: lightTheme.watch });
+    expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: 'Location is off for BatteryBuddy', color: lightTheme.watchText });
     await open(r, 'trip-route-toggle');
     expect(flat(r)).toContain('Location is off for BatteryBuddy, so no route can be recorded. Allow it in Settings - tap here.');
     await act(async () => { routeControl(r).props.onPress(); });
@@ -359,24 +386,34 @@ describe('E37: the drive screen, collapsed', () => {
 
   it('a closed row still says the bad news: a partly recorded start, in the pill\'s colour', async () => {
     const r = await mount(tPartial);
-    expect(summaryOf(r, 'trip-started-toggle')).toEqual({ text: 'crank #13, partly recorded - no dip measured', color: lightTheme.watch });
-    expect(summaryOf(r, 'trip-starts-toggle')).toEqual({ text: '1 of 1 partly recorded', color: lightTheme.watch });
+    // RE-PINNED by E46 QA defect 15 (A.2.4: "start", never the retired "crank"). Was 'crank #13, partly recorded - no dip
+    // measured'; the colour and the refusal are unchanged.
+    expect(summaryOf(r, 'trip-started-toggle')).toEqual({ text: 'Start #13, partly recorded - no dip measured', color: lightTheme.watchText });
+    expect(flat(r)).not.toMatch(/crank #\d/);
+    expect(summaryOf(r, 'trip-starts-toggle')).toEqual({ text: '1 of 1 partly recorded', color: lightTheme.watchText });
     expect(tiles(r)[2]).toEqual({ label: 'Starts', prefix: undefined, value: '1', unit: undefined, hint: undefined });
     expect(flat(r)).toContain('1 start');
     expect(flat(r)).not.toContain('dipped to 11.38');
   });
 
-  it('a drive in an excluded window: "Charge not judged" on top, the window on its closed row, the refusal in full under it', async () => {
+  it('a drive in an excluded window: "Charge not judged" on top and on its closed row, the refusal in full under it', async () => {
     const r = await mount(tExcluded);
     // No direction and no figure on top: only that its charge is not judged, in the neutral colour.
     expect(summaryPills(r)).toEqual([{ label: 'Charge not judged on this drive', color: lightTheme.textDim }]);
     expect(summaryText(r)).not.toMatch(/gained|lost|gain or loss/);
     expect(flat(r)).not.toContain('This drive falls in a window excluded for current');
-    // Closed, its row names the window in the watch colour (the Trips tab's line).
-    expect(summaryOf(r, 'trip-charge-toggle')).toEqual({ text: 'In a window excluded for current (ground test) - not comparable', color: lightTheme.watch });
+    // RE-PINNED by E46 QA pass 2 (was: the closed row named the window in the watch colour, "In a window excluded for
+    // current (ground test) - not comparable"; Chris: "Can you just remove the warnings period"). Closed, the row says
+    // the Drives list's neutral phrase in the dim colour, and no window jargon.
+    expect(summaryOf(r, 'trip-charge-toggle')).toEqual({ text: 'Charge not judged on this drive', color: lightTheme.textDim });
+    expect(flat(r)).not.toContain('In a window excluded for current');
     await open(r, 'trip-charge-toggle');
     const text = flat(r);
+    // Opened, the reason in full - unchanged words, nothing dropped - as a plain caption, not an amber one.
     expect(text).toContain('This drive falls in a window excluded for current (ground test): its amps and amp-hours come from a different measurement setup and are not comparable with other drives.');
+    const reason = r.root.findAll((n) => n.props?.testID === 'trip-charge-excluded' && (n.type as unknown) === 'Text');
+    expect(reason).toHaveLength(1);
+    expect(StyleSheet.flatten(reason[0].props.style).color).not.toBe(lightTheme.watchText);
     expect(text).toContain('No direction is read off this drive: its current was measured under a different setup.');
   });
 
@@ -399,10 +436,12 @@ describe('E37: the drive screen, opened', () => {
     expect(text).toMatch(/Peak charge current 18 A ± \d+\.\d\d A/);
     const charge = r.root.findAll((n) => n.props?.testID === 'trip-charge' && (n.type as unknown) === 'View')[0];
     const net = charge.findAll((n) => (n.type as unknown) === 'Text' && /^\+\d+\.\d$/.test(hostText(n)))[0];
-    expect(StyleSheet.flatten(net.props.style).color).toBe(lightTheme.good);
+    // E46 A.4.2 / C.1.2 (P2): coloured text is the *Text shade (light-mode good is 2.32:1 on surface); the verdict
+    // still picks green.
+    expect(StyleSheet.flatten(net.props.style).color).toBe(lightTheme.goodText);
     // The words' sentence and the calibration caveat, beside the figures they explain.
     expect(text).toContain('The alternator replaced more than the drive used, which is what a healthy charging system does.');
-    expect(text).toMatch(/Amp-hours are approximate This monitor's current channel has never been zeroed.*either way/);
+    expect(text).toMatch(/About these numbers This monitor's current channel has never been zeroed.*either way/);   // E47: renamed from the amber "Amp-hours are approximate"
   });
 
   it('the caveat is a tap inside Charge in and out, closed until asked for', async () => {
@@ -410,7 +449,11 @@ describe('E37: the drive screen, opened', () => {
     await open(r, 'trip-charge-toggle');
     const caveat = vehicleToggle(r, 'trip-caveat-toggle');
     expect(caveat.props.accessibilityState.expanded).toBe(false);
-    expect(flat(r)).toContain('Amp-hours are approximate');
+    // E47: a plain "About these numbers" line, not the amber "Amp-hours are approximate".
+    expect(flat(r)).toContain('About these numbers');
+    expect(flat(r)).not.toContain('Amp-hours are approximate');
+    expect(caveat.props.color).not.toBe(lightTheme.watch);
+    expect(caveat.props.color).not.toBe(lightTheme.watchText);
     expect(flat(r)).not.toContain('either way');
     await act(async () => { caveat.props.onPress(); });
     expect(flat(r)).toMatch(/This monitor's current channel has never been zeroed.*either way/);
@@ -427,5 +470,30 @@ describe('E37: the drive screen, opened', () => {
     }
     await act(async () => { vehicleToggle(r, 'trip-current-toggle').props.onPress(); });
     expect(renders.n).toBe(before);
+  });
+});
+
+describe('E47: a drive still going says "so far" on every total the rest of it would add to', () => {
+  it('Distance, Duration, Starts, the route caption and the starts row: "so far"; the words "In progress", no card', async () => {
+    // A drive whose last reading is a minute old, with a start and a route: still going (domain/driveEnd.ts 'fresh').
+    const now = Math.floor(Date.now() / 1000);
+    const tOpen = now - 14 * 60;
+    const rows: Row[] = [];
+    for (let s = 0; s <= 13 * 60; s += 10) rows.push({ epochS: tOpen + s, volts: 14.1, amps: 18, tempC: working(22, s), soc: null });
+    await DB.insertSamples(FIX.deviceId, rows as any);
+    for (let i = 0; i <= 78; i++) await DB.recordLocation(FIX.deviceId, { epochS: tOpen + 10 * i, lat: 33.1 + i * 0.0004, lng: -96.8 + i * 0.0002 });
+    await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null }, [{ ...PARTIAL_13(tOpen - 5), seq: 14 }]);
+
+    const r = await mount(tOpen);
+    expect(tiles(r)).toEqual([
+      { label: 'Distance', prefix: 'about', value: expect.stringMatching(/^\d+\.\d$/), unit: 'mi', hint: 'so far' },
+      { label: 'Duration', prefix: undefined, value: '13', unit: 'min', hint: 'so far' },
+      { label: 'Starts', prefix: undefined, value: '1', unit: undefined, hint: 'so far' },
+    ]);
+    expect(summaryPills(r).map((p) => p.label)).toEqual(['In progress', 'Battery gained charge so far']);
+    expect(flat(r)).not.toContain('The rest of this drive is not here yet');
+    expect(vehicleToggle(r, 'trip-starts-toggle').findAll((n) => (n.type as unknown) === 'Text').map(hostText)).toContain('1 start so far');
+    await open(r, 'trip-route-toggle');
+    expect(flat(r)).toMatch(/79 location fixes · about \d+\.\d mi travelled so far\. The line/);
   });
 });

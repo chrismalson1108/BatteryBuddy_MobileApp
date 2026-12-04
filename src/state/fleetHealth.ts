@@ -30,6 +30,7 @@ import {
 import { boundaries, setupBoundaries, type DqAnnotation } from '../domain/dataQuality';
 import { firmwareTimeline, type FirmwareSpan } from '../domain/firmwareTimeline';
 import { findGroup } from '../domain/batteryCatalog';
+import { crankVerdict, type CrankVerdict } from '../domain/crankQuality';
 import { wearTrend, type WearTrend } from '../domain/wearTrend';
 import { preliminaryEol, type PreliminaryEol } from '../domain/eolPreliminary';
 import { historyAnchors, preCrankLogAnchors } from '../lib/crankAnchors';
@@ -38,6 +39,21 @@ import { backfillCaptureRevs, markCrankContext, markFrozenAnchors, markFrozenTem
 /** E45 (d): the end-of-life card's wording while health is on the learned basis. */
 export const EOL_WITHHELD_LEARNED = 'Not enough history on this battery yet: its health is measured against its own first starts '
   + 'after it was fitted, and where it stands against the replace line needs a longer record of this battery.';
+
+/** E46 (PR #149, question 2, Chris's delegation 2026-12-02): the health figure above is withheld (its range is wider than
+ *  the Rough bar, E12), so the end-of-life card gives no verdict either - its own rule, "must not give a verdict the
+ *  health figure above it withheld", which `soh.band` alone did not keep: a withheld figure still carries a band. */
+export const EOL_WITHHELD_HEALTH = 'No end-of-life estimate while the health figure above is withheld: its range is still too '
+  + 'wide to place this battery against the replace line.';
+
+/** Whether the end-of-life card may be computed beside this health figure, and if not, the reason it shows (or null
+ *  when the card simply has nothing yet). The learned basis has its own reason (E45 d). */
+export function eolGate(soh: Pick<SohResult, 'band' | 'basis' | 'q'> | null, onLearned: boolean): { compute: boolean; withheld: string | null } {
+  if (onLearned) return { compute: false, withheld: EOL_WITHHELD_LEARNED };
+  if (!soh || soh.band === 'unknown' || soh.basis === 'learned') return { compute: false, withheld: null };
+  if (soh.q?.tier === 'withheld') return { compute: false, withheld: EOL_WITHHELD_HEALTH };
+  return { compute: true, withheld: null };
+}
 
 export interface VehicleHealthArgs {
   vehicle: DB.VehicleRow;
@@ -112,12 +128,56 @@ export const POOLED_SEQ_STEP = 10_000_000;
 export function pooledSeq(seq: number, boardIndex: number): number {
   return seq < 0 ? seq - (boardIndex + 1) * POOLED_SEQ_STEP : seq + (boardIndex + 1) * POOLED_SEQ_STEP;
 }
-const pooledFromEarlier = new WeakSet<object>();
+const pooledFromEarlier = new WeakMap<object, { deviceId: string; seq: number }>();
 /** True for a start earlierBoardsMarked pooled in from a board merged into this vehicle. */
 export function isPooledFromEarlierBoard(c: object): boolean {
   return pooledFromEarlier.has(c);
 }
 const earlierMarked = new Map<string, { cranks: GradedCrank[]; anchors: RestedAnchor[] }>();
+
+/**
+ * crankVerdict's verdicts on the starts of a health figure's window, by board and seq, for the session. A verdict cannot
+ * change once the trace is on the phone (lib/weakVerdicts.ts), so each trace is read once; a start whose trace did not
+ * read back is not cached, and is asked again on the next refresh (a sync may bring it). The key also carries the
+ * start's time and flags, so if a different start is ever stored under the same seq (a board's rows deleted on the
+ * phone and pulled again), the old start's verdict is not reused for it.
+ */
+const verdictCache = new Map<string, CrankVerdict>();
+
+/**
+ * E46 D1: run `grade` (computeSoh) with the verdicts the factor "Cranking voltage" reads. The factor asks for every
+ * start of the headline window (the last 45 days, less no-starts and records that are not starts), not only the
+ * headline's, so the first pass answers from the cache and notes the starts it could not; their traces are read, and
+ * only if one of them gave a verdict is the figure graded again. The first refresh of a session reads up to one
+ * window of traces per vehicle; a warm refresh is one pass; a start with no trace costs one lookup, never a second
+ * pass.
+ */
+async function withCrankVerdicts<T>(
+  deviceId: string, grade: (verdictOf: (c: GradedCrank) => CrankVerdict | undefined) => T,
+): Promise<T> {
+  const keyOf = (c: GradedCrank) => {
+    const from = pooledFromEarlier.get(c);
+    const k = from ? { deviceId: from.deviceId, seq: from.seq } : { deviceId, seq: c.seq };
+    return { ...k, key: `${k.deviceId}:${k.seq}:${c.epochS ?? '-'}:${c.flags}` };
+  };
+  const missing = new Map<string, { deviceId: string; seq: number; crank: GradedCrank }>();
+  const first = grade((c) => {
+    const { key, ...k } = keyOf(c);
+    const v = verdictCache.get(key);
+    if (!v) missing.set(key, { ...k, crank: c });
+    return v;
+  });
+  let found = false;
+  for (const [key, m] of missing) {
+    let wave: Awaited<ReturnType<typeof DB.getWaveform>> = null;
+    try { wave = await DB.getWaveform(m.deviceId, m.seq); } catch { wave = null; }
+    if (!wave || !wave.length) continue;
+    const v = crankVerdict(m.crank, wave);
+    verdictCache.set(key, v);
+    if (v.weak != null) found = true;
+  }
+  return found ? grade((c) => verdictCache.get(keyOf(c).key)) : first;
+}
 
 /**
  * The starts and rested anchors of the boards merged into a vehicle, marked as the live board's are (Chris, 2026-11-05:
@@ -157,7 +217,7 @@ export async function earlierBoardsMarked(
     const current = (t: number | null | undefined) => fromS == null || (t != null && t >= fromS);
     for (const c of one.cranks.filter((x) => current(x.epochS))) {
       const pooled = { ...c, seq: pooledSeq(c.seq, i) };
-      pooledFromEarlier.add(pooled);
+      pooledFromEarlier.set(pooled, { deviceId: b.deviceId, seq: c.seq });
       cranks.push(pooled);
     }
     anchors.push(...one.anchors.filter((a) => current(a.epochS)));
@@ -254,7 +314,7 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
       // B4.4, provisional (D16 vs D51, OPEN_WORK E4): the alert input only.
       legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA,
     };
-    soh = computeSoh(sohInput);
+    soh = await withCrankVerdicts(device.device_id, (crankVerdictOf) => computeSoh({ ...sohInput, crankVerdictOf }));
     sohProvisional = provisionalSoh(sohInput, soh);
     const trendBoundaries = [...boundaries(await annotationsOf(device.device_id), device.device_id), ...(earlier?.boundaries ?? [])];
     wear = wearTrend(marked, {
@@ -263,7 +323,7 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
     });
     // ⚠️ ONLY BESIDE A HEADLINE. computeSoh fills resistance even when it refuses one (a single start, an unknown capture),
     // and this card must not give a verdict the health figure above it withheld.
-    eol = soh.band === 'unknown' || soh.basis === 'learned' ? null : preliminaryEol({
+    eol = !eolGate(soh, false).compute ? null : preliminaryEol({
       rNowOhm: soh.resistance, rRef: battery.baseline_resistance, ratedCca: battery.rated_cca, chemistry: chem, cranks: marked,
       anchors: crankAnchors, boundaries: [...setupBoundaries(await annotationsOf(device.device_id), device.device_id), ...(earlier?.setups ?? [])],
       band: soh.band,
@@ -273,7 +333,8 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
   }
   // E45 (d): a figure on the learned basis (headline or provisional) has no end-of-life card yet, and says why.
   const onLearned = soh?.basis === 'learned' || (learned != null && sohProvisional?.q?.caps.includes('learned-basis') === true);
-  const eolWithheld = onLearned ? EOL_WITHHELD_LEARNED : null;
-  if (onLearned) eol = null;
+  const gate = eolGate(soh ?? null, onLearned);
+  const eolWithheld = gate.withheld;
+  if (!gate.compute) eol = null;
   return { soh, sohProvisional, crankAnchors, wear, eol, eolWithheld, changeSinceStart, learnedReference: learned, chem, ocv, nowS };
 }

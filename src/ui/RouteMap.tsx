@@ -44,9 +44,11 @@ export interface RouteMapProps {
    */
   starts?: { lat: number; lng: number; label: string; kind?: 'start' | 'end' }[];
   height?: number;
+  /** What to say when there is nothing to draw, instead of "No location was recorded" (E48: a refused route). */
+  emptyText?: string;
 }
 
-export function RouteMap({ points, starts = [], height = 240 }: RouteMapProps) {
+export function RouteMap({ points, starts = [], height = 240, emptyText }: RouteMapProps) {
   const t = useTheme();
   const region = useMemo(() => boundsOf([...points, ...starts]), [points, starts]);
   const runs = useMemo(() => routeRuns(points), [points]);
@@ -65,8 +67,8 @@ export function RouteMap({ points, starts = [], height = 240 }: RouteMapProps) {
     return (
       <View style={{ padding: space.md, backgroundColor: t.surfaceAlt, borderRadius: radius.md }}>
         <Caption>
-          No location was recorded for this drive. The route comes from the phone's location, so a
-          bench test, or a drive taken without the phone, has none.
+          {emptyText ?? 'No location was recorded for this drive. The route comes from the phone\'s location, so a '
+            + 'bench test, or a drive taken without the phone, has none.'}
         </Caption>
       </View>
     );

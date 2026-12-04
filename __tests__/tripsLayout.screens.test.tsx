@@ -3,8 +3,10 @@
  * the information we want, but with a nice drop-down ... if someone wants to see more detail, then they certainly
  * can." What this pins:
  *   - collapsed: each drive shows when, how long, which car and one line in words. No amp-hour figure is on the
- *     simple view, so none is ever shown without its band. The refusal for a drive in a window excluded for current
- *     and the implausible-readings count stay on the simple view, never behind Details;
+ *     simple view, so none is ever shown without its band. A drive in a window excluded for current shows the
+ *     neutral "Charge not judged on this drive" (never a direction), with its refusal in full as the first line under
+ *     Details, in plain text (E46 QA defect 2: no warning on the list). The implausible-readings count stays on the
+ *     simple view;
  *   - the words and the net figure's colour come from one verdict (ui/driveVerdict.ts), so they never disagree, and
  *     they follow the printed number;
  *   - the starts with no drive and the events that were not a start are closed rows that still name their count;
@@ -140,23 +142,33 @@ describe('E30: the Trips tab, collapsed', () => {
     expect(text).not.toMatch(/\d Ah/);
     expect(text).not.toContain('±');
     expect(text).not.toContain('Alternator');
-    // The list's caveat is still named on the simple view.
-    expect(text).toContain('Amp-hours are approximate');
+    // RE-PINNED by E47 (Chris, 2026-12-02: "Can you also remove this"): no amber caveat card over the list. Each
+    // drive's caveat is under its own Details (the opened test below).
+    expect(text).not.toContain('Amp-hours are approximate');
+    expect(text).not.toContain('About these numbers');
+    // Every drive here has its engine-off row: no end label on any of them (domain/driveEnd.ts).
+    expect(text).not.toMatch(/at least|so far|In progress|Last reading/);
     // Four drives, four closed Details, each reachable by its testID.
     const toggles = r.root.findAll((n) => typeof n.type === 'string' && n.props?.testID === 'trips-drive-details-toggle');
     expect(toggles).toHaveLength(4);
     for (const tg of toggles) expect(tg.props.accessibilityState.expanded).toBe(false);
   });
 
-  it('the refusal and the implausible-readings count stay on the simple view; an excluded drive gets no direction in words', async () => {
+  it('the implausible-readings count stays on the simple view; an excluded drive gets no direction, in a neutral word, with no warning', async () => {
     const r = await mount();
     const text = flat(r);
-    expect(text).toContain('In a window excluded for current (ground test) - not comparable');
-    expect(text).toContain('1 implausible reading excluded');
-    // Four drives, three lines in words: the excluded one has its refusal instead.
+    // RE-PINNED by E46 QA defect 2 (Chris, 2026-12-02, of the drive screens: "Can you just remove the warnings
+    // period"; A.8.5: no warning on the list). The refusal was on the simple view in the watch colour; it is now the
+    // first line under that drive's Details (the opened test below), and the simple view still gives no direction.
+    expect(text).not.toContain('In a window excluded for current');
+    // E46 A.9 row 37a: "implausible readings excluded" is "{n} odd readings left out" on the list.
+    expect(text).toContain('1 odd reading left out');
+    expect(text).not.toContain('implausible reading');
+    // Four drives, four lines in words: the excluded one has the Drive screen's neutral phrase, never a direction.
     const pills = r.root.findAll((n) => typeof n.props?.label === 'string' && typeof n.props?.color === 'string'
       && /charge|gain or loss|judged/.test(n.props.label));
-    expect(pills.map((p) => p.props.label).sort()).toEqual(['Battery gained charge', 'Battery lost charge', 'No clear gain or loss']);
+    expect(pills.map((p) => p.props.label).sort()).toEqual(['Battery gained charge', 'Battery lost charge', 'Charge not judged on this drive', 'No clear gain or loss']);
+    expect(pills.find((p) => p.props.label === 'Charge not judged on this drive')!.props.color).toBe(lightTheme.textDim);
   });
 
   it('the words take the colour the figure takes: gained green, lost red, no direction dim', async () => {
@@ -192,9 +204,13 @@ describe('E30: the Trips tab, everything open', () => {
     expect(text.match(/Net charge [+-] ?\d+\.\d+ Ah (± \d+\.\d+ Ah|band open)/g)).toHaveLength(4);
     expect(text.match(/Alternator \d+\.\d\d V/g)).toHaveLength(4);
     expect(text.match(/Starts (\d+|—)/g)).toHaveLength(4);
-    // Still there with everything open: the refusal and the count.
+    // With everything open: the refusal (under its drive's Details, in plain text, above the figure) and the count.
     expect(text).toContain('In a window excluded for current (ground test) - not comparable');
-    expect(text).toContain('1 implausible reading excluded');
+    const refusal = r.root.findAll((n) => n.props?.testID === 'trips-drive-excluded' && (n.type as unknown) === 'Text');
+    expect(refusal).toHaveLength(1);
+    expect([lightTheme.watch, lightTheme.watchText]).not.toContain(StyleSheet.flatten(refusal[0].props.style).color);
+    expect(text).toMatch(/In a window excluded for current \(ground test\) - not comparable Net charge/);
+    expect(text).toContain('1 odd reading left out');   // E46 A.9 row 37a (was "1 implausible reading excluded")
     // Per card: the figure's colour is the line's colour (the excluded drive's figure is dim, as it always was).
     const cards = r.root.findAll((n) => n.props?.testID === 'trips-drive-details' && (n.type as unknown) === 'View');
     expect(cards).toHaveLength(4);
@@ -203,6 +219,12 @@ describe('E30: the Trips tab, everything open', () => {
       return StyleSheet.flatten(fig.props.style).color;
     }).sort();
     expect(shown).toEqual([lightTheme.bad, lightTheme.good, lightTheme.textDim, lightTheme.textDim].sort());
+    // E47: the calibration caveat that was the list's amber card is one tap into each drive's Details, in plain text.
+    expect(text.match(/About these numbers This monitor's current channel has never been zeroed/g)).toHaveLength(4);
+    expect(text).not.toContain('Amp-hours are approximate');
+    for (const c of r.root.findAll((n) => n.props?.testID === 'trips-drive-caveat-toggle' && typeof n.props?.color === 'string')) {
+      expect(c.props.color).not.toBe(lightTheme.watch);
+    }
   });
 });
 
@@ -240,5 +262,28 @@ describe('ui/driveVerdict: one verdict for the words and the colour', () => {
     expect(driveNetColor(lightTheme, 'lost')).toBe(lightTheme.bad);
     expect(driveNetWords('gained')).toBe('Battery gained charge');
     expect(driveNetWords('lost')).toBe('Battery lost charge');
+  });
+});
+
+describe('E47: a drive still going, on the list', () => {
+  it('its duration, battery words, net and starts read "so far"; a neutral "In progress"; its end line, no card', async () => {
+    // Last here: it adds a fifth drive. Its last reading is a minute old, so it is still going (domain/driveEnd.ts).
+    const now = Math.floor(Date.now() / 1000);
+    const tOpen = now - 14 * 60;
+    const rows: Row[] = [];
+    for (let s = 0; s <= 13 * 60; s += 10) rows.push({ epochS: tOpen + s, volts: 14.1, amps: 18, tempC: working(22, s), soc: null });
+    await DB.insertSamples(FIX.deviceId, rows as any);
+    const r = await mount();
+    const card = () => r.root.findAll((n) => n.props?.testID === 'trips-drive-details-toggle' && typeof n.props?.onPress === 'function')[0];
+    const text = flat(r);
+    expect(text).toContain('13 min so far');
+    expect(text).toMatch(/In progress .*Battery gained charge so far/);
+    expect(text).not.toContain('The rest of this drive is not here yet');
+    await act(async () => { card().props.onPress(); });
+    await settle();
+    const details = flat(r);
+    expect(details).toMatch(/Net charge so far \+ ?\d+\.\d+ Ah/);
+    expect(details).toMatch(/Starts so far —/);
+    expect(details).toMatch(/In progress · last reading [^.]+\. Open the drive for why\./);
   });
 });

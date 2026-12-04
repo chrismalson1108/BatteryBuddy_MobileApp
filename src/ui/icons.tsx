@@ -14,8 +14,10 @@
  */
 
 import React from 'react';
-import type { ColorValue } from 'react-native';
+import { View, type ColorValue } from 'react-native';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
+
+import type { Tone } from './theme';
 
 export interface IconProps {
   // ⚠️ ColorValue, NOT string. react-navigation hands tabBarIcon a ColorValue,
@@ -112,3 +114,91 @@ export function LockIcon({ color, size = 16, active }: IconProps) {
     </Svg>
   );
 }
+
+/* ------------------------------------------------------------------ status glyphs (E46 spec A.4.4) */
+
+/**
+ * The status glyphs. ⚠️ A GLYPH NEVER CARRIES MEANING ALONE: it always sits beside a word, and it is hidden from
+ * VoiceOver (the word is read). It encodes CERTAINTY as well as tone: the octagon is a firm "act" verdict (R3, R4), the
+ * triangle "check" in either the watch or the bad tone (R5-R11), so StatusLine and Notice take the glyph explicitly
+ * and GLYPH_FOR_TONE is only a default for callers with no rule.
+ *
+ * SVG, not SF Symbols: react-native-svg renders the same in Jest, the simulator and the device, and expo-symbols has
+ * never been called from JS in the shipped binary (its v57 API is beta).
+ */
+export type GlyphName = 'check' | 'triangle' | 'octagon' | 'hourglass' | 'clock' | 'info';
+
+export function Glyph({ name, color, size = 18, testID }: { name: GlyphName; color: string; size?: number; testID?: string }) {
+  const sw = 2;
+  const common = { stroke: color, strokeWidth: sw, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, fill: 'none' };
+  let body: React.ReactNode;
+  switch (name) {
+    case 'check':
+      body = (
+        <>
+          {/* A filled disc under its own outline: no second colour, so it needs no on-colour token. */}
+          <Circle cx={12} cy={12} r={9.2} {...common} fill={color} fillOpacity={0.18} />
+          <Path d="M7.8 12.3l2.9 2.9 5.5-5.9" {...common} />
+        </>
+      );
+      break;
+    case 'triangle':
+      body = (
+        <>
+          <Path d="M12 3.2 21.4 19.6a.9.9 0 0 1-.8 1.4H3.4a.9.9 0 0 1-.8-1.4Z" {...common} />
+          <Path d="M12 9.4v5" {...common} />
+          <Circle cx={12} cy={17.6} r={1.15} fill={color} />
+        </>
+      );
+      break;
+    case 'octagon':
+      body = (
+        <>
+          <Path d="M8.3 2.8h7.4l5.5 5.5v7.4l-5.5 5.5H8.3l-5.5-5.5V8.3Z" {...common} />
+          <Path d="M12 7.4v5.6" {...common} />
+          <Circle cx={12} cy={16.4} r={1.15} fill={color} />
+        </>
+      );
+      break;
+    case 'hourglass':
+      body = (
+        <>
+          <Path d="M6.5 3h11M6.5 21h11" {...common} />
+          <Path d="M7.5 3c0 4.5 4.5 6 4.5 9s-4.5 4.5-4.5 9M16.5 3c0 4.5-4.5 6-4.5 9s4.5 4.5 4.5 9" {...common} />
+        </>
+      );
+      break;
+    case 'clock':
+      body = (
+        <>
+          <Circle cx={12} cy={12} r={9.2} {...common} />
+          <Path d="M12 7v5.3l3.4 2.1" {...common} />
+        </>
+      );
+      break;
+    default:
+      body = (
+        <>
+          <Circle cx={12} cy={12} r={9.2} {...common} />
+          <Path d="M12 11v5.6" {...common} />
+          <Circle cx={12} cy={7.7} r={1.15} fill={color} />
+        </>
+      );
+  }
+  return (
+    <View
+      testID={testID}
+      accessible={false}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={{ width: size, height: size }}
+    >
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">{body}</Svg>
+    </View>
+  );
+}
+
+/** A DEFAULT only (A.4.4): good check, watch triangle, bad octagon, neutral hourglass. */
+export const GLYPH_FOR_TONE: Readonly<Record<Tone, GlyphName>> = Object.freeze({
+  good: 'check', watch: 'triangle', bad: 'octagon', neutral: 'hourglass',
+});

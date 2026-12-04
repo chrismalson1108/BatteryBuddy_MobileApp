@@ -143,22 +143,25 @@ describe('a held route, decided by the board\'s own log', () => {
 });
 
 describe('R-A1 review: nothing live is final, and a verdict follows its evidence', () => {
+  // E48: the route is the whole drive here. The hint still decides nothing; what releases it is the board's log AND
+  // this phone's route matching the engine run (judgeHeldRoute) - a two-minute stub of a 27-minute run no longer
+  // does on the log's word alone (e48RouteAttribution.test.ts).
   it('a hold closed with the live "left without the car" hint, whose board log shows the engine: released, the hint in the diary only', async () => {
     const { DB, holds } = load(null);
     await seedCorolla(DB);
     const id = holds.holdIdOf(COROLLA, REAL[0] * 1000);
-    for (const [e, lat, lng] of fixesIn([REAL[0], REAL[0] + 120])) await DB.recordHeldLocation(id, COROLLA, { epochS: e, lat, lng });
-    await DB.closeRouteHold(id, REAL[0] + 130, holds.liveHint('left without the car? the board said its engine was not running while the phone drove'));
+    for (const [e, lat, lng] of fixesIn(REAL)) await DB.recordHeldLocation(id, COROLLA, { epochS: e, lat, lng, accuracyM: 5 });
+    await DB.closeRouteHold(id, REAL[1] + 10, holds.liveHint('left without the car? the board said its engine was not running while the phone drove'));
     await DB.insertSamples(COROLLA, logIn(REAL[0] - 1800, REAL[1] + 1800));
     expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['car']);
-    expect((await DB.listLocations(COROLLA, REAL[0], REAL[0] + 120)).length).toBe(fixesIn([REAL[0], REAL[0] + 120]).length);
+    expect((await DB.listLocations(COROLLA, REAL[0], REAL[1])).length).toBe(fixesIn(REAL).length);
   });
 
   it('stale-clock rows over a real drive: its crank record keeps it pending (never "not the car\'s"); a CLOCK_SHIFTED annotation then makes it the car\'s', async () => {
     const { DB, holds } = load(null);
     await seedCorolla(DB);
     const night = (fx as any).corollaNight_20261119.log as number[][];
-    const { engineRuns } = require('../src/domain/routeAttribution') as typeof import('../src/domain/routeAttribution');
+    const { engineRuns, prepareEvidence } = require('../src/domain/routeAttribution') as typeof import('../src/domain/routeAttribution');
     const run = engineRuns(night.map(([e, v, a]) => ({ epoch_s: e, volts: v, amps: a })))
       .find((r) => r.fromS >= Date.UTC(2026, 10, 19, 21, 50) / 1000)!;
     // The reviewer's synthetic on the real 21:56Z drive: boot 10 min before, stamped 40 min behind until SetTime.
@@ -166,18 +169,25 @@ describe('R-A1 review: nothing live is final, and a verdict follows its evidence
     const stale = night.filter(([e]) => e < B - P || e >= B)
       .map(([e, v, a]) => ({ epochS: e >= B && e < C ? e - OFF : e, volts: v, amps: a, tempC: 20, soc: null }));
     await DB.insertSamples(COROLLA, stale);
-    const id = holds.holdIdOf(COROLLA, run.fromS * 1000);
-    for (let t = run.fromS; t <= run.toS; t += 30) await DB.recordHeldLocation(id, COROLLA, { epochS: t, lat: 33, lng: -96.6 });
+    const shiftAnn = {
+      id: `${COROLLA}:CLOCK_SHIFTED:${B - OFF}`, device_id: COROLLA, kind: 'CLOCK_SHIFTED' as const, from_s: B - OFF, to_s: C - OFF - 1,
+      source: 'detector' as const, detector: 'detectClock', detector_version: 1, params: { offset_s: OFF }, note: null,
+      retracted_at: null, created_at: NOW_S, updated_at: NOW_S,
+    };
+    // E48: a held route is released only as the drive's own - driving (330 m every 30 s) from a minute after the
+    // engine run's start, as the re-timed log will show it, to its end.
+    const retimed = prepareEvidence(stale.map((r) => ({ epoch_s: r.epochS, volts: r.volts, amps: r.amps })), [], [shiftAnn], COROLLA)
+      .runs.find((r) => Math.abs(r.toS - run.toS) <= 60)!;
+    const id = holds.holdIdOf(COROLLA, (retimed.fromS + 60) * 1000);
+    for (let t = retimed.fromS + 60; t <= retimed.toS; t += 30) {
+      await DB.recordHeldLocation(id, COROLLA, { epochS: t, lat: 33 + (t - retimed.fromS) / 30 * 0.003, lng: -96.6, accuracyM: 5 });
+    }
     await DB.closeRouteHold(id, run.toS + 300);
     // R-FINAL: the drive's own start (crank_events, 21:56Z) is in the window, so the stale rows that look parked
     // there cannot make it "not the car's" - it waits.
     expect(await holds.resolveRouteHolds(COROLLA)).toEqual([]);
     expect((await DB.getRouteHold(id))!.verdict).toBe('pending');
-    await DB.upsertAnnotation({
-      id: `${COROLLA}:CLOCK_SHIFTED:${B - OFF}`, device_id: COROLLA, kind: 'CLOCK_SHIFTED', from_s: B - OFF, to_s: C - OFF - 1,
-      source: 'detector', detector: 'detectClock', detector_version: 1, params: { offset_s: OFF }, note: null,
-      retracted_at: null, created_at: NOW_S, updated_at: NOW_S,
-    });
+    await DB.upsertAnnotation(shiftAnn);
     expect((await holds.resolveRouteHolds(COROLLA)).map((d) => d.verdict)).toEqual(['car']);
     expect((await DB.getRouteHold(id))!.verdict).toBe('car');
     expect((await DB.listLocations(COROLLA, run.fromS, run.toS)).length).toBeGreaterThan(20);
@@ -289,12 +299,15 @@ describe('fixes already stored: the cloud\'s ghosts, or a phone on an older buil
     expect(readme).toContain(`${fixesIn(GHOST).length} stored fixes in 1 session are left out as not this car's`);
   });
 
-  it('a phone that cannot read the board\'s context keeps showing what it stored (never a blank on a read error)', async () => {
+  it('a phone that cannot read the board\'s context shows no route and says the read failed (E48 review: never another car\'s)', async () => {
+    // Before E48 this showed every stored fix - the ghost session too, another car's route. A route refusal is now an
+    // annotation, so a read error would draw exactly what the refusals hide; "No route recorded" is the honest failure.
     const { DB, holds } = load(null);
     await stored(DB);
     jest.spyOn(DB, 'listRollups').mockRejectedValueOnce(new Error('disk'));
-    const shown = await holds.attributedLocations(COROLLA, 0, 2e9);
-    expect(shown.fixes.length).toBe(fixesIn(GHOST).length + fixesIn(REAL).length);
+    expect(await holds.attributedLocations(COROLLA, 0, 2e9)).toEqual({ fixes: [], excluded: [], failed: true });
+    // The next read, which succeeds, shows the car's.
+    expect((await holds.attributedLocations(COROLLA, 0, 2e9)).fixes.length).toBe(fixesIn(REAL).length);
   });
 });
 

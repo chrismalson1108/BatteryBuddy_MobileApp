@@ -193,9 +193,12 @@ describe('the vehicle screen', () => {
     // Closed first: the section row's summary is what shows without opening anything.
     const closed = await mount(<V />, false);
     const row = closed.root.findAll((n) => n.props?.title === 'Last start' && 'summary' in n.props)[0];
-    expect(row.props.summary).toMatch(/Partly recorded$/);
+    // E46 P1a (spec A.8.2 "Last start"): the summary LEADS with the verdict word, then the date; still no dip. Its colour
+    // is the verdict's text shade (spec A.4.2: coloured text uses the *Text token of the same verdict).
+    expect(row.props.summary).toMatch(/^Partly recorded( · |$)/);
     expect(row.props.summary).not.toContain('11.38');
-    expect(row.props.summaryColor).toBe(lightTheme.watch);
+    expect(row.props.summary).not.toContain('dipped to');
+    expect(row.props.summaryColor).toBe(lightTheme.watchText);
 
     const r = await mount(<V />);
     const text = flat(r);
@@ -257,9 +260,10 @@ describe('the crank screen', () => {
     expect(pillsIn(headerCard(r), 'No start')).toEqual([]);
     expect(text).not.toContain('The waveform has not been downloaded yet');
     // The recorded figures stay, each marked: never read as the start's rest, dip or draw.
+    // E46 A.4.2 (P2): a figure's colour is coloured text, so the amber is watchText (light watch is 2.49:1 on surface).
     for (const label of ['Rest, before', 'Lowest', 'Sag', 'Peak draw', 'At the dip']) {
       const s = statOf(r, label);
-      expect([label, s.hint, s.color]).toEqual([label, 'not this start\'s - partly recorded', lightTheme.watch]);
+      expect([label, s.hint, s.color]).toEqual([label, 'not this start\'s - partly recorded', lightTheme.watchText]);
     }
     expect(statOf(r, 'Lowest').value).toBe('11.380');
     expect(text).toMatch(/Lowest 11\.380 V not this start's - partly recorded/);
@@ -275,8 +279,10 @@ describe('the crank screen', () => {
     expect(text).not.toContain('therefore the resistance — is softer than usual');
     expect(text).toContain('Not a health measurement: The monitor missed part of this event');
     // Its timings are what it recorded, not the start's; the "lowest point before the trigger" story is not told.
+    // RE-PINNED (E46 QA-D): the story's plain words; e46QaFixesD.test.tsx shows them on a whole record.
     expect(text).toContain('these are the times of what it did record');
-    expect(text).not.toContain('before the recorder triggered');
+    expect(text).not.toContain('before the monitor recognised the start');
+    expect(r.root.findAll((n) => n.props?.testID === 'crank-before-trigger')).toHaveLength(0);
   });
 
   it('control, #13\'s numbers and trace at class 4: the sustained and held-above values do appear', async () => {

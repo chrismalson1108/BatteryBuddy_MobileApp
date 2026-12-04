@@ -58,12 +58,18 @@ export const SQL_FIND_LIVE = `
  * resolves everything about it, so calling this for a vehicle whose monitor is
  * out of range would silently clear every warning it had raised.
  */
-export function sqlResolveMissing(kindCount: number): string {
+export function sqlResolveMissing(kindCount: number, evaluatedCount = 0): string {
   const inList = kindCount
     ? ` AND kind NOT IN (${Array.from({ length: kindCount }, () => '?').join(',')})`
     : '';
+  // ⚠️ E46: AND ONLY KINDS THE CALLER EVALUATES. Parameters after the still-firing kinds: the evaluated kinds. With
+  // none (evaluatedCount 0) the statement is the old one, which closes kinds this build has never heard of - a JS 80
+  // phone closed JS 81's agm_undercharge that way (domain/alertKinds.ts).
+  const scoped = evaluatedCount
+    ? ` AND kind IN (${Array.from({ length: evaluatedCount }, () => '?').join(',')})`
+    : '';
   return `UPDATE alerts SET resolved_at = ?
-           WHERE vehicle_id IS ? AND resolved_at IS NULL${inList}`;
+           WHERE vehicle_id IS ? AND resolved_at IS NULL${inList}${scoped}`;
 }
 
 /**

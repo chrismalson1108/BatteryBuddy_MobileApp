@@ -499,7 +499,8 @@ describe('My Vehicles and the vehicle screen show the same charge in every state
     const { f, fig, vehicle, list } = await both(hh, vid, 'Withheld car');
     expect(f.lastRest?.excluded).toMatch(/ground test/);
     expect([fig.kind, fig.pct]).toEqual(['none', null]);
-    expect(vehicle).toMatchObject({ text: '—', fraction: null, hint: 'withheld' });
+    expect(vehicle).toMatchObject({ text: '—', fraction: null, hint: 'No number yet' });
+    // E46 A.9 row 12a: both screens word it from ui/statusWords, so the strict check is back: the same in every field.
     expect(list).toEqual(vehicle);
   });
 
@@ -556,14 +557,16 @@ describe('My Vehicles and the vehicle screen show the same charge in every state
     for (let s = NOW - H; s <= NOW - 600; s += 60) rows.push({ epochS: s, volts: 0.003, amps: 0, tempC: tempAt(s), soc: null });
     await hh.DB.insertSamples(BOARD, rows as any);
     const { vehicle, list } = await both(hh, vid, 'Bench car');
-    expect(vehicle).toMatchObject({ text: '—', hint: 'no battery connected' });
+    expect(vehicle).toMatchObject({ text: '—', hint: 'No battery connected' });
+    // E46 A.9 row 12a: both screens word it from ui/statusWords, so the strict check is back: the same in every field.
     expect(list).toEqual(vehicle);
   });
 
   test('nothing measured yet', async () => {
     const { h: hh, vid } = await car('New car');
     const { vehicle, list } = await both(hh, vid, 'New car');
-    expect(vehicle).toMatchObject({ text: '—', hint: 'no reading yet' });
+    expect(vehicle).toMatchObject({ text: '—', hint: 'No reading yet' });
+    // E46 A.9 row 12a: both screens word it from ui/statusWords, so the strict check is back: the same in every field.
     expect(list).toEqual(vehicle);
   });
 
@@ -580,7 +583,8 @@ describe('My Vehicles and the vehicle screen show the same charge in every state
     await hh.DB.upsertDevice({ device_id: BOARD, vehicle_id: other, transport: 'ble' });
     const { f, vehicle, list } = await both(hh, vid, 'Left car');
     expect(f.movedBoard).toBeTruthy();
-    expect(vehicle).toMatchObject({ text: '—', hint: 'monitor moved' });
+    expect(vehicle).toMatchObject({ text: '—', hint: 'Monitor moved to another vehicle' });
+    // E46 A.9 row 12a: both screens word it from ui/statusWords, so the strict check is back: the same in every field.
     expect(list).toEqual(vehicle);
   });
 });
