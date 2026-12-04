@@ -389,8 +389,9 @@ export const TrendPlot = React.memo(function TrendPlot({ geo, stroke }: { geo: T
           <SvgText x={padL + 4} y={padT + 2 + 2 + 0.8 * lt.fs} fontSize={lt.fontSize} fill={t.textDim}>{winText}</SvgText>
         </>
       ) : null}
-      {band ? <Path d={band} fill={stroke} opacity={0.14} /> : null}
-      {inner ? <Path d={inner} fill={stroke} opacity={0.22} /> : null}
+      {/* The theme's shading opacities: dark mode needs a stronger one to be seen at all (theme.ts chartRibbon). */}
+      {band ? <Path d={band} fill={stroke} opacity={t.chartRibbon} /> : null}
+      {inner ? <Path d={inner} fill={stroke} opacity={t.chartRibbonInner} /> : null}
       {data.length ? <Path d={line} stroke={stroke} strokeWidth={2} fill="none" strokeLinejoin="round" strokeLinecap="round" /> : null}
       {lone.map((d, i) => <Circle key={`l${i}`} cx={x(d.t)} cy={y(d.v)} r={1.8} fill={stroke} />)}
       {inMarks.map((m, i) => (

@@ -83,6 +83,15 @@ export const lightTheme = {
   chartSeries2: '#D55181',
   /** = text: resting-reading dots (filled = high confidence, ring = lower). */
   chartRest: brand.black,
+  /**
+   * The opacity of a chart's shading of chartSeries over surface: `chartRibbon` the charge chart's "how far the monitor's
+   * estimate may be off", `chartRibbonInner` the health chart's scatter. ⚠️ DARK MODE NEEDS ITS OWN: the light values on
+   * #1C2026 left the State of charge uncertainty nearly invisible (E46 QA defect 21), and that shading is the visible
+   * form of the unzeroed current drift, so it must be seen. Both keep the data line at 3:1 or more over the shading
+   * (e46QaFixesA.test.tsx).
+   */
+  chartRibbon: 0.14,
+  chartRibbonInner: 0.22,
   onAccent: brand.black,
   onWatch: brand.black,
   dangerFill: '#D93025',
@@ -125,6 +134,8 @@ export const darkTheme = {
   chartSeries: '#3987E5',
   chartSeries2: '#D55181',
   chartRest: '#F2F5F9',
+  chartRibbon: 0.26,
+  chartRibbonInner: 0.28,
   onAccent: brand.black,
   onWatch: brand.black,
   dangerFill: '#D93025',

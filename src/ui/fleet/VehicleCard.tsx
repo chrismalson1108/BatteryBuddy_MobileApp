@@ -353,8 +353,11 @@ export function VehicleCard({ summary, onPress, nowS, alerts, alertsCheckedAtS, 
     <View style={{ marginTop: space.md, alignSelf: 'flex-start' }}><Pill testID="fleet-card-health-pill" label={m.pill} color={m.verdictColor} /></View>
   ) : null;
 
+  // The grid card's footer sits at the bottom ('auto'), so closed cards in a row end level (A.8.1 "Equal heights").
+  // ⚠️ NOT ON THE WIDE CARD: it has no neighbour to line up with, and 'auto' left a tall blank between the status and
+  // "Updated" beside the dials (E46 QA defect 11). There it follows the status, as the A.8.1 wireframe draws it.
   const footer = (
-    <View style={{ marginTop: 'auto', paddingHorizontal: pad, paddingBottom: pad }}>
+    <View style={{ marginTop: wide ? 0 : 'auto', paddingHorizontal: pad, paddingBottom: pad }}>
       <View style={{ paddingTop: space.md }}>
         <Caption testID="fleet-card-updated">{m.updatedText}</Caption>
         {m.stale ? <Caption testID="fleet-card-stale" style={{ marginTop: 2, color: t.watchText }}>{m.stale}</Caption> : null}
@@ -385,8 +388,12 @@ export function VehicleCard({ summary, onPress, nowS, alerts, alertsCheckedAtS, 
   return (
     <Card style={{ padding: 0, overflow: 'hidden', flex: 1 }} testID="fleet-card">
       <View style={{ flexDirection: 'row', flex: 1 }}>
-        {/* A verdict is carried by a full-height edge bar as well as colour, so it survives greyscale. No verdict, no bar. */}
-        {m.verdict !== 'Unknown' ? <View testID="fleet-card-edge" style={{ width: 5, backgroundColor: m.verdictColor }} /> : null}
+        {/* A verdict is carried by a full-height edge bar as well as colour, so it survives greyscale. No verdict, no bar.
+            ⚠️ OVER THE CARD'S LEFT PADDING, NOT BESIDE IT: in the row it pushed a card with a verdict 5 pt to the right of
+            one without, so Luke's name and figures did not line up with the Corolla's (E46 QA defect 12). */}
+        {m.verdict !== 'Unknown' ? (
+          <View testID="fleet-card-edge" style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 5, zIndex: 1, backgroundColor: m.verdictColor }} />
+        ) : null}
         {wide ? (
           // A.8.1: the hero's composition. Left: name, year/make/model, status and footer. Right: the two gauges with
           // their words, the pill, and the chevron at the trailing edge.
