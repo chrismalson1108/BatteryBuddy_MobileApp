@@ -19,7 +19,7 @@ section Z for the current state.
 
 ---
 
-## E49. Asked for by Chris, 2026-12-03 (about 11:30 CST): rename a vehicle in the app. QUEUED, after E46
+## E49. Asked for by Chris, 2026-12-03 (about 11:30 CST): rename a vehicle in the app. BUILT on the release branch (QA fix round A), NOT PUBLISHED
 
 "When youre done with everything, can you add the ability to change the name of a vehicle in the mobile app"
 
@@ -29,12 +29,17 @@ section Z for the current state.
 - On the release branch, P5's half is built. Nothing opens it: the vehicle screen's Edit still goes to the battery step.
 - The rename writes `vehicles.updated_at`, so the sync carries it. The data-parity fix and the 12-02 server rules (created_at only earlier; archived_at kept) are in place, so a rename cannot disturb the restored dates.
 
-**To do after E46's QA:**
-- add "Edit vehicle details" to Manage;
-- test that a rename reaches My Vehicles, the vehicle screen and the next push;
-- look at it on the simulator.
+**Built (2026-12-03, `e46/qa-fixes-a`, in `batch/js-build-82`):**
+- Manage this vehicle has an "Edit vehicle details" row (`vehicle-edit-details`). It opens `/commission` with `step: 'vehicle'`: an "Edit vehicle" sheet pre-filled with name, make, model and year.
+- `__tests__/e49RenameVehicle.test.tsx`: the row opens the sheet, and a rename reaches My Vehicles, the vehicle screen and the next push.
+- Seen on the iPhone 17 simulator (QA pass 2): the row, and the pre-filled sheet.
 
-## E48. Found by E47's investigation, 2026-12-02: another car's route filed under the Corolla. IN PROGRESS
+## E48. Found by E47's investigation, 2026-12-02: another car's route filed under the Corolla. BUILT on the release branch, NOT PUBLISHED; two older wrong routes need Chris
+
+**Built (`e48/route-attribution`, merged into `batch/js-build-82`):**
+- `judgeHeldRoute` (`src/domain/routeAttribution.ts`): a held route is filed under a car only with positive evidence that this phone was in it. Otherwise it stays off the car, and the Drive says "No route recorded for this drive".
+- A refused route is remembered as a `ROUTE_NOT_THIS_CAR` annotation that stores hashes, never positions. Phone database step v27, the release's only new step.
+- **Needs Chris:** hiding the two older wrong routes (one drive on each car, from before this rule) needs two database rows. They would also hide some of those cars' own points on those drives.
 
 **What happened:** on 12-02, Chris's phone had the Corolla's parking-spot geofence armed. It left in a DIFFERENT car at 19:50Z, drove west, and stood still from 20:16. Its held route (`1c8f5733ce4a:1796241001`, 19:50:01-20:22:01, `driven_while_linked=false engine_heard=false`) was released as the Corolla's at 20:43:23 (`trip.route_kept`), because the Corolla's board log showed the engine running in that window.
 
@@ -46,7 +51,7 @@ That rule is E45 A1's "a geofence route is held until the board's own log shows 
 - A held route is released as a car's only with positive evidence that the phone was in that car. Consider: its timing matching the engine run, its motion matching the board's, no other phone linked to the board during the drive, or the phone hearing the board.
 - Today's mis-filed fixes stop showing on the Corolla, without deleting any row.
 
-## E47. Asked for by Chris, 2026-12-02 (14:28 CST): the Drive screen's false "The rest of this drive is not here yet". IN PROGRESS
+## E47. Asked for by Chris, 2026-12-02 (14:28 CST): the Drive screen's false "The rest of this drive is not here yet". BUILT (PR #153), in the release branch, NOT PUBLISHED
 
 "When you're done with everything, can you fix this rest of the driver is not here? I see the entire drive. Fix this for all and make sure if the drive is there it's not showing this false warning"
 
@@ -84,7 +89,33 @@ His screenshot: Silverback Corolla, today 2:06 PM, about 6.4 mi, 13 min, 1 start
 - adversarial review;
 - ship in the E46 batch.
 
-## E46. Asked for by Chris, 2026-12-02: iPad and iPad Pro support, a consumer-grade UI/UX for the Senior Design Expo (Dec 10), and iPad data matching the phone. IN PROGRESS
+## E46. Asked for by Chris, 2026-12-02: iPad and iPad Pro support, a consumer-grade UI/UX for the Senior Design Expo (Dec 10), and iPad data matching the phone. BUILT AND QA'D, NOT PUBLISHED (blocked on the repository decision)
+
+**State, 2026-12-03 evening (supersedes "Build progress" and "Needs Chris" below):**
+- **Release branch `batch/js-build-82`, local head 4affc31, NOT pushed** (the repository is public, see Needs Chris). JS_BUILD 82. It holds:
+  - PR #149 (data parity), F0, F1, P1a, P1b, P2, P3, P4, P5, P6, P7, D1, E47, E48 and E49;
+  - QA fix rounds A to D.
+- **Gate at 4affc31 (round D):** 349 suites, 6,712 tests passed, none failed. Fingerprint 1bacf11d, TestFlight build 11's runtime, so this is an OTA.
+- **Simulator QA:** three passes on real data, with the cloud address blanked: iPhone 17 (light, dark, largest text), iPad Pro 13" and iPad Pro 11". After round D, the iPad Pro 13" was checked again: My Vehicles, the vehicle screen with both charts under the dials and above the fold, and an engine start.
+- **Round D (`e46/qa-fixes-d`):**
+  - The engine start's "Total recorded", "Raw samples" and "Trace resolution" move under "How this was measured". The lowest-point-before-the-trigger caption is now in plain words.
+  - My Vehicles counts this device's live frame as a reading, as the vehicle screen does (`syncHealth.liveReadingS`), so a streaming car no longer says "No recent readings".
+- **Needs Chris:**
+  1. **The GitHub repository is public**, and holds real data: two GPS fixtures, and board ids in about 35 test fixtures. Make it private? This blocks every push, the OTA and TestFlight build 12.
+  2. Scrub that data from the history too (a force-push rewrite)?
+  3. Hide E48's two older wrong routes?
+  4. Should a good health figure turn grey when the data is over a day old? Today it stays green under a grey "No recent readings" status.
+  5. Trim repeated words? For example, "Healthy" under the dial and again as a pill, and "Early estimate" twice.
+  6. Keep or veto P7's new-battery wording? It replaces "Plan to replace this battery" on a battery under about 60 days old.
+  7. Keep or veto two dropped strings: "No password - there is nothing for this app to store or leak." and "Nearby monitors".
+  8. Keep or veto P5: a failed connection's raw error sits under a closed "Details" for everyone, not only in Developer Mode.
+- **After his go:**
+  - push the branches and update the PRs;
+  - publish JS 82 with `bb-ota`, and merge its record PR at once;
+  - TestFlight build 12, recording the new runtime in its own commit;
+  - retake the expo screenshots;
+  - give Chris the safe iPad reinstall steps;
+  - delete the local real-data folders.
 
 "Can you update the mobile app to work on iPad? and iPad Pro the big one? Should utilize the screen. Show the graphs nicely. We are now going to work on entire UI/UX for the senior design expo. The mobile app should be looking and working like a finalized finished product. Also fix issue with iPad data not being the exact same as the mobile app data. Idk why that is. Keep in mind this app is for a consumer so should be super easy to use. You can hide the super in depth info as you best believe. Like also on the iPad when I click on a vehicle, I don't see the handy graphs right below it. ... Follow the best UI/UX design rules and make this app ready to be presented."
 
