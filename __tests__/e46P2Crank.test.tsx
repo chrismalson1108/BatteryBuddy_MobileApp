@@ -278,6 +278,11 @@ describe('the engine-start screen', () => {
     expect(opened).toContain('R = ΔV / ΔI');
     expect(opened).not.toContain(NO_PAIR_FORMULA_CAPTION);
     expect(opened).toContain('mean while cranking');
+    // E46 QA defect 18: the lowest point is not judged, so it takes no verdict colour; the judged figure, Sustained, does.
+    const stat = (label: string) => r.root.findAll((n) => n.props?.label === label && 'value' in n.props)[0].props;
+    const { lightTheme } = require('../src/ui/theme');
+    expect(stat('Lowest').color).toBeUndefined();
+    expect(stat('Sustained').color).toBe(lightTheme.goodText);
   });
 
   it('a v1-shaped start: no "same instant" anywhere on the screen, opened, and the firmware caption under the formula box', async () => {
@@ -291,6 +296,9 @@ describe('the engine-start screen', () => {
     const text = flat(r);
     expect(text).toContain('R = ΔV / ΔI');
     expect(text).toContain(NO_PAIR_FORMULA_CAPTION);
+    // E46 QA defect 18: no phase timing, no verdict from crankVerdict - neither tile takes a verdict colour.
+    const stat = (label: string) => r.root.findAll((n) => n.props?.label === label && 'value' in n.props)[0].props;
+    expect([stat('Lowest').color, stat('Sustained').color]).toEqual([undefined, undefined]);
     expect(text).not.toMatch(/same instant/i);
     expect(text).not.toContain('942 A at the same');
     const p = chartProps(r);
@@ -370,9 +378,16 @@ describe('the engine-start screen', () => {
     await withWindow(1032, 1376, async () => {
       const r = await mount(`${FIX.deviceId}:2`);
       expect(r.root.findAll((n) => typeof n.type === 'string' && n.props?.testID === 'crank-columns')).toHaveLength(1);
-      for (const id of ['crank-measured-toggle', 'crank-voltage-toggle', 'crank-current-toggle', 'crank-timing-toggle']) {
+      for (const id of ['crank-voltage-toggle', 'crank-current-toggle', 'crank-timing-toggle']) {
         expect([id, vehicleToggle(r, id)?.props.accessibilityState.expanded]).toEqual([id, true]);
       }
+      // RE-PINNED by E46 QA defect 8 (was: crank-measured-toggle open at expanded, as A.8.3 had it): "How this was
+      // measured" is closed at every width, so the default view carries no Vmin / ADC / CDR jargon. It is one tap away.
+      expect(vehicleToggle(r, 'crank-measured-toggle').props.accessibilityState.expanded).toBe(false);
+      expect(flat(r)).not.toContain('R = ΔV / ΔI');
+      await act(async () => { vehicleToggle(r, 'crank-measured-toggle').props.onPress(); });
+      await settle();
+      expect(flat(r)).toContain('R = ΔV / ΔI');
       const L = layoutFor(1032, 1376);
       expect(chartProps(r).width).toBe(L.innerWidth('detail'));
       expect(chartProps(r).panelHeights).toEqual({ voltage: 260, current: 170, gap: 8 });

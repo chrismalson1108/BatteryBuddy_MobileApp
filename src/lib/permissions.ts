@@ -55,7 +55,7 @@ export interface PermissionSnapshot {
 /** What each permission is for, in the Settings card's words. */
 export const PERMISSION_INFO: Record<PermissionKey, { title: string; purpose: string }> = {
   bluetooth: { title: 'Bluetooth', purpose: 'Connect to your monitor' },
-  location: { title: 'Location', purpose: 'Trip routes: record where each drive went' },
+  location: { title: 'Location', purpose: 'Routes: record where each drive went' },
   notifications: { title: 'Notifications', purpose: 'Battery alerts' },
   camera: { title: 'Camera', purpose: 'Scan your battery label' },
 };

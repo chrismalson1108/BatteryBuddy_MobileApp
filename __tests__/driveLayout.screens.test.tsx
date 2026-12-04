@@ -226,6 +226,27 @@ describe('E37: the drive screen, collapsed', () => {
     expect(r.root.findAll((n) => n.props?.testID === 'trip-caveat-toggle')).toHaveLength(0);
   });
 
+  it('E46 QA defect 3: at the largest text size each tile in the wrapping row is wide enough for its figure', async () => {
+    const { PixelRatio } = require('react-native');
+    const { statFigureWidth } = require('../src/ui/drive/summaryStats');
+    const spy = jest.spyOn(PixelRatio, 'getFontScale').mockReturnValue(3.1);
+    try {
+      const r = await mount(tGained);
+      const cell = (k: string) => StyleSheet.flatten(r.root.findAll((n) => n.props?.testID === `trip-summary-stat-${k}`
+        && (n.type as unknown) === 'View')[0].props.style);
+      const [d, du, st] = tiles(r);
+      expect(cell('distance').flexBasis).toBe(statFigureWidth({ prefix: d.prefix, value: d.value, unit: d.unit }, 3.1));
+      expect(cell('duration').flexBasis).toBe(statFigureWidth({ value: du.value, unit: du.unit }, 3.1));
+      expect(cell('starts').flexBasis).toBe(statFigureWidth({ value: st.value }, 3.1));
+      // A cell wraps rather than shrink below its basis, and never runs past the card.
+      for (const k of ['distance', 'duration', 'starts']) expect(cell(k)).toMatchObject({ flexGrow: 1, maxWidth: '100%', flexDirection: 'row' });
+      // The number is still there: the Distance tile keeps its prefix, figure and unit.
+      expect(d).toEqual({ label: 'Distance', prefix: 'about', value: expect.stringMatching(/^\d+\.\d$/), unit: 'mi', hint: undefined });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('Details is below the map, under a quiet header: the summary, the map, then the rows', async () => {
     const r = await mount(tGained);
     const text = flat(r);
@@ -276,7 +297,8 @@ describe('E37: the drive screen, collapsed', () => {
     expect(summaryOf(r, 'trip-route-toggle')).toEqual({ text: '121 location fixes', color: lightTheme.textDim });
     expect(summaryOf(r, 'trip-ended-toggle').text).toMatch(/^Engine off /);
     expect(summaryOf(r, 'trip-electrical-toggle')).toEqual({ text: 'Alternator, average 14.10 V', color: lightTheme.textDim });
-    expect(summaryOf(r, 'trip-starts-toggle').text).toBe('No crank was recorded for this drive');
+    // RE-PINNED by E46 QA defect 15 (A.2.4: "start", never the retired "crank"). Was 'No crank was recorded for this drive'.
+    expect(summaryOf(r, 'trip-starts-toggle').text).toBe('No start was recorded for this drive');
   });
 
   it('a closed row still says the bad news: the alternator caution, in its colour', async () => {
@@ -364,7 +386,10 @@ describe('E37: the drive screen, collapsed', () => {
 
   it('a closed row still says the bad news: a partly recorded start, in the pill\'s colour', async () => {
     const r = await mount(tPartial);
-    expect(summaryOf(r, 'trip-started-toggle')).toEqual({ text: 'crank #13, partly recorded - no dip measured', color: lightTheme.watchText });
+    // RE-PINNED by E46 QA defect 15 (A.2.4: "start", never the retired "crank"). Was 'crank #13, partly recorded - no dip
+    // measured'; the colour and the refusal are unchanged.
+    expect(summaryOf(r, 'trip-started-toggle')).toEqual({ text: 'Start #13, partly recorded - no dip measured', color: lightTheme.watchText });
+    expect(flat(r)).not.toMatch(/crank #\d/);
     expect(summaryOf(r, 'trip-starts-toggle')).toEqual({ text: '1 of 1 partly recorded', color: lightTheme.watchText });
     expect(tiles(r)[2]).toEqual({ label: 'Starts', prefix: undefined, value: '1', unit: undefined, hint: undefined });
     expect(flat(r)).toContain('1 start');

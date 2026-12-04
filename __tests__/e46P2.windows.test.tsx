@@ -217,6 +217,13 @@ describe('the size-class layouts', () => {
         expect(flat(r)).toMatch(/\d+ starts? (isn't|aren't) on the chart because (it|they) couldn't be measured cleanly\. Open one to see why\./);
         expect(flat(r)).toContain('Lower is better. Cold weather and long rests raise it too; wear shows as a rise that lasts for months.');
         expect(flat(r)).toContain(`${FIX.vehicleName} · `);
+        // E46 QA defect 20: the name keeps the case it was typed in; only the count is set in capitals.
+        const head = r.root.findAll((n) => n.props?.testID === 'history-list-header' && (n.type as unknown) === 'Text')[0];
+        const { StyleSheet } = require('react-native');
+        expect(StyleSheet.flatten(head.props.style).textTransform).toBeUndefined();
+        const count = head.findAll((n) => (n.type as unknown) === 'Text' && n !== head)[0];
+        expect(StyleSheet.flatten(count.props.style).textTransform).toBe('uppercase');
+        expect(flat(r)).toMatch(new RegExp(`${FIX.vehicleName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} · \\d+ recorded starts`));
       });
     }
   });
@@ -230,6 +237,10 @@ describe('the size-class layouts', () => {
     act(() => { row = TestRenderer.create(list.props.renderItem({ item, index: 0 })); });
     const pills = row.root.findAllByType(Pill).map((p) => p.props.label);
     expect(pills[0]).toBe('Normal');
+    // E46 QA defect 9: the temperature and its unit never part across a line ("· 19 / °C"): a no-break space joins them.
+    const rowText = JSON.stringify(row.toJSON());
+    expect(rowText).toMatch(/· -?\d+\u00a0°C/);
+    expect(rowText).not.toMatch(/\d °C/);
     act(() => { row.unmount(); });
     expect(require('expo-router').__nav.setOptions).toHaveBeenCalledWith({ title: 'Engine starts' });
   });

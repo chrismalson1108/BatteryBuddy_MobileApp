@@ -445,6 +445,10 @@ const GONE: readonly Gone[] = [
   { was: 'Nothing found. Check that the monitor has power and is within a few metres.', why: 'A.8.10 (it names the one-device rule)', now: /^No monitors found\. Turn the ignition on once/ },
   { was: 'Skip — enter details myself', why: 'A.8.11', now: 'Enter details myself' },
   { was: 'Add capacity, brand and more', why: 'A.8.11', now: 'More details' },
+  // --- the E46 visual QA pass (2026-12-03 report) ---
+  { was: 'No crank was recorded for this drive', why: 'A.2.4 ("crank" retired; QA defect 15)', now: 'No start was recorded for this drive' },
+  { was: 'no crank recorded', why: 'A.2.4 ("crank" retired; QA defect 15)', now: 'No start recorded' },
+  { was: 'Trip routes: record where each drive went', why: 'A.2.4 ("trip" retired; QA defect 23)', now: 'Routes: record where each drive went' },
 ];
 
 /**

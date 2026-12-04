@@ -34,6 +34,29 @@ export const sameInstantText = (s: SameInstant) => `${s.volts.toFixed(2)} V · $
 /** "Judged here: average {avgV} V" - the mean isWeakCrank judged, over the window it judged. */
 export const judgedText = (avgV: number) => `Judged here: average ${avgV.toFixed(2)} V`;
 export const INRUSH_TEXT = 'Starter kicking in (not judged)';
+
+/** Where INRUSH_TEXT may break: "Starter kicking in" / "(not judged)", never "Starter kicking" / "in (not judged)". */
+export const INRUSH_CHUNKS = ['Starter', 'kicking in', '(not judged)'] as const;
+
+/**
+ * Chunks joined by spaces into the fewest lines (at most `maxLines`) each no wider than `room`, or null when they
+ * cannot fit that way. Greedy: each line takes as many chunks as fit.
+ */
+export function wrapLabel(chunks: readonly string[], room: number, charW: number, maxLines = 3): string[] | null {
+  const words = chunks;
+  const lines: string[] = [];
+  let cur = '';
+  for (const word of words) {
+    const next = cur ? `${cur} ${word}` : word;
+    if (labelW(next, charW) <= room) { cur = next; continue; }
+    if (!cur) return null;              // one word wider than the room
+    lines.push(cur);
+    cur = word;
+    if (labelW(cur, charW) > room) return null;
+  }
+  if (cur) lines.push(cur);
+  return lines.length <= maxLines ? lines : null;
+}
 export const CRANK_VOLTAGE_TITLE = 'Voltage, V';
 export const CRANK_CURRENT_TITLE = 'Current drawn, A';
 
@@ -90,7 +113,13 @@ interface CrankGeometry {
   x: (ms: number) => number;
   vTop: number; vPlotTop: number; vPlotBottom: number; yV: (v: number) => number; vTicks: number[]; vLabel: (v: number) => string;
   cTop: number; cPlotTop: number; cPlotBottom: number; yC: (drawn: number) => number; cTicks: number[];
-  judgedRowY: number; inrushRowY: number | null;
+  judgedRowY: number;
+  /**
+   * The "Starter kicking in (not judged)" label: `beside` - its lines end just left of the dashed inrush mark, the
+   * first in the bar's own row, so it reads as the mark's label and never sits under the judged bar (E46 QA defect 4);
+   * `below` - the last resort when even three lines do not fit left of the mark, on its own row from the mark.
+   */
+  inrush: { mode: 'beside' | 'below'; lines: string[]; firstRowY: number } | null;
   xLabels: XLabel[];
   floorV: number | null;
   judged: Judged | null;
@@ -132,19 +161,24 @@ function crankGeometry(
   const x = (ms: number) => padL + ((ms - tA) / span) * w;
 
   const ok = (j: Judged | null) => j != null && [j.fromMs, j.toMs, j.avgV].every(Number.isFinite) && j.toMs > j.fromMs;
+  const vTop0 = 0;
   const jd = ok(judged) ? judged : null;
-  // The header of the voltage panel: its title; then, when something was judged, the bracket; then, if it does not
-  // fit beside the bracket, the "Starter kicking in" label on a row of its own.
+  // The header of the voltage panel: its title; then, when something was judged, the bracket in its own row, with the
+  // "Starter kicking in" label ending just left of its dashed mark - wrapped onto the rows under it when one line does
+  // not fit. The header rows are above the plot, so the label may use the y-label gutter (from x = 2).
+  // ⚠️ NEVER UNDER THE JUDGED BAR when it can be helped (E46 QA defect 4): started at the mark and run rightward, the
+  // label sat under the grey bar and read as the bar's caption - "not judged" under "Judged here".
   const rowH = lt.rowH;
   let headerRows = 1;
-  let inrushRow: 1 | 2 | null = null;
+  let inrush: CrankGeometry['inrush'] = null;
   if (jd) {
     headerRows = 2;
-    const roomLeft = x(Math.max(tA, jd.fromMs - INRUSH_MS)) - 4 - padL;
-    if (labelW(INRUSH_TEXT, lt.charW) <= roomLeft) inrushRow = 1;
-    else { inrushRow = 2; headerRows = 3; }
+    const roomLeft = x(Math.max(tA, jd.fromMs - INRUSH_MS)) - 3 - 2;
+    const lines = wrapLabel(INRUSH_CHUNKS, roomLeft, lt.charW);
+    if (lines) { inrush = { mode: 'beside', lines, firstRowY: vTop0 + rowH }; headerRows = 1 + lines.length; }
+    else { inrush = { mode: 'below', lines: [INRUSH_TEXT], firstRowY: vTop0 + 2 * rowH }; headerRows = 3; }
   }
-  const vTop = 0;
+  const vTop = vTop0;
   const vPlotTop = vTop + headerRows * rowH + 4;
   const vPlotBottom = vTop + panels.voltage;
   const cTop = vPlotBottom + panels.gap;
@@ -169,7 +203,7 @@ function crankGeometry(
     points, width, height, ax, lt, padL, w, tA, tB, x,
     vTop, vPlotTop, vPlotBottom, yV, vTicks: vT.ticks, vLabel,
     cTop, cPlotTop, cPlotBottom, yC, cTicks: cT.ticks,
-    judgedRowY: vTop + rowH, inrushRowY: inrushRow == null ? null : vTop + inrushRow * rowH,
+    judgedRowY: vTop + rowH, inrush,
     xLabels, floorV: floor, judged: jd, sameInstant: si, lowest,
   };
 }
@@ -216,12 +250,15 @@ const CrankStackedPlot = React.memo(function CrankStackedPlot({ geo }: { geo: Cr
           fill={t.text} textAnchor={anchorStart ? 'start' : 'end'}>{label}</SvgText>
         {/* The first INRUSH_MS after the lowest point: not judged (crankQuality.ts:1-25). */}
         <Line x1={inrushX0} y1={rowMid} x2={inrushX1} y2={rowMid} stroke={t.textDim} strokeWidth={1} strokeDasharray="2 2" />
-        {geo.inrushRowY != null ? (
-          geo.inrushRowY === rowTop
-            ? <SvgText testID="crank-inrush-label" x={inrushX0 - 3} y={rowText(rowTop)} fontSize={lt.fontSize} fill={t.textDim} textAnchor="end">{INRUSH_TEXT}</SvgText>
-            : <SvgText testID="crank-inrush-label" x={Math.min(inrushX0, Math.max(padL, right - labelW(INRUSH_TEXT, lt.charW)))} y={rowText(geo.inrushRowY)}
+        {geo.inrush?.mode === 'beside'
+          ? geo.inrush.lines.map((line, i) => (
+            <SvgText key={`inrush${i}`} testID="crank-inrush-label" x={inrushX0 - 3} y={rowText(geo.inrush!.firstRowY + i * lt.rowH)}
+              fontSize={lt.fontSize} fill={t.textDim} textAnchor="end">{line}</SvgText>
+          ))
+          : geo.inrush?.mode === 'below'
+            ? <SvgText testID="crank-inrush-label" x={Math.min(inrushX0, Math.max(padL, right - labelW(INRUSH_TEXT, lt.charW)))} y={rowText(geo.inrush.firstRowY)}
               fontSize={lt.fontSize} fill={t.textDim}>{INRUSH_TEXT}</SvgText>
-        ) : null}
+            : null}
       </>
     );
   }

@@ -8,6 +8,7 @@ import {
   MarkerLines, axisText, chartFontScale, labelText, markerLayout, markersOnAxis, nearestByX, placeXLabels, readoutReserve,
   selectedWhen, type AxisText, type ChartMarker, type LabelText, type XLabel,
 } from './charts';
+import { stepDecimals } from './CrankStackedChart';
 import { dateTicksFor } from './format';
 import { useLayout } from './layout';
 import { type as T, useTheme } from './theme';
@@ -43,14 +44,44 @@ export function resistanceHeader(legacy: boolean, fs: number): { unitY: number; 
   return { unitY, padT: Math.ceil(unitY + fs + 2 - 0.35 * fs) };
 }
 
+/**
+ * The y axis at a round step (E46 QA defect 17: the ticks were lo, mid and hi of the data - "3.93 / 4.87 / 5.81", which
+ * look like readings and are not). The axis is widened to the step's multiples around the data, with at most `maxTicks`
+ * ticks, so every label is a round number and every point and whisker stays inside it. Steps 1, 2, 2.5 or 5 x 10^k.
+ */
+export function resistanceAxis(lo: number, hi: number, maxTicks = 4): { lo: number; hi: number; ticks: number[]; decimals: number } {
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return { lo: 0, hi: 1, ticks: [0, 1], decimals: 0 };
+  if (hi <= lo) { const c = lo; lo = c - 0.05; hi = c + 0.05; }
+  const raw = (hi - lo) / Math.max(1, maxTicks - 1);
+  let mag = 10 ** Math.floor(Math.log10(raw));
+  for (;;) {
+    for (const m of [1, 2, 2.5, 5]) {
+      const step = m * mag;
+      const a = Math.floor(lo / step + 1e-9);
+      const b = Math.ceil(hi / step - 1e-9);
+      if (b - a + 1 <= maxTicks) {
+        const ticks: number[] = [];
+        for (let k = a; k <= b; k++) ticks.push(Number((k * step).toFixed(6)));
+        return { lo: ticks[0], hi: ticks[ticks.length - 1], ticks, decimals: stepDecimals(step) };
+      }
+    }
+    mag *= 10;
+  }
+}
+
+/** The label on a dashed line where the monitor's crank capture changed (the line breaks there; About says why). */
+export const CAPTURE_CHANGE_LABEL = 'Recording changed';
+
 type Kept = ResistanceChartPoint & { breakBefore: boolean };
 
 interface ResistanceGeometry {
   pts: Kept[]; width: number; height: number;
   ax: AxisText; lt: LabelText; head: { unitY: number; padT: number };
-  ticks: number[]; padL: number; padT: number; w: number; h: number; t0: number; t1: number;
+  ticks: number[]; tickLabel: (v: number) => string; padL: number; padT: number; w: number; h: number; t0: number; t1: number;
   x: (t: number) => number; y: (v: number) => number;
   shownMarkers: ChartMarker[]; layout: ReturnType<typeof markerLayout>; breaks: Kept[]; xLabels: XLabel[] | null;
+  /** The battery markers' share of `layout` (drawn by MarkerLines), and the capture-change labels' (drawn faint). */
+  batteryLayout: ReturnType<typeof markerLayout>; breakLabels: ReturnType<typeof markerLayout>['placed'];
 }
 
 /** The resistance chart's scales and layout, or null with fewer than two drawable starts. Pure; memoised by the chart. */
@@ -69,12 +100,12 @@ function resistanceGeometry(
       ...p, breakBefore: i > 0 && (p.breakBefore || kept[i - 1].segment !== p.segment || kept[i - 1].batteryId !== p.batteryId),
     }));
   if (pts.length < 2) return null;
-  const lo = Math.min(...pts.map((p) => p.v - p.whisker));
-  const hi = Math.max(...pts.map((p) => p.v + p.whisker));
+  const axis = resistanceAxis(Math.min(...pts.map((p) => p.v - p.whisker)), Math.max(...pts.map((p) => p.v + p.whisker)));
+  const { lo, hi, ticks } = axis;
   const range = hi - lo || 1;
-  const ticks = [lo, (lo + hi) / 2, hi];
-  // Today's gutters with no axisFont; with one, the left gutter follows the longest tick label ("5.88").
-  const ax = axisText(axisFont, { padL: 36, padB: 20, tickDy: 3.5, xLabelInset: 5 }, Math.max(...ticks.map((v) => v.toFixed(2).length)), chartFontScale(fontScale));
+  const tickLabel = (v: number) => v.toFixed(axis.decimals);
+  // Today's gutters with no axisFont; with one, the left gutter follows the longest tick label ("5.5").
+  const ax = axisText(axisFont, { padL: 36, padB: 20, tickDy: 3.5, xLabelInset: 5 }, Math.max(...ticks.map((v) => tickLabel(v).length)), chartFontScale(fontScale));
   const lt = labelText(labelFont, chartFontScale(fontScale));
   const head = resistanceHeader(ax.legacy, ax.fs);
   const padL = ax.padL, padR = 8, padB = ax.padB;
@@ -84,23 +115,34 @@ function resistanceGeometry(
   const t1 = Math.max(...pts.map((p) => p.t), ...shownMarkers.map((m) => m.t));
   const span = t1 - t0 || 1;
   const x = (tt: number) => padL + ((tt - t0) / span) * w;
+  // The dashed capture-change lines; a battery change has its own labelled marker instead.
+  const breaks = pts.filter((p, i) => p.breakBefore && !(i > 0 && pts[i - 1].batteryId !== p.batteryId));
+  // E46 QA defect 17: each capture change is labelled too, in the same band as the battery markers, so no dashed line
+  // is unexplained. Breaks a few points apart (two in one evening) share one label.
+  const breakMarks: ChartMarker[] = [];
+  for (const p of breaks) {
+    const last = breakMarks[breakMarks.length - 1];
+    if (last && Math.abs(x(p.t) - x(last.t)) < 8) continue;
+    breakMarks.push({ t: p.t, label: CAPTURE_CHANGE_LABEL });
+  }
   // The markers' labels get a band of their own above the plot (review S5), under the unit.
-  const layout = markerLayout(shownMarkers, x, padL, padL + w, lt.charW);
+  const layout = markerLayout([...shownMarkers, ...breakMarks], x, padL, padL + w, lt.charW);
+  const isBreak = (m: ChartMarker) => breakMarks.includes(m);
+  const batteryLayout = { placed: layout.placed.filter((q) => !isBreak(q.m)), rows: layout.rows };
+  const breakLabels = layout.placed.filter((q) => isBreak(q.m));
   const padT = head.padT + layout.rows * lt.rowH;
   const h = height - padT - padB;
   const y = (v: number) => padT + h - ((v - lo) / range) * h;
-  // The dashed capture-change lines; a battery change has its own labelled marker instead.
-  const breaks = pts.filter((p, i) => p.breakBefore && !(i > 0 && pts[i - 1].batteryId !== p.batteryId));
   const xLabels = dateTicks === 'auto'
     ? placeXLabels(dateTicksFor(t0, t1, w, minTickSpacing).map((k) => ({ x: x(k.t), label: k.label })), ax.fs, padL, padL + w)
     : null;
-  return { pts, width, height, ax, lt, head, ticks, padL, padT, w, h, t0, t1, x, y, shownMarkers, layout, breaks, xLabels };
+  return { pts, width, height, ax, lt, head, ticks, tickLabel, padL, padT, w, h, t0, t1, x, y, shownMarkers, layout, breaks, xLabels, batteryLayout, breakLabels };
 }
 
 /** The resistance plot, everything but the cursor: a React.memo whose props never include the selection (C.5 item 1). */
 const ResistancePlot = React.memo(function ResistancePlot({ geo, stroke }: { geo: ResistanceGeometry; stroke: string }) {
   const t = useTheme();
-  const { pts, width, height, ax, lt, head, ticks, padL, padT, w, h, t0, t1, x, y, layout, breaks, xLabels } = geo;
+  const { pts, width, height, ax, lt, head, ticks, tickLabel, padL, padT, w, h, t0, t1, x, y, breaks, xLabels, batteryLayout, breakLabels } = geo;
   const tickColor = ax.color(t);
   const line = pts.map((p, i) => `${i === 0 || p.breakBefore ? 'M' : 'L'} ${x(p.t).toFixed(1)} ${y(p.v).toFixed(1)}`).join(' ');
   const day = (s: number) => { const d = new Date(s * 1000); return `${d.getMonth() + 1}/${d.getDate()}`; };
@@ -109,7 +151,7 @@ const ResistancePlot = React.memo(function ResistancePlot({ geo, stroke }: { geo
       {ticks.map((v, i) => (
         <React.Fragment key={i}>
           <Line x1={padL} y1={y(v)} x2={padL + w} y2={y(v)} stroke={t.chartGrid} strokeWidth={1} />
-          <SvgText x={padL - 5} y={y(v) + ax.tickDy} fontSize={ax.fontSize} fill={tickColor} textAnchor="end">{v.toFixed(2)}</SvgText>
+          <SvgText x={padL - 5} y={y(v) + ax.tickDy} fontSize={ax.fontSize} fill={tickColor} textAnchor="end">{tickLabel(v)}</SvgText>
         </React.Fragment>
       ))}
       {breaks.map((p, i) => (
@@ -131,7 +173,18 @@ const ResistancePlot = React.memo(function ResistancePlot({ geo, stroke }: { geo
         </>
       )}
       <SvgText x={2} y={head.unitY} fontSize={ax.fontSize} fill={tickColor}>mΩ</SvgText>
-      <MarkerLines layout={layout} bandTop={head.padT - 2} plotBottom={padT + h} color={t.text} text={lt} />
+      <MarkerLines layout={batteryLayout} bandTop={head.padT - 2} plotBottom={padT + h} color={t.text} text={lt} />
+      {/* The capture-change labels, faint like their lines, each in its band row and joined to its line by a short dash. */}
+      {breakLabels.map(({ mx, toLeft, row, m }, i) => {
+        const labelY = head.padT - 2 + row * lt.rowH + lt.labelDy;
+        return (
+          <React.Fragment key={`bl${i}`}>
+            <Line x1={mx - 2} y1={labelY - lt.labelDy} x2={mx - 2} y2={padT} stroke={t.textFaint} strokeWidth={1} strokeDasharray="3 3" />
+            <SvgText testID="resistance-capture-label" x={toLeft ? mx - 5 : mx + 1} y={labelY} fontSize={lt.fontSize} fill={t.textDim}
+              textAnchor={toLeft ? 'end' : 'start'}>{m.label}</SvgText>
+          </React.Fragment>
+        );
+      })}
     </Svg>
   );
 });

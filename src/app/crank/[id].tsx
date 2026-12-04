@@ -404,7 +404,11 @@ export default function CrankDetailScreen() {
     sustained: verdict?.word === 'Normal' || verdict?.word === 'Weak' ? cv.sustained : null, verdict: verdict?.word ?? null,
   });
   // Open by default where the sections sit in two columns (expanded); closed rows on a phone and a medium iPad.
+  // ⚠️ EXCEPT "How this was measured", which is closed at every width (E46 QA defect 8): open by default it put Vmin,
+  // ADC, the CDR temperature curve and the rule-of-thumb derate in the iPad's default view. It is the judges'
+  // explanation, so it stays one tap away, never removed.
   const sectionsOpen = L.twoColumn;
+  const measuredOpen = false;
   // A closed row still says the bad news (A.2.3), in the colour its figures carry.
   const voltageSummary = partial ? 'Not this start\'s - partly recorded'
     : `Lowest ${event.vMin.toFixed(2)} V${cv.sustained != null ? ` · sustained ${cv.sustained.toFixed(2)} V` : ''}`;
@@ -435,7 +439,7 @@ export default function CrankDetailScreen() {
                   {dip ? `${sentence} ${dip}` : sentence}
                 </Text>
               ) : null}
-              <Caption>{crankIdentityText(event)}{event.tempFrozen ? ' · temperature stuck' : tempExcluded.length ? ' · temperature not a measurement' : marksFailed ? '' : event.tempC != null ? ` · ${event.tempC.toFixed(1)} °C` : ''}{rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}</Caption>
+              <Caption>{crankIdentityText(event)}{event.tempFrozen ? ' · temperature stuck' : tempExcluded.length ? ' · temperature not a measurement' : marksFailed ? '' : event.tempC != null ? ` · ${event.tempC.toFixed(1)}\u00A0°C` : ''}{rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}</Caption>
               {notAStart(event) ? <Caption style={{ marginTop: 4, color: textOn(t, t.bad) }}>{NOT_A_START_TEXT}</Caption>
                 : partial ? <Caption style={{ marginTop: 4, color: textOn(t, t.watch) }}>{PARTLY_RECORDED_TEXT}</Caption> : null}
             </View>
@@ -508,7 +512,7 @@ export default function CrankDetailScreen() {
             // The measurement, explained. This screen is where a design-review
             // panel will ask "how do you actually know that", so it answers.
             <StartSection testID="crank-measured-toggle" title="How this was measured" summary={measuredSummary}
-              summaryColor={measuredWarn ? textOn(t, t.watch) : undefined} defaultOpen={sectionsOpen}>
+              summaryColor={measuredWarn ? textOn(t, t.watch) : undefined} defaultOpen={measuredOpen}>
             <Card>
               {/* ⚠️ E46 A.5 / C.4: A START WHOSE FIRMWARE SAVED NO CURRENT AT THE DIP (iAtVmin null, contract v1) PRINTS NO
                   "SAME INSTANT" ANYWHERE: its R divides by the largest current of the start, a different moment from the
@@ -634,7 +638,7 @@ export default function CrankDetailScreen() {
                   ) : marksFailed ? (
                     <KeyValue k="Board temperature" v="not shown: the data-quality marks could not be read" />
                   ) : event.tempC != null ? (
-                    <KeyValue k="Board temperature" v={`${event.tempC.toFixed(1)} °C (engine-bay air at the monitor)`} />
+                    <KeyValue k="Board temperature" v={`${event.tempC.toFixed(1)}\u00A0°C (engine-bay air at the monitor)`} />
                   ) : (
                     <Caption style={{ marginTop: space.sm, color: textOn(t, t.watch) }}>
                       The board recorded no temperature for this start, so the resistance cannot be normalised to 25 °C and
@@ -644,7 +648,7 @@ export default function CrankDetailScreen() {
                   {/* TEM-9 / D50: the lagged estimate beside the board's own reading, never used for any figure. */}
                   <KeyValue
                     k={LAG_TEMP_LABEL}
-                    v={lag?.tempC != null ? `${lag.tempC.toFixed(1)} °C` : lagRefusalText(lag)}
+                    v={lag?.tempC != null ? `${lag.tempC.toFixed(1)}\u00A0°C` : lagRefusalText(lag)}
                   />
                   <Caption style={{ marginTop: 2 }}>{LAG_TEMP_CAPTION}</Caption>
                   <Caption style={{ marginTop: space.sm }}>
@@ -671,9 +675,11 @@ export default function CrankDetailScreen() {
               <Row gap={space.lg}>
                 <Stat label="Rest, before" value={event.vRest.toFixed(3)} unit="V"
                       hint={partialMark ?? undefined} color={partial ? textOn(t, t.watch) : undefined} />
-                {/* B5.5 (m1, D5's rule): green only for a verdict that passed; no waveform, no verdict, the neutral colour. */}
+                {/* ⚠️ E46 QA defect 18: THE LOWEST POINT IS NOT JUDGED, so it takes no verdict colour. It was green beside a
+                    Normal pill - while the sentence above says the brief dip "isn't judged" (inrush takes every healthy
+                    car under the minimum). The verdict's colour moves to Sustained, the figure it was reached on. */}
                 <Stat label="Lowest" value={event.vMin.toFixed(3)} unit="V" hint={partialMark ?? undefined}
-                      color={partial ? textOn(t, t.watch) : weak == null ? undefined : weak ? textOn(t, t.watch) : textOn(t, t.good)} />
+                      color={partial ? textOn(t, t.watch) : undefined} />
                 <Stat label="Sag" value={(event.vRest - event.vMin).toFixed(3)} unit="V"
                       hint={partialMark ?? `${((event.vRest - event.vMin) / event.vRest * 100).toFixed(0)}%`}
                       color={partial ? textOn(t, t.watch) : undefined} />
@@ -685,9 +691,13 @@ export default function CrankDetailScreen() {
                 <Stat label="Highest" value={event.vMax != null ? event.vMax.toFixed(3) : '—'} unit="V"
                       hint={event.vMax != null && event.vMax > event.vRest + 0.5 ? 'alternator' : undefined} />
                 {/* The figure the pill was reached on. Without phase timing it is not a cranking mean (cv, above), and says so. */}
+                {/* B5.5 (m1, D5's rule), now on the judged figure: green only for a verdict that passed on phase timing
+                    (crankVerdict's weak, so never on a mean that ran past the start, and never on a no-start or a record
+                    that was not a start); no verdict, the neutral colour. */}
                 <Stat label="Sustained" value={sustained != null ? sustained.toFixed(2) : '—'} unit="V"
                       hint={cv.sustained != null ? 'mean while cranking' : sustained != null ? 'mean to the end of the trace, not only cranking'
-                        : partial ? 'partly recorded' : undefined} />
+                        : partial ? 'partly recorded' : undefined}
+                      color={partial || noStart || notAStart(event) || cv.weak == null ? undefined : cv.weak ? textOn(t, t.watch) : textOn(t, t.good)} />
                 <Stat label="Held above" value={crankTrough != null ? crankTrough.toFixed(2) : '—'} unit="V"
                       hint={crankTrough != null ? 'worst compression' : partial ? 'partly recorded' : undefined} />
               </Row>
@@ -781,7 +791,7 @@ export default function CrankDetailScreen() {
                     // stamped REST_8H (8 h or more since the engine last ran, on a synced clock) the battery itself had
                     // rested, and the screen says so rather than leave "rest uncertain" to read as a short rest (Chris,
                     // 2026-11-11, Corolla #3 after 17 h parked).
-                    ? `• ${rest8hFromFlags(event.flags) ? 'The car had been parked for 8 hours or more before this start, so the battery itself had rested. But a' : 'A'} load was already drawing current when the starter engaged, so the rest voltage was read under load. The resistance takes the change in current from that load, and the charge the health gate needs comes only from a rested reading before the start, never from this voltage.`
+                    ? `• ${rest8hFromFlags(event.flags) ? 'The car had been parked for 8 hours or more before this start, so the battery itself had rested. But a' : 'A'} load was already drawing current when the starter engaged, so the rest voltage was read under load. The resistance takes the change in current from that load. The health figure also needs the battery's charge, and that comes only from a rested reading before the start, never from this voltage.`
                     : '• The battery had not been at rest long before this start, so the rest voltage — and therefore the resistance — is softer than usual.'}
                 </Caption>
               ) : null}
