@@ -19,7 +19,7 @@ section Z for the current state.
 
 ---
 
-## E50. Asked for by Chris, 2026-12-03 (evening, while JS 82 was being published): remove the "No recent readings" and "Still learning" lines from My Vehicles. Going into JS 82
+## E50. Asked for by Chris, 2026-12-03 (evening, while JS 82 was being published): remove the "No recent readings" and "Still learning" lines from My Vehicles. SHIPPED in JS 82
 
 "Can you get rid of those no recent readings or still learning part on the vehicles page"
 
@@ -28,7 +28,7 @@ section Z for the current state.
 - On a My Vehicles card, the status line is not drawn for R12 ("Still learning this battery's health"), R13 ("No recent readings") or R13b ("Health was good when last measured", R13's 14-day form). Every other status stays: the warnings, "Battery looks healthy", "Waiting for the first reading" and "History only".
 - What the figures say stays on the card: "Updated 2 days ago", a charge's "last rest, 2 days ago", and the health figure's "early estimate" or "No number yet". The card's VoiceOver label drops the hidden line too.
 
-## E49. Asked for by Chris, 2026-12-03 (about 11:30 CST): rename a vehicle in the app. BUILT on the release branch (QA fix round A), NOT PUBLISHED
+## E49. Asked for by Chris, 2026-12-03 (about 11:30 CST): rename a vehicle in the app. SHIPPED in JS 82
 
 "When youre done with everything, can you add the ability to change the name of a vehicle in the mobile app"
 
@@ -43,7 +43,7 @@ section Z for the current state.
 - `__tests__/e49RenameVehicle.test.tsx`: the row opens the sheet, and a rename reaches My Vehicles, the vehicle screen and the next push.
 - Seen on the iPhone 17 simulator (QA pass 2): the row, and the pre-filled sheet.
 
-## E48. Found by E47's investigation, 2026-12-02: another car's route filed under the Corolla. BUILT on the release branch, NOT PUBLISHED; two older wrong routes need Chris
+## E48. Found by E47's investigation, 2026-12-02: another car's route filed under the Corolla. SHIPPED in JS 82; two older wrong routes need Chris
 
 **Built (`e48/route-attribution`, merged into `batch/js-build-82`):**
 - `judgeHeldRoute` (`src/domain/routeAttribution.ts`): a held route is filed under a car only with positive evidence that this phone was in it. Otherwise it stays off the car, and the Drive says "No route recorded for this drive".
@@ -60,7 +60,7 @@ That rule is E45 A1's "a geofence route is held until the board's own log shows 
 - A held route is released as a car's only with positive evidence that the phone was in that car. Consider: its timing matching the engine run, its motion matching the board's, no other phone linked to the board during the drive, or the phone hearing the board.
 - Today's mis-filed fixes stop showing on the Corolla, without deleting any row.
 
-## E47. Asked for by Chris, 2026-12-02 (14:28 CST): the Drive screen's false "The rest of this drive is not here yet". BUILT (PR #153), in the release branch, NOT PUBLISHED
+## E47. Asked for by Chris, 2026-12-02 (14:28 CST): the Drive screen's false "The rest of this drive is not here yet". SHIPPED in JS 82 (PR #153)
 
 "When you're done with everything, can you fix this rest of the driver is not here? I see the entire drive. Fix this for all and make sure if the drive is there it's not showing this false warning"
 
@@ -98,42 +98,37 @@ His screenshot: Silverback Corolla, today 2:06 PM, about 6.4 mi, 13 min, 1 start
 - adversarial review;
 - ship in the E46 batch.
 
-## E46. Asked for by Chris, 2026-12-02: iPad and iPad Pro support, a consumer-grade UI/UX for the Senior Design Expo (Dec 10), and iPad data matching the phone. BUILT AND QA'D, NOT PUBLISHED (blocked on the repository decision)
+## E46. Asked for by Chris, 2026-12-02: iPad and iPad Pro support, a consumer-grade UI/UX for the Senior Design Expo (Dec 10), and iPad data matching the phone. SHIPPED in JS 82 (2026-12-04); Chris's open questions are in State
 
-**State, 2026-12-03 evening (supersedes "Build progress" and "Needs Chris" below):**
-- **Release branch `batch/js-build-82`, local head 4affc31, NOT pushed** (the repository is public, see Needs Chris). JS_BUILD 82. It holds:
-  - PR #149 (data parity), F0, F1, P1a, P1b, P2, P3, P4, P5, P6, P7, D1, E47, E48 and E49;
-  - QA fix rounds A to D.
-- **Gate at 4affc31 (round D):** 349 suites, 6,712 tests passed, none failed. Fingerprint 1bacf11d, TestFlight build 11's runtime, so this is an OTA.
-- **Simulator QA:** three passes on real data, with the cloud address blanked: iPhone 17 (light, dark, largest text), iPad Pro 13" and iPad Pro 11". After round D, the iPad Pro 13" was checked again: My Vehicles, the vehicle screen with both charts under the dials and above the fold, and an engine start.
+**State, 2026-12-04 (supersedes "Build progress" and "Needs Chris" below):**
+- **PUBLISHED as JS build 82** on 2026-12-04 at about 04:26 UTC (22:26 CST on 12-03), on Chris's "Go ahead and push that update out". Release PR #163 (`batch/js-build-82`, head 4b3886a, merged as 4cb3fed), merged by `bb-ota --merge-pr 163`; record PR #164 (merged 04:37 UTC, main 59ea204). EAS update group `b12004b2-d51a-4c06-869c-eeef01afff7c`. Runtime 1bacf11d, TestFlight build 11's, so it is an OTA. It holds:
+  - PR #149 (data parity), F0, F1, P1a, P1b, P2, P3, P4, P5, P6, P7, D1, E47, E48, E49 and E50;
+  - QA fix rounds A to D, and Chris's answer to question 4.
+- **Gate at 4b3886a:** 350 suites; 6,717 tests passed, 9 skipped, none failed. CI on #163 green (6,714 passed, 12 skipped), and `bb-ota` ran the suite again on the merge (6,717 passed).
+  - 4b3886a gives `bgReconnect.screens` (f) a 30 s time limit and changes nothing else. CI on bc53fcc had failed on that test alone, at jest's default 5 s (5.2 s on the runner); it takes about 1 s alone. None of its assertions changed.
+- **Simulator QA:** three passes on real data, with the cloud address blanked: iPhone 17 (light, dark, largest text), iPad Pro 13" and iPad Pro 11". After round D, the iPad Pro 13" was checked again: My Vehicles, the vehicle screen with both charts under the dials and above the fold, and an engine start. After question 4 and E50: My Vehicles on the iPhone 17 with no status line on a car with two-day-old data, and the vehicle screen's "No recent readings" in the good tone.
 - **Round D (`e46/qa-fixes-d`):**
   - The engine start's "Total recorded", "Raw samples" and "Trace resolution" move under "How this was measured". The lowest-point-before-the-trigger caption is now in plain words.
   - My Vehicles counts this device's live frame as a reading, as the vehicle screen does (`syncHealth.liveReadingS`), so a streaming car no longer says "No recent readings".
 - **Needs Chris:**
-  1. **The GitHub repository is public**, and holds real data: two GPS fixtures, and board ids in about 35 test fixtures. Make it private? This blocks every push, the OTA and TestFlight build 12.
+  1. **The GitHub repository is public** (renamed `BatteryBuddy_MobileApp`, still public) and holds real data: two GPS fixtures, and board ids in about 35 test fixtures. Make it private? It no longer blocks a release: JS 82 went out on Chris's word while the question stays open.
   2. Scrub that data from the history too (a force-push rewrite)?
   3. Hide E48's two older wrong routes?
-  4. ~~Should a good health figure turn grey when the data is over a day old? Today it stays green under a grey "No recent readings" status.~~ **Chris, 2026-12-03 evening: "Nothing should turn grey after day old".** Built into JS 82: R13 (data over a day old) and R13b (health not re-measured in 14 days) keep the good tone of the health they report. The clock glyph and the past tense ("No recent readings · Last data 2 days ago. Health was good then.") still say the data is old; only fresh data says "looks healthy" (`batteryStatus.ts` header, `e46NoGreyWhenOld.test.tsx`).
+  4. ~~Should a good health figure turn grey when the data is over a day old? Today it stays green under a grey "No recent readings" status.~~ **Chris, 2026-12-03 evening: "Nothing should turn grey after day old".** Shipped in JS 82: R13 (data over a day old) and R13b (health not re-measured in 14 days) keep the good tone of the health they report. The clock glyph and the past tense ("No recent readings · Last data 2 days ago. Health was good then.") still say the data is old; only fresh data says "looks healthy" (`batteryStatus.ts` header, `e46NoGreyWhenOld.test.tsx`).
   5. Trim repeated words? For example, "Healthy" under the dial and again as a pill, and "Early estimate" twice.
   6. Keep or veto P7's new-battery wording? It replaces "Plan to replace this battery" on a battery under about 60 days old.
   7. Keep or veto two dropped strings: "No password - there is nothing for this app to store or leak." and "Nearby monitors".
   8. Keep or veto P5: a failed connection's raw error sits under a closed "Details" for everyone, not only in Developer Mode.
-- **After his go:**
-  - push the branches and update the PRs;
-  - publish JS 82 with `bb-ota`, and merge its record PR at once;
-  - TestFlight build 12, recording the new runtime in its own commit;
-  - retake the expo screenshots;
-  - give Chris the safe iPad reinstall steps;
-  - delete the local real-data folders.
-
-"Can you update the mobile app to work on iPad? and iPad Pro the big one? Should utilize the screen. Show the graphs nicely. We are now going to work on entire UI/UX for the senior design expo. The mobile app should be looking and working like a finalized finished product. Also fix issue with iPad data not being the exact same as the mobile app data. Idk why that is. Keep in mind this app is for a consumer so should be super easy to use. You can hide the super in depth info as you best believe. Like also on the iPad when I click on a vehicle, I don't see the handy graphs right below it. ... Follow the best UI/UX design rules and make this app ready to be presented."
-
-**Known at the start (main 3f57e5b, JS build 81, runtime 1bacf11d, TestFlight build 11):**
-- `app.json`: `ios.supportsTablet: true` and `orientation: portrait`. The app already runs natively on iPad, with the phone layout stretched. (It is NOT portrait-locked there; see the phase 1 findings.)
-- Builds seen in `app_events` since 11-18: only 80 and 81. Whether the iPad runs an older binary or JS (an OTA reaches only runtime 1bacf11d) is unknown: check its Settings.
-- New native builds are approved (Chris, 2026-11-15).
-- Chris, same day: "You can keep iPad screen locked to portrait." No orientation change, so the iPad work needs no native build: JS only, OTA on runtime 1bacf11d.
-- The expo screenshots (`/Users/claw/battery-buddy-expo-shots/out/`) were captured on the current UI (JS 81, real data) and pushed on the images-only branch `assets/expo-screenshots-2026-12-02`. Retake them after this lands.
+  9. Hide the status line on the vehicle screen too? E50 took it off My Vehicles only; the vehicle screen keeps it, with "Why this status".
+- **TestFlight build 12: BLOCKED ON CHRIS, nothing uploaded.** It builds: `bb-testflight --skip-sim-check` made it twice from main 59ea204 (JS 82 embedded, runtime 2b34e059) on Xcode 27.2, whose pending first-launch install breaks only the Simulator. Apple refused the upload:
+  - "A required agreement is missing or has expired. (403) This request requires an in-effect agreement that has not been signed or has expired." Only the Account Holder can accept it, in App Store Connect. The Apple team is shared with GoHustlr, so its uploads are blocked too.
+  - The first run had said "Unable to find Apple ID for Bundle ID 'com.batterybuddy.app'". `bb-testflight` now passes eas.json's `ascAppId` to altool (`--apple-id`), and the second run named the real cause. Backup: `bb-testflight.bak-20261204-appleid`.
+  - Nothing was recorded, so main still targets build 11's runtime (1bacf11d) and OTAs keep working. The two unuploaded IPAs are set aside as `~/.cache/eas-local/BatteryBuddy-0.1.0-b12.ipa.not-uploaded-*`, so the next run is build 12 again.
+  - After Chris accepts: `bb-testflight --skip-sim-check`, then merge its `release/ios-build-12` PR before the next OTA. Chris and Luke install build 12 from TestFlight; later OTAs target its runtime.
+  - The stale `NSLocalNetworkUsageDescription` stays for a later native build. Merging that app.json change ahead of build 12 would have moved main off build 11's runtime, and every OTA would be refused while the build cannot upload.
+- **Still to do:**
+  - retake the expo screenshots after answer 5. The current set (`/Users/claw/battery-buddy-expo-shots/out/`) shows the JS 81 UI with real data, and is pushed on the images-only branch `assets/expo-screenshots-2026-12-02`;
+  - delete the local real-data folders after that retake.
 
 **Phase 1 findings (2026-12-02, five parallel investigations; reports in `/Users/claw/bb-work/e46/phase1-*.md` on the Mac mini):**
 - **Items 3 and 4 have one cause: the iPad ran JS build 50 on its first launch.** JS 50 is the bundle embedded in TestFlight build 11 (built from 35dfefc). Evidence:
