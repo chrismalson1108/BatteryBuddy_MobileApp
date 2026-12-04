@@ -117,9 +117,12 @@ interface CrankGeometry {
   /**
    * The "Starter kicking in (not judged)" label: `beside` - its lines end just left of the dashed inrush mark, the
    * first in the bar's own row, so it reads as the mark's label and never sits under the judged bar (E46 QA defect 4);
-   * `below` - the last resort when even three lines do not fit left of the mark, on its own row from the mark.
+   * `legend` - the last resort when even three lines do not fit left of the mark (the dip near the trace's left edge,
+   * Silverback Corolla start #66): NOT in the plot at all, but a dashed-line entry in the legend under the graph.
+   * ⚠️ NEVER A ROW UNDER THE BAR: the old `below` fallback put "Starter kicking in (not judged)" directly under the
+   * grey "Judged here" bar, where it read as the bar's own caption - the opposite of what it says (QA pass 2).
    */
-  inrush: { mode: 'beside' | 'below'; lines: string[]; firstRowY: number } | null;
+  inrush: { mode: 'beside' | 'legend'; lines: string[]; firstRowY: number } | null;
   xLabels: XLabel[];
   floorV: number | null;
   judged: Judged | null;
@@ -176,7 +179,7 @@ function crankGeometry(
     const roomLeft = x(Math.max(tA, jd.fromMs - INRUSH_MS)) - 3 - 2;
     const lines = wrapLabel(INRUSH_CHUNKS, roomLeft, lt.charW);
     if (lines) { inrush = { mode: 'beside', lines, firstRowY: vTop0 + rowH }; headerRows = 1 + lines.length; }
-    else { inrush = { mode: 'below', lines: [INRUSH_TEXT], firstRowY: vTop0 + 2 * rowH }; headerRows = 3; }
+    else inrush = { mode: 'legend', lines: [INRUSH_TEXT], firstRowY: vTop0 + rowH };
   }
   const vTop = vTop0;
   const vPlotTop = vTop + headerRows * rowH + 4;
@@ -255,10 +258,7 @@ const CrankStackedPlot = React.memo(function CrankStackedPlot({ geo }: { geo: Cr
             <SvgText key={`inrush${i}`} testID="crank-inrush-label" x={inrushX0 - 3} y={rowText(geo.inrush!.firstRowY + i * lt.rowH)}
               fontSize={lt.fontSize} fill={t.textDim} textAnchor="end">{line}</SvgText>
           ))
-          : geo.inrush?.mode === 'below'
-            ? <SvgText testID="crank-inrush-label" x={Math.min(inrushX0, Math.max(padL, right - labelW(INRUSH_TEXT, lt.charW)))} y={rowText(geo.inrush.firstRowY)}
-              fontSize={lt.fontSize} fill={t.textDim}>{INRUSH_TEXT}</SvgText>
-            : null}
+          : null}
       </>
     );
   }
@@ -427,16 +427,20 @@ export function CrankStackedChart({
         <Swatch color={t.chartSeries} label="Battery voltage" />
         <Swatch color={t.chartSeries2} label="Current drawn" />
         <Swatch color={t.bad} label="Lowest voltage" />
+        {geo.inrush?.mode === 'legend' ? <Swatch color={t.textDim} label={INRUSH_TEXT} dashed testID="crank-inrush-legend" /> : null}
       </View>
     </View>
   );
 }
 
-function Swatch({ color, label }: { color: string; label: string }) {
+function Swatch({ color, label, dashed, testID }: { color: string; label: string; dashed?: boolean; testID?: string }) {
   const t = useTheme();
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-      <View style={{ width: 12, height: 3, borderRadius: 2, backgroundColor: color }} />
+    <View testID={testID} style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+      {dashed ? (
+        // The dashed inrush mark as the plot draws it (1 pt, dash 2 gap 2), so the entry names that line.
+        <Svg width={12} height={3}><Line x1={0} y1={1.5} x2={12} y2={1.5} stroke={color} strokeWidth={1} strokeDasharray="2 2" /></Svg>
+      ) : <View style={{ width: 12, height: 3, borderRadius: 2, backgroundColor: color }} />}
       <Text style={[T.caption, { color: t.textDim }]}>{label}</Text>
     </View>
   );

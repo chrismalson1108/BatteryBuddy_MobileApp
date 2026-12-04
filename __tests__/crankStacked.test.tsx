@@ -231,6 +231,9 @@ describe('the voltage panel', () => {
   });
 });
 
+/** The words of a legend entry (its RN Text strings). */
+const legendWords = (n: TestRenderer.ReactTestInstance) => n.findAll((m) => typeof m.props?.children === 'string').map((m) => m.props.children as string).join(' ');
+
 describe('E46 QA defect 4: the inrush words label the inrush mark, not the judged bar', () => {
   test('wrapLabel breaks only between "Starter", "kicking in" and "(not judged)", in the fewest lines that fit', () => {
     const cw = 6;
@@ -241,29 +244,55 @@ describe('E46 QA defect 4: the inrush words label the inrush mark, not the judge
     expect(INRUSH_CHUNKS.join(' ')).toBe(INRUSH_TEXT);
   });
 
-  test('at every width and text size the words end left of the bar, or (no room at all) start at the mark on their own row', () => {
+  test('at every width and text size the words end left of the bar, or (no room at all) move to the legend', () => {
     for (const width of [256, 326, 548, 912]) {
       for (const axisFont of [11, 14]) {
         const tree = render(stacked({ width, axisFont }));
         const bar = one(tree, 'crank-judged-bracket');
         const words = svgTexts(tree, 'crank-inrush-label');
-        expect(words.map(svgString).join(' ')).toBe(INRUSH_TEXT);
-        for (const n of words) {
-          if (n.props.textAnchor === 'end') expect(n.props.x).toBeLessThanOrEqual(bar.props.x);
-          // The last resort is one line on a row of its own under the bar's row.
-          else { expect(words).toHaveLength(1); expect(n.props.y).toBeGreaterThan(bar.props.y + bar.props.height); }
+        const legend = byTestID(tree, 'crank-inrush-legend');
+        // RE-PINNED by E46 QA pass 2 (was: the last resort is one SVG line on a row of its own under the bar's row,
+        // which is exactly where it read as the bar's caption on Silverback Corolla start #66). Now exactly one of the
+        // two places carries the words: beside the mark, every line ending left of the bar; or the legend, with no
+        // inrush words anywhere in the plot.
+        if (words.length) {
+          expect(legend).toHaveLength(0);
+          expect(words.map(svgString).join(' ')).toBe(INRUSH_TEXT);
+          for (const n of words) { expect(n.props.textAnchor).toBe('end'); expect(n.props.x).toBeLessThanOrEqual(bar.props.x); }
+        } else {
+          expect(legend.length).toBeGreaterThan(0);
+          expect(legendWords(legend[0])).toContain(INRUSH_TEXT);
         }
       }
     }
   });
 
-  test('the dip at the very start of the trace leaves no room: the words start at the mark, on their own row', () => {
+  test('the dip at the very start of the trace leaves no room: the words go to the legend, never under the judged bar', () => {
+    // Silverback Corolla start #66 (QA pass 2): the judged window starts so near the left edge that even
+    // "(not judged)" does not fit left of the dashed mark.
     const early = wave.filter((p) => p.tMs >= 200);
     const tree = render(stacked({ points: early }));
-    const words = svgTexts(tree, 'crank-inrush-label');
-    expect(words).toHaveLength(1);
-    expect(svgString(words[0])).toBe(INRUSH_TEXT);
-    expect(words[0].props.textAnchor).toBeUndefined();
+    const bar = one(tree, 'crank-judged-bracket');
+    // No inrush words inside the plot at all - so none can sit under or inside the judged bar.
+    expect(svgTexts(tree, 'crank-inrush-label')).toHaveLength(0);
+    const svgStrings = tree.root.findAll((n) => typeof n.type !== 'string' && typeof n.props?.children === 'string'
+      && n.props.fontSize != null).map(svgString);
+    expect(svgStrings.join(' | ')).toMatch(/Judged here: average 10\.21 V/);   // the search does see the plot's words
+    expect(svgStrings.join(' | ')).not.toMatch(/not judged|kicking in/);
+    // The legend names the dashed line, with the same words, drawn as the plot draws the mark.
+    const legend = byTestID(tree, 'crank-inrush-legend');
+    expect(legend.length).toBeGreaterThan(0);
+    expect(legendWords(legend[0])).toContain(INRUSH_TEXT);
+    const dash = legend[0].findAll((n) => n.props?.strokeDasharray != null);
+    expect(dash.length).toBeGreaterThan(0);
+    expect(dash[0].props.strokeDasharray).toBe('2 2');
+    // The dashed mark itself is still drawn, ending at the bar's left edge, and the plot gives up no header row for it:
+    // the voltage plot starts right under the bar's row.
+    const marks = tree.root.findAll((n) => typeof n.type !== 'string' && n.props?.strokeDasharray === '2 2' && n.props.x2 != null);
+    expect(marks.length).toBeGreaterThan(0);
+    expect(marks[0].props.x2).toBeLessThanOrEqual(bar.props.x);
+    // With room, there is no legend entry: the words are beside the mark instead (no duplicate).
+    expect(byTestID(render(stacked()), 'crank-inrush-legend')).toHaveLength(0);
   });
 });
 
