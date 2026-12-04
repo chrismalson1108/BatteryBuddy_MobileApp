@@ -37,8 +37,9 @@ export function driveNetColor(t: Theme, v: DriveNetVerdict): string {
 }
 
 /**
- * The words for the simple view. Null for a drive in an excluded window: that drive shows its refusal sentence
- * instead, in full, never a shortened word for it.
+ * The words for a drive with a direction or none. Null for a drive in an excluded window, which takes
+ * driveSummaryWords' neutral phrase instead (on the Drive screen and, since E46's QA pass, on the Drives list), with its
+ * refusal in full one tap away.
  */
 export function driveNetWords(v: DriveNetVerdict): string | null {
   switch (v) {
@@ -58,7 +59,9 @@ export function driveNetWords(v: DriveNetVerdict): string | null {
  * ⚠️ IT SAYS LESS THAN THE REFUSAL, NEVER MORE: no direction, no figure. It is "not judged", not "not measured" - the
  * board measured the current, under another setup, which is why no direction is read off it. The refusal itself, in
  * full, is under the screen's "Charge in and out", whose closed row names the window in the watch colour
- * (driveExcludedText). The Trips tab keeps showing the refusal in place of the words (driveNetWords stays null).
+ * (driveExcludedText). The Drives list shows the same phrase, in the neutral colour, with the refusal as the first line
+ * under the card's Details (E46 A.8.5, Chris 2026-12-02: "Can you just remove the warnings period"); driveNetWords
+ * stays null.
  */
 export function driveSummaryWords(v: DriveNetVerdict): string {
   return driveNetWords(v) ?? 'Charge not judged on this drive';

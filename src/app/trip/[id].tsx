@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ScrollView, View, Pressable, useWindowDimensions } from 'react-native';
+import { PixelRatio, ScrollView, View, Pressable, useWindowDimensions } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { useRouter } from '../../ui/nav';
 import Svg, { Path, Rect, Line, Text as SvgText } from 'react-native-svg';
@@ -35,6 +35,7 @@ import { MeasuredWidth } from '../../ui/measure';
 import { chartFontScale, tickTextW } from '../../ui/charts';
 import { ChartLegend } from '../../ui/ChartFrame';
 import { driveExcludedText, driveNetColor, driveNetVerdict, driveSummaryWords } from '../../ui/driveVerdict';
+import { statFigureWidth } from '../../ui/drive/summaryStats';
 import { space, textOn, useTheme } from '../../ui/theme';
 import { crankName, crankRef } from '../../domain/crankKey';
 import { partlyRecorded, PARTLY_RECORDED_TEXT } from '../../domain/sohEstimation';
@@ -74,7 +75,7 @@ export function routeLocationWords(perm: Access | null): { summary: string; capt
       return {
         summary: 'Location not allowed yet',
         caption: 'BatteryBuddy has not asked for location on this phone yet, so no route can be recorded. Tap here to allow it.',
-        a11y: 'Allow location for trip routes',
+        a11y: 'Allow location for drive routes',
       };
     case 'unavailable':
       return {
@@ -568,6 +569,18 @@ export default function TripScreen() {
   const caveat = currentCaveat(zeroed, { cal: caveatCal, tempC: tempNow, ratedAh }) ?? zeroDriftCaveat(caveatCal, tempNow);
   const distance = distanceParts(metres);
   const distanceLabel = `${distance.value} ${distance.unit}`;
+  // E46 QA defect 3: in the wrapping row each Stat's basis is the width its figure row needs (ui/drive/summaryStats),
+  // so at the largest text size the row wraps before a number is squeezed to nothing ("Distance about mi"). Beside
+  // the map the Stats already stack, one per row, and take no basis. Not a hook: the font scale is read, not watched;
+  // a text-size change re-renders the screen through its window dimensions. The cell is a row, so Stat's own flex: 1
+  // still runs along the width, as it did when the Stats sat directly in the row.
+  const statFontScale = PixelRatio.getFontScale();
+  const statCell = (key: string, figure: { prefix?: string; value: string; unit?: string }, node: React.ReactElement) => {
+    // One tree at every width (the testIDs resolve at every size): beside the map the cell is a full-width row.
+    if (side) return <View key={key} testID={`trip-summary-stat-${key}`} style={{ flexDirection: 'row', alignSelf: 'stretch' }}>{node}</View>;
+    const w = statFigureWidth(figure, statFontScale);
+    return <View key={key} testID={`trip-summary-stat-${key}`} style={{ flexDirection: 'row', flexGrow: 1, flexBasis: w, maxWidth: '100%' }}>{node}</View>;
+  };
   const duration = durationParts(trip.durationS);
   // E47: the end's words - none on an ended drive; "so far", "at least" and "last reading" on an open one.
   const endWords = end ? driveEndWords(end) : null;
@@ -584,11 +597,14 @@ export default function TripScreen() {
   // The Started section's "Start" line, also its closed row's summary, so the two never disagree.
   // A partly recorded start's lowest voltage is not its dip (sohEstimation.partlyRecorded).
   const startPartial = !!story?.start.crank && cranks.some((c) => c.seq === story.start.crank!.seq && partlyRecorded(c));
+  // E46 QA defect 15 (A.2.4, one word per concept): "start", never the retired "crank"; sentence case, as every other
+  // closed row's summary on this screen.
+  const startRef = story?.start.crank ? crankRef(story.start.crank, 'start') : '';
   const startedText = story?.start.crank
     ? (startPartial
-      ? `${crankRef(story.start.crank)}, partly recorded - no dip measured`
-      : `${crankRef(story.start.crank)}, dipped to ${story.start.crank.vMin.toFixed(2)} V`)
-    : 'no crank recorded';
+      ? `${startRef.charAt(0).toUpperCase()}${startRef.slice(1)}, partly recorded - no dip measured`
+      : `${startRef.charAt(0).toUpperCase()}${startRef.slice(1)}, dipped to ${story.start.crank.vMin.toFixed(2)} V`)
+    : 'No start recorded';
   // B4.4 hand-off: the mean current is judged with its offset band, as alternator_low judges it - an inconclusive
   // current no longer clears the drive. No bands (none computed): today's point rule.
   const altLow = tripAlternatorLow({ ...trip, meanChargingTempC: chgTempC, meanChargingOffsetA: bands?.chargingOffsetA ?? null });
@@ -657,17 +673,21 @@ export default function TripScreen() {
             : { flexDirection: 'row', flexWrap: 'wrap', columnGap: L.width < 360 ? space.md : space.lg, rowGap: space.md, marginTop: space.lg, alignItems: 'flex-start' }}>
             {/* The route's length as its caption under Details > Route says it: "about", or that the car barely
                 moved; none without a route (RouteMap says why). */}
-            {route.length < 2
+            {statCell('distance', route.length < 2
+              ? { value: '—' }
+              : wentNowhere ? { value: distance.value, unit: distance.unit } : { prefix: 'about', value: distance.value, unit: distance.unit },
+            route.length < 2
               ? <Stat label="Distance" value="—" hint="no route recorded" />
               : wentNowhere
                 ? <Stat label="Distance" value={distance.value} unit={distance.unit} hint={`barely moved${soFar}`} />
-                : <Stat label="Distance" prefix="about" value={distance.value} unit={distance.unit} hint={soFar ? 'so far' : undefined} />}
-            <Stat label="Duration" value={duration.value} unit={duration.unit}
-              prefix={endWords?.durationPrefix} hint={endWords?.durationHint} />
-            {/* None recorded is not none: the engine started, the monitor did not catch it ("No crank was recorded"). */}
-            {cranks.length
+                : <Stat label="Distance" prefix="about" value={distance.value} unit={distance.unit} hint={soFar ? 'so far' : undefined} />)}
+            {statCell('duration', { prefix: endWords?.durationPrefix, value: duration.value, unit: duration.unit },
+              <Stat label="Duration" value={duration.value} unit={duration.unit}
+                prefix={endWords?.durationPrefix} hint={endWords?.durationHint} />)}
+            {/* None recorded is not none: the engine started, the monitor did not catch it ("No start was recorded"). */}
+            {statCell('starts', { value: cranks.length ? String(cranks.length) : '—' }, cranks.length
               ? <Stat label="Starts" value={String(cranks.length)} hint={soFar ? 'so far' : undefined} />
-              : <Stat label="Starts" value="—" hint={`none recorded${soFar}`} />}
+              : <Stat label="Starts" value="—" hint={`none recorded${soFar}`} />)}
           </View>
           <Divider />
           {/* Beside the map, the pills sit at the card's foot, with the open end's line directly under them. */}
@@ -940,7 +960,7 @@ export default function TripScreen() {
              * are partly recorded, in the pill's colour. */}
             <SectionRow testID="trip-starts-toggle"
               title={cranks.length ? `${cranks.length} start${cranks.length === 1 ? '' : 's'}${soFar}` : 'Starts'}
-              summary={cranks.length === 0 ? 'No crank was recorded for this drive'
+              summary={cranks.length === 0 ? 'No start was recorded for this drive'
                 : partialStarts ? `${partialStarts} of ${cranks.length} partly recorded`
                 : 'Each start\'s dip, draw, length and temperature'}
               summaryColor={partialStarts ? textOn(t, t.watch) : undefined}
@@ -965,7 +985,7 @@ export default function TripScreen() {
                 accessibilityLabel={partial ? `Start ${crankName(c)}, partly recorded` : `Start ${crankName(c)}, dipped to ${c.vMin.toFixed(2)} volts`}>
                 <Card>
                   <Row style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-                    <Body>{c.epochS ? whenLabel(c.epochS, today) : `Crank ${crankName(c)}`}</Body>
+                    <Body>{c.epochS ? whenLabel(c.epochS, today) : `Start ${crankName(c)}`}</Body>
                     {partial ? <Row gap={6}><Pill label="Partly recorded" color={t.watch} /><Caption>›</Caption></Row> : <Caption>›</Caption>}
                   </Row>
                   <Row style={{ justifyContent: 'space-between' }}>

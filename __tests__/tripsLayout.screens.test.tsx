@@ -3,8 +3,10 @@
  * the information we want, but with a nice drop-down ... if someone wants to see more detail, then they certainly
  * can." What this pins:
  *   - collapsed: each drive shows when, how long, which car and one line in words. No amp-hour figure is on the
- *     simple view, so none is ever shown without its band. The refusal for a drive in a window excluded for current
- *     and the implausible-readings count stay on the simple view, never behind Details;
+ *     simple view, so none is ever shown without its band. A drive in a window excluded for current shows the
+ *     neutral "Charge not judged on this drive" (never a direction), with its refusal in full as the first line under
+ *     Details, in plain text (E46 QA defect 2: no warning on the list). The implausible-readings count stays on the
+ *     simple view;
  *   - the words and the net figure's colour come from one verdict (ui/driveVerdict.ts), so they never disagree, and
  *     they follow the printed number;
  *   - the starts with no drive and the events that were not a start are closed rows that still name their count;
@@ -152,17 +154,21 @@ describe('E30: the Trips tab, collapsed', () => {
     for (const tg of toggles) expect(tg.props.accessibilityState.expanded).toBe(false);
   });
 
-  it('the refusal and the implausible-readings count stay on the simple view; an excluded drive gets no direction in words', async () => {
+  it('the implausible-readings count stays on the simple view; an excluded drive gets no direction, in a neutral word, with no warning', async () => {
     const r = await mount();
     const text = flat(r);
-    expect(text).toContain('In a window excluded for current (ground test) - not comparable');
+    // RE-PINNED by E46 QA defect 2 (Chris, 2026-12-02, of the drive screens: "Can you just remove the warnings
+    // period"; A.8.5: no warning on the list). The refusal was on the simple view in the watch colour; it is now the
+    // first line under that drive's Details (the opened test below), and the simple view still gives no direction.
+    expect(text).not.toContain('In a window excluded for current');
     // E46 A.9 row 37a: "implausible readings excluded" is "{n} odd readings left out" on the list.
     expect(text).toContain('1 odd reading left out');
     expect(text).not.toContain('implausible reading');
-    // Four drives, three lines in words: the excluded one has its refusal instead.
+    // Four drives, four lines in words: the excluded one has the Drive screen's neutral phrase, never a direction.
     const pills = r.root.findAll((n) => typeof n.props?.label === 'string' && typeof n.props?.color === 'string'
       && /charge|gain or loss|judged/.test(n.props.label));
-    expect(pills.map((p) => p.props.label).sort()).toEqual(['Battery gained charge', 'Battery lost charge', 'No clear gain or loss']);
+    expect(pills.map((p) => p.props.label).sort()).toEqual(['Battery gained charge', 'Battery lost charge', 'Charge not judged on this drive', 'No clear gain or loss']);
+    expect(pills.find((p) => p.props.label === 'Charge not judged on this drive')!.props.color).toBe(lightTheme.textDim);
   });
 
   it('the words take the colour the figure takes: gained green, lost red, no direction dim', async () => {
@@ -198,8 +204,12 @@ describe('E30: the Trips tab, everything open', () => {
     expect(text.match(/Net charge [+-] ?\d+\.\d+ Ah (± \d+\.\d+ Ah|band open)/g)).toHaveLength(4);
     expect(text.match(/Alternator \d+\.\d\d V/g)).toHaveLength(4);
     expect(text.match(/Starts (\d+|—)/g)).toHaveLength(4);
-    // Still there with everything open: the refusal and the count.
+    // With everything open: the refusal (under its drive's Details, in plain text, above the figure) and the count.
     expect(text).toContain('In a window excluded for current (ground test) - not comparable');
+    const refusal = r.root.findAll((n) => n.props?.testID === 'trips-drive-excluded' && (n.type as unknown) === 'Text');
+    expect(refusal).toHaveLength(1);
+    expect([lightTheme.watch, lightTheme.watchText]).not.toContain(StyleSheet.flatten(refusal[0].props.style).color);
+    expect(text).toMatch(/In a window excluded for current \(ground test\) - not comparable Net charge/);
     expect(text).toContain('1 odd reading left out');   // E46 A.9 row 37a (was "1 implausible reading excluded")
     // Per card: the figure's colour is the line's colour (the excluded drive's figure is dim, as it always was).
     const cards = r.root.findAll((n) => n.props?.testID === 'trips-drive-details' && (n.type as unknown) === 'View');

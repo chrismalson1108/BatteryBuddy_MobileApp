@@ -21,7 +21,7 @@ import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
 import { Caption, Card, DetailsToggle, EmptyState, MAX_FONT_SCALE, Pill, Row, Screen, SectionHeader, Skeleton } from '../../ui/components';
 import { ResistanceChart } from '../../ui/ResistanceChart';
 import { space, textOn, type as T, useTheme } from '../../ui/theme';
-import { contentStyle, useLayout } from '../../ui/layout';
+import { contentStyle, MEASURE, useLayout } from '../../ui/layout';
 import { ChartFrame } from '../../ui/ChartFrame';
 import { fmtWhen } from '../../ui/format';
 import { startVerdict } from '../../ui/startVerdict';
@@ -356,10 +356,34 @@ export default function HistoryScreen() {
   const notPlottedGlance = notPlottedN > 0
     ? `${notPlottedN} start${notPlottedN === 1 ? " isn't on the chart because it" : "s aren't on the chart because they"} couldn't be measured cleanly. Open one to see why.`
     : null;
+  // E46 QA defect 16: a row's "loaded start" mark is said once, in plain words, over the list - only when a listed row
+  // carries it (the row's own rule: an R is printed and crankShown calls the start loaded). Not a hook: a plain pass.
+  const anyLoadedMark = listed.some((c) => {
+    const sh = crankShown(c, { marksFailed });
+    return sh.loaded && sh.rOhm != null && !crankRExcludedBy(c.dqKinds).length && !marksFailed && (c.flags & CFlag.CURRENT_CLIPPED) === 0;
+  });
   const listHeading = (
     <View>
-      {/* E46 A.8.4: the vehicle's name leads the header ("Luke v2.2 · 12 recorded starts"); the count is unchanged. */}
-      <SectionHeader title={`${vehicleName ? `${vehicleName} · ` : ''}${historyCountLabel(cranks.length, HISTORY_LIMIT, notStartN)}`} />
+      {/* E46 A.8.4: the vehicle's name leads the header ("Luke v2.2 · 12 recorded starts"); the count is unchanged.
+          ⚠️ E46 QA defect 20: THE NAME KEEPS ITS OWN CASE. SectionHeader capitalises its whole title, which printed
+          "LUKE V2.2": a name the person typed is not ours to restyle. The header's look (label size, dim, tracking)
+          is SectionHeader's, and only the count keeps the capitals. One Text, so it reads as one line to VoiceOver. */}
+      {vehicleName ? (
+        <View style={{ marginBottom: space.sm, marginTop: space.lg }}>
+          <Text testID="history-list-header" accessibilityRole="header" maxFontSizeMultiplier={MAX_FONT_SCALE}
+            style={[T.label, { color: t.textDim, letterSpacing: 0.7 }]}>
+            {`${vehicleName} · `}
+            <Text style={{ textTransform: 'uppercase' }}>{historyCountLabel(cranks.length, HISTORY_LIMIT, notStartN)}</Text>
+          </Text>
+        </View>
+      ) : (
+        <SectionHeader title={historyCountLabel(cranks.length, HISTORY_LIMIT, notStartN)} />
+      )}
+      {anyLoadedMark ? (
+        <Caption testID="history-loaded-note" style={{ marginBottom: space.sm, maxWidth: MEASURE }}>
+          {`"${LOADED_START_MARK[0].toUpperCase()}${LOADED_START_MARK.slice(1)}": a load was already drawing current when the starter engaged, so the resistance is taken from the change in current. Open the start for the figures.`}
+        </Caption>
+      ) : null}
       {notStartN > 0 ? (
         <View style={{ marginBottom: space.sm }}>
           <DetailsToggle
@@ -503,7 +527,7 @@ export default function HistoryScreen() {
             <Caption>
               {fault ? 'Not a start - a monitor fault (current read into the battery)'
                 : partial ? 'Partly recorded - the monitor missed part of this event, so its dip and current are not this start\'s'
-                : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${marksFailed ? ' (not graded: data-quality marks unread)' : shown.currentExcluded ? ' (current not a measurement here)' : ''}${item.tempFrozen ? ' · temperature stuck' : tempExcluded ? ' · temperature not a measurement' : marksFailed ? '' : item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}${rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}`}
+                : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${marksFailed ? ' (not graded: data-quality marks unread)' : shown.currentExcluded ? ' (current not a measurement here)' : ''}${item.tempFrozen ? ' · temperature stuck' : tempExcluded ? ' · temperature not a measurement' : marksFailed ? '' : item.tempC != null ? ` · ${item.tempC.toFixed(0)}\u00A0°C` : ''}${rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}`}
             </Caption>
           );
           const resistance = (

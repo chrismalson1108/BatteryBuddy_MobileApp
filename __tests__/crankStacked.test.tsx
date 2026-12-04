@@ -16,7 +16,8 @@ import { CRANK_FLOOR_V } from '../src/domain/chemistry';
 import { INRUSH_MS } from '../src/domain/crankQuality';
 import type { WaveformPoint } from '../src/device/contract';
 import { CrankWaveformChart } from '../src/ui/charts';
-import { CrankStackedChart, crankPointText, drawnText, niceTicks, sameInstantText, stepDecimals } from '../src/ui/CrankStackedChart';
+import { CrankStackedChart, crankPointText, drawnText, INRUSH_CHUNKS, INRUSH_TEXT, niceTicks, sameInstantText, stepDecimals, wrapLabel } from '../src/ui/CrankStackedChart';
+import { labelW } from '../src/ui/TrendPlot';
 import { lightTheme as t } from '../src/ui/theme';
 
 let mockPathRenders = 0;
@@ -56,6 +57,8 @@ const svgPaths = (tree: TestRenderer.ReactTestRenderer) => tree.root.findAll((n)
 const hostsByTestID = (tree: TestRenderer.ReactTestRenderer, id: string) => byTestID(tree, id).filter((n) => typeof n.type === 'string');
 /** An SVG text's string ({a} V minimum is two children). */
 const svgString = (n: TestRenderer.ReactTestInstance) => [n.props.children].flat().join('');
+/** The SvgText elements (not their host copies) carrying a testID, e.g. the inrush label's lines. */
+const svgTexts = (tree: TestRenderer.ReactTestRenderer, id: string) => byTestID(tree, id).filter((n) => typeof n.type !== 'string' && typeof n.props.children === 'string');
 const vertices = (d: string) => [...d.matchAll(/[ML] (-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])] as const);
 
 // A normal start, 4-ms samples from -100 ms: rest, a fall to the dip at 212 ms (7.67 V, 871 A drawn), the starter
@@ -211,11 +214,56 @@ describe('the voltage panel', () => {
     const words = one(tree, 'crank-judged-label');
     expect(words.props.y).toBeLessThanOrEqual(bracket.props.y);
     expect(words.props.x).toBeGreaterThanOrEqual(bracket.props.x);
-    expect(allText(tree)).toContain('Starter kicking in (not judged)');
+    // RE-PINNED by E46 QA defect 4 (was `allText(tree).toContain('Starter kicking in (not judged)')`): the words may
+    // now wrap, at "Starter kicking in" / "(not judged)" only, so they are read line by line and joined.
+    const inrush = svgTexts(tree, 'crank-inrush-label');
+    expect(inrush.map(svgString).join(' ')).toBe(INRUSH_TEXT);
+    // They END just left of the dashed inrush mark, so none of them sits under the judged bar (QA: "Starter kicking in
+    // (not judged)" sat under the long grey bar and read as its caption).
+    for (const n of inrush) {
+      expect(n.props.textAnchor).toBe('end');
+      expect(n.props.x).toBeLessThanOrEqual(bracket.props.x);
+    }
     // Nothing judged: no bracket, no inrush words.
     const none = render(stacked({ judged: null }));
     expect(byTestID(none, 'crank-judged-bracket')).toHaveLength(0);
     expect(allText(none)).not.toMatch(/Judged here|not judged/);
+  });
+});
+
+describe('E46 QA defect 4: the inrush words label the inrush mark, not the judged bar', () => {
+  test('wrapLabel breaks only between "Starter", "kicking in" and "(not judged)", in the fewest lines that fit', () => {
+    const cw = 6;
+    expect(wrapLabel(INRUSH_CHUNKS, labelW(INRUSH_TEXT, cw), cw)).toEqual([INRUSH_TEXT]);
+    expect(wrapLabel(INRUSH_CHUNKS, labelW('Starter kicking in', cw), cw)).toEqual(['Starter kicking in', '(not judged)']);
+    expect(wrapLabel(INRUSH_CHUNKS, labelW('(not judged)', cw), cw)).toEqual(['Starter', 'kicking in', '(not judged)']);
+    expect(wrapLabel(INRUSH_CHUNKS, labelW('(not judged)', cw) - 1, cw)).toBeNull();
+    expect(INRUSH_CHUNKS.join(' ')).toBe(INRUSH_TEXT);
+  });
+
+  test('at every width and text size the words end left of the bar, or (no room at all) start at the mark on their own row', () => {
+    for (const width of [256, 326, 548, 912]) {
+      for (const axisFont of [11, 14]) {
+        const tree = render(stacked({ width, axisFont }));
+        const bar = one(tree, 'crank-judged-bracket');
+        const words = svgTexts(tree, 'crank-inrush-label');
+        expect(words.map(svgString).join(' ')).toBe(INRUSH_TEXT);
+        for (const n of words) {
+          if (n.props.textAnchor === 'end') expect(n.props.x).toBeLessThanOrEqual(bar.props.x);
+          // The last resort is one line on a row of its own under the bar's row.
+          else { expect(words).toHaveLength(1); expect(n.props.y).toBeGreaterThan(bar.props.y + bar.props.height); }
+        }
+      }
+    }
+  });
+
+  test('the dip at the very start of the trace leaves no room: the words start at the mark, on their own row', () => {
+    const early = wave.filter((p) => p.tMs >= 200);
+    const tree = render(stacked({ points: early }));
+    const words = svgTexts(tree, 'crank-inrush-label');
+    expect(words).toHaveLength(1);
+    expect(svgString(words[0])).toBe(INRUSH_TEXT);
+    expect(words[0].props.textAnchor).toBeUndefined();
   });
 });
 

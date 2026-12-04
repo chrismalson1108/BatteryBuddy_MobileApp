@@ -20,7 +20,7 @@ import {
 } from '../../ui/components';
 import { contentStyle, MEASURE, useLayout } from '../../ui/layout';
 import { animateLayout } from '../../ui/motion';
-import { driveExcludedText, driveNetColor, driveNetVerdict, driveNetWords } from '../../ui/driveVerdict';
+import { driveExcludedText, driveNetColor, driveNetVerdict, driveNetWords, driveSummaryWords } from '../../ui/driveVerdict';
 import { space, textOn, useTheme } from '../../ui/theme';
 import { crankName } from '../../domain/crankKey';
 import { localDayKey, previousDayKey, useLocalDay } from '../../lib/clock';
@@ -363,12 +363,17 @@ export default function TripsScreen() {
 
 /**
  * One drive (E30). The simple view: when, how long, which car, and one line - the net charge's direction in words
- * and in its colour, or, for a drive in a window excluded for current, that refusal in full. The figures (net charge
- * with its band, the alternator's voltage, the starts) are under Details.
+ * and in its colour, or, for a drive in a window excluded for current, the Drive screen's neutral "Charge not judged
+ * on this drive" (driveSummaryWords). The figures (net charge with its band, the alternator's voltage, the starts) are
+ * under Details.
+ *
+ * ⚠️ NO WARNING ON THE LIST (Chris, 2026-12-02: "Can you just remove the warnings period"; E46 A.8.5). The excluded
+ * drive's refusal, which used to sit here in the watch colour, is the first line under Details, in plain text, ABOVE
+ * the net figure it qualifies. The simple view still gives no direction for that drive (the honesty rule): the neutral
+ * words say less than the refusal, never more, and the reason is one tap away.
  *
  * ⚠️ NO AMP-HOUR FIGURE IN THE SIMPLE VIEW, SO NONE WITHOUT ITS BAND. The net prints only under Details, beside its
- * band, below the refusal or the implausible-readings count that qualifies it; those two stay in the simple view,
- * so the line in words is never read without them either.
+ * band, below the refusal that qualifies it; the implausible-readings count stays in the simple view.
  *
  * ⚠️ Details IS NOT INSIDE THE CARD'S PRESSABLE (the fleet card's rule): a Pressable is one element to VoiceOver,
  * so a control nested in it cannot be reached. The top of the card opens the drive; the row under it opens Details.
@@ -425,7 +430,7 @@ const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name
             <Row gap={space.sm} style={{ flexWrap: 'wrap' }}>
               {endWords?.status ? <Pill label={endWords.status} color={t.textDim} /> : null}
               {excluded
-                ? <Caption style={{ color: textOn(t, t.watch) }}>{excluded}</Caption>
+                ? <Pill label={driveSummaryWords(verdict)} color={t.textDim} />
                 : words ? <Pill label={words} color={color} /> : null}
             </Row>
           </View>
@@ -439,6 +444,8 @@ const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name
         ) : null}
         {open ? (
           <View testID="trips-drive-details" style={{ marginTop: space.md, marginLeft: space.xs, paddingLeft: space.md, borderLeftWidth: 2, borderLeftColor: t.border }}>
+            {/* The reason the simple view gives no direction, in full and in plain text, above the figure it qualifies. */}
+            {excluded ? <Caption testID="trips-drive-excluded" style={{ marginBottom: space.sm, maxWidth: MEASURE }}>{excluded}</Caption> : null}
             <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
               <View>
                 <Caption>{`Net charge${soFar}`}</Caption>

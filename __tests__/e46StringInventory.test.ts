@@ -447,6 +447,10 @@ const GONE: readonly Gone[] = [
   { was: 'Add capacity, brand and more', why: 'A.8.11', now: 'More details' },
   { was: /^\d+\.\d years$/, why: 'E46 QA defect 19 (a battery under two years old says its age in days or months, never "0.0 years")', now: /^(\d+ days?|\d+ months|\d+\.\d years)$/ },
   { was: 'Replace the battery or monitor, or archive', why: 'A.8.2 / E49 (Manage this vehicle gains Edit vehicle details)', now: 'Rename, replace the battery or monitor, or archive' },
+  // --- the E46 visual QA pass (2026-12-03 report) ---
+  { was: 'No crank was recorded for this drive', why: 'A.2.4 ("crank" retired; QA defect 15)', now: 'No start was recorded for this drive' },
+  { was: 'no crank recorded', why: 'A.2.4 ("crank" retired; QA defect 15)', now: 'No start recorded' },
+  { was: 'Trip routes: record where each drive went', why: 'A.2.4 ("trip" retired; QA defect 23)', now: 'Routes: record where each drive went' },
 ];
 
 /**
