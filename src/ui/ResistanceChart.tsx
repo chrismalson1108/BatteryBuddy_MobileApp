@@ -5,7 +5,7 @@ import Svg, { Circle, Line, Path, Text as SvgText } from 'react-native-svg';
 import type { ResistanceChartPoint } from '../domain/history';
 import { CHART_TOUCH_PROMPT, accessibilitySteps, dayBoundaries, readoutHitSlop, stepFrom, useChartScrub } from './chartScrub';
 import {
-  MarkerLines, axisText, chartFontScale, labelText, markerLayout, markersOnAxis, nearestByX, placeXLabels, readoutReserve,
+  MarkerLabelHalo, MarkerLines, axisText, chartFontScale, labelText, markerLayout, markersOnAxis, nearestByX, placeXLabels, readoutReserve,
   selectedWhen, type AxisText, type ChartMarker, type LabelText, type XLabel,
 } from './charts';
 import { stepDecimals } from './CrankStackedChart';
@@ -173,14 +173,20 @@ const ResistancePlot = React.memo(function ResistancePlot({ geo, stroke }: { geo
         </>
       )}
       <SvgText x={2} y={head.unitY} fontSize={ax.fontSize} fill={tickColor}>mΩ</SvgText>
-      <MarkerLines layout={batteryLayout} bandTop={head.padT - 2} plotBottom={padT + h} color={t.text} text={lt} />
+      {/* ⚠️ EVERY LINE BEFORE EVERY LABEL, each label on the card's colour (QA pass 2: the second "Recording changed"
+          line ran through "battery" in "New battery · Nov 16, 2026"). Order: the capture-change dashes up to their
+          labels; the battery markers (their lines, then their labels on halos); the capture-change labels on halos. */}
+      {breakLabels.map(({ mx, row }, i) => (
+        <Line key={`bll${i}`} x1={mx - 2} y1={head.padT - 2 + row * lt.rowH} x2={mx - 2} y2={padT} stroke={t.textFaint} strokeWidth={1} strokeDasharray="3 3" />
+      ))}
+      <MarkerLines layout={batteryLayout} bandTop={head.padT - 2} plotBottom={padT + h} color={t.text} text={lt} halo={t.surface} />
       {/* The capture-change labels, faint like their lines, each in its band row and joined to its line by a short dash. */}
       {breakLabels.map(({ mx, toLeft, row, m }, i) => {
-        const labelY = head.padT - 2 + row * lt.rowH + lt.labelDy;
+        const rowTop = head.padT - 2 + row * lt.rowH;
         return (
           <React.Fragment key={`bl${i}`}>
-            <Line x1={mx - 2} y1={labelY - lt.labelDy} x2={mx - 2} y2={padT} stroke={t.textFaint} strokeWidth={1} strokeDasharray="3 3" />
-            <SvgText testID="resistance-capture-label" x={toLeft ? mx - 5 : mx + 1} y={labelY} fontSize={lt.fontSize} fill={t.textDim}
+            <MarkerLabelHalo mx={mx - 2} toLeft={toLeft} rowTop={rowTop} label={m.label} text={lt} halo={t.surface} />
+            <SvgText testID="resistance-capture-label" x={toLeft ? mx - 5 : mx + 1} y={rowTop + lt.labelDy} fontSize={lt.fontSize} fill={t.textDim}
               textAnchor={toLeft ? 'end' : 'start'}>{m.label}</SvgText>
           </React.Fragment>
         );

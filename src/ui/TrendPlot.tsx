@@ -143,40 +143,101 @@ export const labelW = (s: string, charW = 5) => s.length * charW + 4;
 export function markerLayout(markers: readonly ChartMarker[], x: (t: number) => number, left: number, right: number, charW = 5): {
   placed: { m: ChartMarker; mx: number; toLeft: boolean; row: number }[]; rows: number;
 } {
-  const rows: { x0: number; x1: number }[][] = [];
-  const placed = markers
+  // ⚠️ A MARKER'S LINE RUNS FROM ITS OWN LABEL'S ROW DOWN TO THE PLOT, so it crosses every row under its label. Keeping
+  // labels in one row apart was not enough: Luke v2.2's second "Recording changed" line ran through the word "battery"
+  // of "New battery · Nov 16, 2026", one row down (QA pass 2). A layout is valid when (1) labels in one row do not
+  // overlap and (2) no marker's line passes through a label in a row below its own.
+  type P = { m: ChartMarker; mx: number; toLeft: boolean; row: number; x0: number; x1: number };
+  const extent = (mx: number, label: string, toLeft: boolean) => (toLeft
+    ? { x0: mx - 3 - labelW(label, charW), x1: mx }
+    : { x0: mx, x1: mx + 3 + labelW(label, charW) });
+  const LINE_CLEAR = 3;   // pt either side of a line that a label keeps clear (the capture-change line sits at mx - 2)
+  const crosses = (line: P, label: P) => line.row < label.row && line !== label
+    && line.mx > label.x0 - LINE_CLEAR && line.mx < label.x1 + LINE_CLEAR;
+  const overlaps = (a: P, b: P) => a !== b && a.row === b.row && !(a.x1 + 4 < b.x0 || a.x0 > b.x1 + 4);
+  const valid = (ps: P[]) => ps.every((a) => ps.every((b) => !overlaps(a, b) && !crosses(a, b)));
+  const fits = (e: { x0: number; x1: number }) => e.x0 >= 0 && e.x1 <= right + 0.5;
+
+  let placed: P[] = [];
+  let nRows = 0;
+  const sorted = markers
     .map((m) => ({ m, mx: x(m.t) }))
     .filter((p) => p.mx >= left - 0.5 && p.mx <= right + 0.5)
-    .sort((p, q) => p.mx - q.mx)
-    .map((p) => {
-      const toLeft = p.mx > (left + right) / 2;
-      const ext = toLeft ? { x0: p.mx - 3 - labelW(p.m.label, charW), x1: p.mx } : { x0: p.mx, x1: p.mx + 3 + labelW(p.m.label, charW) };
-      let row = rows.findIndex((r) => r.every((e) => ext.x1 + 4 < e.x0 || ext.x0 > e.x1 + 4));
-      if (row < 0) { rows.push([]); row = rows.length - 1; }
-      rows[row].push(ext);
-      return { ...p, toLeft, row };
-    });
-  return { placed, rows: rows.length };
+    .sort((p, q) => p.mx - q.mx);
+  for (const p of sorted) {
+    const pref = p.mx > (left + right) / 2;
+    let done = false;
+    // In order: an existing row on the side with room (today's rule); a new row under the band; a new row inserted
+    // above row k (the rows from k down move one row lower, so their lines start lower and cross nothing new above);
+    // then the same on the other side, while the label stays on the chart.
+    for (const toLeft of [pref, !pref]) {
+      const e = extent(p.mx, p.m.label, toLeft);
+      if (toLeft !== pref && !fits(e)) continue;
+      const tries: { row: number; insertAt: number | null }[] = [];
+      for (let r = 0; r < nRows; r++) tries.push({ row: r, insertAt: null });
+      tries.push({ row: nRows, insertAt: null });
+      for (let k = 0; k < nRows; k++) tries.push({ row: k, insertAt: k });
+      for (const tr of tries) {
+        const shifted = tr.insertAt == null ? placed : placed.map((q) => (q.row >= tr.insertAt! ? { ...q, row: q.row + 1 } : q));
+        const cand: P = { ...p, toLeft, row: tr.row, ...e };
+        const next = [...shifted, cand];
+        if (valid(next)) {
+          placed = next;
+          nRows = Math.max(...next.map((q) => q.row)) + 1;
+          done = true;
+          break;
+        }
+      }
+      if (done) break;
+    }
+    if (!done) {
+      // No crossing-free place exists: today's rule (the first row its label does not overlap), lines unavoidably cross.
+      const e = extent(p.mx, p.m.label, pref);
+      const cand0: P = { ...p, toLeft: pref, row: 0, ...e };
+      let row = 0;
+      while (placed.some((q) => overlaps({ ...cand0, row }, q))) row++;
+      placed = [...placed, { ...cand0, row }];
+      nRows = Math.max(nRows, row + 1);
+    }
+  }
+  // The original order (by x) - the shifts above re-created entries, so map back.
+  return { placed: placed.sort((a, b) => a.mx - b.mx).map(({ m, mx, toLeft, row }) => ({ m, mx, toLeft, row })), rows: nRows };
 }
 
 /**
  * The marker lines and their labels. `bandTop` is the top of the label band; the plot runs from
  * bandTop + rows x rowH to plotBottom. `text` (labelText(labelFont)) defaults to today's 9-pt label on 12-pt rows.
+ *
+ * ⚠️ EVERY LINE FIRST, THEN EVERY LABEL ON A `halo` (the card's colour), so no marker line is ever drawn through a
+ * label's words (QA pass 2: a "Recording changed" line ran through "battery" in "New battery · Nov 16, 2026").
+ * markerLayout already avoids the crossing where a layout exists; the halo is the guarantee where none does.
  */
-export function MarkerLines({ layout, bandTop, plotBottom, color, text }: {
-  layout: ReturnType<typeof markerLayout>; bandTop: number; plotBottom: number; color: string; text?: LabelText;
+export function MarkerLabelHalo({ mx, toLeft, rowTop, label, text, halo }: {
+  mx: number; toLeft: boolean; rowTop: number; label: string; text?: LabelText; halo: string;
+}) {
+  const rowH = text?.rowH ?? MARKER_ROW_H;
+  const w = labelW(label, text?.charW ?? 5);
+  // Clear of the label's own line at mx (the text starts or ends 3 pt from it).
+  return <Rect testID="chart-marker-halo" x={toLeft ? mx - 1.5 - w : mx + 1.5} y={rowTop + 1} width={w} height={Math.max(1, rowH - 2)} fill={halo} />;
+}
+
+export function MarkerLines({ layout, bandTop, plotBottom, color, text, halo }: {
+  layout: ReturnType<typeof markerLayout>; bandTop: number; plotBottom: number; color: string; text?: LabelText; halo?: string;
 }) {
   const rowH = text?.rowH ?? MARKER_ROW_H;
   const dy = text?.labelDy ?? 9;
   const fontSize = text?.fontSize ?? '9';
   return (
     <>
+      {layout.placed.map(({ mx, row }, i) => (
+        <Line key={`bml${i}`} testID="chart-battery-marker" x1={mx} y1={bandTop + row * rowH} x2={mx} y2={plotBottom} stroke={color} strokeWidth={1.6} strokeDasharray="6 3" />
+      ))}
       {layout.placed.map(({ m, mx, toLeft, row }, i) => {
-        const labelY = bandTop + row * rowH + dy;
+        const rowTop = bandTop + row * rowH;
         return (
           <React.Fragment key={`bm${i}`}>
-            <Line testID="chart-battery-marker" x1={mx} y1={labelY - dy} x2={mx} y2={plotBottom} stroke={color} strokeWidth={1.6} strokeDasharray="6 3" />
-            <SvgText x={toLeft ? mx - 3 : mx + 3} y={labelY} fontSize={fontSize} fontWeight="600" fill={color} textAnchor={toLeft ? 'end' : 'start'}>{m.label}</SvgText>
+            {halo ? <MarkerLabelHalo mx={mx} toLeft={toLeft} rowTop={rowTop} label={m.label} text={text} halo={halo} /> : null}
+            <SvgText x={toLeft ? mx - 3 : mx + 3} y={rowTop + dy} fontSize={fontSize} fontWeight="600" fill={color} textAnchor={toLeft ? 'end' : 'start'}>{m.label}</SvgText>
           </React.Fragment>
         );
       })}
@@ -400,7 +461,7 @@ export const TrendPlot = React.memo(function TrendPlot({ geo, stroke }: { geo: T
       {zones.map(({ b, top, place }, i) => (b.label && place
         ? <ZoneLabel key={`z${i}`} label={b.label} color={b.color} top={top} place={place} text={lt} t={t} />
         : null))}
-      <MarkerLines layout={layout} bandTop={padTop - 2} plotBottom={padT + h} color={t.text} text={lt} />
+      <MarkerLines layout={layout} bandTop={padTop - 2} plotBottom={padT + h} color={t.text} text={lt} halo={t.surface} />
       {xLabels ? xLabels.map((k) => (
         <SvgText key={`x${k.x}`} x={k.x} y={height - ax.xLabelInset} fontSize={ax.fontSize} fill={tickColor} textAnchor={k.anchor}>{k.label}</SvgText>
       )) : (

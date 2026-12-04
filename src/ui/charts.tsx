@@ -15,7 +15,7 @@ import type { WaveformPoint } from '../device/contract';
 
 // The drawing primitives live in TrendPlot.tsx (the plot layer); every name that was exported from here still is.
 export {
-  CHART_FONT_SCALE_MAX, LABEL_CHAR_EM, LEGACY_CHART_FONT, MARKER_ROW_H, MarkerLines, TICK_CHAR_EM, TrendPlot, axisText,
+  CHART_FONT_SCALE_MAX, LABEL_CHAR_EM, LEGACY_CHART_FONT, MARKER_ROW_H, MarkerLabelHalo, MarkerLines, TICK_CHAR_EM, TrendPlot, axisText,
   chartFontScale, labelText, markerLayout, markerRowFor, markersOnAxis, placeXLabels, tickTextW, trendGeometry, xGutterFor,
   yGutterFor, zonePlacement,
 } from './TrendPlot';
