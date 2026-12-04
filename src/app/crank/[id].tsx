@@ -714,7 +714,7 @@ export default function CrankDetailScreen() {
                       color={currentMark || partial ? textOn(t, t.watch) : undefined} />
                 <Stat label="At the dip" value={event.iAtVmin != null ? Math.abs(event.iAtVmin).toFixed(0) : '—'} unit="A"
                       hint={event.iAtVmin == null ? undefined
-                        : currentMark ?? partialMark ?? (event.iAtVmin > 0 ? 'INTO the battery - a fault, not a draw' : 'same instant as Vmin')}
+                        : currentMark ?? partialMark ?? (event.iAtVmin > 0 ? 'INTO the battery - a fault, not a draw' : 'at the same instant as the lowest voltage')}
                       color={(currentMark || partial) && event.iAtVmin != null ? textOn(t, t.watch) : undefined} />
                 <Stat label="Peak charge" value={event.iMax != null ? event.iMax.toFixed(0) : '—'} unit="A"
                       hint={event.iMax != null ? (currentMark ?? 'alternator') : undefined}

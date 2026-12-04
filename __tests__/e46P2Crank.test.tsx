@@ -393,6 +393,19 @@ describe('the engine-start screen', () => {
     });
   });
 
+  it('QA pass 2: the At-the-dip tile says "at the same instant as the lowest voltage", not "Vmin"; the tiles keep three decimals', async () => {
+    await withWindow(1032, 1376, async () => {
+      const r = await mount(`${FIX.deviceId}:2`);
+      const text = flat(r);
+      expect(text).toContain('at the same instant as the lowest voltage');
+      expect(text).not.toContain('same instant as Vmin');
+      // The judges check the formula's arithmetic from these tiles, so their precision stays at three decimals.
+      expect(text).toContain('12.620');   // Rest, before
+      expect(text).toContain('9.900');    // Lowest
+      expect(text).toContain('2.720');    // Sag
+    });
+  });
+
   it('at expanded the sections are open, in two columns, and stay open across a resize to a phone', async () => {
     await withWindow(1032, 1376, async () => {
       const r = await mount(`${FIX.deviceId}:2`);
