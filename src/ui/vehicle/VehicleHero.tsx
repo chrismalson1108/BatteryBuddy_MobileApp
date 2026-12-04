@@ -67,7 +67,11 @@ export function VehicleHero({
       </View>
     </View>
   );
-  const dialCol = row ? { alignItems: 'center' as const, width: colW } : { alignItems: 'center' as const, flex: 1, minWidth: 0 };
+  // Compact keeps today's geometry: two halves (A.3.1). From medium up a dial column is its gauge plus 24, and the pair is
+  // centred together (A.3.2 "gauges 180, centred"): two flex halves of a 786-pt card put the dials about 360 pt apart
+  // (E46 QA defect 22). At L.heroRow they sit beside the status block as before.
+  const compact = L.sizeClass === 'compact';
+  const dialCol = compact && !row ? { alignItems: 'center' as const, flex: 1, minWidth: 0 } : { alignItems: 'center' as const, width: colW };
   return (
     <Card testID="vehicle-hero">
       <View testID={row ? 'vehicle-hero-row' : undefined}
@@ -87,7 +91,9 @@ export function VehicleHero({
         </View>
         <View style={row
           ? { flexDirection: 'row', alignItems: 'flex-start', gap: space.md }
-          : { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-around', gap: space.md }}>
+          : compact
+            ? { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-around', gap: space.md }
+            : { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'center', gap: space.xxl }}>
           <View style={dialCol}>
             <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.label, { color: t.textDim, marginBottom: space.sm }]}>State of charge</Text>
             <ArcGauge

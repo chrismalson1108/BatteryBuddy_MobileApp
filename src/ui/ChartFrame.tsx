@@ -26,11 +26,12 @@ const SH = 12;
 
 /** One swatch, drawn like the plot's own mark for it. */
 function Swatch({ kind, color }: { kind: LegendItem['kind']; color: string }) {
+  const t = useTheme();
   let mark: React.ReactNode;
   switch (kind) {
     case 'dot': mark = <Circle cx={SW / 2} cy={SH / 2} r={4} fill={color} />; break;
     case 'ring': mark = <Circle cx={SW / 2} cy={SH / 2} r={3.6} stroke={color} strokeWidth={1.6} fill="none" />; break;
-    case 'band': mark = <Rect x={1} y={1} width={SW - 2} height={SH - 2} rx={2} fill={color} fillOpacity={0.25} />; break;
+    case 'band': mark = <Rect x={1} y={1} width={SW - 2} height={SH - 2} rx={2} fill={color} fillOpacity={Math.max(0.25, t.chartRibbon)} />; break;
     case 'dash': mark = <Line x1={1} y1={SH / 2} x2={SW - 1} y2={SH / 2} stroke={color} strokeWidth={1.6} strokeDasharray="4 3" />; break;
     default: mark = <Line x1={1} y1={SH / 2} x2={SW - 1} y2={SH / 2} stroke={color} strokeWidth={2} strokeLinecap="round" />;
   }

@@ -2085,11 +2085,19 @@ export default function VehicleScreen() {
   /* ---------------- manage this vehicle (last, E32) ---------------- */
   const manage = (
     <>
-        <SectionRow testID="vehicle-manage-toggle" title="Manage this vehicle" summary="Replace the battery or monitor, or archive"
+        <SectionRow testID="vehicle-manage-toggle" title="Manage this vehicle" summary="Rename, replace the battery or monitor, or archive"
           open={isOpen('manage')} onToggle={() => toggleSection('manage')} />
         {isOpen('manage') ? (
           <>
             <View style={{ gap: space.sm }}>
+              {/* E49 (Chris, 2026-12-03: "change the name of a vehicle"), spec A.8.2 / C.7: Set up's vehicle step alone,
+                  pre-filled, saved through DB.updateVehicle. The battery's own Edit (Battery and monitor) is unchanged. */}
+              <Button
+                testID="vehicle-edit-details"
+                label="Edit vehicle details"
+                variant="ghost"
+                onPress={() => router.push({ pathname: '/commission', params: { vehicleId: vehicle.id, step: 'vehicle' } })}
+              />
               <Button
                 label="Replaced the battery"
                 variant="ghost"

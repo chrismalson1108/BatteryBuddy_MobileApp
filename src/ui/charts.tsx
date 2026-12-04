@@ -4,6 +4,7 @@ import Svg, { Circle, Line, Path, Rect, Text as SvgText, Defs, LinearGradient, S
 
 import { CHART_TOUCH_PROMPT, accessibilitySteps, dayBoundaries, readoutHitSlop, stepFrom, useChartScrub } from './chartScrub';
 import { CrankStackedChart } from './CrankStackedChart';
+import { MAX_FONT_SCALE } from './components';
 import { useLayout } from './layout';
 import { space, type as T, useTheme } from './theme';
 import {
@@ -303,7 +304,7 @@ export function TrendChart({
   });
 
   if (!geo) {
-    return <View style={{ height, alignItems: 'center', justifyContent: 'center' }}><Text style={[T.caption, { color: t.textFaint }]}>Not enough readings to draw yet</Text></View>;
+    return <View style={{ height, alignItems: 'center', justifyContent: 'center' }}><Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.caption, { color: t.textFaint }]}>Not enough readings to draw yet</Text></View>;
   }
 
   const plot = <TrendPlot geo={geo} stroke={stroke} />;
@@ -325,7 +326,10 @@ export function TrendChart({
   const readoutText = (
     <Pressable testID={`${selectedID}-hit`} accessible={false} disabled={!picked} onPress={clear}
       hitSlop={picked ? readoutHitSlop(readoutReserve(readout === 'top' && compact, fontScale), readout === 'top' ? 'below' : 'above') : undefined}>
-      <Text testID={selectedID} onPress={clear}
+      {/* ⚠️ CAPPED AT 2.0 LIKE EVERY SHARED TEXT (spec A.4.1), and readoutReserve already assumes it (min(fontScale, 2)).
+          Uncapped, the idle "Touch the chart to read a point." grew past the chart titles at the largest text size and
+          filled half the phone screen (E46 QA defect 5). */}
+      <Text testID={selectedID} onPress={clear} maxFontSizeMultiplier={MAX_FONT_SCALE}
         numberOfLines={readout === 'top' && scrub.scrubbing ? (compact ? 2 : 1) : undefined}
         style={[T.caption, readout === 'top' ? { color: t.textDim, marginBottom: 2, minHeight: readoutReserve(compact, fontScale) } : { color: t.textDim, marginTop: 2 }]}>
         {said}

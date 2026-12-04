@@ -24,6 +24,21 @@ export interface BatteryRowFields {
 export const DISCONNECT_TITLE = 'Disconnect from the monitor?';
 export const DISCONNECT_BODY = "Live readings stop, and this device won't reconnect by itself until you tap Connect.";
 
+const DAY_S = 86_400;
+/**
+ * The battery's age in the unit a person would say it in: "17 days" for a battery fitted this month, "5 months" under
+ * two years, "3.4 years" after. ⚠️ NOT "0.0 years": a battery fitted 17 days ago read as no age at all (E46 QA defect
+ * 19). Whole days and months are floored, so it never reads older than it is. A negative span (an install date after
+ * the clock) reads "0 days".
+ */
+export function batteryAgeText(ageS: number): string {
+  const days = Math.max(0, Math.floor(ageS / DAY_S));
+  if (days < 60) return `${days} day${days === 1 ? '' : 's'}`;
+  const months = Math.floor(days / 30.4375);
+  if (months < 24) return `${months} months`;
+  return `${(ageS / (365.25 * DAY_S)).toFixed(1)} years`;
+}
+
 /** "Nov 16, 2026": the day, always with its year. */
 const installedDay = (s: number) => new Date(s * 1000).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 
@@ -31,8 +46,8 @@ export function BatteryAndMonitor({
   t, battery, firmware, updateVersion, isLive, nowS, onEdit, onFirmware, onDisconnect, atColumnTop = false,
 }: {
   t: Theme;
-  /** It heads the right column of `vehicle-columns` (L.twoColumn): the header's top margin is dropped, so the column
-   *  starts level with Last start instead of one `space.lg` below it. */
+  /** It heads the right column of `vehicle-columns` (L.twoColumn): the header moves inside the card, as its first line,
+   *  so the card's top is level with Last start's. */
   atColumnTop?: boolean;
   battery: BatteryRowFields | null;
   /** The board's firmware version (the device row), or null. */
@@ -69,16 +84,21 @@ export function BatteryAndMonitor({
       </Row>
     </Pressable>
   ) : null;
+  const header = (
+    <SectionHeader title="Battery and monitor" action={(
+      // A 44-pt link button (spec A.8.2): a link Button has no horizontal padding, so "Edit" alone was 28 pt wide.
+      <Button label="Edit" variant="link" fullWidth={false} onPress={onEdit} accessibilityLabel="Edit the battery"
+        style={{ minWidth: 44, justifyContent: 'flex-end' }} />
+    )} />
+  );
   return (
     <View testID="vehicle-battery">
-      <View style={{ marginTop: atColumnTop ? -space.lg : 0 }}>
-        <SectionHeader title="Battery and monitor" action={(
-          // A 44-pt link button (spec A.8.2): a link Button has no horizontal padding, so "Edit" alone was 28 pt wide.
-          <Button label="Edit" variant="link" fullWidth={false} onPress={onEdit} accessibilityLabel="Edit the battery"
-            style={{ minWidth: 44, justifyContent: 'flex-end' }} />
-        )} />
-      </View>
+      {/* ⚠️ AT THE TOP OF A COLUMN THE HEADER IS THE CARD'S FIRST LINE, as the A.8.2 expanded wireframe draws it
+          ("│ BATTERY AND MONITOR     Edit │"). Above the card it put the card's top about 57 pt below Last start's, in
+          the row beside it (E46 QA defect 10). Stacked (one column), it stays a section header above the card. */}
+      {atColumnTop ? null : header}
       <Card>
+        {atColumnTop ? <View style={{ marginTop: -space.lg }}>{header}</View> : null}
         {battery ? (
           <>
             <KeyValue k="Type" v={CHEMISTRY_LABEL[(battery.chemistry ?? 0) as Chemistry]} />
@@ -90,7 +110,7 @@ export function BatteryAndMonitor({
             {battery.group_size ? <KeyValue k="Group size" v={battery.group_size} /> : null}
             <KeyValue k="Installed" v={battery.installed_at ? installedDay(battery.installed_at) : '—'} />
             {battery.installed_at ? (
-              <KeyValue k="Age" v={`${((nowS - battery.installed_at) / (365.25 * 86400)).toFixed(1)} years`} />
+              <KeyValue k="Age" v={batteryAgeText(nowS - battery.installed_at)} />
             ) : null}
             {firmwareRow}
             {update}

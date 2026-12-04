@@ -67,8 +67,10 @@ export function Row({ children, style, gap = space.md }: { children: React.React
 export function SectionHeader({ title, action }: { title: string; action?: React.ReactNode }) {
   const t = useTheme();
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: space.sm, marginTop: space.lg }}>
-      <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.label, { color: t.textDim, textTransform: 'uppercase', letterSpacing: 0.7 }]}>{title}</Text>
+    // ⚠️ THE TITLE SHRINKS AND WRAPS, AND KEEPS A GAP TO ITS ACTION. At the largest text size "BATTERY AND MONITOR" took
+    // the whole row and "Edit" was laid against it, read as one phrase (E46 QA defect 7).
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.md, marginBottom: space.sm, marginTop: space.lg }}>
+      <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.label, { color: t.textDim, textTransform: 'uppercase', letterSpacing: 0.7, flexShrink: 1 }]}>{title}</Text>
       {action}
     </View>
   );
@@ -195,7 +197,11 @@ export function Stat({ label, value, unit, color, hint, prefix, size = 22 }: {
           maxFontSizeMultiplier bounds Dynamic Type here only: the theme is
           deliberately built for outdoor, older-driver use and must keep
           scaling everywhere else. */}
-      <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
+      {/* ⚠️ THE ROW WRAPS, SO THE NUMBER IS NEVER SQUEEZED TO NOTHING. The prefix and the unit do not shrink; at the
+          largest text size "about" and "mi" took the whole width and the number between them shrank to zero width:
+          "Distance about mi" (E46 QA defect 3). Wrapping moves the unit (or the number) to the next line instead, and a
+          number wider than the line alone still scales its glyphs, as below. */}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline' }}>
         {prefix ? <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.caption, { color: t.textDim, marginRight: 4, flexShrink: 0 }]}>{prefix}</Text> : null}
         <Text
           numberOfLines={1}
@@ -352,7 +358,7 @@ export function ArcGauge({
           </>
         ) : null}
       </Svg>
-      <View style={{ alignItems: 'center', width: size - stroke * 2 - 8 }}>
+      <View style={{ alignItems: 'center', width: gaugeLabelWidth(size, stroke) }}>
         <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} maxFontSizeMultiplier={1.2}
           style={{ fontSize: Math.round(size * 0.24), fontWeight: '700', color: t.text, fontVariant: ['tabular-nums'] }}>{label}</Text>
         {sublabel ? <Text numberOfLines={1} maxFontSizeMultiplier={MAX_FONT_SCALE_FIGURE} style={[T.label, { color, marginTop: -2 }]}>{sublabel}</Text> : null}
@@ -361,6 +367,20 @@ export function ArcGauge({
     {caption ? <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.caption, { color: t.textFaint, marginTop: 3, textAlign: 'center' }]}>{caption}</Text> : null}
     </View>
   );
+}
+
+/**
+ * The width the gauge's number may take: the ring's hole less a clearance on each side, at the height of the number's
+ * cap line, not at its centre. ⚠️ The box used to be the hole's full width at the centre less 8 pt (size - 2*stroke - 8),
+ * so at the largest text size "100%" scaled to touch the ring (E46 QA defect 6): the hole is narrower at the top and
+ * bottom of the glyphs. The figure shrinks to fit this box (adjustsFontSizeToFit), it never grows past it.
+ */
+export function gaugeLabelWidth(size: number, stroke: number): number {
+  const hole = size / 2 - stroke;                           // the hole's radius
+  const halfCap = 0.36 * Math.round(size * 0.24) * 1.2;     // half the cap height of the number at its 1.2 cap
+  const clearance = Math.max(8, stroke * 0.75);              // white space between the glyphs and the ring
+  const half = Math.sqrt(Math.max(0, hole * hole - halfCap * halfCap)) - clearance;
+  return Math.max(0, Math.floor(2 * half));
 }
 
 /** Compact inline health dot + label, for list rows. */
@@ -412,6 +432,10 @@ export function Sparkline({
  */
 export function KeyValue({ k, v, color, fixedKey }: { k: string; v: string; color?: string; fixedKey?: boolean }) {
   const t = useTheme();
+  // ⚠️ A FIGURE AND ITS UNIT NEVER SPLIT: "640 A" broke as "640 / A" at the largest text size (E46 QA defect 7), because
+  // the value shared the deficit with a long key. A short value that is one figure and a unit of up to 3 letters keeps
+  // its width, and the key wraps instead. Any other value still shares the deficit (below).
+  const wholeValue = isFigureWithUnit(v);
   return (
     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 7 }}>
       {/* ⚠️ BOTH SIDES SHRINK, OR THE KEY COLLAPSES TO A SLIVER. Only the key
@@ -420,9 +444,14 @@ export function KeyValue({ k, v, color, fixedKey }: { k: string; v: string; colo
           stacked to nine lines. Sharing the deficit gives 85pt / 230pt and two
           lines each. A short key that must not break at all opts out (fixedKey). */}
       <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.subhead, { color: t.textDim, flexShrink: fixedKey ? 0 : 1 }]}>{k}</Text>
-      <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.subhead, { color: color ?? t.text, fontWeight: '600', fontVariant: ['tabular-nums'], marginLeft: space.md, flexShrink: 1, textAlign: 'right' }]}>{v}</Text>
+      <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.subhead, { color: color ?? t.text, fontWeight: '600', fontVariant: ['tabular-nums'], marginLeft: space.md, flexShrink: wholeValue ? 0 : 1, textAlign: 'right' }]}>{v}</Text>
     </View>
   );
+}
+
+/** "640 A", "50 Ah", "12.61 V", "-420 mA": one figure and a unit of up to three letters, at most 10 characters. */
+export function isFigureWithUnit(v: string): boolean {
+  return v.length <= 10 && /^[-−+~≈±]?\d[\d.,]* [A-Za-zΩ°%]{1,3}$/.test(v);
 }
 
 export function Divider() {

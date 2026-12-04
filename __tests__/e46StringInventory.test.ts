@@ -445,6 +445,8 @@ const GONE: readonly Gone[] = [
   { was: 'Nothing found. Check that the monitor has power and is within a few metres.', why: 'A.8.10 (it names the one-device rule)', now: /^No monitors found\. Turn the ignition on once/ },
   { was: 'Skip — enter details myself', why: 'A.8.11', now: 'Enter details myself' },
   { was: 'Add capacity, brand and more', why: 'A.8.11', now: 'More details' },
+  { was: /^\d+\.\d years$/, why: 'E46 QA defect 19 (a battery under two years old says its age in days or months, never "0.0 years")', now: /^(\d+ days?|\d+ months|\d+\.\d years)$/ },
+  { was: 'Replace the battery or monitor, or archive', why: 'A.8.2 / E49 (Manage this vehicle gains Edit vehicle details)', now: 'Rename, replace the battery or monitor, or archive' },
 ];
 
 /**
