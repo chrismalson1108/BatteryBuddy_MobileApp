@@ -15,7 +15,7 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 import type { ResistanceChartPoint } from '../src/domain/history';
 import { ResistanceChart } from '../src/ui/ResistanceChart';
 import { labelW, markerLayout, type ChartMarker } from '../src/ui/TrendPlot';
-import { lightTheme } from '../src/ui/theme';
+import { darkTheme, lightTheme } from '../src/ui/theme';
 
 type Placed = ReturnType<typeof markerLayout>['placed'][number];
 const extentOf = (p: Placed, charW: number) => (p.toLeft
@@ -121,4 +121,24 @@ describe('ResistanceChart: every line before every label, each label on a halo',
       }
     });
   }
+});
+
+describe('dark-mode State of charge shading (QA pass 2: still faint, about 1.4:1)', () => {
+  const lum = (hex: string) => {
+    const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  };
+  const ratio = (a: string, b: string) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const over = (fg: string, alpha: number, bg: string) => `#${[1, 3, 5].map((i) => Math.round(alpha * parseInt(fg.slice(i, i + 2), 16)
+    + (1 - alpha) * parseInt(bg.slice(i, i + 2), 16)).toString(16).padStart(2, '0')).join('')}`;
+  const t = darkTheme;
+
+  it('is as strong as it can be while the line keeps 3:1 over it', () => {
+    const lineOver = (a: number) => ratio(t.chartSeries, over(t.chartSeries, a, t.surface));
+    expect(lineOver(t.chartRibbon)).toBeGreaterThanOrEqual(3);
+    // One step (0.02) stronger and the line would fall under 3:1: this is the ceiling, not a guess.
+    expect(lineOver(t.chartRibbon + 0.02)).toBeLessThan(3);
+    // And it is stronger than pass 2 saw (0.26, about 1.43:1 off the card).
+    expect(ratio(over(t.chartSeries, t.chartRibbon, t.surface), t.surface)).toBeGreaterThan(ratio(over(t.chartSeries, 0.26, t.surface), t.surface));
+  });
 });

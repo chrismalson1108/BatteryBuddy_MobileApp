@@ -134,7 +134,9 @@ export const darkTheme = {
   chartSeries: '#3987E5',
   chartSeries2: '#D55181',
   chartRest: '#F2F5F9',
-  chartRibbon: 0.26,
+  // 0.28 (QA pass 2, was 0.26): the strongest shading at which the line still reads at 3:1 over it (3.05:1); the
+  // shading then stands 1.47:1 off the card (was 1.43:1). 0.30 drops the line to 2.95:1 (e46QaFixesC.test.tsx).
+  chartRibbon: 0.28,
   chartRibbonInner: 0.28,
   onAccent: brand.black,
   onWatch: brand.black,
