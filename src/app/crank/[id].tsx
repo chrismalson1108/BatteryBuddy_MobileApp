@@ -506,11 +506,16 @@ export default function CrankDetailScreen() {
         </Card>
 
         {/* E46 A.8.3 order: How this was measured, then Voltage / Current / What happened - closed rows on a phone, the
-            two columns open at expanded (Columns keeps one tree, so a resize never closes what was opened). */}
+            two columns open at expanded (Columns keeps one tree, so a resize never closes what was opened).
+            ⚠️ THE SPLIT IS BY HEIGHT, NOT BY KIND (QA pass 2): with "How this was measured" alone on the left - closed by
+            default, ~100 pt - and Voltage, Current and What happened open on the right (~1,550 pt), the iPad's left half
+            was empty for most of the page. Left: How this was measured, Voltage, Current; right: What happened, the
+            tallest single section. The phone's order (left, then right) is unchanged. */}
         <Columns testID="crank-sections" splitTestID="crank-columns"
           left={(
-            // The measurement, explained. This screen is where a design-review
-            // panel will ask "how do you actually know that", so it answers.
+            <>
+            {/* The measurement, explained. This screen is where a design-review panel will ask "how do you actually know
+                that", so it answers. */}
             <StartSection testID="crank-measured-toggle" title="How this was measured" summary={measuredSummary}
               summaryColor={measuredWarn ? textOn(t, t.watch) : undefined} defaultOpen={measuredOpen}>
             <Card>
@@ -666,9 +671,6 @@ export default function CrankDetailScreen() {
               ) : null}
             </Card>
             </StartSection>
-          )}
-          right={(
-            <>
             <StartSection testID="crank-voltage-toggle" title="Voltage" summary={voltageSummary}
               summaryColor={partial ? textOn(t, t.watch) : undefined} defaultOpen={sectionsOpen}>
             <Card>
@@ -722,6 +724,10 @@ export default function CrankDetailScreen() {
               {currentTierLine ? <Caption style={{ marginTop: space.sm }}>{currentTierLine}</Caption> : null}
             </Card>
             </StartSection>
+            </>
+          )}
+          right={(
+            <>
             <StartSection testID="crank-timing-toggle" title="What happened, and when" summary={timingSummary}
               summaryColor={partial ? textOn(t, t.watch) : undefined} defaultOpen={sectionsOpen}>
             <Card>

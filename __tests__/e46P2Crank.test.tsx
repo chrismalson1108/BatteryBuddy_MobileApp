@@ -374,6 +374,25 @@ describe('the engine-start screen', () => {
     expect(at('Peak draw')).toBeLessThan(at('Engine caught'));
   });
 
+  it('QA pass 2: at expanded the two columns are balanced - How this was measured, Voltage, Current left; What happened right', async () => {
+    await withWindow(1032, 1376, async () => {
+      const r = await mount(`${FIX.deviceId}:2`);
+      const cols = r.root.findAll((n) => typeof n.type === 'string' && n.props?.testID === 'crank-columns');
+      expect(cols).toHaveLength(1);
+      const halves = (cols[0].children as any[]).filter((c) => typeof c !== 'string');
+      expect(halves).toHaveLength(2);
+      const has = (half: any, id: string) => half.findAll((n: any) => n.props?.testID === id).length > 0;
+      // Was: How this was measured (closed, ~100 pt) alone on the left, the three open sections on the right
+      // (~1,550 pt), so the iPad's left half was empty for most of the page (ipad13-light-start-luke-1, -2).
+      for (const id of ['crank-measured-toggle', 'crank-voltage-toggle', 'crank-current-toggle']) expect([id, has(halves[0], id)]).toEqual([id, true]);
+      expect(has(halves[0], 'crank-timing-toggle')).toBe(false);
+      expect(has(halves[1], 'crank-timing-toggle')).toBe(true);
+      for (const id of ['crank-measured-toggle', 'crank-voltage-toggle', 'crank-current-toggle']) expect([id, has(halves[1], id)]).toEqual([id, false]);
+      // How this was measured stays closed and one tap away (Chris: no jargon in the default view).
+      expect(vehicleToggle(r, 'crank-measured-toggle').props.accessibilityState.expanded).toBe(false);
+    });
+  });
+
   it('at expanded the sections are open, in two columns, and stay open across a resize to a phone', async () => {
     await withWindow(1032, 1376, async () => {
       const r = await mount(`${FIX.deviceId}:2`);
