@@ -2113,8 +2113,9 @@ export default function VehicleScreen() {
             {/* ---------------- danger zone ---------------- */}
             <SectionHeader title="Archive" />
             <Card>
+              {/* E46 A.2.4: "engine start" and "start graph", never the retired "crank event" / "waveform" (QA pass 2). */}
               <Body dim>
-                Archiving takes this vehicle out of your fleet list. Its battery record, every crank event, waveform
+                Archiving takes this vehicle out of your fleet list. Its battery record, every engine start, start graph
                 and reading are kept and can be restored — nothing is deleted.
               </Body>
               <View style={{ marginTop: space.md }}>

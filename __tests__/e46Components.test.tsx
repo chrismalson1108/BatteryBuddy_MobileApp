@@ -367,6 +367,14 @@ describe('Dynamic Type caps, motion and glyphs', () => {
     }
   });
 
+  it('QA pass 2: a SectionRow\'s summary wraps; it is never cut to a line count', async () => {
+    const summary = 'Rename, replace the battery or monitor, or archive';
+    const tree = await render(<SectionRow testID="row" title="Manage this vehicle" summary={summary} open={false} onToggle={() => {}} />);
+    const line = tree.root.findAll((n) => (n.type as unknown) === 'Text' && n.props.children === summary);
+    expect(line).toHaveLength(1);
+    expect(line[0].props.numberOfLines).toBeUndefined();
+  });
+
   it('animateLayout is a no-op in Jest; SectionRow and MoreText still toggle', async () => {
     const spy = jest.spyOn(RN.LayoutAnimation, 'configureNext');
     animateLayout();

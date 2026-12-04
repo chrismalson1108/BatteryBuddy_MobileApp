@@ -110,7 +110,10 @@ export function SectionRow({ testID, title, summary, summaryColor, open, onToggl
       }}>
         <View style={{ flex: 1 }}>
           <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.heading, { color: t.text, fontSize: 16 }]}>{title}</Text>
-          {summary ? <Text maxFontSizeMultiplier={MAX_FONT_SCALE} numberOfLines={2} style={[T.caption, { color: summaryColor ?? t.textDim, marginTop: 2 }]}>{summary}</Text> : null}
+          {/* ⚠️ NO numberOfLines: the summary wraps. Capped at 2 it cut "Rename, replace the battery or monitor, or
+              archive" to "...or arch..." at the largest text size (QA pass 2), and a closed row's line is the one thing
+              worth knowing about the section - sometimes its bad news (A.2.3). */}
+          {summary ? <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[T.caption, { color: summaryColor ?? t.textDim, marginTop: 2 }]}>{summary}</Text> : null}
         </View>
         <Chevron open={open} />
       </View>
