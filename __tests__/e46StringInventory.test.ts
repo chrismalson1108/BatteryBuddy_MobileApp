@@ -451,6 +451,11 @@ const GONE: readonly Gone[] = [
   { was: 'No crank was recorded for this drive', why: 'A.2.4 ("crank" retired; QA defect 15)', now: 'No start was recorded for this drive' },
   { was: 'no crank recorded', why: 'A.2.4 ("crank" retired; QA defect 15)', now: 'No start recorded' },
   { was: 'Trip routes: record where each drive went', why: 'A.2.4 ("trip" retired; QA defect 23)', now: 'Routes: record where each drive went' },
+  // --- the E46 visual QA pass 2 (fix-c) ---
+  { was: 'Archiving takes this vehicle out of your fleet list. Its battery record, every crank event, waveform and reading are kept and can be restored — nothing is deleted.',
+    why: 'A.2.4 ("crank event" and "waveform" retired; QA pass 2, iphone17-light-manage-2)',
+    now: 'Archiving takes this vehicle out of your fleet list. Its battery record, every engine start, start graph and reading are kept and can be restored — nothing is deleted.' },
+  { was: 'same instant as Vmin', why: 'A.2.4 / A.9 (no "Vmin" in consumer copy; QA pass 2, ipad13-light-start-luke-2)', now: 'at the same instant as the lowest voltage' },
 ];
 
 /**
