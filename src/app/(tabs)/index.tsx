@@ -19,9 +19,16 @@ import { attentionCounts } from '../../ui/alertDisplay';
 import { UpdatePendingNotice } from '../../ui/UpdatePendingNotice';
 import { AttentionBanner } from '../../ui/fleet/AttentionBanner';
 import { FleetSkeletons, VehicleCard } from '../../ui/fleet/VehicleCard';
+import { liveReadingS } from '../../domain/syncHealth';
 
 /** Coming back to Home re-grades the fleet only when the last refresh is older than this. */
 export const HOME_FOCUS_REFRESH_MS = 60_000;
+
+/**
+ * The live frame's time is read in steps of this many seconds, so 2 Hz telemetry re-renders My Vehicles at most once
+ * a step (APP-09), and "Updated" still reads "just now" (under fmtAgo's 90 s) while the monitor streams.
+ */
+export const LIVE_STAMP_STEP_S = 30;
 
 export default function FleetScreen() {
   useRenderOnResume();
@@ -38,11 +45,24 @@ export default function FleetScreen() {
   const insets = useSafeAreaInsets();
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
   // screen on every store write, including 2 Hz telemetry it never shows.
-  const { fleet, ready, refreshFleet, pushToCloud, startupError, startupPhase, init, fleetCachedAt, fleetRefreshError, alertsCheckedAt } = useApp(useShallow((s) => ({
-    fleet: s.fleet, ready: s.ready, refreshFleet: s.refreshFleet, pushToCloud: s.pushToCloud,
-    startupError: s.startupError, startupPhase: s.startupPhase, init: s.init,
-    fleetCachedAt: s.fleetCachedAt, fleetRefreshError: s.fleetRefreshError, alertsCheckedAt: s.alertsCheckedAt,
-  })));
+  // E46 QA-D: the live frame only as a stepped time (LIVE_STAMP_STEP_S), never the frame itself.
+  const {
+    fleet, ready, refreshFleet, pushToCloud, startupError, startupPhase, init, fleetCachedAt, fleetRefreshError, alertsCheckedAt,
+    activeDeviceId, liveStampS,
+  } = useApp(useShallow((s) => {
+    const live = s.connection.phase === 'ready' ? liveReadingS(s.telemetry) : null;
+    return {
+      fleet: s.fleet, ready: s.ready, refreshFleet: s.refreshFleet, pushToCloud: s.pushToCloud,
+      startupError: s.startupError, startupPhase: s.startupPhase, init: s.init,
+      fleetCachedAt: s.fleetCachedAt, fleetRefreshError: s.fleetRefreshError, alertsCheckedAt: s.alertsCheckedAt,
+      activeDeviceId: s.activeDeviceId,
+      liveStampS: live != null ? live - (live % LIVE_STAMP_STEP_S) : null,
+    };
+  }));
+  // ⚠️ A LIVE FRAME IS A READING (syncHealth.liveReadingS), for the ONE car whose own board this device holds: the
+  // vehicle screen's rule (its isLive), so a car whose board has moved on, or another car, is never made current by it.
+  const liveSFor = (item: (typeof fleet)[number]) =>
+    !item.movedBoard && activeDeviceId != null && item.device?.device_id === activeDeviceId ? liveStampS : null;
   // F1: while the cards are the fleet kept from the last launch, say how old they are (and if the refresh
   // behind them failed). Gone the moment this launch's own refresh lands.
   const cacheLine = fleetCacheLine({ fleetCachedAt, fleetRefreshError }, nowS * 1000);
@@ -155,7 +175,7 @@ export default function FleetScreen() {
           numColumns={n}
           columnWrapperStyle={n > 1 ? { gap: L.gap, alignItems: 'stretch' } : undefined}
           keyExtractor={(v) => v.vehicle.id}
-          extraData={[openCards, nowS, L, openAlerts, alertsCheckedAtS]}
+          extraData={[openCards, nowS, L, openAlerts, alertsCheckedAtS, activeDeviceId, liveStampS]}
           contentContainerStyle={[contentStyle(L, 'dashboard'), { paddingTop: L.pad, paddingBottom: insets.bottom + 90, gap: L.gap }]}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={t.textDim} />}
           ListHeaderComponent={
@@ -184,6 +204,7 @@ export default function FleetScreen() {
                 wide={wide}
                 detailsOpen={openCards.has(item.vehicle.id)}
                 onToggleDetails={(open) => toggleCard(item.vehicle.id, open)}
+                liveS={liveSFor(item)}
               />
             </View>
           )}

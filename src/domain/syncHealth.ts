@@ -68,6 +68,26 @@ export function lastUpdatedAt(s: FreshnessInput, nowS: number): number | null {
 }
 
 /**
+ * ⚠️ A LIVE FRAME IS A READING (E46). Samples are written only at a board sync, so on a car not synced for a day the
+ * stored newest reading is old while the monitor streams: the status said "No recent readings · Last data 2 days ago"
+ * beside a "Live" chip. While THIS device holds the link to the car's own board, the receipt time of its newest frame
+ * is a reading, on the vehicle screen and on My Vehicles alike. ⚠️ ONLY A FRAME WITH A VOLTAGE: a board whose ADC does
+ * not answer streams frames that measure nothing, and they must not make old data current. Seconds (receivedAt is the
+ * phone's own clock, so no skew guard), or null when the frame is not a reading. The caller decides whose board it is.
+ */
+export function liveReadingS(frame: { volts: number | null; receivedAt: number } | null | undefined): number | null {
+  if (!frame || frame.volts == null || !Number.isFinite(frame.volts) || !Number.isFinite(frame.receivedAt)) return null;
+  return Math.floor(frame.receivedAt / 1000);
+}
+
+/** The newer of two reading times, either of which may be absent (null, undefined or not finite). */
+export function newerReadingS(a: number | null | undefined, b: number | null | undefined): number | null {
+  const ok = (x: number | null | undefined): x is number => x != null && Number.isFinite(x);
+  if (ok(a) && ok(b)) return Math.max(a, b);
+  return ok(a) ? a : ok(b) ? b : null;
+}
+
+/**
  * True when this board's most recent sync attempt failed and nothing newer has reached this phone since.
  * ⚠️ newestDataAt: another phone's readings arriving after the failure supersede it, or the card says
  * "Last sync failed 6d ago" about a car whose data is minutes old.

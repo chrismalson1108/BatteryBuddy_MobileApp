@@ -2171,6 +2171,10 @@ describe('the fleet card', () => {
 
   it('says when the newest data is from, not when this phone last synced', async () => {
     const nowS = NOW();
+    // RE-SCOPED (E46 QA-D): the fixture holds a live link whose frame was received now, and a live frame is a reading on
+    // My Vehicles too ("Updated just now", e46QaFixesD.test.tsx). This case is about data ANOTHER phone took, so it runs
+    // with no link here; its assertions are unchanged.
+    fixtureStore.setState({ activeDeviceId: null, connection: { phase: 'idle' } as any });
     const { text } = await card({
       syncHealth: { okAt: nowS - 6 * 86400, failedAt: null },
       lastSample: { epoch_s: nowS - 32 * 60, volts: 12.49, amps: -8.9, temp_c: 37, soc: 0.947 },
@@ -2321,6 +2325,9 @@ test('a failed last sync is said on the fleet card and the vehicle screen; a goo
     fleet: fixtureStore.getState().fleet.map((f: any) => ({ ...f, syncHealth })),
   });
   withHealth({ okAt: nowS - 2 * 86400, failedAt: nowS - 300 });
+  // RE-SCOPED (E46 QA-D): no link, so "Updated" is the last good sync's; with the fixture's live frame it would read
+  // "Updated just now" (a live frame is a reading). e46QaFixesD.test.tsx shows the failure is still said while live.
+  fixtureStore.setState({ activeDeviceId: null, connection: { phase: 'idle' } as any });
   const F = require('../src/app/(tabs)/index').default;
   const home = (await render(<F />)).text.replace(/\s+/g, ' ');
   // RE-PINNED (E46 A.8.1, B.4): fmtAgo, the one relative format ("2 days ago"; it read "2d ago").

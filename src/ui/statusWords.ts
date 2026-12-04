@@ -12,7 +12,7 @@ import type { BatteryStatusInput, StatusAlert, StatusTone } from '../domain/batt
 import { SOH_WATCH_BELOW, displaySoh } from '../domain/sohEstimation';
 import { shownChargeFigure } from '../domain/shownCharge';
 import type { QualifiedChargeFigure } from '../domain/socEstimation';
-import { lastUpdatedAt } from '../domain/syncHealth';
+import { lastUpdatedAt, newerReadingS } from '../domain/syncHealth';
 import { chargeClosedHint, gaugeView, movedBoardText, plainFigure, tierReasonLine, wideFigureRange } from '../domain/vehicleView';
 import {
   healthColor, healthFigureColor, healthFigureWords, healthLabel, shownFraction, toneOf, type HealthLabel, type Theme,
@@ -148,6 +148,12 @@ export function statusInputFor(t: Theme, s: SummaryForStatus, o: {
   alertsCheckedAtS: number | null;
   charge?: QualifiedChargeFigure;
   rinRise?: boolean;
+  /**
+   * E46 QA-D: this device's live frame from the car's own board (syncHealth.liveReadingS), counted as the newest
+   * reading when it is newer. My Vehicles passes it; the vehicle screen lays its frame over `s.lastSample` instead,
+   * which comes to the same updatedAtS. Ignored for a board that has moved on.
+   */
+  liveS?: number | null;
 }): BatteryStatusInput {
   const { soh, movedBoard } = s;
   const hq = displaySoh(soh) != null ? soh?.q ?? null : null;
@@ -189,7 +195,7 @@ export function statusInputFor(t: Theme, s: SummaryForStatus, o: {
     chargeWide: !!wideFigureRange(cv),
     chargeFromRest: charge.kind === 'last-rest',
     chargeAgeHint: chargeClosedHint(cv, charge, !!movedBoard),
-    updatedAtS: lastUpdatedAt(s, o.nowS),
+    updatedAtS: newerReadingS(lastUpdatedAt(s, o.nowS), movedBoard ? null : o.liveS),
     rinRise: o.rinRise ?? false,
     newBatteryRated: newBattery,
     whyHealthLine,

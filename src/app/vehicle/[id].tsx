@@ -23,7 +23,7 @@ import { AGM_ADVISORY, alternatorLowFloorV } from '../../domain/alerts';
 import { parkedDraw, type ParkedDraw, type ParkTempRow } from '../../domain/parasitic';
 import { currentOffsetBandA, type OffsetCal } from '../../domain/bands';
 import { lastReportedRestart } from '../../domain/lastRestart';
-import { lastUpdatedAt, staleSyncLine } from '../../domain/syncHealth';
+import { lastUpdatedAt, liveReadingS, staleSyncLine } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { FROZEN_LOOK_S } from '../../domain/frozenTemp';
@@ -1236,9 +1236,9 @@ export default function VehicleScreen() {
   // newest reading is old while the monitor streams: the status said "No recent readings · Last data 2 days ago" beside
   // a "Live" chip. While this device holds the link, the frame's receipt stamp is the newest reading, for the status and
   // for "Updated" alike (lastUpdatedAt reads only its epoch_s). ⚠️ ONLY A FRAME WITH A VOLTAGE: a board whose ADC does not
-  // answer streams frames that measure nothing, and they must not make old data current.
-  const liveS = isLive && telemetry && telemetry.volts != null && Number.isFinite(telemetry.volts)
-    ? Math.floor(telemetry.receivedAt / 1000) : null;
+  // answer streams frames that measure nothing, and they must not make old data current. The rule is
+  // syncHealth.liveReadingS, which My Vehicles uses too (E46 QA-D).
+  const liveS = isLive ? liveReadingS(telemetry) : null;
   const freshSummary = liveS != null && Number.isFinite(liveS) && liveS > (summary.lastSample?.epoch_s ?? -Infinity)
     ? {
       ...summary,

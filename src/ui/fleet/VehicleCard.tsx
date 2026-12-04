@@ -24,7 +24,7 @@ import type { VehicleSummary } from '../../state/store';
 import { batteryStatus, type BatteryStatus, type StatusAlert } from '../../domain/batteryStatus';
 import { MIN_CRANKS_FOR_A_BAND, displaySoh } from '../../domain/estimation';
 import { shownChargeFigure } from '../../domain/shownCharge';
-import { lastUpdatedAt, staleSyncShort } from '../../domain/syncHealth';
+import { lastUpdatedAt, newerReadingS, staleSyncShort } from '../../domain/syncHealth';
 import {
   chargeClosedHint, chargeLabelLine, gaugeView, headlineCcaRangeShort, movedBoardText, plainFigure, tierReasonLine,
   untieredProvisionalLine, wideFigureRange,
@@ -123,9 +123,13 @@ const sentence = (x: string) => (/[.!?]$/.test(x.trim()) ? x.trim() : `${x.trim(
  * Everything the card prints, from the summary alone (pure; `nowS` and the alerts are the screen's). The charge figure
  * is shownChargeFigure's, the SAME function and summary as the vehicle screen (E35), and it is handed to
  * statusInputFor so the status judges the figure this card prints.
+ *
+ * `liveS`: this device's live frame from THIS car's own board (syncHealth.liveReadingS; the screen decides whose board
+ * it is), or null. It moves only "Updated" and the status's freshness, as the vehicle screen's does; the figures stay
+ * the summary's.
  */
 export function fleetCardModel(t: Theme, summary: VehicleSummary, o: {
-  nowS: number; alerts: readonly StatusAlert[]; alertsCheckedAtS: number | null;
+  nowS: number; alerts: readonly StatusAlert[]; alertsCheckedAtS: number | null; liveS?: number | null;
 }): FleetCardModel {
   const { vehicle, soh, lastSample, movedBoard } = summary;
   const { nowS } = o;
@@ -160,12 +164,16 @@ export function fleetCardModel(t: Theme, summary: VehicleSummary, o: {
 
   // A new battery graded on its rating: the pill and the dial say what the status line says, never "Wearing".
   const newBattery = newBatteryOnRating(summary, nowS);
+  // ⚠️ E46 QA-D: A LIVE FRAME IS A READING HERE TOO (syncHealth.liveReadingS). Without it this card said "No recent
+  // readings · Last data 2 days ago" while the vehicle screen behind it said "Live" and "Updated just now".
+  const liveS = movedBoard ? null : o.liveS ?? null;
   const status = batteryStatus(statusInputFor(t, summary, {
-    nowS, alerts: o.alerts, alertsCheckedAtS: o.alertsCheckedAtS, charge,
+    nowS, alerts: o.alerts, alertsCheckedAtS: o.alertsCheckedAtS, charge, liveS,
   }));
 
-  // ⚠️ THE NEWEST DATA ON THIS DEVICE, FROM WHICHEVER DEVICE TOOK IT (lastUpdatedAt, Chris 2026-11-04).
-  const updatedAt = lastUpdatedAt(summary, nowS);
+  // ⚠️ THE NEWEST DATA ON THIS DEVICE, FROM WHICHEVER DEVICE TOOK IT (lastUpdatedAt, Chris 2026-11-04), or this
+  // device's live frame when that is newer - the same time the status above judged.
+  const updatedAt = newerReadingS(lastUpdatedAt(summary, nowS), liveS);
   // A board that has moved on has no "updated": what is here stops at its last start on this battery.
   const updatedText = movedBoard
     ? `Last data ${new Date(movedBoard.lastCrankS * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })}`
@@ -326,12 +334,14 @@ export interface VehicleCardProps {
   /** "How sure is this?" is held by the screen, so an open card stays open when a resize remounts the list. */
   detailsOpen: boolean;
   onToggleDetails: (open: boolean) => void;
+  /** This device's live frame from this car's own board, in seconds (fleetCardModel's `liveS`); null otherwise. */
+  liveS?: number | null;
 }
 
-export function VehicleCard({ summary, onPress, nowS, alerts, alertsCheckedAtS, wide = false, detailsOpen, onToggleDetails }: VehicleCardProps) {
+export function VehicleCard({ summary, onPress, nowS, alerts, alertsCheckedAtS, wide = false, detailsOpen, onToggleDetails, liveS = null }: VehicleCardProps) {
   const t = useTheme();
   const L = useLayout();
-  const m = fleetCardModel(t, summary, { nowS, alerts, alertsCheckedAtS });
+  const m = fleetCardModel(t, summary, { nowS, alerts, alertsCheckedAtS, liveS });
   const { vehicle } = summary;
   const subtitle = [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(' ') || 'Vehicle';
   const pad = L.cardPad;
