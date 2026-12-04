@@ -16,6 +16,12 @@
  * from healthLabel, the number's colour from chargeColor / healthFigureShade (never green while health is Unknown),
  * the charge line from chargeClosedHint (a wide figure keeps its range beside the number, E40). What a figure is NOT
  * sure of (the tier, the reason, "Withheld", the exact label) stays one tap away under "How sure is this?".
+ *
+ * ⚠️ NO "NO RECENT READINGS" OR "STILL LEARNING" LINE HERE (E50, Chris 2026-12-03: "Can you get rid of those no recent
+ * readings or still learning part on the vehicles page"). The card draws no status line for FLEET_QUIET_RULES: R12
+ * (health still being learned), R13 (no recent readings) and R13b (health last measured long ago). The figures keep
+ * saying what that line said: "Updated 2 days ago", a charge's "last rest, 2 days ago", and the health figure's "early
+ * estimate" or "No number yet". The vehicle screen keeps the line, with "Why this status".
  */
 import React from 'react';
 import { Pressable, Text, View } from 'react-native';
@@ -94,8 +100,17 @@ export interface FleetFigureModel {
   wordsColor: string;
 }
 
+/**
+ * The statuses My Vehicles does not draw (E50, header): they report an age or an estimate that the card's figures
+ * already carry ("Updated ...", "last rest, ...", "early estimate"). Warnings, "Battery looks healthy", "Waiting for the
+ * first reading" (an empty card says why) and "History only" (a board that moved on) are still drawn.
+ */
+export const FLEET_QUIET_RULES: ReadonlySet<BatteryStatus['rule']> = new Set<BatteryStatus['rule']>(['R12', 'R13', 'R13b']);
+
 export interface FleetCardModel {
   status: BatteryStatus;
+  /** False for FLEET_QUIET_RULES: the card draws no status line, and VoiceOver reads none. */
+  showStatus: boolean;
   verdict: HealthLabel;
   /** healthColor: the pill and the edge bar (they judge the whole interval). */
   verdictColor: string;
@@ -202,12 +217,15 @@ export function fleetCardModel(t: Theme, summary: VehicleSummary, o: {
     wordsColor: textOn(t, verdictColor),
   };
 
+  // E50: a status the card does not draw is not spoken either; the figures' own lines and "Updated" still are.
+  const showStatus = !FLEET_QUIET_RULES.has(status.rule);
   const a11yLabel = [
-    vehicle.name, status.headline, status.detail, spokenFigure(chargeFig), spokenFigure(healthFig), updatedText,
+    vehicle.name, showStatus ? status.headline : null, showStatus ? status.detail : null,
+    spokenFigure(chargeFig), spokenFigure(healthFig), updatedText,
   ].filter((x): x is string => !!x && !!x.trim()).map(sentence).join(' ');
 
   return {
-    status, verdict, verdictColor, pill: (newBattery ? newBatteryLabelWords(verdict) : null) ?? healthLabelWords(verdict), charge: chargeFig, health: healthFig,
+    status, showStatus, verdict, verdictColor, pill: (newBattery ? newBatteryLabelWords(verdict) : null) ?? healthLabelWords(verdict), charge: chargeFig, health: healthFig,
     updatedText, stale, a11yLabel,
   };
 }
@@ -357,7 +375,10 @@ export function VehicleCard({ summary, onPress, nowS, alerts, alertsCheckedAtS, 
       {wide ? null : chevron}
     </View>
   );
-  const status = <View style={{ marginTop: space.md }}><StatusLine status={m.status} size="card" testID="fleet-card-status" /></View>;
+  // E50: no line for FLEET_QUIET_RULES ("No recent readings", "Still learning ..."); the figures carry their ages.
+  const status = m.showStatus
+    ? <View style={{ marginTop: space.md }}><StatusLine status={m.status} size="card" testID="fleet-card-status" /></View>
+    : null;
   // Moved from the header row (A.8.1): on its own line, left-aligned, because "May need replacing" does not fit a
   // 113-154 pt health column. Coloured by healthColor, which judges the whole interval. No verdict, no pill.
   const pill = m.pill ? (

@@ -2,11 +2,15 @@
  * Chris, 2026-12-03, answering "Should a good health figure turn grey when the data is over a day old? Today it stays
  * green under a grey 'No recent readings' status": "Nothing should turn grey after day old".
  *
- * So age changes the WORDS, never the COLOUR. A healthy battery whose newest data is two days old keeps the good shade
- * on My Vehicles: the status headline and its glyph are goodText, not unknownText. The words still say the data is old
- * ("No recent readings", "Last data 2 days ago. Health was good then.", the clock glyph), and the figures, the pill and
- * the edge bar are what they were. The rule itself is pinned in batteryStatus.test.ts (R13, R13b and the honesty
- * properties); the vehicle screen's R13b shade in e46VehicleHonesty.test.tsx.
+ * So age changes the WORDS, never the COLOUR. A healthy battery whose newest data is two days old keeps the good tone
+ * (R13): on the vehicle screen its headline and glyph are goodText, not unknownText, and the words still say the data
+ * is old ("No recent readings", "Last data 2 days ago. Health was good then.", the clock glyph). The rule itself is
+ * pinned in batteryStatus.test.ts (R13, R13b and the honesty properties); the vehicle screen's shades in
+ * e46VehicleHonesty.test.tsx.
+ *
+ * Then E50 (Chris, the same evening): "Can you get rid of those no recent readings or still learning part on the
+ * vehicles page". My Vehicles draws no R13 line at all; its card keeps the age in "Updated 2 days ago" and the charge's
+ * "last rest, 2 days ago", and its figures, pill and edge bar keep their colours.
  */
 import React from 'react';
 import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
@@ -45,7 +49,7 @@ jest.mock('expo-sharing', () => ({}));
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 
 import * as SE from '../src/domain/sohEstimation';
-import { fleetCardModel } from '../src/ui/fleet/VehicleCard';
+import { FLEET_QUIET_RULES, fleetCardModel } from '../src/ui/fleet/VehicleCard';
 import { healthColor, healthLabel, lightTheme } from '../src/ui/theme';
 import { FIX, fixtureStore, resetFixture } from '../test-utils/storeFixture';
 import type { VehicleSummary } from '../src/state/store';
@@ -102,19 +106,26 @@ function staleCar(): Partial<VehicleSummary> {
 describe('nothing turns grey because the data is old (Chris, 2026-12-03)', () => {
   beforeEach(() => { resetFixture(); });
 
+  it('E50: My Vehicles hides exactly R12 ("Still learning"), R13 ("No recent readings") and R13b (its 14-day form)', () => {
+    // Every warning, "Battery looks healthy", "Waiting for the first reading" and "History only" are still drawn.
+    expect([...FLEET_QUIET_RULES].sort()).toEqual(['R12', 'R13', 'R13b']);
+  });
+
   it('the fleet card model: R13 in the good tone, with the clock glyph and the past tense', () => {
     const s = { ...(fixtureStore.getState().fleet[0] as VehicleSummary), ...staleCar() } as VehicleSummary;
     expect(healthLabel(s.soh!.q)).toBe('Good');
     const m = fleetCardModel(lightTheme, s, { nowS: NOW_S(), alerts: [], alertsCheckedAtS: null });
     expect(m.status).toMatchObject({ rule: 'R13', tone: 'good', glyph: 'clock', headline: 'No recent readings' });
     expect(m.status.detail).toBe('Last data 2 days ago. Health was good then.');
+    // ... which My Vehicles does not draw (E50); the vehicle screen does.
+    expect(m.showStatus).toBe(false);
     expect(m.updatedText).toBe('Updated 2 days ago');
     // The pill and the edge bar judge the health, as before: green.
     expect(m.verdictColor).toBe(healthColor(lightTheme, s.soh!.q));
     expect(m.verdictColor).toBe(lightTheme.good);
   });
 
-  it('My Vehicles: the status headline and its glyph are goodText, never unknownText; the words still say it is old', async () => {
+  it('My Vehicles (E50): no "No recent readings" line; the age is in "Updated 2 days ago"; nothing on the card is grey', async () => {
     fixtureStore.setState({ activeDeviceId: null, connection: { phase: 'idle' } as any });
     const base = fixtureStore.getState().fleet[0] as VehicleSummary;
     fixtureStore.setState({ fleet: [{ ...base, ...staleCar() }] });
@@ -123,19 +134,18 @@ describe('nothing turns grey because the data is old (Chris, 2026-12-03)', () =>
     await settle();
     const r = tree!;
 
-    const headline = host(r, 'fleet-card-status-headline');
-    expect(textOf(headline.props.children).trim()).toBe('No recent readings');
-    expect(colorOf(headline)).toBe(lightTheme.goodText);
-    expect(colorOf(headline)).not.toBe(lightTheme.unknownText);
-
-    const glyph = r.root.findAll((n) => n.props?.testID === 'fleet-card-status-glyph' && n.props?.color != null)[0];
-    expect(glyph.props.name).toBe('clock');
-    expect(glyph.props.color).toBe(lightTheme.goodText);
-
-    expect(flat(r)).toContain('Last data 2 days ago. Health was good then.');
+    expect(r.root.findAll((n) => n.props?.testID === 'fleet-card-status')).toHaveLength(0);
+    expect(flat(r)).not.toContain('No recent readings');
+    expect(flat(r)).not.toContain('Health was good then');
     expect(flat(r)).toContain('Updated 2 days ago');
-    // The edge bar is the health verdict's fill, as before.
+    // The health figure, its pill and the edge bar judge the health: green, as before.
+    expect(host(r, 'fleet-card-health-pill')).toBeTruthy();
+    expect(flat(r)).toContain('Healthy');
     expect(colorOf({ props: { style: [].concat(host(r, 'fleet-card-edge').props.style).map((x: any) => ({ color: x?.backgroundColor })) } }))
       .toBe(lightTheme.good);
+    // VoiceOver reads what is drawn: no hidden status, the age still.
+    const open = r.root.findAll((n) => n.props?.testID === 'fleet-card-open' && typeof n.props?.onPress === 'function')[0];
+    expect(open.props.accessibilityLabel).not.toContain('No recent readings');
+    expect(open.props.accessibilityLabel).toContain('Updated 2 days ago');
   });
 });

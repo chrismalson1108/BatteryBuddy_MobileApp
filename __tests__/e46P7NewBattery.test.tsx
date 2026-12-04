@@ -191,7 +191,15 @@ describe('the status line, the fleet card and the Alerts tab agree, from the ale
     expect(fleetAck.pill).toBe(width === 'wide' ? null : kind === 'soh_watch' ? 'Weaker than rated' : 'Far weaker than rated');
     expect(fleetAck.health.words).toMatch(/weaker than rated - check its label/i);
     const homeAck = flat(await mount('../src/app/(tabs)/index'));
-    expect(homeAck).toContain(alone.detail);
+    // E50 (Chris, 2026-12-03): My Vehicles draws no R12 ("Still learning") line; the figure's own "early estimate"
+    // stays. R10 / R4 are drawn there as before; the vehicle screen draws every status (below).
+    expect(fleetAck.showStatus).toBe(alone.rule !== 'R12');
+    if (fleetAck.showStatus) expect(homeAck).toContain(alone.detail);
+    else {
+      expect(homeAck).not.toContain(alone.headline);
+      expect(homeAck).not.toContain(alone.detail);
+      expect(homeAck).toContain('early estimate');
+    }
     expect(homeAck).not.toMatch(WEAR);
     const vAck = await mount('../src/app/vehicle/[id]', { id: FIX.vehicleId });
     expect([byId(vAck, 'vehicle-status-headline'), byId(vAck, 'vehicle-status-detail')]).toEqual([alone.headline, alone.detail]);

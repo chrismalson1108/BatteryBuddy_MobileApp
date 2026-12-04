@@ -361,6 +361,11 @@ describe.each(QA_WIDTHS)('at %i pt', (W) => {
     withSummary(stale);
     let tree = await render(W);
     expect(textById(tree, 'vehicle-status-headline')).toBe('No recent readings');
+    // Chris, 2026-12-03: "Nothing should turn grey after day old". The vehicle screen keeps R13's line (E50 hides it only
+    // on My Vehicles), in the good shade; the words say the data is old.
+    const r13 = [].concat(byId(tree, 'vehicle-status-headline').props.style).map((x: any) => x?.color).filter(Boolean).pop();
+    expect(r13).toBe(lightTheme.goodText);
+    expect(textById(tree, 'vehicle-status-detail')).toBe('Last data 2 days ago. Health was good then.');
     // Live (the fixture's frame, received now): the stored newest reading is two days old, the monitor is streaming.
     await act(async () => { resetFixture(); withSummary(stale); });
     tree = await render(W);

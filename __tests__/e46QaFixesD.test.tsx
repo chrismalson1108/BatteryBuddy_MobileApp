@@ -190,17 +190,23 @@ describe('My Vehicles: the live frame reaches only the car whose board this devi
     return tree!;
   }
 
-  it('control: no link - "No recent readings", "Updated 2 days ago"', async () => {
+  // E50 (Chris, 2026-12-03): My Vehicles draws no "No recent readings" line (R13), so old data shows as NO status line
+  // and "Updated 2 days ago"; a live frame shows as the fresh status ("Battery looks healthy") and "Updated just now".
+  const FRESH_GOOD = /^Battery (looks healthy|health looks good)$/;
+
+  it('control: no link - no status line (R13 is not drawn on My Vehicles, E50), "Updated 2 days ago"', async () => {
     fixtureStore.setState({ activeDeviceId: null, connection: { phase: 'idle' } as any });
     const r = await home();
-    expect(hostText(r, 'fleet-card-status-headline')).toBe('No recent readings');
+    expect(hostText(r, 'fleet-card-status-headline')).toBeNull();
+    expect(flat(r)).not.toContain('No recent readings');
     expect(flat(r)).toContain('Updated 2 days ago');
   });
 
-  it('linked and streaming (a frame with a voltage, received now): "Updated just now", never "No recent readings"', async () => {
+  it('linked and streaming (a frame with a voltage, received now): the fresh status and "Updated just now", never "No recent readings"', async () => {
     fixtureStore.setState({ telemetry: fixtureTelemetry({ receivedAt: Date.now() }) });
     const r = await home();
-    expect(hostText(r, 'fleet-card-status-headline')).not.toBe('No recent readings');
+    expect(hostText(r, 'fleet-card-status-headline')).toMatch(FRESH_GOOD);
+    expect(flat(r)).not.toContain('No recent readings');
     expect(flat(r)).toContain('Updated just now');
     expect(flat(r)).not.toContain('Last data 2 days ago');
   });
@@ -208,14 +214,14 @@ describe('My Vehicles: the live frame reaches only the car whose board this devi
   it('a frame with no voltage measures nothing: old data stays old', async () => {
     fixtureStore.setState({ telemetry: fixtureTelemetry({ volts: null, amps: null, receivedAt: Date.now() }) });
     const r = await home();
-    expect(hostText(r, 'fleet-card-status-headline')).toBe('No recent readings');
+    expect(hostText(r, 'fleet-card-status-headline')).toBeNull();
     expect(flat(r)).toContain('Updated 2 days ago');
   });
 
   it('a link to another board does not make this car current', async () => {
     fixtureStore.setState({ activeDeviceId: 'aaaaaaaaaaaa', telemetry: fixtureTelemetry({ receivedAt: Date.now() }) });
     const r = await home();
-    expect(hostText(r, 'fleet-card-status-headline')).toBe('No recent readings');
+    expect(hostText(r, 'fleet-card-status-headline')).toBeNull();
     expect(flat(r)).toContain('Updated 2 days ago');
   });
 
@@ -234,7 +240,8 @@ describe('My Vehicles: the live frame reaches only the car whose board this devi
   it('a link that is not ready (connecting) is not a reading', async () => {
     fixtureStore.setState({ connection: { phase: 'connecting' } as any, telemetry: fixtureTelemetry({ receivedAt: Date.now() }) });
     const r = await home();
-    expect(hostText(r, 'fleet-card-status-headline')).toBe('No recent readings');
+    expect(hostText(r, 'fleet-card-status-headline')).toBeNull();
+    expect(flat(r)).toContain('Updated 2 days ago');
   });
 
   it('APP-09: frames inside one 30 s step do not re-render the cards; the next step does', async () => {

@@ -70,6 +70,7 @@ jest.mock('../src/ui/motion', () => {
   return { ...actual, animateLayout: jest.fn(actual.animateLayout) };
 });
 
+import * as SE from '../src/domain/sohEstimation';
 import { CONTENT_MAX, layoutFor } from '../src/ui/layout';
 import { lightTheme } from '../src/ui/theme';
 import { resetPushGuard } from '../src/ui/nav';
@@ -142,12 +143,36 @@ const list = (tree: ReactTestRenderer) => {
 const Fleet = () => require('../src/app/(tabs)/index').default;
 const Tabs = () => require('../src/app/(tabs)/_layout').default;
 
-/** The fixture vehicle, plus copies with their own ids and names, all with a usable charge (a rest 15 h ago). */
-function fleetOf(k: number): VehicleSummary[] {
+/** computeSoh over ten rested starts at linear health 0.97 (e46QaFixesD's goodSoh), as Good / Estimated. */
+function goodSoh(newestS: number): SE.SohResult {
+  const r25 = SE.expectedNewResistance(FIX.ratedCca, 0) * (2 - 0.97);
+  const temps = [21, 30, 45, 60, 25];
+  const cranks = Array.from({ length: 10 }, (_, i) => {
+    const T = temps[i % temps.length];
+    const r = r25 * SE.cdrTempFactor(T);
+    return {
+      seq: 900 - i, uptimeMs: 0, epochS: newestS - i * 86400, vRest: 12.65, vMin: 12.65 - 600 * r, iPeak: -600, iAtVmin: -600,
+      durationMs: 900, rInt: r, ccaEst: 0, tempC: T, sampleCount: 4000, flags: 4, bucketMs: 0.256,
+      prePoints: 250, vMax: null, iMax: null, tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null,
+      restClass: 'rested', captureRev: 3,
+    } as any;
+  });
+  const computed = SE.computeSoh({ cranks, ratedCca: FIX.ratedCca, chemistry: 0, ratedAh: 60, deviceId: FIX.deviceId, now: newestS + 60 });
+  return { ...computed, q: { ...computed.q!, tier: 'estimated' as const, value: 95, lo: 90, hi: 99 } };
+}
+
+/**
+ * The fixture vehicle, plus copies with their own ids and names, all with a usable charge (a rest 15 h ago) and a Good
+ * health figure. ⚠️ THE HEALTH IS THERE SO THE CARD DRAWS A STATUS LINE: the fixture's own (no figure) is R12, which
+ * My Vehicles no longer draws (E50), and these tests pin where the status line sits on the grid and the wide card.
+ * `quiet: true` keeps the fixture's own health, for the card with no status line.
+ */
+function fleetOf(k: number, o: { quiet?: boolean } = {}): VehicleSummary[] {
   const base = fixtureStore.getState().fleet[0] as VehicleSummary;
   const nowS = NOW();
   const one = (i: number): VehicleSummary => ({
     ...base,
+    ...(o.quiet ? {} : { soh: goodSoh(nowS - 86400), sohProvisional: null }),
     vehicle: { ...base.vehicle, id: i === 0 ? FIX.vehicleId : `veh-p1b-${i}`, name: i === 0 ? FIX.vehicleName : `Car ${i + 1}` },
     tempValid: true,
     lastSample: { epoch_s: nowS - 60, volts: 14.1, amps: 8, temp_c: 30, soc: null } as any,
@@ -319,6 +344,21 @@ describe('My vehicles at the five QA widths', () => {
     // The same footer, toggle and status as the grid card (the edge bar and pill are pinned in e46FleetHonesty).
     for (const id of ['fleet-card-updated', 'fleet-card-details-toggle', 'fleet-card-open', 'fleet-card-status']) {
       expect([id, tree.root.findAll((n) => n.props?.testID === id).length > 0]).toEqual([id, true]);
+    }
+  });
+
+  it('E50: a card whose status is not drawn (R12, "Still learning") has no status line on the grid or the wide card; the wide card\'s left column is the name and the footer', async () => {
+    await setStore({ fleet: fleetOf(1, { quiet: true }) });
+    const gridTree = await render(React.createElement(Fleet()));
+    expect(byID(gridTree, 'fleet-card-status')).toHaveLength(0);
+    expect(flatText(gridTree)).not.toContain('Still learning');
+    expect(byID(gridTree, 'fleet-card-updated')).toHaveLength(1);
+    const tree = await renderAt(1032, React.createElement(Fleet()));
+    expect(byID(tree, 'fleet-card-status')).toHaveLength(0);
+    expect(flatText(tree)).not.toContain('Still learning');
+    const [left] = byID(tree, 'fleet-card-wide-row')[0].children as any[];
+    for (const id of ['fleet-card-open', 'fleet-card-updated', 'fleet-card-details-toggle']) {
+      expect([id, left.findAll((x: any) => x.props?.testID === id).length > 0]).toEqual([id, true]);
     }
   });
 

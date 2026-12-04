@@ -4,8 +4,8 @@
  * (gauges) at 1032 / 1376, so every invariant is checked on both shapes.
  *
  *  - Uncertain health is never green: not the status, not the number, not the words. A Corolla-like provisional 80 %
- *    is status R12 (neutral, hourglass, "Early estimate only so far"), its number unknownText (not goodText), no pill,
- *    no edge bar, the line "early estimate", and never "Healthy".
+ *    is status R12, which My Vehicles does not draw (E50, Chris 2026-12-03: no "Still learning" line there); its number
+ *    is unknownText (not goodText), no pill, no edge bar, the line "early estimate", and never "Healthy".
  *  - A health figure past the Rough bar (10 measurable starts) says "early estimate" at Glance, never "10 of 3", and
  *    its tier is one tap away: "Withheld · {tier sentence}" under "How sure is this?". No health range anywhere (E21).
  *  - A charge figure past the Rough bar prints its range beside its number (E40) at all five widths.
@@ -60,6 +60,7 @@ jest.mock('react-native-safe-area-context', () => require('react-native-safe-are
 
 import * as SE from '../src/domain/sohEstimation';
 import { gaugeView } from '../src/domain/vehicleView';
+import { fleetCardModel } from '../src/ui/fleet/VehicleCard';
 import { layoutFor } from '../src/ui/layout';
 import { healthColor, lightTheme as t, textOn } from '../src/ui/theme';
 import { FIX, fixtureStore, resetFixture } from '../test-utils/storeFixture';
@@ -173,15 +174,20 @@ afterEach(async () => { await unmountAll(); setWindow(390, 844); });
 const TIER_WORD = /\b(Confirmed|Estimated|Rough|Withheld)\b/;
 
 describe.each(QA_WIDTHS.map((w) => [w]))('at %i pt', (w) => {
-  it('a Corolla-like provisional 80 %: R12, grey, no pill, no edge bar, "early estimate", never "Healthy"', async () => {
-    const c = await cardAt(w, {
+  it('a Corolla-like provisional 80 %: R12 drawn as no status line (E50), grey, no pill, no edge bar, "early estimate", never "Healthy"', async () => {
+    const summary = {
       ...fullCharge(), soh: null,
       sohProvisional: { soh: 0.8, estimatedCca: 520, reason: 'only two rested starts so far' } as any,
-    });
-    const s = statusOf(c.tree);
-    expect(s).toMatchObject({ headline: 'Still learning this battery\'s health', glyph: 'hourglass', detail: 'Early estimate only so far' });
-    expect(s.color).toBe(t.unknownText);
-    expect(s.color).not.toBe(t.goodText);
+    };
+    const c = await cardAt(w, summary);
+    // The status is still R12 (the vehicle screen draws it); My Vehicles does not (E50). The number's own line says it.
+    const m = fleetCardModel(t, { ...(fixtureStore.getState().fleet[0] as VehicleSummary), ...summary } as VehicleSummary,
+      { nowS: NOW(), alerts: [], alertsCheckedAtS: null });
+    expect(m.status).toMatchObject({ rule: 'R12', tone: 'neutral', headline: 'Still learning this battery\'s health' });
+    expect(m.showStatus).toBe(false);
+    expect(host(c.tree, 'fleet-card-status-headline')).toHaveLength(0);
+    expect(c.closed).not.toContain('Still learning');
+    expect(c.closed).not.toContain('Early estimate only so far');
     const h = healthOf(c.tree, c.wide);
     expect(h.text).toBe('80%');
     // E24's colour by the number would be green; while health is Unknown it is grey (spec A.4.2), number and fill.
@@ -211,9 +217,9 @@ describe.each(QA_WIDTHS.map((w) => [w]))('at %i pt', (w) => {
     expect(hv.range).toBeTruthy();
     expect(soh.cranksUsable).toBeGreaterThanOrEqual(3);
     const c = await cardAt(w, { ...fullCharge(), soh, sohProvisional: null });
-    const s = statusOf(c.tree);
-    expect(s).toMatchObject({ glyph: 'hourglass', detail: 'Early estimate only so far' });
-    expect(s.color).toBe(t.unknownText);
+    // R12 (still learning): no status line on My Vehicles (E50); the figure says "early estimate" below.
+    expect(host(c.tree, 'fleet-card-status-headline')).toHaveLength(0);
+    expect(c.closed).not.toContain('Still learning');
     expect(c.closed).not.toMatch(/\d+ of \d+ measurable/);
     expect(healthOf(c.tree, c.wide).hint).toBe('early estimate');
     expect(host(c.tree, 'fleet-card-health-pill')).toHaveLength(0);
@@ -284,7 +290,7 @@ describe.each(QA_WIDTHS.map((w) => [w]))('at %i pt', (w) => {
     expect(host(c.tree, 'home-alert-banner')).toHaveLength(1);
   });
 
-  it('VoiceOver: the card is one button, read as name, status, both figures and the age, and opens the vehicle', async () => {
+  it('VoiceOver: the card is one button, read as name, both figures and the age (no hidden status, E50), and opens the vehicle', async () => {
     const c = await cardAt(w, {
       ...fullCharge(), soh: null,
       sohProvisional: { soh: 0.8, estimatedCca: 520, reason: 'only two rested starts so far' } as any,
@@ -294,8 +300,10 @@ describe.each(QA_WIDTHS.map((w) => [w]))('at %i pt', (w) => {
     expect(open.props.accessibilityHint).toBe('Opens the vehicle');
     // Each figure WITH the line under it (CLAUDE.md's honesty rule): the label replaces the captions for VoiceOver, so a
     // 15-h-old rest is never spoken as a present charge, and a provisional health keeps "early estimate".
+    // E50: R12 is not drawn on My Vehicles, so it is not spoken there either; "early estimate" still is.
     expect(open.props.accessibilityLabel).toMatch(new RegExp(
-      `^${FIX.vehicleName}\\. Still learning this battery's health\\. Early estimate only so far\\. State of charge \\d+ percent, last rest, 15 h ago, has been driven since\\. State of health 80 percent, early estimate\\. Updated .+\\.$`));
+      `^${FIX.vehicleName}\\. State of charge \\d+ percent, last rest, 15 h ago, has been driven since\\. State of health 80 percent, early estimate\\. Updated .+\\.$`));
+    expect(open.props.accessibilityLabel).not.toContain('Still learning');
     // "How sure is this?" is NOT inside it (a control nested in a Pressable cannot be reached by VoiceOver).
     expect(open.findAll((n) => n.props?.testID === 'fleet-card-details-toggle')).toHaveLength(0);
     await act(async () => { open.props.onPress(); });
