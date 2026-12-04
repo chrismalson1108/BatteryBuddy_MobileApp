@@ -19,6 +19,15 @@ section Z for the current state.
 
 ---
 
+## E50. Asked for by Chris, 2026-12-03 (evening, while JS 82 was being published): remove the "No recent readings" and "Still learning" lines from My Vehicles. Going into JS 82
+
+"Can you get rid of those no recent readings or still learning part on the vehicles page"
+
+**Decided with it:**
+- "The vehicles page" is My Vehicles, the Vehicles tab. The vehicle screen keeps its status line, with "Why this status".
+- On a My Vehicles card, the status line is not drawn for R12 ("Still learning this battery's health"), R13 ("No recent readings") or R13b ("Health was good when last measured", R13's 14-day form). Every other status stays: the warnings, "Battery looks healthy", "Waiting for the first reading" and "History only".
+- What the figures say stays on the card: "Updated 2 days ago", a charge's "last rest, 2 days ago", and the health figure's "early estimate" or "No number yet". The card's VoiceOver label drops the hidden line too.
+
 ## E49. Asked for by Chris, 2026-12-03 (about 11:30 CST): rename a vehicle in the app. BUILT on the release branch (QA fix round A), NOT PUBLISHED
 
 "When youre done with everything, can you add the ability to change the name of a vehicle in the mobile app"
