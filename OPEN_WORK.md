@@ -104,7 +104,7 @@ His screenshot: Silverback Corolla, today 2:06 PM, about 6.4 mi, 13 min, 1 start
   1. **The GitHub repository is public**, and holds real data: two GPS fixtures, and board ids in about 35 test fixtures. Make it private? This blocks every push, the OTA and TestFlight build 12.
   2. Scrub that data from the history too (a force-push rewrite)?
   3. Hide E48's two older wrong routes?
-  4. Should a good health figure turn grey when the data is over a day old? Today it stays green under a grey "No recent readings" status.
+  4. ~~Should a good health figure turn grey when the data is over a day old? Today it stays green under a grey "No recent readings" status.~~ **Chris, 2026-12-03 evening: "Nothing should turn grey after day old".** Built into JS 82: R13 (data over a day old) and R13b (health not re-measured in 14 days) keep the good tone of the health they report. The clock glyph and the past tense ("No recent readings · Last data 2 days ago. Health was good then.") still say the data is old; only fresh data says "looks healthy" (`batteryStatus.ts` header, `e46NoGreyWhenOld.test.tsx`).
   5. Trim repeated words? For example, "Healthy" under the dial and again as a pill, and "Early estimate" twice.
   6. Keep or veto P7's new-battery wording? It replaces "Plan to replace this battery" on a battery under about 60 days old.
   7. Keep or veto two dropped strings: "No password - there is nothing for this app to store or leak." and "Nearby monitors".
