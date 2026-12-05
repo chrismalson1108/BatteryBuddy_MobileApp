@@ -273,3 +273,26 @@ describe('openSetupChanges (pure)', () => {
     expect(openSetupChanges([a({ kind: 'TEMP_FROZEN', source: 'analysis' })])).toBe(0);
   });
 });
+
+/*
+ * E52 (OPEN_WORK.md, Chris 2026-12-05: "The idle current draw should also be removed since we cannot measure that
+ * effectively"). Diagnostics never printed a parked-draw figure; this pins that it still does not, with the board
+ * reporting a 2 h park at 200 mA, fully opened.
+ */
+describe('E52: no parked-draw figure on Diagnostics', () => {
+  test('a board read carrying a 200 mA park: no parked draw, parked current or quiescent mean, opened or closed', async () => {
+    const { fakeRawState } = require('../test-utils/fakeTransport');
+    await DB.recordEstimatorState(FIX.deviceId, {
+      ...fakeRawState({ parkRestAs: -0.2 * 7200, parkRestSeconds: 7200, parkAs: -0.2 * 7200, parkSeconds: 7200 }),
+      parkRestIsNet: true,
+    }, Math.floor(Date.now() / 1000));
+    const { tree, text } = await render();
+    const closed = text();
+    const t = researchToggle(tree);
+    if (t) { await act(async () => { t.props.onPress(); }); await settle(); }
+    for (const s of [closed, text()]) {
+      expect(s).not.toMatch(/parked draw|parked current|parked-draw|quiescent|park_rest|while parked: \d/i);
+      expect(s).not.toMatch(/\b200 mA\b|\b0\.200 A\b/);
+    }
+  });
+});

@@ -64,6 +64,10 @@ describe('How BatteryBuddy measures', () => {
     expect(PAGE.join(' ')).not.toMatch(/±|\bmA\b/);
   });
 
+  it('E52: nothing about a parked or idle draw - the parked current cannot be measured, so the page claims none', () => {
+    expect(PAGE.join(' ')).not.toMatch(/park|idle|draw|parasitic|drain/i);
+  });
+
   it('never says zeroing ends the current error: a zeroed board keeps a band (bands.ts) and a drift (zeroDriftCaveat)', () => {
     const { HOW_CHARGE, HOW_NOT_CLAIMED } = require('../src/app/how');
     const all = [...HOW_CHARGE, ...HOW_NOT_CLAIMED].join(' ');
