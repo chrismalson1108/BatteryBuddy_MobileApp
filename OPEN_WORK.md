@@ -19,6 +19,19 @@ section Z for the current state.
 
 ---
 
+## E52. Asked for by Chris, 2026-12-05 (while annotating the final report): the state of charge uses the resting-voltage prediction with the best in-car error; the idle current draw comes out; can low currents be read? IN PROGRESS
+
+"Reading and annotating the final report now. Could you possibly pick the resting voltage prediction method with the best error and have the soc guess utilize that? The idle current draw should also be removed since we cannot measure that effectively"
+
+"Can you look through all the state of charge methodologies that we utilized and see which one has the best error for predicting the rested voltage of the battery in use? Like, in a car, not, on a bench. And are we still able to, can we accurately read the current draw? Is there any additional filtering, drift bias, or calibration, or anything that can utilize to, retain our functionality with cranking and high amperage, but for low currents, we're able to read consistent low current measurements?"
+
+The work:
+1. Score every resting-voltage (OCV) method the app has used against the settled voltage, on in-car rests of the batteries in the cars now: Luke's Camry since its new battery (Nov 16) and Madison's Corolla. No bench rests. Pick the method with the best error.
+2. Make the state-of-charge figure use that method. Its qualifier and its refusal guard stay as strict as they are.
+3. Remove the idle (parked) current draw.
+4. Answer: can the current channel read low currents? Is there filtering, bias or drift correction, or calibration that gives consistent low-current readings while keeping starts and high currents?
+5. Batch rule: build, review and show first. Nothing is published until Chris says go.
+
 ## E45. Asked for by Chris, 2026-11-20 (after the E44 audit): plan and build every change, firmware and app, and test it. APP SHIPPED in JS build 81 (2026-11-24 17:30Z, update group fead2c5c, release PR #145, record PR #146); firmware 0.47.0 NOT RELEASED (PR #59)
 
 "Plan out everything, all the changes that we need to make in the firmware and in the mobile app, and go ahead and start doing that. Make sure you test everything ... figure out what went wrong with the incorrect Corolla reading. I believe it's because I was connected to the Corolla and then I went on a drive, but the Corolla never went anywhere ... correct the issues with Luke's new battery and everything that happens and occurs when we click a new battery. But ... we should still be able to see like the state of charge change over time, the state of health over time ... and then maybe indicate when a new battery was placed in those charts. Do whatever you need to with the resistance temperature coefficients, the Corolla AGM ... and what should we do when it comes to the calibration and all of the temperature and current and voltage readings."
