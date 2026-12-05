@@ -20,13 +20,11 @@ import { isWeakCrank } from '../../domain/crankQuality';
 import { chargeFigure, displaySoh, headlineWindow, internalResistance, notAStart, partlyRecorded, PARTLY_RECORDED_TEXT, resistanceTrendPoints, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
 import { ALTERNATOR_OK, isChemistry, ocvSlopeHint } from '../../domain/chemistry';
 import { AGM_ADVISORY, alternatorLowFloorV } from '../../domain/alerts';
-import { parkedDraw, type ParkedDraw, type ParkTempRow } from '../../domain/parasitic';
 import { currentOffsetBandA, type OffsetCal } from '../../domain/bands';
 import { lastReportedRestart } from '../../domain/lastRestart';
 import { lastUpdatedAt, liveReadingS, staleSyncLine } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
-import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
-import { FROZEN_LOOK_S } from '../../domain/frozenTemp';
+import { currentCaveat, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { crankShown, crankTierHint, LOADED_START_MARK } from '../../domain/crankShown';
 import { crankRRefusal } from '../../domain/crankRRefusal';
 import { CAP_TEXT } from '../../domain/qualifier';
@@ -51,7 +49,7 @@ import type { TripCal } from '../../domain/tripBands';
 import { findGroup } from '../../domain/batteryCatalog';
 import {
   headlineCcaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
-  chargeClosedHint, movedBoardText, plainFigure, topUnlocks, wideFigureRange, closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restVoltsCalibrated, rinJumpCard,
+  chargeClosedHint, movedBoardText, plainFigure, topUnlocks, wideFigureRange, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, restClockFromLog, liveCurrentText, ocvHorizonText, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restVoltsCalibrated, rinJumpCard,
   noHealthFigureLine, staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
 } from '../../domain/vehicleView';
@@ -63,7 +61,7 @@ import { contentStyle, MEASURE, useLayout, type Layout } from '../../ui/layout';
 import { fmtAgo } from '../../ui/format';
 import { useNowS } from '../../ui/clock';
 import { batteryStatus } from '../../domain/batteryStatus';
-import { chargeHintWords, healthDialWords, healthFigureShade, newBatteryDialWords, newBatteryOnRating, parkedWords, statusInputFor } from '../../ui/statusWords';
+import { chargeHintWords, healthDialWords, healthFigureShade, newBatteryDialWords, newBatteryOnRating, statusInputFor } from '../../ui/statusWords';
 import { startVerdict } from '../../ui/startVerdict';
 import { alertHeadline } from '../../ui/alertDisplay';
 import { logError } from '../../lib/eventLog';
@@ -203,15 +201,11 @@ export default function VehicleScreen() {
   const [boardOcv, setBoardOcv] = useState<Awaited<ReturnType<typeof DB.listBoardOcv>>>([]);
   const [boardReads, setBoardReads] = useState<Awaited<ReturnType<typeof DB.listBoardOcvReads>>>([]);
   const [tempInvalidAt, setTempInvalidAt] = useState<((epochS: number, tempC: number | null) => boolean) | null>(null);
-  // B4.1: the device's data-quality annotations (the parked-draw exclusions and the projection's boundaries),
-  // its newest calibration snapshot (zero temperature, itc, calibratedAt), the log over the open park (from
-  // its start less FROZEN_LOOK_S, with volts, so a freeze before a short park is still seen) and every
-  // estimator read (the re-anchor marks).
+  // B4.1: the device's data-quality annotations (the projection's boundaries), its newest calibration snapshot
+  // (zero temperature, itc, calibratedAt) and every estimator read (the re-anchor marks). E52: no parked draw, so
+  // no park span or park log rows are loaded here any more.
   const [annotations, setAnnotations] = useState<DqAnnotation[]>([]);
   const [latestCal, setLatestCal] = useState<DB.DeviceCalibrationRow | null>(null);
-  const [parkRows, setParkRows] = useState<ParkTempRow[] | null>(null);
-  // B5.4 (D7): the newest read's park when it is closed and the reads place it (else null: unplaced).
-  const [closedPark, setClosedPark] = useState<{ fromS: number; toS: number } | null>(null);
   const [estReads, setEstReads] = useState<(ReanchorRead & SocAnchorRead & { reboots: number | null })[]>([]);
   const [busy, setBusy] = useState(false);
   const [fwUpdate, setFwUpdate] = useState<UpdateCheck | null>(null);
@@ -385,47 +379,22 @@ export default function VehicleScreen() {
     const annRows = await DB.listAnnotations(deviceId).catch(() => [] as DqAnnotation[]);
     const calRow = await DB.latestDeviceCalibration(deviceId).catch(() => null);
     let readRowsEst: (ReanchorRead & SocAnchorRead & { reboots: number | null })[] = [];
-    let parkReads: ParkRead[] = [];
     try {
       const estAll = (await DB.listEstimatorState(deviceId, 0, 100_000)).filter((r) => readUntilS == null || r.read_at <= readUntilS);
-      parkReads = estAll.map((r) => ({ read_at: r.read_at, park_open: r.park_open, park_seconds: r.park_seconds, park_as: r.park_as }));
       readRowsEst = estAll.map((r) => ({
         read_at: r.read_at, last_ocv_epoch: r.last_ocv_epoch, anchor_byte: r.anchor_byte ?? null, flags: r.flags ?? null, firmware: r.firmware ?? null,
         last_ocv_volts: r.last_ocv_volts, last_ocv_temp_c: r.last_ocv_temp_c, last_ocv_rested_s: r.last_ocv_rested_s, reboots: r.reboots,
       }));
     } catch { readRowsEst = []; }
-    // The park the newest read describes, on the log's clock, when it is still open (a closed read's park
-    // cannot be placed from the read alone: parkedDraw then treats it as unplaced - the refusing side).
-    const openPark = est && est.park_open === 1 && est.park_seconds != null && Number.isFinite(est.park_seconds) && est.park_seconds > 0
-      ? { fromS: est.read_at - est.park_seconds, toS: est.read_at } : null;
-    // B5.4 (D7): a closed park placed by the reads that saw it open (vehicleView.closedParkSpan), checked against
-    // its own log rows; an unplaceable one stays unplaced (parkedDraw's refusing side).
-    let closedSpan: { fromS: number; toS: number } | null = null;
-    let parkLog: ParkTempRow[] | null = null;
-    try {
-      if (openPark) {
-        parkLog = (await DB.listSamples(deviceId, openPark.fromS - FROZEN_LOOK_S, openPark.toS)).map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }));
-      } else if (est && est.park_open === 0 && est.park_seconds != null && Number.isFinite(est.park_seconds) && est.park_seconds > 0) {
-        // The log over the longest the closed park can reach (it ended by the read), with FROZEN_LOOK_S before it.
-        const span = await DB.listSamples(deviceId, est.read_at - est.park_seconds - FROZEN_LOOK_S - CLOSED_PARK_LOG_TOLERANCE_S, est.read_at + CLOSED_PARK_LOG_TOLERANCE_S);
-        closedSpan = closedParkSpan(est, parkReads, span, CHARGING_VOLTS);
-        const cs = closedSpan;
-        parkLog = cs ? span.filter((r) => r.epoch_s >= cs.fromS - FROZEN_LOOK_S && r.epoch_s <= cs.toS)
-          .map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })) : null;
-      }
-    } catch { parkLog = null; closedSpan = null; }
     if (stale()) return;
-    // ⚠️ THE ESTIMATOR READ AND EVERYTHING THAT JUDGES ITS PARK LAND IN ONE RENDER (B4.1 review round 3, the
-    // B1.6 round 2 rule). setRawState used to run before the annotations, the calibration, the reads and the
-    // park's log rows were fetched, so for a render or two parkedDraw judged the new park by the previous
-    // (on first load, empty) annotations and calibration - a verdict could flash before 'Not judged'. One
-    // synchronous block: React batches these into a single render.
+    // ⚠️ THE ESTIMATOR READ AND EVERYTHING THAT JUDGES IT LAND IN ONE RENDER (B4.1 review round 3, the B1.6 round 2
+    // rule): setRawState used to run before the annotations, the calibration and the reads were fetched, so a
+    // verdict could flash on the previous (on first load, empty) ones. One synchronous block: React batches these
+    // into a single render.
     setRawState(est);
     setAnnotations(annRows);
     setLatestCal(calRow);
     setEstReads(readRowsEst);
-    setParkRows(parkLog);
-    setClosedPark(closedSpan);
     // ⚠️ THE LAST 24 HOURS, NOT THE LAST REST. currentRest walks BACK to the
     // most recent sample that was still charging, so it needs the drive before
     // the rest to find where the rest begins. Handing it only the quiet
@@ -712,8 +681,8 @@ export default function VehicleScreen() {
     ...(across ? pastBatteries.flatMap((p) => sohTempGaps(p.cranks, p.battery.chemistry, p.anchors)) : []),
   ].sort((a, b) => a.fromS - b.fromS), [historyCranks, hbChem, pooledAnchorRows, across, pastBatteries]);
   // ⚠️ ONE ZERO FLAG FOR EVERY CURRENT FIGURE ON THIS SCREEN (B4.1 review round 3): the charge inputs, then
-  // the newest Config snapshot, then the devices row (which can lag it) - the order the live card and the
-  // parked card use (offsetCal below). The history band took devices.zeroed alone, so a stale
+  // the newest Config snapshot, then the devices row (which can lag it) - the order the live card uses
+  // (offsetCal below). The history band took devices.zeroed alone, so a stale
   // devices.zeroed = 1 under an unzeroed Config dropped the whole band (socHistory draws none when zeroed).
   const zeroedFlag: boolean = summary?.chargeInputs?.cal?.zeroed
     ?? (latestCal?.zeroed != null ? snapshotZeroed(latestCal) : (summary?.device?.zeroed ?? summary?.movedBoard?.zeroed) === 1);   // a forced zero is not one (socCharge.snapshotZeroed, E38 review 119-1)
@@ -987,32 +956,10 @@ export default function VehicleScreen() {
     shuntVerified: latestCal?.shunt_verified === 1,
     shuntMicroOhm: ci?.cal?.shuntMicroOhm ?? latestCal?.shunt_micro_ohm ?? null,
   };
-  // When the current calibration was taken (Config calibratedAt), or the latest a zero can have taken
-  // effect: a park that began before it is never judged (parkedDraw step 3b). The later of the two.
-  const calibratedAtS = Math.max(
-    latestCal?.calibrated_at != null && latestCal.calibrated_at > 0 ? latestCal.calibrated_at : 0,
-    ci?.cal?.zeroedAtS != null && Number.isFinite(ci.cal.zeroedAtS) ? ci.cal.zeroedAtS : 0,
-  ) || null;
   // The live temperature through the B1.6 gate (summary.tempValid: TEMP_STUCK, an open temperature
   // annotation, an open frozen run), never telemetry.tempC alone; not judged is not valid.
   const liveTempC = isLive && telemetry && summary.tempValid === true && socState?.tempValid !== false
     && telemetry.tempC != null && Number.isFinite(telemetry.tempC) ? telemetry.tempC : null;
-  // TEM-5: the one parked-draw definition, on the board's park accumulator.
-  const openPark = rawState && rawState.park_open === 1 && rawState.park_seconds != null && rawState.park_seconds > 0
-    ? { fromS: rawState.read_at - rawState.park_seconds, toS: rawState.read_at } : null;
-  // B5.4 (D7): a closed park with its span when the reads place it, so it is judged on its own time.
-  const parkSpan = openPark ?? (rawState && rawState.park_open === 0 ? closedPark : null);
-  const parked = parkedDraw({
-    parkRestAs: rawState?.park_rest_as ?? null,
-    parkRestSeconds: rawState?.park_rest_seconds ?? null,
-    parkRestIsNet: rawState?.park_rest_net == null ? null : rawState.park_rest_net === 1,
-    cal: offsetCal,
-    park: parkSpan,
-    parkTempRows: parkSpan ? parkRows : null,
-    annotations,
-    calibratedAt: calibratedAtS,
-    ratedAh: battery?.rated_ah ?? null,
-  });
   // SOH-3 Phase A: what the board's own jump check can and cannot say. The SAMPLES_LOST run is walked over
   // every crank on this battery (the history list, newest first), so the start it names is where the run
   // began, not the oldest of the newest 40 (B4.1 review round 4: 733a's run is 82 starts long, from #14).
@@ -1323,11 +1270,6 @@ export default function VehicleScreen() {
   const lastStartColor = lastVerdict?.alsoNoStart ? t.badText
     : lastVerdict && lastVerdict.tone !== 'good' && lastVerdict.tone !== 'neutral' ? toneText(t, lastVerdict.tone) : undefined;
 
-  // Parked current (spec A.8.2 table): the pill's words; the figure and its ± are inside the open card, unchanged.
-  const parkedView = parkedCard(parked);
-  const parkedSummaryText = parkedView.pill ? parkedWords(parkedView.pill.label as Parameters<typeof parkedWords>[0]) : 'Not judged';
-  const parkedColor = parkedView.pill?.band === 'high' ? t.badText : parkedView.pill?.band === 'elevated' ? t.watchText : undefined;
-
   // ⚠️ TECHNICAL DETAILS STILL SAYS THE BAD NEWS WHEN CLOSED (spec A.8.2): the wear heading verbatim when the battery may
   // be at the line (it must not hide behind a generic word), else how many health-evidence items to review.
   const watchFactorCount = soh?.factors.filter((f) => factorMark(f).tone === 'watch').length ?? 0;
@@ -1461,7 +1403,7 @@ export default function VehicleScreen() {
     </>
   );
 
-  /* ---------------- the closed rows: Last start, Parked current, End of life ---------------- */
+  /* ---------------- the closed rows: Last start, End of life (E52: no Parked current row) ---------------- */
   const rowsLeft = (
     <View style={{ gap: L.gap }}>
       {/* ---------------- last crank ---------------- */}
@@ -1517,15 +1459,9 @@ export default function VehicleScreen() {
       </>
       ) : null}
 
-      {/* ---------------- what it draws while parked ---------------- *
-       * ⚠️ READ FROM THE STORED ROW, NOT FROM A LIVE CONNECTION. The whole
-       * point of this number is checking it while you are away from the car;
-       * a card that only works with the monitor in range answers the
-       * question at the one moment you do not need to ask it. */}
-      <SectionRow testID="vehicle-parked-toggle" title="Parked current" summary={parkedSummaryText}
-        summaryColor={parkedColor}
-        open={isOpen('parked')} onToggle={() => toggleSection('parked')} />
-      {isOpen('parked') ? <ParkedDrawCard parked={parked} raw={rawState} zeroed={offsetCal.zeroed} cal={offsetCal} /> : null}
+      {/* E52 (OPEN_WORK.md, Chris 2026-12-05): no "Parked current" row. The parked current cannot be measured: the
+          current channel's zero offset (±200 mA through the 100 µΩ shunt at 25 °C, up to ±3 A over temperature) is
+          as large as a parked car's draw, and no board in a car has been zeroed with the cable off the busbar. */}
 
       {/* E19: end of life to the best of the data, without a date the data cannot support. */}
       {summary.eol ? (
@@ -2226,7 +2162,7 @@ export default function VehicleScreen() {
         {liveBlock}
 
         {/* ---------------- the rows, then Battery and monitor (E32) ----------------
-            At expanded: Last start, Parked current and End of life beside Battery and monitor and the actions; Technical
+            At expanded: Last start and End of life beside Battery and monitor and the actions; Technical
             details full width below them. Below 900 one column in today's order. Columns renders the same tree at every
             width, so nothing in the rows is remounted by a resize. */}
         <Columns gap={L.twoColumn ? L.gap : 0} splitTestID="vehicle-columns"
@@ -2259,57 +2195,6 @@ export default function VehicleScreen() {
  * the automatic attempts. Wiring Stop to disconnectByUser would be the app
  * quietly deciding the user no longer wants their monitor.
  */
-/**
- * The parked draw (TEM-5): parkedDraw, the one definition, on the board's park
- * accumulator, signed, against the offset band time-weighted over the park.
- *
- * ⚠️ A PILL ONLY FOR A REAL VERDICT. 'assessed' carries its band's colour;
- * 'inconclusive' and 'excluded' say so with no colour, because the band (on an
- * unzeroed channel, 0.4-0.8 A on 733a) is wider than the gap between a
- * healthy car and a faulty one. A negative draw reads as charging, never as a
- * drain. The figure always carries its band (± U).
- */
-function ParkedDrawCard({
-  parked, raw, zeroed, cal,
-}: { parked: ParkedDraw; raw: DB.EstimatorStateRow | null; zeroed: boolean | null | undefined; cal: OffsetCal }) {
-  const t = useTheme();
-  const v = parkedCard(parked);
-  const colour = v.pill?.band === 'high' ? t.bad : v.pill?.band === 'elevated' ? t.watch : v.pill?.band === 'normal' ? t.good : t.textFaint;
-  // The amp-hours taken out carry the same offset band over the park's length (unknown temperature: the
-  // band's invalid-temperature figure), and the precision the channel supports (fmtChargeAh).
-  const bandA = parked.bandA ?? currentOffsetBandA(cal, null).a;
-  return (
-    <Card>
-      <Row style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-        <Heading>{v.heading}</Heading>
-        {v.pill ? <Pill label={v.pill.label} color={colour} /> : null}
-      </Row>
-      <Caption style={{ marginTop: space.sm }}>{v.detail}</Caption>
-      {raw?.park_seconds != null && raw.park_seconds > 0 && raw.park_as != null ? (
-        <>
-          <Divider />
-          <Row style={{ justifyContent: 'space-between' }}>
-            <Stat label="Parked" value={fmtParked(raw.park_seconds)} />
-            <Stat
-              label="Taken out"
-              value={`${fmtChargeAh(Math.abs(raw.park_as) / 3600, zeroed)} ± ${fmtChargeAh(bandA * raw.park_seconds / 3600, zeroed)}`}
-              unit="Ah"
-              // B5.4 (D7): under a verdict short of 'assessed' the amp-hours are not a judged draw, and say so.
-              hint={parkedAhNote(parked.kind) ?? undefined}
-            />
-          </Row>
-        </>
-      ) : null}
-    </Card>
-  );
-}
-
-function fmtParked(seconds: number): string {
-  if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
-  if (seconds < 86400) return `${(seconds / 3600).toFixed(1)} h`;
-  return `${(seconds / 86400).toFixed(1)} d`;
-}
-
 /**
  * A row of live tiles (spec A.8.2, B.3 Stat): it wraps rather than overflows, so three tiles fit a 320-pt window and
  * Dynamic Type wraps a tile instead of clipping it.
@@ -2392,9 +2277,9 @@ function ViaWifiCard({ view, refreshError, cal, tempStuck, L }: {
  * ⚠️ THIS CARD NEVER ACCUSES THE CAR (W1-079, TEM-5). It coloured a parked
  * current amber and said "N mA is drawing with everything off"; then (W1-079)
  * only on a zeroed board. An instant reading is not a parked-draw verdict on
- * any board: the one verdict is the parked-draw card's (parkedDraw, over the
- * board's park accumulator). So the current is "instant reading, N mA ± U (not
- * a verdict)", with no colour, and the offset caveat for this board.
+ * any board, and since E52 the screen shows no parked draw at all (the parked
+ * current cannot be measured). So the current is "instant reading, N mA ± U
+ * (not a verdict)", with no colour, and the offset caveat for this board.
  *
  * ⚠️ THE TEMPERATURE COMES THROUGH THE B1.6 GATE (B3.4 hand-off). `tempC` is
  * null unless the live gate says the board temperature is a measurement; the

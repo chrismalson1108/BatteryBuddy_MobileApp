@@ -17,10 +17,9 @@ import {
 import { ocvFromSoc } from '../src/domain/chemistry';
 import type { WearTrend } from '../src/domain/wearTrend';
 import { encodeAnchorByte } from '../src/domain/rawState';
-import type { ParkedDraw } from '../src/domain/parasitic';
 import {
   GAUGE_UNLOCKS_MAX, HEALTH_STALE_AFTER_S, ageAtMostText, boardAnchorText, ccaRangeShort, ccaRangeText, chargeDetail, crankTempVoid,
-  gaugeView, headlineSubset, healthTempCaption, healthTermLines, liveCurrentText, ocvHorizonText, parkedCard,
+  gaugeView, headlineSubset, healthTempCaption, healthTermLines, liveCurrentText, ocvHorizonText,
   historyCountAnchors, ratedBasisCaption, reanchorEpochs, restCard, restInputsFromS, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
   staleHealthLine, tierReasonLine, topUnlocks, UNTIERED_PROVISIONAL_TEXT, untieredProvisionalLine, wearCard,
 } from '../src/domain/vehicleView';
@@ -571,16 +570,11 @@ describe('OCV-1: the resting-voltage card by the time since the engine stopped',
   });
 });
 
-describe('TEM-5: the parked and live cards never accuse without a verdict', () => {
-  const d = (over: Partial<ParkedDraw>): ParkedDraw => ({
-    kind: 'inconclusive', drawA: 0.2, bandA: 0.435, detail: 'Measured 200 mA ± 435 mA', net: true, charging: false,
-    quiescentS: 7200, caps: ['unzeroed-current'], tempInvalidFraction: 0, excludedBy: [], ...over,
-  });
-  it('a pill only for a verdict; inconclusive and excluded have no band colour', () => {
-    expect(parkedCard(d({}))).toEqual({ heading: '200 mA ± 435 mA', pill: { label: 'Inconclusive', band: 'inconclusive' }, detail: 'Measured 200 mA ± 435 mA' });
-    expect(parkedCard(d({ kind: 'assessed', band: 'high' })).pill).toEqual({ label: 'Too high', band: 'high' });
-    expect(parkedCard(d({ kind: 'excluded', drawA: null, bandA: null })).heading).toBe('—');
-    expect(parkedCard(d({ kind: 'settling', drawA: null, bandA: null })).pill).toBeNull();
+describe('TEM-5: the live card never accuses; E52: no parked-draw card at all', () => {
+  it('E52: the view model exports no parked-draw card (parkedCard, parkedAhNote)', () => {
+    const vv = require('../src/domain/vehicleView') as Record<string, unknown>;
+    expect(vv.parkedCard).toBeUndefined();
+    expect(vv.parkedAhNote).toBeUndefined();
   });
   it('the live line: an instant reading with its band, signed in words, never a verdict', () => {
     expect(liveCurrentText(-0.097, 0.375)).toBe('instant reading, 97 mA ± 375 mA out of the battery (not a verdict)');
@@ -823,13 +817,16 @@ describe('B4.1 review round 2: a reboot cannot carry a reading without its OCV_U
 });
 
 describe('B4.1 review round 3: the estimator read and what judges its park land in one render', () => {
-  it('[source-text] vehicle/[id].tsx sets rawState with the annotations, calibration, reads and park rows, no await between', () => {
+  // RE-PINNED by E52: the park rows (setParkRows) and the closed park went with the parked-draw card; the read still lands
+  // with the annotations, the calibration and the reads, in one synchronous block.
+  it('[source-text] vehicle/[id].tsx sets rawState with the annotations, calibration and reads, no await between', () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const fs = require('fs');
     const src: string = fs.readFileSync(require.resolve('../src/app/vehicle/[id].tsx'), 'utf8');
     expect(src.match(/setRawState\(/g)).toHaveLength(1);
     const from = src.indexOf('setRawState(est);');
-    const to = src.indexOf('setParkRows(parkLog);');
+    const to = src.indexOf('setEstReads(readRowsEst);') + 'setEstReads(readRowsEst);'.length;
+    expect(src).not.toContain('setParkRows(');
     expect(from).toBeGreaterThan(0);
     expect(to).toBeGreaterThan(from);
     const block = src.slice(from, to);
@@ -837,7 +834,7 @@ describe('B4.1 review round 3: the estimator read and what judges its park land 
     expect(block).not.toMatch(/\bawait\b/);
     for (const set of ['setAnnotations(annRows)', 'setLatestCal(calRow)', 'setEstReads(readRowsEst)']) expect(block).toContain(set);
     // Every fetch that feeds them comes before the read is set.
-    for (const fetch of ['DB.listAnnotations(', 'DB.latestDeviceCalibration(', 'DB.listEstimatorState(', 'openPark.fromS - FROZEN_LOOK_S']) {
+    for (const fetch of ['DB.listAnnotations(', 'DB.latestDeviceCalibration(', 'DB.listEstimatorState(']) {
       const at = src.indexOf(fetch);
       expect(at).toBeGreaterThan(0);
       expect(at).toBeLessThan(from);
