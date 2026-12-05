@@ -16,6 +16,7 @@ import type { SocState } from '../src/domain/estimation';
 import {
   MIN_QUIESCENT_S, PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A,
 } from '../src/domain/parasitic';
+import { EVALUATED_ALERT_KINDS, RETIRED_ALERT_KINDS } from '../src/domain/alertKinds';
 
 const AT_REST = 0x02;
 
@@ -60,14 +61,11 @@ describe('current-sensor plausibility', () => {
     expect(kinds(telem(-60))).not.toContain('parasitic_drain');
   });
 
-  it('still reports a genuine parasitic drain', () => {
-    // RE-PINNED 2026-10-01 (W2-085): zeroed: true added. A drain alert now
-    // requires a board whose current channel has been zeroed - the ±200 mA
-    // unzeroed offset is larger than every parasitic threshold - so this case
-    // is only "genuine" on a zeroed board. The unzeroed case is pinned below.
-    // E45: and a park quiet for 30 min by this connection's evidence (parkQuietS), not the legacy rest clock.
+  it('E52: a zeroed, settled 600 mA parked reading raises no drain alert (and is not a sensor fault)', () => {
+    // This was "still reports a genuine parasitic drain" (W2-085, E45). E52 (Chris, 2026-12-05): the parked
+    // current cannot be measured - its zero offset is the size of the draw - so no reading accuses the car.
     const k = kinds(telem(-0.6), undefined, { zeroed: true, parkQuietS: 3600 });
-    expect(k).toContain('parasitic_drain');
+    expect(k).not.toContain('parasitic_drain');
     expect(k).not.toContain('sensor_fault');
   });
 
@@ -120,59 +118,32 @@ describe('the alert list predicate', () => {
 });
 
 /**
- * ⚠️ AN UNZEROED BOARD MAY NOT ACCUSE THE CAR, AND NEITHER MAY A CAR THAT HAS
- * ONLY JUST BEEN PARKED. The alert used to fire from one instantaneous reading
- * after 15 minutes of rest with no calibration gate at all, while the parked-
- * draw card (parasitic.ts) said "uncalibrated" for the same board and
- * "settling" for anything under 30 minutes. An unzeroed +200 mA offset on a
- * healthy car would have produced a critical "something is draining the
- * battery... flattens in days". One threshold table, one rest gate, one
- * calibration gate now.
+ * ⚠️ E52 (Chris, 2026-12-05): NO PARKED-DRAW ALERT, ON ANY INPUT. parasitic_drain accused the car of a drain from
+ * a parked current whose zero offset is the size of the draw (the amplifier's ±20 µV max at 25 °C is ±200 mA at
+ * 100 µΩ, and ±300 µV over -40..125 °C is ±3 A; no board in a car zeroed cable-off; drift per board). These are the inputs that used to raise it (the zeroed, settled cases
+ * the old gate tests pinned, and the threshold table's edges): none raises it now, and it is not a kind this build
+ * evaluates.
  */
-describe('parasitic_drain is gated on a zeroed board and 30 minutes of rest', () => {
-  // ⚠️ E45: THE 30 MINUTES ARE THIS PARK'S (AlertContext.parkQuietS: the board's park clock from this connection,
-  // or this phone's watched quiet). They were socState.restedSeconds, which carried a seed's 12 h rest into a park
-  // five minutes old (the Corolla, 2026-11-17 00:25:26Z, a false critical open ~45 h). The legacy clock now says
-  // nothing either way: it is held at 6 h here.
+describe('E52: parasitic_drain is never raised', () => {
   const drain = (zeroed: boolean | null | undefined, restS: number | null, amps = -0.2) =>
     evaluateAlerts(ctx(telem(amps), rested(), { zeroed, parkQuietS: restS }))
-      .filter((a) => a.kind === 'parasitic_drain');
+      .filter((a) => (a.kind as string) === 'parasitic_drain');
 
-  it('E45: the legacy rest clock alone never settles a park', () => {
-    const legacy = (s: number): SocState => ({ ...rested(), restedSeconds: s });
-    for (const q of [undefined, null, 235]) {
-      expect(evaluateAlerts(ctx(telem(-0.2), legacy(43200), { zeroed: true, parkQuietS: q }))
-        .filter((a) => a.kind === 'parasitic_drain')).toEqual([]);
+  it('not on a zeroed board settled for 30 minutes or more, at any draw that used to raise it', () => {
+    for (const restS of [MIN_QUIESCENT_S, 40 * 60, 3600, 2 * 3600, 43200]) {
+      for (const amps of [-0.2, -0.6, -(PARASITIC_ELEVATED_A + 0.001), -(PARASITIC_CONCERN_A + 0.001), -1.5]) {
+        expect(drain(true, restS, amps)).toEqual([]);
+      }
     }
-    // ... and a short legacy clock does not hold back a park the board says is settled.
-    expect(evaluateAlerts(ctx(telem(-0.2), legacy(0), { zeroed: true, parkQuietS: 1800 }))
-      .filter((a) => a.kind === 'parasitic_drain').map((a) => a.severity)).toEqual(['critical']);
   });
 
-  it('an unzeroed board says nothing, however long it has rested', () => {
-    // Before: critical. 200 mA IS the channel's worst-case offset.
-    expect(drain(false, 2 * 3600)).toEqual([]);
-    expect(drain(null, 2 * 3600)).toEqual([]);
-    expect(drain(undefined, 2 * 3600)).toEqual([]);
+  it('not on an unzeroed or unknown-zero board either (it never did)', () => {
+    for (const z of [false, null, undefined]) expect(drain(z, 2 * 3600)).toEqual([]);
   });
 
-  it('a zeroed board says nothing until the car has settled for 30 minutes', () => {
-    // Before: critical at 20 min (the old gate was 15).
-    expect(drain(true, 20 * 60)).toEqual([]);
-    expect(drain(true, MIN_QUIESCENT_S - 1)).toEqual([]);
-  });
-
-  it('a zeroed, settled board with 200 mA raises a critical', () => {
-    const a = drain(true, 40 * 60);
-    expect(a).toHaveLength(1);
-    expect(a[0].severity).toBe('critical');
-  });
-
-  it('uses the one threshold table in parasitic.ts', () => {
-    const sev = (amps: number) => drain(true, 3600, amps).map((a) => a.severity);
-    expect(sev(-(PARASITIC_ELEVATED_A + 0.001))).toEqual(['critical']);
-    expect(sev(-(PARASITIC_CONCERN_A + 0.001))).toEqual(['warn']);
-    expect(sev(-(PARASITIC_CONCERN_A - 0.001))).toEqual([]);
+  it('it is retired, not evaluated: no rule can raise it', () => {
+    expect(EVALUATED_ALERT_KINDS as readonly string[]).not.toContain('parasitic_drain');
+    expect(RETIRED_ALERT_KINDS).toContain('parasitic_drain');
   });
 });
 
@@ -211,12 +182,12 @@ describe('hysteresis: an open alert clears at its clear point, not its raise poi
     expect(keep(live(null))).toEqual(['alternator_low']);
   });
 
-  it('a parasitic_drain alert is not applicable with the engine running', () => {
+  it('E52: an open parasitic_drain is never held open (it resolves on the next pass)', () => {
     expect(kindsToKeepOpen(['parasitic_drain'], [], ctx(live(14.1)))).toEqual([]);
-    // Parked, still drawing 200 mA: stays open.
-    expect(kindsToKeepOpen(['parasitic_drain'], [], ctx(telem(-0.2)))).toEqual(['parasitic_drain']);
-    // Parked, 30 mA (< 0.8 x 50 mA): clears.
+    // Parked, still reading 200 mA out: it was held open; it is not now - the reading cannot show a drain.
+    expect(kindsToKeepOpen(['parasitic_drain'], [], ctx(telem(-0.2)))).toEqual([]);
     expect(kindsToKeepOpen(['parasitic_drain'], [], ctx(telem(-0.03)))).toEqual([]);
+    expect(kindsToKeepOpen(['parasitic_drain'], [], ctx(null))).toEqual([]);
   });
 
   it('a kind that is still a candidate is not returned, and non-hysteresis kinds resolve as before', () => {

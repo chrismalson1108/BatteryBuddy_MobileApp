@@ -425,7 +425,13 @@ const socRestedAt = (r: number) => ctx({ socState: soc({ restedSeconds: r }) });
 const drawAt = (a: number) => ctx({ telemetry: telem({ amps: -a }) });
 /** cdr.plausibleBand: V0-V3, V1-V3, V2-V3 of the falling series whose asymptote is F. */
 const CDR_BAND_STEPS = [0.04, 0.02, 0.01] as const;
-const raisesAtLeast = (c: AlertContext, kind: AlertKind, sev: 'warn' | 'critical') =>
+/**
+ * A kind a pinned vector names: every AlertKind, and parasitic_drain, which E52 retired (alertKinds.ts
+ * RETIRED_ALERT_KINDS). Its vectors stay byte for byte (probe.inputsDigestE45 hashes them) and now pin that it is
+ * never raised or held (alerts.parasiticRetiredE52).
+ */
+type VectorKind = AlertKind | 'parasitic_drain';
+const raisesAtLeast = (c: AlertContext, kind: VectorKind, sev: 'warn' | 'critical') =>
   evaluateAlerts(c).some((x) => x.kind === kind && SEV_RANK[x.severity] >= SEV_RANK[sev]);
 /**
  * One alert at two severities: soh_watch (warn) / soh_replace (critical) and
@@ -508,7 +514,7 @@ const RAISE_VECTORS: Record<string, AlertContext> = {
 };
 
 /** Contexts on which an alert must NOT raise: the "never publish an unguarded number" side. */
-const NEVER_RAISE_VECTORS: Record<string, [AlertContext, AlertKind[]]> = {
+const NEVER_RAISE_VECTORS: Record<string, [AlertContext, VectorKind[]]> = {
   // A health of 'unknown' is not a health: soh=0.3 here is computeSoh's arithmetic, not a measurement.
   'soh-unknown-band': [ctx({ soh: soh({ soh: 0.3, band: 'unknown' }) }), ['soh_replace', 'soh_watch']],
   // The unzeroed offset (+/-200 mA) exceeds every parasitic threshold (CLAUDE.md).
@@ -543,7 +549,7 @@ const NEVER_RAISE_VECTORS: Record<string, [AlertContext, AlertKind[]]> = {
 };
 
 /** Open alerts that must stay open: clearing must not get easier. */
-const HOLD_OPEN_VECTORS: Record<string, [AlertKind, AlertContext]> = {
+const HOLD_OPEN_VECTORS: Record<string, [VectorKind, AlertContext]> = {
   // OPEN_WORK.md E8 (firmware 0.40.0): health is linear; 0.82 sits under the restated clear line (2 - 1/0.85 =
   // 0.8235), as 0.84 sat under 0.85 in the D3 ratio.
   'soh-watch-still-weak': ['soh_watch', ctx({ soh: soh({ soh: 0.82, band: 'watch' }) })],
@@ -1229,7 +1235,7 @@ const QUALIFIED_RAISE_VECTORS: Record<string, AlertContext> = {
 };
 
 /** Contexts on which a B4.4 rule must NOT raise: the "never publish an unguarded number" side. */
-const QUALIFIED_NEVER_RAISE_VECTORS: Record<string, [AlertContext, AlertKind[]]> = {
+const QUALIFIED_NEVER_RAISE_VECTORS: Record<string, [AlertContext, VectorKind[]]> = {
   'soc-point-rough': [ctx({ charge: qCharge(45, 30, 60, 'rough') }), ['soc_low', 'soc_critical']],
   'soc-withheld': [ctx({ charge: qCharge(null, null, null, 'withheld') }), ['soc_low', 'soc_critical']],
   'soc-band-touching-50': [ctx({ charge: qCharge(30, 5, 50, 'rough') }), ['soc_low', 'soc_critical']],
@@ -1249,7 +1255,7 @@ const QUALIFIED_NEVER_RAISE_VECTORS: Record<string, [AlertContext, AlertKind[]]>
 };
 
 /** C2: open soh alerts a full-shape (computeSoh) result must hold open. */
-const QUALIFIED_HOLD_OPEN_VECTORS: Record<string, [AlertKind, AlertContext]> = {
+const QUALIFIED_HOLD_OPEN_VECTORS: Record<string, [VectorKind, AlertContext]> = {
   'soh-unknown-full-shape': ['soh_replace', ctx({ soh: sohFull({ soh: Number.NaN, band: 'unknown', q: null, precisionLo: null, precisionHi: null }) })],
   'soh-withheld-q': ['soh_replace', ctx({ soh: sohFull({ soh: 0.95, band: 'good', precisionLo: 0.9, precisionHi: 0.99, q: qCharge(null, null, null, 'withheld') }) })],
   // E8: '-at-85' is the clear line itself - the 0.85 ratio, 0.8235 linear (a literal just under 2 - 1/0.85, so the
@@ -1345,14 +1351,16 @@ const PROBES: Record<string, () => unknown> = {
   'alerts.sohReplaceClearRatioR': () => { const b = boundary((s) => shouldClear('soh_replace', sohAt(s)), 0, 1.5); return b == null ? null : round6(ratioFromSoh(b)); },
   'alerts.socClearAbove': () => round6(boundary((s) => shouldClear('soc_low', socAt(s)), 0, 1)),
   'alerts.socCriticalClearAbove': () => round6(boundary((s) => shouldClear('soc_critical', socAt(s)), 0, 1)),
-  'alerts.parasiticClearBelowA': () => round6(boundary((a) => !shouldClear('parasitic_drain', drawAt(a)), 0, 1)),
+  // Superseded by alerts.parasiticRetiredE52 (not run; kept so the lock's probe name resolves). shouldClear has no
+  // parasitic_drain case since E52, so the cast reaches its default (false).
+  'alerts.parasiticClearBelowA': () => round6(boundary((a) => !shouldClear('parasitic_drain' as AlertKind, drawAt(a)), 0, 1)),
   'alerts.raiseVectors': () => Object.entries(RAISE_VECTORS).flatMap(([id, c]) => raisedAtLeast(id, evaluateAlerts(c))).sort(),
   'alerts.neverRaiseVectors': () => Object.entries(NEVER_RAISE_VECTORS).flatMap(([id, [c, kinds]]) => {
-    const fired = new Set(evaluateAlerts(c).map((a) => a.kind));
+    const fired = new Set<string>(evaluateAlerts(c).map((a) => a.kind));
     return kinds.filter((k) => !fired.has(k)).map((k) => `${id}:${k}`);
   }).sort(),
   'alerts.holdOpenVectors': () => Object.entries(HOLD_OPEN_VECTORS)
-    .filter(([, [kind, c]]) => kindsToKeepOpen([kind], [], c).includes(kind)).map(([id, [kind]]) => `${id}:${kind}`).sort(),
+    .filter(([, [kind, c]]) => (kindsToKeepOpen([kind], [], c) as string[]).includes(kind)).map(([id, [kind]]) => `${id}:${kind}`).sort(),
   'cdr.plausibleBand': () => {
     // A falling geometric series (k = 0.5) whose Aitken asymptote is exactly F,
     // 10 mV past V2: only the band can refuse it.
@@ -1393,11 +1401,11 @@ const PROBES: Record<string, () => unknown> = {
   // B4.4 (C1 gate input semantics, C2, D52, TEM-2, the alternator-low band verdict).
   'alerts.qualifiedRaiseVectors': () => Object.entries(QUALIFIED_RAISE_VECTORS).flatMap(([id, c]) => raisedAtLeast(id, evaluateAlerts(c))).sort(),
   'alerts.qualifiedNeverRaiseVectors': () => Object.entries(QUALIFIED_NEVER_RAISE_VECTORS).flatMap(([id, [c, kinds]]) => {
-    const fired = new Set(evaluateAlerts(c).map((a) => a.kind));
+    const fired = new Set<string>(evaluateAlerts(c).map((a) => a.kind));
     return kinds.filter((k) => !fired.has(k)).map((k) => `${id}:${k}`);
   }).sort(),
   'alerts.qualifiedHoldOpenVectors': () => Object.entries(QUALIFIED_HOLD_OPEN_VECTORS)
-    .filter(([, [kind, c]]) => kindsToKeepOpen([kind], [], c).includes(kind)).map(([id, [kind]]) => `${id}:${kind}`).sort(),
+    .filter(([, [kind, c]]) => (kindsToKeepOpen([kind], [], c) as string[]).includes(kind)).map(([id, [kind]]) => `${id}:${kind}`).sort(),
   'alerts.socCeilingInputVectors': () => refusedIds(Object.entries(CEILING_INPUT_VECTORS)
     .map(([id, [v, q]]) => ({ id, accepted: countCeilingPct(v, q) != null }))),
   // E10: the rev -> segment table as a list, so a mapping can be pinned against loss.
@@ -1718,7 +1726,7 @@ describe('checkRatchet semantics', () => {
     expect(checkRatchet([entry(critical)], { x: raisedAtLeast('v', low) })).toHaveLength(1);
     // Families do not mix: soc cannot stand in for soh, and other kinds keep their own name.
     expect(checkRatchet([entry(watch)], { x: raisedAtLeast('v', critical) })).toHaveLength(1);
-    expect(raisedAtLeast('v', [{ kind: 'parasitic_drain', severity: 'warn' }])).toEqual(['v:parasitic_drain:info+', 'v:parasitic_drain:warn+']);
+    expect(raisedAtLeast('v', [{ kind: 'alternator_fault', severity: 'warn' }])).toEqual(['v:alternator_fault:info+', 'v:alternator_fault:warn+']);
     // The live rules: the replace-band context's result contains the watch-band context's.
     const live = (id: string) => raisedAtLeast('v', evaluateAlerts(RAISE_VECTORS[id]));
     expect(live('soh-replace')).toEqual(expect.arrayContaining(live('soh-watch')));

@@ -16,8 +16,7 @@
  *     as ctx.firstSeen. A caller that passes no firstSeen gets no alternator
  *     alert at all - the direction that stays
  *     quiet. Other rules earn their confidence from their own gates: rest time
- *     for charge, the zeroed flag and MIN_QUIESCENT_S of THIS park's quiet
- *     (AlertContext.parkQuietS, E45) for parasitic draw, the
+ *     for charge, the
  *     health confidence for SOH, the waveform for a weak crank.
  *  2. RAISE. evaluateAlerts returns candidates; raiseAlert() refuses a second
  *     alert of a kind already open for the vehicle.
@@ -36,9 +35,7 @@
  */
 
 import { ALTERNATOR_OK, OVERCHARGE_VOLTAGE, CRANK_FLOOR_V } from './chemistry';
-import {
-  PARASITIC_NORMAL_A, parasiticAlertSeverity, fmtMilliamps, type ParkedDraw,
-} from './parasitic';
+import { fmtMilliamps, type ParkedDraw } from './parasitic';
 import { expectedNewResistance, notAStart, partlyRecorded, SOH_CLEAR_ABOVE, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
 import { bandVerdict, currentOffsetBandA, type OffsetCal } from './bands';
 import { CAP_CEILING, LINEAR_FALLBACK, TIER_CONFIDENCE, combine, displayRange, displayText, type Qualified } from './qualifier';
@@ -49,7 +46,7 @@ import { firmwareAtLeast, resetReasonFromWire, resetReasonName } from './resetRe
 
 export type AlertKind =
   | 'soh_replace' | 'soh_watch' | 'soc_low' | 'soc_critical'
-  | 'crank_weak' | 'no_start' | 'parasitic_drain' | 'alternator_low'
+  | 'crank_weak' | 'no_start' | 'alternator_low'
   | 'alternator_high' | 'device_silent' | 'battery_age' | 'temperature_extreme'
   | 'sensor_fault' | 'alternator_fault' | 'device_unstable' | 'rin_jump' | 'temp_sensor_fault'
   | 'agm_undercharge';
@@ -85,12 +82,11 @@ export interface AlertContext {
    * Config.zeroed: has this board's current channel ever been zeroed? null
    * when it has never been read.
    *
-   * ⚠️ ONLY `true` LETS parasitic_drain FIRE. The unzeroed channel's
-   * worst-case offset is ±200 mA - more than every parasitic threshold - so
-   * on an unzeroed board a healthy car and a faulty one read the same, and
-   * the alert would be blaming the owner's car for our own calibration.
-   * Absent (a caller that has not been wired) and null are treated as
-   * unzeroed, which is the direction that refuses to accuse.
+   * ⚠️ E52 (2026-12-05): NO RULE READS THIS ANY MORE. It only ever let
+   * parasitic_drain fire, and that alert is retired (alertKinds.ts
+   * RETIRED_ALERT_KINDS): the parked current's zero offset is the size of the
+   * parked current itself, so no reading here can accuse the car. Kept so
+   * existing contexts (the guard ratchet's pinned probe inputs) still type.
    */
   zeroed?: boolean | null;
   /**
@@ -165,10 +161,11 @@ export interface AlertContext {
    */
   legacySeed?: SocState | null;
   /**
-   * TEM-5 (B4.4): the board's park accumulator over the current park, judged
-   * against the offset band (parasitic.ts parkedDraw on the latest RawState
-   * read, refreshed at connect and on the 120 s autosync). Absent or null:
-   * only today's point rule on the live frame can raise.
+   * @deprecated E52 (2026-12-05): read by no rule. It was the board's park
+   * accumulator judged by parasitic.ts parkedDraw, for parasitic_drain, which
+   * is retired (the parked current cannot be measured: its zero offset is the
+   * size of the draw). The alert pass no longer computes it. Kept only so the
+   * guard ratchet's pinned probe contexts still type.
    */
   parked?: ParkedDraw | null;
   /**
@@ -197,26 +194,11 @@ export interface AlertContext {
    */
   tempValid?: boolean | null;
   /**
-   * E45: seconds THIS PARK has been quiet, for the parasitic POINT rule's
-   * MIN_QUIESCENT_S (30 min) gate, from evidence of this connection only
-   * (alertInputs.pointRuleQuietS): none for a frame of 0.5 A or more; the
-   * board's own park clock (RawState park_rest_seconds of an OPEN park, read in
-   * THIS connection) only while this phone has seen every frame of the link
-   * quiet - that clock is cumulative and a module wake does not reset it
-   * (review R-A4 B1) - else this phone's own continuous quiet
-   * (PhoneCount.quietS). Absent or null: no evidence the car
-   * has settled, so the point rule raises nothing (the parked band, `parked`,
-   * has its own settling gate and is unaffected).
-   *
-   * ⚠️ NEVER socState.restedSeconds (E44/E45). That legacy clock is loaded
-   * with the persisted state and never aged (freshenLoadedSocState), is
-   * zeroed only by a non-quiet frame THIS phone receives, and is seeded from
-   * an old rest (a connect seed from lastOcvRestedS, 43,200 s). The firmware
-   * sets AT_REST the moment the engine stops, so this clock was the only
-   * 30-minute gate - and on 2026-11-17 00:25:26Z it raised a critical
-   * parasitic_drain on the Corolla (1c8f5733ce4a) five minutes after key-off
-   * (board park_rest_seconds 235), from a drive the phone never saw, open
-   * ~45 h for a park whose 3 h mean was -21 mA.
+   * @deprecated E52 (2026-12-05): read by no rule. It was the parasitic point
+   * rule's 30-minute settle gate (E45: never socState.restedSeconds, after the
+   * Corolla's false critical of 2026-11-17). parasitic_drain is retired and the
+   * alert pass no longer computes it. Kept only so the guard ratchet's pinned
+   * probe contexts still type.
    */
   parkQuietS?: number | null;
   /**
@@ -281,9 +263,6 @@ export const AGM_ADVISORY = {
 /**
  * Sustained-condition thresholds, in seconds.
  *
- * The parasitic rest gate is not here: it is parasitic.ts MIN_QUIESCENT_S
- * (30 min), the same window the parked-draw card uses. It was 15 minutes,
- * so the alert would accuse a car the card was still calling "settling".
  */
 export const SUSTAIN = { alternator: 60, socLow: 30 * 60 } as const;
 
@@ -425,7 +404,7 @@ export function trackerMeanA(t: AmpsTracker | undefined): number | null {
  */
 export const HYSTERESIS_KINDS: ReadonlySet<AlertKind> = new Set<AlertKind>([
   'alternator_low', 'alternator_high', 'alternator_fault', 'temperature_extreme', 'soc_low',
-  'soc_critical', 'parasitic_drain', 'soh_watch', 'soh_replace',
+  'soc_critical', 'soh_watch', 'soh_replace',
 ]);
 
 /**
@@ -516,7 +495,7 @@ export const UNSTABLE_WINDOW_S = 6 * 3600;
  */
 const IMPLAUSIBLE_AT_REST = { charging: 2, draw: 30 } as const;
 
-/** The at-rest plausibility check behind sensor_fault (and the parasitic rule's `!sensorFault`). */
+/** The at-rest plausibility check behind sensor_fault. */
 function isSensorFault(t: Telemetry): boolean {
   if (t.amps == null || (t.flags & TFlag.AT_REST) === 0) return false;
   return t.amps > IMPLAUSIBLE_AT_REST.charging || Math.abs(t.amps) > IMPLAUSIBLE_AT_REST.draw;
@@ -912,23 +891,8 @@ function socLead(ctx: AlertContext, l: SocLevel, line: number): string {
 }
 
 /* ------------------------------------------------------------------ *
- * Parked draw, no-start evidence, small helpers
+ * No-start evidence, small helpers
  * ------------------------------------------------------------------ */
-
-function parasiticCandidate(v: string, sev: 'critical' | 'warn', t: Telemetry | null, ctx: AlertContext): Candidate {
-  const normalMa = Math.round(PARASITIC_NORMAL_A * 1000);
-  const p = ctx.parked;
-  const bandSev = p && p.kind === 'assessed' ? (p.band === 'high' ? 'critical' : p.band === 'elevated' ? 'warn' : null) : null;
-  // The figure behind the severity: the parked band when it reached it, else the live instant.
-  const fig = bandSev === sev && p?.drawA != null && p.bandA != null
-    ? `${fmtMilliamps(p.drawA)} ± ${fmtMilliamps(p.bandA)} averaged over the park`
-    : t?.amps != null ? `${(-t.amps * 1000).toFixed(0)} mA with everything off` : 'A parked draw';
-  return sev === 'critical'
-    ? { kind: 'parasitic_drain', severity: 'critical', title: `${v}: something is draining the battery`,
-        body: `${fig}. Normal is under ${normalMa} mA. At this rate the battery flattens in days.` }
-    : { kind: 'parasitic_drain', severity: 'warn', title: `${v}: higher key-off draw than expected`,
-        body: `${fig}, against a ${normalMa} mA budget. Worth investigating if the car sits for more than a week.` };
-}
 
 /** no_start's evidence window (D19): the log shows 13.2 V or more within this many seconds after the crank. */
 export const NO_START_ENGINE_LOOK_S = 120;
@@ -1208,9 +1172,6 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
       }
     }
 
-    // Checked BEFORE the drain rules below, and suppressing them: telling
-    // someone "something is draining your battery" when the sensor has simply
-    // lost its zero sends them hunting a fault in the car that is not there.
     const sensorFault = isSensorFault(t);
     if (sensorFault) {
       // ⚠️ THE KNOWN MISFIRE, SAID OUT LOUD. Before 0.28 "engine off" is read
@@ -1257,27 +1218,12 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
     }
   }
 
-  // ⚠️ ZEROED, AND SETTLED, OR NOTHING - FOR THE POINT RULE. TEM-5 / D52
-  // (parasitic.ts parasiticAlertSeverity): critical on today's point rule
-  // (zeroed, at rest, settled, a DISCHARGE over 0.150 A) OR the parked band
-  // 'high'; warn on today's point rule (over 0.085 A) OR band 'elevated'.
-  // Math.abs is gone: a charging current is never a drain. The unzeroed
-  // offset is larger than the thresholds, so an unzeroed board raises nothing
-  // on either side (parkedDraw never judges an unzeroed channel), and a
-  // reading already raised as a sensor fault is not a drain either.
-  const tp = t && t.volts != null && t.amps != null ? t : null;
-  const sensorFaultNow = tp != null && isSensorFault(tp);
-  const parasitic = parasiticAlertSeverity({
-    point: tp ? {
-      amps: tp.amps, atRest: (tp.flags & TFlag.AT_REST) !== 0,
-      // E45: the park's own quiet (the board's park clock from this connection, or this phone's watched quiet),
-      // never socState.restedSeconds - see AlertContext.parkQuietS.
-      restedSeconds: ctx.parkQuietS != null && Number.isFinite(ctx.parkQuietS) ? ctx.parkQuietS : 0,
-      zeroed: ctx.zeroed === true, sensorFault: sensorFaultNow,
-    } : null,
-    parked: sensorFaultNow ? null : ctx.parked ?? null,
-  });
-  if (parasitic) out.push(parasiticCandidate(v, parasitic, tp, ctx));
+  // ⚠️ E52 (Chris, 2026-12-05): NO PARKED-DRAW ALERT. parasitic_drain accused the car of a drain from a
+  // parked current whose zero offset is the size of the signal: the amplifier is ±20 µV max at 25 °C (±200 mA
+  // at 100 µΩ) and ±300 µV over -40..125 °C (±3 A); no board in a car has been zeroed with the cable off the
+  // busbar; and the drift is per board, in sign and size. It is never raised (it is not an AlertKind) and an open one is closed and hidden
+  // (alertKinds.ts RETIRED_ALERT_KINDS). Do not bring it back without a cable-off zero and an
+  // offset-versus-temperature calibration on the board it judges.
 
   // TEM-2: the sensor itself, said once, while its annotation is open.
   const tsf = ctx.tempSensorFault;
@@ -1368,15 +1314,7 @@ export function shouldClear(kind: AlertKind, ctx: AlertContext): boolean {
     }
     // ⚠️ A MISSING READING DOES NOT CLEAR AN ALERT. These decide whether a
     // raised alert has resolved, so `null` must answer false: "we cannot see
-    // the value any more" is not evidence that the problem went away, and
-    // silently clearing a parasitic-drain warning because the ADC dropped out
-    // is the worst direction to fail in.
-    case 'parasitic_drain':
-      // |amps| stays here: in the CLEAR rule it is the strict direction (a
-      // charging reading does not show the drain gone). A parked band still
-      // at elevated or high holds it open.
-      if (ctx.parked?.kind === 'assessed' && (ctx.parked.band === 'elevated' || ctx.parked.band === 'high')) return false;
-      return t?.amps != null && Math.abs(t.amps) < PARASITIC_NORMAL_A * 0.8;
+    // the value any more" is not evidence that the problem went away.
     case 'alternator_low':
       // R4: the same temperature-compensated floor the raise point uses,
       // so a hot-day clear point does not sit further above its own raise
@@ -1416,8 +1354,7 @@ export function shouldClear(kind: AlertKind, ctx: AlertContext): boolean {
  * shouldClear('alternator_low') wants more than 13.75 V; a parked battery sits
  * at 12.7 V and never reaches it. An alternator alert is about a running
  * engine, so live telemetry that has a voltage and says the engine is NOT
- * running retires it. Likewise a parasitic-drain alert is about a parked car,
- * so a running engine retires it. No telemetry decides nothing.
+ * running retires it. No telemetry decides nothing.
  */
 function notApplicable(kind: AlertKind, ctx: AlertContext): boolean {
   const t = ctx.telemetry;
@@ -1428,8 +1365,6 @@ function notApplicable(kind: AlertKind, ctx: AlertContext): boolean {
     case 'alternator_high':
     case 'alternator_fault':
       return t.volts != null && !running;
-    case 'parasitic_drain':
-      return running;
     default:
       return false;
   }

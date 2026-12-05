@@ -13,6 +13,7 @@
  * screen that uses them agrees, and the existing `state.alerts` stays exactly as it was for the callers that read it.
  */
 import type * as DB from '../db';
+import { isRetiredAlertKind } from './alertKinds';
 
 export type AlertSeverity = DB.AlertRow['severity'];
 
@@ -38,8 +39,8 @@ export function alertGroupKey(a: Pick<DB.AlertRow, 'vehicle_id' | 'kind'>): stri
  * raises one).
  *
  * ⚠️ THE MOST SEVERE ROW OF A (vehicle, kind) STANDS FOR IT; THE NEWEST ONLY BREAKS A TIE. Two phones that raised the
- * same kind before syncing both keep their rows (pulled alerts are upserted by id), and parasitic_drain and
- * alternator_fault are raised as warn or critical from inputs only one phone holds. Newest-wins let an older critical
+ * same kind before syncing both keep their rows (pulled alerts are upserted by id), and alternator_fault is raised
+ * as warn or critical from inputs only one phone holds (parasitic_drain was too, until E52 retired it). Newest-wins let an older critical
  * be counted as "1 thing to watch" beside a newer warn, and the badge lost its critical colour.
  */
 export function selectOpenAlerts(
@@ -53,6 +54,8 @@ export function selectOpenAlerts(
   for (const a of alerts) {
     if (a.vehicle_id == null ? !opts.keepUnassigned : !active.has(a.vehicle_id)) continue;
     if (a.acknowledged_at != null || a.resolved_at != null) continue;
+    // E52: a retired kind (parasitic_drain) is never shown or counted (alertKinds.ts RETIRED_ALERT_KINDS).
+    if (isRetiredAlertKind(a.kind)) continue;
     const k = alertGroupKey(a);
     const held = best.get(k);
     const better = !held || rank(a) < rank(held)

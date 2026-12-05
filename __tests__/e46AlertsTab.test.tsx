@@ -49,11 +49,11 @@ describe('Alerts tab: the open view agrees with the badge', () => {
     await DB.archiveVehicle(old);
     const base = { device_id: FIX.deviceId, body: null };
     // The same condition raised twice (two phones), critical first and a newer warn; and an archived vehicle's warn.
-    const crit = await DB.raiseAlert({ ...base, vehicle_id: FIX.vehicleId, kind: 'parasitic_drain', severity: 'critical', title: 'Drain: critical' });
+    const crit = await DB.raiseAlert({ ...base, vehicle_id: FIX.vehicleId, kind: 'alternator_fault', severity: 'critical', title: 'Charging: critical' });
     // raiseAlert refuses a second open row of a kind (one phone never holds two), so the pulled one is upserted as sync does.
     await DB.upsertCloudAlert({
-      id: 'from-other-phone', vehicle_id: FIX.vehicleId, device_id: FIX.deviceId, kind: 'parasitic_drain', severity: 'warn',
-      title: 'Drain: warn', body: null, created_at: Math.floor(Date.now() / 1000) + 60, acknowledged_at: null,
+      id: 'from-other-phone', vehicle_id: FIX.vehicleId, device_id: FIX.deviceId, kind: 'alternator_fault', severity: 'warn',
+      title: 'Charging: warn', body: null, created_at: Math.floor(Date.now() / 1000) + 60, acknowledged_at: null,
       snoozed_until: null, notified_at: null, resolved_at: null,
     } as DB.AlertRow);
     await DB.raiseAlert({ ...base, vehicle_id: old, kind: 'temperature_extreme', severity: 'warn', title: 'Bat test: engine bay hot' });
@@ -66,18 +66,18 @@ describe('Alerts tab: the open view agrees with the badge', () => {
     await settle();
     await openVehicleDisclosures(r);
     let all = texts(r);
-    expect(all).toContain('Drain: critical');
-    expect(all).not.toContain('Drain: warn');
+    expect(all).toContain('Charging: critical');
+    expect(all).not.toContain('Charging: warn');
     expect(all).not.toContain('Bat test: engine bay hot');
     expect(all.some((t) => t.startsWith('2 more open alerts are not shown'))).toBe(true);
 
     // Got it on the one card acknowledges both rows of the condition: the warn does not come up in its place.
     await press(r, 'Got it');
     all = texts(r);
-    expect(all).not.toContain('Drain: critical');
-    expect(all).not.toContain('Drain: warn');
+    expect(all).not.toContain('Charging: critical');
+    expect(all).not.toContain('Charging: warn');
     const open = await DB.listAlerts(false);
-    expect(open.filter((a) => a.kind === 'parasitic_drain')).toEqual([]);
+    expect(open.filter((a) => a.kind === 'alternator_fault')).toEqual([]);
 
     // The archived vehicle's alert is still reachable, with its own name.
     // E46 (spec A.8.7): "Show acknowledged too" is "Show alerts you've dismissed", the same toggle.
