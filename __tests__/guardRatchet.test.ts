@@ -146,6 +146,7 @@ import type { WearTrend } from '../src/domain/wearTrend';
 import { ocvFromSoc } from '../src/domain/chemistry';
 import { preCrankLogAnchors } from '../src/lib/crankAnchors';
 import { markFrozenTemps } from '../src/lib/tempHealth';
+import { EVALUATED_ALERT_KINDS, RETIRED_ALERT_KINDS } from '../src/domain/alertKinds';
 
 const OPEN_WORK_TEXT = readFileSync(join(__dirname, '..', 'OPEN_WORK.md'), 'utf8');
 
@@ -1398,6 +1399,37 @@ const PROBES: Record<string, () => unknown> = {
   'soh.preCrankLogVectors': () => (Array.isArray(ASYNC.r3) ? refusedIds(ASYNC.r3 as { id: string; accepted: boolean }[]) : undefined),
   'verdict.inputsDigest': () => inputsDigest(),
   'probe.inputsDigest': () => probeInputsDigest(),
+  // OPEN_WORK.md E52 (Chris, 2026-12-05): parasitic_drain is retired. Every vector that ever raised or held it
+  // (the ids the superseded alerts.raiseVectors / qualifiedRaiseVectors / holdOpenVectors / qualifiedHoldOpenVectors
+  // listed with parasitic_drain), the two boundary contexts over their whole searched range, and every other alert
+  // context in this file must leave it unraised and unheld, and the kind must stay retired and unevaluated. Any
+  // 'RAISED' or 'HELD' is a change, and any change is a violation (any-change).
+  'alerts.parasiticRetiredE52': () => {
+    const DRAIN = 'parasitic_drain';
+    const raises = (c: AlertContext) => evaluateAlerts(c).some((a) => (a.kind as string) === DRAIN);
+    const holds = (c: AlertContext) => (kindsToKeepOpen([DRAIN], [], c) as string[]).includes(DRAIN);
+    const need = <T,>(m: Record<string, T>, id: string): T => {
+      if (!(id in m)) throw new Error(`no vector ${id}`);
+      return m[id];
+    };
+    const out: string[] = [];
+    for (const id of ['parasitic-critical', 'parasitic-warn']) out.push(`raise:${id}:${raises(need(RAISE_VECTORS, id)) ? 'RAISED' : 'never'}`);
+    for (const id of ['parasitic-band-high', 'parasitic-band-elevated']) out.push(`qualifiedRaise:${id}:${raises(need(QUALIFIED_RAISE_VECTORS, id)) ? 'RAISED' : 'never'}`);
+    for (const id of ['parasitic-no-reading', 'parasitic-still-drawing']) out.push(`holdOpen:${id}:${holds(need(HOLD_OPEN_VECTORS, id)[1]) ? 'HELD' : 'never'}`);
+    for (const id of ['parasitic-band-still-high']) out.push(`qualifiedHoldOpen:${id}:${holds(need(QUALIFIED_HOLD_OPEN_VECTORS, id)[1]) ? 'HELD' : 'never'}`);
+    // The raise and clear points' own contexts, 0..1 A in 1 mA steps (the range the superseded boundary probes searched).
+    const grid = Array.from({ length: 1001 }, (_, i) => i / 1000);
+    out.push(`boundary:parasiticAt:${grid.some((a) => raises(parasiticAt(a))) ? 'RAISED' : 'never'}`);
+    out.push(`boundary:drawAt:${grid.some((a) => holds(drawAt(a))) ? 'HELD' : 'never'}`);
+    const every = [
+      ...Object.values(RAISE_VECTORS), ...Object.values(QUALIFIED_RAISE_VECTORS),
+      ...Object.values(NEVER_RAISE_VECTORS).map(([c]) => c), ...Object.values(QUALIFIED_NEVER_RAISE_VECTORS).map(([c]) => c),
+      ...Object.values(HOLD_OPEN_VECTORS).map(([, c]) => c), ...Object.values(QUALIFIED_HOLD_OPEN_VECTORS).map(([, c]) => c),
+    ];
+    out.push(`everyAlertVector:${every.some(raises) ? 'RAISED' : 'never'}:${every.some(holds) ? 'HELD' : 'never'}`);
+    out.push(`kind:${(EVALUATED_ALERT_KINDS as readonly string[]).includes(DRAIN) ? 'evaluated' : 'not-evaluated'}:${RETIRED_ALERT_KINDS.includes(DRAIN) ? 'retired' : 'not-retired'}`);
+    return out.sort();
+  },
   // B4.4 (C1 gate input semantics, C2, D52, TEM-2, the alternator-low band verdict).
   'alerts.qualifiedRaiseVectors': () => Object.entries(QUALIFIED_RAISE_VECTORS).flatMap(([id, c]) => raisedAtLeast(id, evaluateAlerts(c))).sort(),
   'alerts.qualifiedNeverRaiseVectors': () => Object.entries(QUALIFIED_NEVER_RAISE_VECTORS).flatMap(([id, [c, kinds]]) => {
