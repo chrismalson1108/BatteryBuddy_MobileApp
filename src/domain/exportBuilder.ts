@@ -1543,12 +1543,12 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         'ocv_method', 'ocv_v0_5to25min', 'ocv_v1_25to45min', 'ocv_v2_45to65min',
         'ocv_extrapolated', 'ocv_prediction_error_mV',
         'state_saved_iso', 'reboots', 'rated_cca',
-        // Parked draw. The mean is emitted rather than left to be divided out,
-        // because the pair it comes from is easy to mix up with the other pair
-        // on the same row, and a quiescent mean computed from park_as instead
-        // of park_rest_as reads a radio left on as a parasitic fault.
+        // The board's park integrals, raw. ⚠️ E52 (OPEN_WORK.md, Chris 2026-12-05): no park_quiescent_mean_mA - the
+        // computed parked draw (-park_rest_as / park_rest_seconds) is not exported, because the parked current cannot be
+        // measured: the current channel's zero offset (up to ±200 mA through the 100 µΩ shunt) is as large as the draw.
+        // The integrals it was divided from stay, with the offset caveat at the top of the README.
         'park_as', 'park_seconds', 'park_rest_as', 'park_rest_seconds',
-        'park_quiescent_mean_mA', 'park_rest_semantics', 'park_open',
+        'park_rest_semantics', 'park_open',
         // --- B4.5, appended. The 0.34 anchor report, blank (never 0 or false) where the
         // firmware does not report it (rawStateMeaning), and the board's count qualified.
         'dq_flags', 'firmware', 'anchor_kind', 'anchor_age_max_s', 'current_refused', 'ocv_unanchored',
@@ -1598,11 +1598,6 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
           r.ocv_v0, r.ocv_v1, r.ocv_v2, r.ocv_extrapolated, err,
           iso(r.state_saved_at), r.reboots, r.rated_cca,
           r.park_as, r.park_seconds, r.park_rest_as, r.park_rest_seconds,
-          // Blank, never zero, when there is not enough quiescent time to
-          // divide by - an early mean is the modules going to sleep, not a draw.
-          (r.park_rest_as != null && r.park_rest_seconds != null && r.park_rest_seconds > 0)
-            ? (-r.park_rest_as / r.park_rest_seconds * 1000).toFixed(1)
-            : '',
           // ⚠️ 'rectified' UNLESS THE BOARD SAID 'net'. Before 0.28 park_rest_as
           // counted discharge passes only, so its mean is an UPPER BOUND that
           // noise inflates; 0.28 integrates both signs. Not reported is read
@@ -2045,7 +2040,7 @@ function readme(
       '  The figure is the offset band of plan 4.5 (src/domain/bands.ts) at an',
       '  unknown board temperature. Until zero is run with the vehicle cable off the',
       '  busbar it applies to amps (samples, locations), a_min, a_max and a_avg',
-      '  (rollups), and park_as, park_rest_as, park_quiescent_mean_mA, trip_chg_As',
+      '  (rollups), and park_as, park_rest_as, trip_chg_As',
       '  and trip_dsg_As (estimator) - an amp-second integral carries it per second.',
       '  Crank currents are hundreds of amps, so it is negligible there.',
       ...atTemps(dv, zero),
@@ -2266,10 +2261,12 @@ function readme(
     '                    exist for one rest. This is the 0.3% claim, measured.',
     '  park_as park_seconds  all charge out while parked, and the time',
     '  park_rest_as park_rest_seconds  the same over quiescent passes only',
-    '  park_quiescent_mean_mA  -park_rest_as / park_rest_seconds, + = draw',
+    '                    No parked-draw figure is computed from them: the',
+    '                    current channel\'s zero offset is as large as a parked',
+    '                    car\'s draw, so the parked current cannot be measured.',
     '  park_rest_semantics  net = a signed integral of both directions (firmware',
     '                    0.28+); rectified = discharge passes only (earlier, or',
-    '                    not reported), so the mean is an upper bound that',
+    '                    not reported), so the integral is an upper bound that',
     '                    sensor noise inflates.',
     '  park_open         1 = a park (engine off) was still in progress when the',
     '                    row was read, so park_* are a running total; 0 = the',
@@ -2371,7 +2368,7 @@ function readme(
     '                    home screen\'s tier 1 would be at that read',
     '  park_dq_flags trip_dq_flags count_dq_flags  estimator: the dq bits over the',
     '                    span each integral on the row covers, ending at the read:',
-    '                    park_as / park_rest_as / park_quiescent_mean_mA (since the',
+    '                    park_as / park_rest_as (since the',
     '                    engine stopped), trip_chg_As / trip_dsg_As (since the trip',
     '                    began) and board_count_soc_pct (since its anchor). The',
     '                    *_span_from_iso beside each is where that span starts,',
