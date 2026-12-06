@@ -19,18 +19,37 @@ section Z for the current state.
 
 ---
 
-## E52. Asked for by Chris, 2026-12-05 (while annotating the final report): the state of charge uses the resting-voltage prediction with the best in-car error; the idle current draw comes out; can low currents be read? IN PROGRESS
+## E52. Asked for by Chris, 2026-12-05 (while annotating the final report): the state of charge uses the resting-voltage prediction with the best in-car error; the idle current draw comes out; can low currents be read? BUILT, NOT PUBLISHED: #165 and #166 wait for Chris's go
 
 "Reading and annotating the final report now. Could you possibly pick the resting voltage prediction method with the best error and have the soc guess utilize that? The idle current draw should also be removed since we cannot measure that effectively"
 
 "Can you look through all the state of charge methodologies that we utilized and see which one has the best error for predicting the rested voltage of the battery in use? Like, in a car, not, on a bench. And are we still able to, can we accurately read the current draw? Is there any additional filtering, drift bias, or calibration, or anything that can utilize to, retain our functionality with cranking and high amperage, but for low currents, we're able to read consistent low current measurements?"
 
+"you can utilize the database to, in whatever extent you need to, with all of the testing that we've and samples that we've done to derive this predictor for the data charge."
+
 The work:
-1. Score every resting-voltage (OCV) method the app has used against the settled voltage, on in-car rests of the batteries in the cars now: Luke's Camry since its new battery (Nov 16) and Madison's Corolla. No bench rests. Pick the method with the best error.
+1. Score every resting-voltage (OCV) method the app has used against the settled voltage, on rests of batteries in use in a car, not on a bench. Pick the method with the best error.
 2. Make the state-of-charge figure use that method. Its qualifier and its refusal guard stay as strict as they are.
 3. Remove the idle (parked) current draw.
 4. Answer: can the current channel read low currents? Is there filtering, bias or drift correction, or calibration that gives consistent low-current readings while keeping starts and high currents?
 5. Batch rule: build, review and show first. Nothing is published until Chris says go.
+
+What was found and built (2026-12-05):
+- **The method (#165).** Every resting-voltage method was scored against the 12-hour resting voltage of 49 in-car rests (47 with a board temperature at 12 h): three batteries in two cars, the Camry's old and new battery and the Corolla's, boards 733a, cfae and ce4a, flooded and AGM. The old Camry battery's rests are in-car too. The best is the reading less the TYPICAL settling still to come at that hour since the engine stopped (`SETTLING_TYPICAL_KNOTS`, the median fall of the 47, 107 mV at 65 min to 0 at 12 h). Scored with each battery left out of its own fit, the RMS error falls from 122 to 51 mV at 1-2 h after the stop, and from 29 to 18 mV at 8-10 h. No method scored clearly lower at any hour. A fitted linear variant was nominally lower by up to 12 mV and is not used: it pulls every reading toward the fleet's typical voltage, so a weak battery would read healthier. The CDR three-window fit's relaxation guard refused every in-car rest (without the guard: 220 mV RMS on the 31 it could fit). The physics fits scored 1.5 to 7 times worse, the raw reading 2 to 3 times.
+- **How the figure uses it (#165).** The correction moves the number and the low edge down, nothing else. The tier, caps, reason, "to improve" list and top edge are the uncorrected figure's, so no SoC alert raises later or clears sooner and the tier the screen shows is the same as before. Only a quiet reading (under 0.5 A) after 10 minutes without a load is corrected, and only minutes the log or the phone's live frames actually saw count (a log hole over 2 minutes, a gap over 5 s in the phone's frames, a reconnect or a stalled link restarts the count); a reading under a 0.5-1.0 A parked load, or in the 10 minutes after a wake-up (when it still reads 20-130 mV low), keeps the old figure. Two clocks: the range counts from the latest the engine can have stopped, the correction from the earliest. The methods panel shows the corrected row beside the raw one. In-car replay (in sample): the shown charge's RMS error against the 12-hour truth falls from 4.92 to 2.96 points and its mean error from +3.2 to +0.5, with no figure changing tier and no SoC alert raised on these cars before or after; the 6 ranges that miss the truth are main's 6, all read under a 0.5-1.0 A parked load.
+- **The idle draw is out (#166).** The parasitic_drain alert is retired (rows already open are closed and hidden), and no parked-draw figure is shown on the vehicle, drive, How, Diagnostics, live or WiFi screens or written to the export (the raw park integrals stay for research). The live and WiFi cards are a separate commit Chris can drop.
+- **The current answer.** Cranking (hundreds of amps): yes, the error is the gain's ±1-3 %, and R = dV/dI does not depend on the offset. Alternator current: yes to a few percent on a properly zeroed board. Parked draw (tens of mA): no, not as an absolute number. Noise averages away below 1 mA; the limit is the zero. The MAX40056U's offset is ±20 µV max at 25 °C (±200 mA through the 100 µΩ shunt) and ±300 µV over -40..125 °C (±3 A), with no drift maximum, and no board in a car has been zeroed with the cable off. What would fix it, cheapest first: a per-board zero with the cable off plus an offset calibration at several temperatures (firmware and a procedure); on the next board, a switch that shorts the amplifier inputs so the board re-zeroes itself while parked; a gain-10 amplifier with a guaranteed drift maximum (TI INA241A1). None of them touches the high-current path or the simultaneous sampling.
+
+Decisions for Chris:
+- **Go.** Merge #165 and #166, publish the OTA (bump `JS_BUILD`), then run the cloud parasitic_drain UPDATE once every phone has the OTA (the SQL is on the E52 page and in #166).
+- **The live and WiFi cards** (#166's last commit): keep it or drop it.
+- **Which rests the knots come from.** They are fitted on all 47 in-car rests, the old Camry battery's included. Fitted on the two batteries in use now only, they would be 101 / 94 / 87 / 74 / 66 / 60 / 44 / 38 / 27 / 20 / 13 / 7 / 0 mV (up to 8 mV smaller). Keep the 47, or switch.
+
+Not done:
+- No screen was opened on a phone or simulator.
+- The six replay ranges that missed the truth, all read under a 0.5-1.0 A parked load, miss as on main. A 0.5 A gate on the voltage tier fixed them but lost the low-charge alerts such a draining load raises, so it was dropped.
+- CLAUDE.md's "worst-case offset ... ±200 mA" is the 25 °C maximum; over temperature it is ±3 A. Left for Chris.
+- The corners where the correction is withheld though it could apply (all fail-safe: the pre-E52 figure is shown), and the pre-0.34 logs that cannot see a wake shorter than 60 s, are listed in #165 under Not done.
 
 ## E51. Asked for by Chris, 2026-12-04: the expo screenshots with the cars named Luke's Camry and Madison's Corolla, the same names in the app itself, phone only. DONE (data change, no code)
 
