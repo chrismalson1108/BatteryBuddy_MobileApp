@@ -75,7 +75,7 @@ import * as DB from '../src/db';
 import { CFlag, TFlag } from '../src/device/contract';
 import { lightTheme, healthLabel, healthColor, textOn } from '../src/ui/theme';
 import { Pill } from '../src/ui/components';
-import { gaugeView } from '../src/domain/vehicleView';
+import { gaugeView, parkedCurrentText } from '../src/domain/vehicleView';
 import { SOC_LOW_PCT } from '../src/domain/alerts';
 import { DISCONNECT_BODY, DISCONNECT_TITLE } from '../src/ui/vehicle/BatteryAndMonitor';
 import { FIX, fixtureStore, fixtureTelemetry, resetFixture, seedDatabase } from '../test-utils/storeFixture';
@@ -340,12 +340,28 @@ describe.each(QA_WIDTHS)('at %i pt', (W) => {
   /* ---------------------------------------------------------------- live */
 
   it('the live current always carries its ±; a plain ± line while unzeroed; the verbatim caveat behind "About this reading"', async () => {
+    // RE-PINNED by E52: a parked load of 800 mA (a light left on), not the 97 mA parked draw, which is no longer shown
+    // (the next test). Every check below is unchanged.
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ amps: -0.8 }) });
+    const tree = await render(W);
+    const live = under(byId(tree, 'vehicle-live'));
+    expect(live).toMatch(/instant reading, 800 mA ± [\d.]+ m?A out of the battery \(not a verdict\)/);
+    expect(textById(tree, 'vehicle-live-band')).toMatch(/^Current readings can be off by up to ± [\d.]+ m?A until the monitor's current sensor is zeroed\.$/);
+    expect(textById(tree, 'vehicle-live-parked')).toBeNull();
+    expect(live).not.toContain('has never been zeroed');
+    await press(tree, 'vehicle-live-about-toggle');
+    expect(under(byId(tree, 'vehicle-live'))).toContain('has never been zeroed');
+  });
+
+  it('E52: a parked draw under 0.5 A is not shown - no figure, no instant or ± line, the reason instead; the caveat stays behind "About this reading"', async () => {
     fixtureStore.setState({ telemetry: fixtureTelemetry({ amps: -0.097 }) });
     const tree = await render(W);
     const live = under(byId(tree, 'vehicle-live'));
-    expect(live).toMatch(/instant reading, 97 mA ± [\d.]+ m?A out of the battery \(not a verdict\)/);
-    expect(textById(tree, 'vehicle-live-band')).toMatch(/^Current readings can be off by up to ± [\d.]+ m?A until the monitor's current sensor is zeroed\.$/);
-    expect(live).not.toContain('has never been zeroed');
+    expect(live).toContain('Right now');
+    expect(live).toMatch(/Current — not shown while parked/);
+    expect(textById(tree, 'vehicle-live-parked')).toBe(parkedCurrentText());
+    expect(live).not.toMatch(/instant reading|97 mA|\bmA\b|discharging/);
+    expect(textById(tree, 'vehicle-live-band')).toBeNull();
     await press(tree, 'vehicle-live-about-toggle');
     expect(under(byId(tree, 'vehicle-live'))).toContain('has never been zeroed');
   });

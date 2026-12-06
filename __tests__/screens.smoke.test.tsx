@@ -84,6 +84,7 @@ import {
 } from '../test-utils/storeFixture';
 import { fakeRawState } from '../test-utils/fakeTransport';
 import type { VehicleSummary } from '../src/state/store';
+import { parkedCurrentText } from '../src/domain/vehicleView';
 
 const setParams = (p: Record<string, string>) => { require('expo-router').__params.current = p; };
 
@@ -176,8 +177,16 @@ describe('vehicle/[id]', () => {
     expect(text).toContain('Right now');
     expect(text).not.toContain('drawing with everything off');
     expect(text).toContain('never been zeroed');
-    // B4.1 (TEM-5): the instant reading with the unzeroed band, not a verdict.
-    expect(text.replace(/\s+/g, ' ')).toMatch(/instant reading, 97 mA ± [\d.]+ m?A out of the battery \(not a verdict\)/);
+    // RE-PINNED by E52 (OPEN_WORK.md, Chris 2026-12-05): the fixture's 97 mA parked draw is no longer shown
+    // (isParkedQuietCurrent); the reason is, in its place.
+    expect(text.replace(/\s+/g, ' ')).toContain(parkedCurrentText());
+    expect(text).not.toMatch(/instant reading/);
+    // B4.1 (TEM-5): a reading that IS shown (a parked load of 800 mA, a light left on) is the instant reading with the
+    // unzeroed band, not a verdict.
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ amps: -0.8 }) });
+    const { text: load } = await render(<V />);
+    expect(load).not.toContain('drawing with everything off');
+    expect(load.replace(/\s+/g, ' ')).toMatch(/instant reading, 800 mA ± [\d.]+ m?A out of the battery \(not a verdict\)/);
   });
 
   it('build 45: the Charge gauge reads the live voltage when nothing is measured, and says it is an estimate', async () => {
@@ -247,12 +256,14 @@ describe('vehicle/[id]', () => {
     // the zero (so the first test's 'never been zeroed' can fail) and the
     // instant line is rendered (so 'not.toContain' cannot pass on an empty card).
     patchFixtureDevice({ zeroed: 1 });
+    // RE-PINNED by E52: a parked load of 800 mA, since the fixture's 97 mA parked draw is no longer shown.
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ amps: -0.8 }) });
     setParams({ id: FIX.vehicleId });
     const V = Screen();
     const { text } = await render(<V />);
     const flat = text.replace(/\s+/g, ' ');
     expect(flat).not.toContain('drawing with everything off');
-    expect(flat).toMatch(/instant reading, 97 mA ± [\d.]+ m?A out of the battery \(not a verdict\)/);
+    expect(flat).toMatch(/instant reading, 800 mA ± [\d.]+ m?A out of the battery \(not a verdict\)/);
     expect(flat).not.toContain('never been zeroed');
     expect(flat).toContain('the zero temperature was not recorded');
   });
@@ -1363,6 +1374,9 @@ describe('vehicle/[id] - sync result, no parked draw (E52), live caption, last r
     const { text } = await render(<V />);
     expect(text).toContain('Right now');
     expect(text).not.toContain('drawing with everything off');
+    // E52: parked and under 0.5 A, either sign, the current is not shown at all; the reason is.
+    expect(text.replace(/\s+/g, ' ')).toContain(parkedCurrentText());
+    expect(text).not.toMatch(/instant reading|200 mA/);
   });
 
   it('names a fault restart while reconnecting, on firmware that reports one (APP-RESET item 3)', async () => {
@@ -1395,6 +1409,8 @@ describe('vehicle/[id] - sync result, no parked draw (E52), live caption, last r
 
   it('B4.1 review: the live caveat follows the newest calibration - Config "unzeroed" over a stale devices.zeroed = 1', async () => {
     patchFixtureDevice({ zeroed: 1 });
+    // RE-PINNED by E52: a parked load of 800 mA, so the instant reading and its ± line are on the card.
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ amps: -0.8 }) });
     const base = (fixtureStore.getState().fleet as VehicleSummary[])[0];
     fixtureStore.setState({ fleet: [{ ...base, chargeInputs: { ...(base.chargeInputs ?? {}), cal: { deviceId: FIX.deviceId, zeroed: false } } as any }] });
     setParams({ id: FIX.vehicleId });
@@ -1408,6 +1424,8 @@ describe('vehicle/[id] - sync result, no parked draw (E52), live caption, last r
 
   it('B4.1 review round 2: with no zeroed in the charge inputs, the newest Config snapshot decides before the devices row', async () => {
     patchFixtureDevice({ zeroed: 1 });
+    // RE-PINNED by E52: a parked load of 800 mA, so the instant reading and its ± line are on the card.
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ amps: -0.8 }) });
     const base = (fixtureStore.getState().fleet as VehicleSummary[])[0];
     fixtureStore.setState({ fleet: [{ ...base, chargeInputs: { ...(base.chargeInputs ?? {}), cal: { deviceId: FIX.deviceId } } as any }] });
     const spy = jest.spyOn(DB, 'latestDeviceCalibration').mockResolvedValue({

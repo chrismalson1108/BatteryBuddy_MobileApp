@@ -49,7 +49,7 @@ import type { TripCal } from '../../domain/tripBands';
 import { findGroup } from '../../domain/batteryCatalog';
 import {
   headlineCcaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
-  chargeClosedHint, movedBoardText, plainFigure, topUnlocks, wideFigureRange, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, restClockFromLog, liveCurrentText, ocvHorizonText, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restVoltsCalibrated, rinJumpCard,
+  chargeClosedHint, movedBoardText, plainFigure, topUnlocks, wideFigureRange, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, restClockFromLog, liveCurrentText, isParkedQuietCurrent, parkedCurrentText, ocvHorizonText, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restVoltsCalibrated, rinJumpCard,
   noHealthFigureLine, staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
 } from '../../domain/vehicleView';
@@ -2235,7 +2235,9 @@ function ViaWifiCard({ view, refreshError, cal, tempStuck, L }: {
   }
   const { telemetry: s } = view;
   const amps = s.amps;
-  const instant = liveCurrentText(amps, currentOffsetBandA(cal, null).a);
+  // E52: the parked (idle) draw is not shown; a load of REST.currentThresholdA or more still is (isParkedQuietCurrent).
+  const parkedQuiet = isParkedQuietCurrent(s.flags, amps);
+  const instant = parkedQuiet ? null : liveCurrentText(amps, currentOffsetBandA(cal, null).a);
   const tempC = tempStuck ? null : s.tempC;
   return (
     <Card>
@@ -2250,9 +2252,9 @@ function ViaWifiCard({ view, refreshError, cal, tempStuck, L }: {
         <Stat label="Voltage" value={s.volts?.toFixed(2) ?? '—'} unit="V" size={tileSize(L)} />
         <Stat
           label="Current"
-          value={amps == null ? '—' : Math.abs(amps) >= 1 ? amps.toFixed(1) : (amps * 1000).toFixed(0)}
-          unit={amps != null && Math.abs(amps) < 1 ? 'mA' : 'A'}
-          hint={amps == null ? 'no reading' : amps > 0 ? 'charging' : 'discharging'}
+          value={amps == null || parkedQuiet ? '—' : Math.abs(amps) >= 1 ? amps.toFixed(1) : (amps * 1000).toFixed(0)}
+          unit={parkedQuiet ? undefined : amps != null && Math.abs(amps) < 1 ? 'mA' : 'A'}
+          hint={amps == null ? 'no reading' : parkedQuiet ? 'not shown while parked' : amps > 0 ? 'charging' : 'discharging'}
           size={tileSize(L)}
         />
         {/* A.9 row 26b: the board's own sensor, which runs warmer than the air (alerts.ts, E45). */}
@@ -2265,6 +2267,7 @@ function ViaWifiCard({ view, refreshError, cal, tempStuck, L }: {
         />
       </View>
       {instant ? <Caption style={{ marginTop: space.sm }}>{instant}</Caption> : null}
+      {parkedQuiet ? <Caption testID="vehicle-wifi-parked" style={{ marginTop: space.sm }}>{parkedCurrentText()}</Caption> : null}
       {view.staleText ? <Caption style={{ marginTop: space.sm, color: t.watchText }}>{view.staleText}</Caption> : null}
       {refreshError ? (
         <Caption style={{ marginTop: space.sm }}>Could not check for a newer snapshot just now ({refreshError}).</Caption>
@@ -2278,7 +2281,8 @@ function ViaWifiCard({ view, refreshError, cal, tempStuck, L }: {
  * current amber and said "N mA is drawing with everything off"; then (W1-079)
  * only on a zeroed board. An instant reading is not a parked-draw verdict on
  * any board, and since E52 the screen shows no parked draw at all (the parked
- * current cannot be measured). So the current is "instant reading, N mA ± U
+ * current cannot be measured): parked and under 0.5 A, the tile shows no figure
+ * (isParkedQuietCurrent). Any other reading is "instant reading, N mA ± U
  * (not a verdict)", with no colour, and the offset caveat for this board.
  *
  * ⚠️ THE TEMPERATURE COMES THROUGH THE B1.6 GATE (B3.4 hand-off). `tempC` is
@@ -2307,7 +2311,11 @@ function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh, chemistry, L }: {
   const volts = telemetry.volts;
   const amps = telemetry.amps;
   const band = currentOffsetBandA(cal, tempC).a;
-  const instant = liveCurrentText(amps, band);
+  // E52 (Chris, 2026-12-05): the parked (idle) draw is not shown. Engine off and under REST.currentThresholdA, the tile
+  // says so and neither the instant line nor the ± line is drawn: there is no figure for them to qualify. A load of the
+  // threshold or more (a light left on) is still shown with its ± (isParkedQuietCurrent).
+  const parkedQuiet = isParkedQuietCurrent(telemetry.flags, amps);
+  const instant = parkedQuiet ? null : liveCurrentText(amps, band);
   // B4.1 review: the newest calibration decides (the band's own source); the device row only when the
   // calibration does not say. A Config 'unzeroed' is never overridden by a stale devices.zeroed = 1.
   const zeroFlag = cal.zeroed != null ? (cal.zeroed ? 1 : 0) : zeroed;
@@ -2340,9 +2348,9 @@ function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh, chemistry, L }: {
         <Stat label="Voltage" value={volts?.toFixed(2) ?? '—'} unit="V" color={altBad ? t.watchText : undefined} size={tileSize(L)} />
         <Stat
           label="Current"
-          value={amps == null ? '—' : Math.abs(amps) >= 1 ? amps.toFixed(1) : (amps * 1000).toFixed(0)}
-          unit={amps != null && Math.abs(amps) < 1 ? 'mA' : 'A'}
-          hint={amps == null ? 'no reading' : amps > 0 ? 'charging' : 'discharging'}
+          value={amps == null || parkedQuiet ? '—' : Math.abs(amps) >= 1 ? amps.toFixed(1) : (amps * 1000).toFixed(0)}
+          unit={parkedQuiet ? undefined : amps != null && Math.abs(amps) < 1 ? 'mA' : 'A'}
+          hint={amps == null ? 'no reading' : parkedQuiet ? 'not shown while parked' : amps > 0 ? 'charging' : 'discharging'}
           size={tileSize(L)}
         />
         {/* A.9 row 26b: the board's own sensor, which runs 6-7 °C above the air (alerts.ts, E45). Through the B1.6 gate. */}
@@ -2355,7 +2363,8 @@ function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh, chemistry, L }: {
         />
       </View>
       {instant ? <Caption style={{ marginTop: space.sm }}>{instant}</Caption> : null}
-      {unzeroed && band != null && Number.isFinite(band) ? (
+      {parkedQuiet ? <Caption testID="vehicle-live-parked" style={{ marginTop: space.sm }}>{parkedCurrentText()}</Caption> : null}
+      {unzeroed && !parkedQuiet && band != null && Number.isFinite(band) ? (
         <Caption testID="vehicle-live-band" style={{ marginTop: space.xs }}>
           {`Current readings can be off by up to ± ${fmtMilliamps(band)} until the monitor's current sensor is zeroed.`}
         </Caption>

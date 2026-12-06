@@ -461,6 +461,12 @@ const GONE: readonly Gone[] = [
   // replaces them on purpose - the parked current cannot be measured, so no screen says anything about it.
   { was: /^(Parked current|No parked time recorded yet\.|This monitor does not report parked current\. Firmware 0\.21\.0 or newer is needed\.|Parked draw not measured: .*)$/,
     why: 'E52 (the parked current cannot be measured)', now: null },
+  // E52, the same decision, on the live card: parked (the board's engine-off flag) and under REST.currentThresholdA, the
+  // Current tile shows no figure and the card says why; a load of 0.5 A or more is still shown with its ±
+  // (vehicleView isParkedQuietCurrent). These two scenes are parked at 97 mA.
+  { was: /^(-97|mA|discharging)$/, why: 'E52 (the live card shows no parked draw)', now: 'not shown while parked' },
+  { was: /^instant reading, 97 mA ± .* out of the battery \(not a verdict\)$/, why: 'E52 (the live card shows no parked draw)',
+    now: /^Not shown while parked: the current sensor's zero offset is as large as a parked car's draw, so that draw cannot be measured\./ },
 ];
 
 /**

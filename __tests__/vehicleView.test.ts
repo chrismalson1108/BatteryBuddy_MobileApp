@@ -14,12 +14,12 @@ import { displayRange, qualify, type Cap, type Qualified, type Term } from '../s
 import {
   cdrTempFactor, computeSoh, type GradedCrank, type SohResult,
 } from '../src/domain/sohEstimation';
-import { ocvFromSoc } from '../src/domain/chemistry';
+import { ocvFromSoc, REST } from '../src/domain/chemistry';
 import type { WearTrend } from '../src/domain/wearTrend';
 import { encodeAnchorByte } from '../src/domain/rawState';
 import {
   GAUGE_UNLOCKS_MAX, HEALTH_STALE_AFTER_S, ageAtMostText, boardAnchorText, ccaRangeShort, ccaRangeText, chargeDetail, crankTempVoid,
-  gaugeView, headlineSubset, healthTempCaption, healthTermLines, liveCurrentText, ocvHorizonText,
+  gaugeView, headlineSubset, healthTempCaption, healthTermLines, isParkedQuietCurrent, liveCurrentText, ocvHorizonText, parkedCurrentText,
   historyCountAnchors, ratedBasisCaption, reanchorEpochs, restCard, restInputsFromS, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
   staleHealthLine, tierReasonLine, topUnlocks, UNTIERED_PROVISIONAL_TEXT, untieredProvisionalLine, wearCard,
 } from '../src/domain/vehicleView';
@@ -580,6 +580,27 @@ describe('TEM-5: the live card never accuses; E52: no parked-draw card at all', 
     expect(liveCurrentText(-0.097, 0.375)).toBe('instant reading, 97 mA ± 375 mA out of the battery (not a verdict)');
     expect(liveCurrentText(0.2, 0.05)).toBe('instant reading, 200 mA ± 50 mA into the battery (not a verdict)');
     expect(liveCurrentText(null, 0.1)).toBeNull();
+  });
+  it('E52: the parked (idle) draw is the board\'s engine-off flag AND a reading under REST.currentThresholdA, either sign', () => {
+    expect(REST.currentThresholdA).toBe(0.5);
+    for (const a of [0, -0.031, -0.097, 0.2, -0.499, 0.499]) expect([a, isParkedQuietCurrent(TFlag.AT_REST, a)]).toEqual([a, true]);
+    // The threshold is strict, as everywhere REST.currentThresholdA is used; a load at or over it is shown.
+    for (const a of [-0.5, 0.5, -0.8, 2.1, -35]) expect([a, isParkedQuietCurrent(TFlag.AT_REST, a)]).toEqual([a, false]);
+    // AT_REST is "engine off" (firmware W2-080), and the other bits do not change it.
+    expect(isParkedQuietCurrent(TFlag.AT_REST | TFlag.SOH_VALID | TFlag.TIME_SYNCED, -0.097)).toBe(true);
+    // Not parked: running, charging, starting, or the key on with the engine off (no AT_REST): shown whatever its size.
+    for (const f of [TFlag.ENGINE_RUNNING | TFlag.CHARGING, TFlag.ENGINE_RUNNING, TFlag.ENGINE_RUNNING | TFlag.CRANK_IN_PROGRESS, 0]) {
+      expect([f, isParkedQuietCurrent(f, -0.097)]).toEqual([f, false]);
+    }
+    // No reading is not a parked draw: the card says "no reading".
+    expect(isParkedQuietCurrent(TFlag.AT_REST, null)).toBe(false);
+    expect(isParkedQuietCurrent(TFlag.AT_REST, NaN)).toBe(false);
+  });
+  it('E52: the words in place of a parked draw name the threshold from REST, and no figure', () => {
+    expect(parkedCurrentText()).toBe(
+      'Not shown while parked: the current sensor\'s zero offset is as large as a parked car\'s draw, so that draw cannot be '
+      + 'measured. A load of 0.5 A or more, such as a light left on, is shown with its ±.');
+    expect(parkedCurrentText()).not.toMatch(/\bmA\b/);
   });
   it('the OCV hint counts from the log\'s first row when the stop was not seen (B3.1 hand-off)', () => {
     expect(ocvHorizonText(true)).toBe('the engine stopped');
