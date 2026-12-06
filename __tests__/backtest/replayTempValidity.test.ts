@@ -162,7 +162,8 @@ suite('replay temperature validity (B1.6 x B1.2)', () => {
       const volt = hours.filter((h) => h.figure.kind === 'voltage');
       expect(volt.length).toBeGreaterThan(mode === 'connected' ? 100 : 30);
       for (const h of volt) {
-        expect(h.figure.label).toMatch(/^estimate, reads high · \d+(\.\d)?h after engine off/);
+        // E52: under 12 h the label says the reading was corrected for settling; at 12 h or more it reads high as before.
+        expect(h.figure.label).toMatch(/^estimate, (reads high|corrected for settling) · \d+(\.\d)?h after engine off/);
         expect(h.figure.q!.tier).toBe('rough');
       }
       expect(hours.filter((h) => h.figure.source === 'board').length).toBe(0);

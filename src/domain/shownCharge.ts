@@ -27,8 +27,12 @@ import { isChemistry } from './chemistry';
 import {
   chargeFigure, MIN_REST_V, OCV_DISPLAY_MIN_RESTED_S, restedOcvForDisplay, type ChargeFigureArgs, type QualifiedChargeFigure, type SocState,
 } from './socEstimation';
-import { buildRests, latestSettledBest, type BoardOcv, type BoardRead, type Rest, type RestLogRow, type StoredOcv } from './restReadings';
-import { stopForReading, type BoardCountInput, type ChargeCal, type LiveEngineWatch } from './socCharge';
+import {
+  buildRests, isBoard65RestedS, isPhoneSocMethod, latestSettledBest, type Best, type BoardOcv, type BoardRead, type Rest, type RestLogRow, type StoredOcv,
+} from './restReadings';
+import {
+  earliestStopForReading, quietSinceForReading, stopForReading, type BoardCountInput, type ChargeCal, type LiveEngineWatch, type NoClockWhy,
+} from './socCharge';
 import { restChargeExclusion, restsCalibratedPerRest } from './vehicleView';
 import type { DqAnnotation } from './dataQuality';
 import type { ChargeSummaryInputs } from './alertInputs';
@@ -46,6 +50,16 @@ export interface ShownRest {
   restedS?: number | null;
   /** An engine row is newer than it. */
   drivenSince?: boolean;
+  /**
+   * E52: how long it had rested counted from the newest engine row before its rest (sinceEarliestStopOf), or absent.
+   * Its settling correction counts from it; without it there is none.
+   */
+  sinceEarliestStopS?: number | null;
+  /**
+   * E52 (review round 3): why it has no sinceEarliestStopS when the log says (noClockWhyOf): a 65-minute result, or a
+   * rest clock that is only a lower bound. Absent: the log did not see the engine stop. The methods panel says which.
+   */
+  noClockWhy?: NoClockWhy;
   /** Why a data-quality window excludes it (vehicleView.restChargeExclusion), or null. */
   excluded?: string | null;
   /**
@@ -107,18 +121,23 @@ export function shownLastRest(a: {
       epochS: b.atS, volts: b.volts, tempC: b.tempValid ? b.tempC : null, tempValid: b.tempValid,
       restedS: b.restedS ?? null, drivenSince: drivenAfter(b.atS),
       excluded: restChargeExclusion(a.annotations, a.deviceId, b.atS, b.restedS, b.quality?.clockS ?? b.parkedS ?? null),
+      ...sinceEarliestStopField(settled.rest, b),
     };
   } else {
     const r = restedOcvForDisplay(a.stored, a.nowS);
     if (!r) return null;
     const atS = a.nowS - r.ageS;
-    const restedS = a.stored.find((o) => o.epoch_s === atS)?.rested_s ?? null;
+    const row = a.stored.find((o) => o.epoch_s === atS);
+    const restedS = row?.rested_s ?? null;
     // Not judged is not valid (B1.6): a verdict that throws refuses the temperature.
     let tempValid: boolean;
     try { tempValid = !a.invalidAt(atS, r.tempC); } catch { tempValid = false; }
     newest = {
       epochS: atS, volts: r.volts, tempC: tempValid ? r.tempC : null, tempValid, restedS, drivenSince: drivenAfter(atS),
       excluded: restChargeExclusion(a.annotations, a.deviceId, atS, restedS, null),
+      // E52 (review round 4): a stored 65-minute result (the board's) is already an estimate of the 12-hour voltage, and
+      // the methods panel says so, not "the log did not see the engine stop".
+      ...(row && !isPhoneSocMethod(row.soc_method) && isBoard65RestedS(row.rested_s) ? { noClockWhy: 'prediction' as const } : {}),
     };
   }
   // E40: the newest older rest that can give a figure, for chargeFigure to quote when this one gives no number. The
@@ -153,7 +172,10 @@ function priorRest(
       if (!past || !b || b.kind === 'settling' || !(b.atS < newest.epochS)) continue;
       if (!b.tempValid || !tempOk(b.atS, b.tempC) || !restingVolts(b.volts)) continue;
       if (restChargeExclusion(a.annotations, a.deviceId, b.atS, b.restedS, b.quality?.clockS ?? b.parkedS ?? null)) continue;
-      return { epochS: b.atS, volts: b.volts, tempC: b.tempC, tempValid: true, restedS: b.restedS ?? null, drivenSince: drivenAfter(b.atS) };
+      return {
+        epochS: b.atS, volts: b.volts, tempC: b.tempC, tempValid: true, restedS: b.restedS ?? null, drivenSince: drivenAfter(b.atS),
+        ...sinceEarliestStopField(r, b),
+      };
     }
   }
   const floorS = a.rests.reduce((m, r) => (Number.isFinite(r.startS) && r.startS < m ? r.startS : m), newest.epochS);
@@ -168,12 +190,58 @@ function priorRest(
   return null;
 }
 
+/**
+ * E52: ChargeRestArg.sinceEarliestStopS for a rest's reading: the seconds from the newest engine row before the rest
+ * to the reading, or null. Only a reading read off the battery (Best.kind 'direct') in a rest whose engine stop the
+ * log saw (Rest.engineOff, with its stopGapS) has one: its parkedS counts from the rest's first row, and the engine
+ * stopped at most stopGapS before that row. Never a 65-minute prediction (already a resting-voltage estimate), a
+ * reading timed by quiet seconds (no parkedS), or a log that began mid-rest (parkedS a lower bound): those are not
+ * corrected.
+ */
+export function sinceEarliestStopOf(rest: Pick<Rest, 'engineOff' | 'stopGapS'>, b: Pick<Best, 'kind' | 'parkedS' | 'restedS'>): number | null {
+  if (b.kind !== 'direct' || rest.engineOff !== true) return null;
+  const parked = b.parkedS;
+  const gap = rest.stopGapS;
+  if (parked == null || !Number.isFinite(parked) || parked < 0 || b.restedS !== parked) return null;
+  if (gap == null || !Number.isFinite(gap) || gap < 0) return null;
+  return parked + gap;
+}
+
+/**
+ * E52 (review rounds 3 and 4): why sinceEarliestStopOf gives a rest's reading no clock, when the log can say:
+ * 'prediction' for a 65-minute result (the board's, or rebuilt from its log with its rules), already an estimate of the
+ * 12-hour voltage; 'lower-bound' for a reading read off the battery in a rest whose engine stop the log saw, but not
+ * timed from that stop (no parkedS, or restedS not parkedS), so its rest clock is only a lower bound. Null otherwise:
+ * the log did not see the engine stop (the methods panel's default; a log that began mid-rest is this case), or the
+ * reading has a clock.
+ */
+export function noClockWhyOf(rest: Pick<Rest, 'engineOff' | 'stopGapS'>, b: Pick<Best, 'kind' | 'parkedS' | 'restedS'>): NoClockWhy | null {
+  if (sinceEarliestStopOf(rest, b) != null) return null;
+  if (b.kind === 'prediction') return 'prediction';
+  if (b.kind !== 'direct' || rest.engineOff !== true) return null;
+  const gap = rest.stopGapS;
+  if (gap == null || !Number.isFinite(gap) || gap < 0) return null;
+  return 'lower-bound';
+}
+
+/** sinceEarliestStopOf as an optional field: absent when null, so a rest without one keeps its pre-E52 shape. */
+function sinceEarliestStopField(rest: Rest, b: Best): { sinceEarliestStopS?: number; noClockWhy?: NoClockWhy } {
+  const s = sinceEarliestStopOf(rest, b);
+  if (s != null) return { sinceEarliestStopS: s };
+  const why = noClockWhyOf(rest, b);
+  return why == null ? {} : { noClockWhy: why };
+}
+
 /** chargeFigure's lastRest argument from a ShownRest, aged to `nowS`. A summary cached before E35 has no tempValid. */
 export function lastRestArg(r: ShownRest | null | undefined, nowS: number): ChargeFigureArgs['lastRest'] {
   if (!r) return null;
   const arg = (x: ShownRest | PriorRest) => ({
     volts: x.volts, tempC: x.tempValid === false ? null : x.tempC, tempValid: x.tempValid !== false && x.tempC != null,
     ageS: nowS - x.epochS, restedS: x.restedS ?? null, drivenSince: x.drivenSince === true,
+    // E52: the correction's clock travels only when the rest has one (a summary cached before E52 has none: no correction).
+    ...(x.sinceEarliestStopS != null && Number.isFinite(x.sinceEarliestStopS) ? { sinceEarliestStopS: x.sinceEarliestStopS } : {}),
+    // E52 (round 3): and, without one, why, when the log says (the methods panel's caption).
+    ...(x.noClockWhy === 'prediction' || x.noClockWhy === 'lower-bound' ? { noClockWhy: x.noClockWhy } : {}),
   });
   // E40: the older rest chargeFigure may quote when this one gives no number (never excluded: priorRest skips those).
   return { ...arg(r), excluded: r.excluded ?? null, ...(r.prior ? { prior: arg(r.prior) } : {}) };
@@ -293,6 +361,10 @@ export function chargeFigureArgs(s: ShownChargeInputs, nowS: number, live?: Live
     socState,
     reading,
     stopS: reading ? stopForReading(ci?.stop, reading.epochS, live ? live.engine : null) : null,
+    // E52: the settling correction's clock, the earliest the engine can have stopped (never later than stopS).
+    earliestStopS: reading ? earliestStopForReading(ci?.stop, reading.epochS, live ? live.engine : null) : null,
+    // E52 (round 3): where the quiet run the reading ends begins; the correction waits for SETTLING_QUIET_S of it.
+    quietSinceS: reading ? quietSinceForReading(ci?.stop, reading.epochS, live ? live.engine : null) : null,
     board: boardForBattery(live ? live.board : ci?.board ?? null, fromS),
     // ⚠️ NO CHARGE ON A VEHICLE WHOSE BOARD HAS MOVED ON: a car with no board on it has no current reading.
     lastRest: s.movedBoard ? null : lastRestArg(restForBattery(s.lastRest, fromS), nowS),

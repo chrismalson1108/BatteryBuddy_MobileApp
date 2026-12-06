@@ -261,8 +261,15 @@ async function chargeInputsFor(
   // after a drive. Nor the log cut at the complete-to time: a log that ends up to LOG_GAP_S before the
   // reading is accepted, so a crank in that stretch would be missed. No log: unknown, as before.
   const logStop = engineStopFromLog(log, atS, { crankEpochs, parkStartS });
+  // E52: the EARLIEST stop is unchanged by a missing crank. It is the newest engine row, and the engine stopped at or
+  // after it whatever ran later, so the settling correction still counts from it (socCharge.earliestStopForReading).
+  // The quiet run is not: a crank only the board holds lies at or before the newest row (within a row after it), so
+  // the run is taken to begin no earlier than that row (round 3; SETTLING_QUIET_S then waits from there).
   const stop = cranksCompleteTo != null && atS > cranksCompleteTo && logStop.asOfS != null
-    ? { stopS: logStop.asOfS, asOfS: logStop.asOfS }
+    ? {
+      stopS: logStop.asOfS, asOfS: logStop.asOfS, earliestS: logStop.earliestS ?? null,
+      quietSinceS: logStop.quietSinceS != null ? logStop.asOfS : null,
+    }
     : logStop;
   let board: ChargeInputs['board'] = null;
   const fw = est?.firmware ?? device.firmware ?? null;

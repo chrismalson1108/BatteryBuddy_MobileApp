@@ -24,7 +24,7 @@ import { Chemistry } from '../device/contract';
 import { chargeFigure, seedSocFromOcv, MIN_REST_V, type SocState } from './estimation';
 import { SETTLED_REST_S, socFromOcvChecked } from './chemistry';
 import type { Best } from './restReadings';
-import { phoneCountQualified, stopForReading, type ChargeInputs } from './socCharge';
+import { earliestStopForReading, phoneCountQualified, quietSinceForReading, stopForReading, type ChargeInputs } from './socCharge';
 import { FROZEN_LOOK_S } from './frozenTemp';
 import { parkedDrawFromRead, type ParkRead, type ParkedDraw, type ParkTempRow } from './parasitic';
 import type { DqAnnotation } from './dataQuality';
@@ -40,7 +40,11 @@ const finite = (x: number | null | undefined): x is number => x != null && Numbe
 export interface ChargeSummaryInputs {
   socState: SocState | null;
   lastSample: { epoch_s: number; volts: number | null; amps: number | null; temp_c: number | null } | null;
-  lastRest?: { epochS: number; volts: number; tempC: number | null; restedS?: number | null; drivenSince?: boolean; excluded?: string | null } | null;
+  lastRest?: {
+    epochS: number; volts: number; tempC: number | null; restedS?: number | null; drivenSince?: boolean; excluded?: string | null;
+    /** E52: ShownRest.sinceEarliestStopS, the settling correction's clock (absent: no correction). */
+    sinceEarliestStopS?: number | null;
+  } | null;
   tempValid?: boolean;
   chargeInputs?: ChargeInputs | null;
   battery: { chemistry?: number | null; rated_ah?: number | null; rated_cca?: number | null } | null;
@@ -71,10 +75,18 @@ export function chargeAlertInputs(s: ChargeSummaryInputs, nowS: number): { charg
         ? { epochS: s.lastSample.epoch_s, volts: s.lastSample.volts, amps: s.lastSample.amps, tempC: s.lastSample.temp_c, tempValid: s.tempValid !== false }
         : null,
       stopS: s.lastSample ? stopForReading(ci?.stop, s.lastSample.epoch_s) : null,
+      // E52: the same correction the screens apply, on the same clocks (shownCharge.chargeFigureArgs, lastRestArg). It
+      // moves only the value and the low edge, both down: the top edge, tier, caps and reason stay the uncorrected
+      // figure's, so chargeFigure picks the same tier slot and no alert raises later or clears sooner for it
+      // (e52SettlingCorrection.test.ts).
+      earliestStopS: s.lastSample ? earliestStopForReading(ci?.stop, s.lastSample.epoch_s) : null,
+      quietSinceS: s.lastSample ? quietSinceForReading(ci?.stop, s.lastSample.epoch_s) : null,
       board: ci?.board ?? null,
       lastRest: s.lastRest
         ? { volts: s.lastRest.volts, tempC: s.lastRest.tempC, ageS: nowS - s.lastRest.epochS,
-            restedS: s.lastRest.restedS ?? null, drivenSince: s.lastRest.drivenSince === true, excluded: s.lastRest.excluded ?? null }
+            restedS: s.lastRest.restedS ?? null, drivenSince: s.lastRest.drivenSince === true, excluded: s.lastRest.excluded ?? null,
+            ...(s.lastRest.sinceEarliestStopS != null && Number.isFinite(s.lastRest.sinceEarliestStopS)
+              ? { sinceEarliestStopS: s.lastRest.sinceEarliestStopS } : {}) }
         : null,
       chemistry: chem,
       nowS,

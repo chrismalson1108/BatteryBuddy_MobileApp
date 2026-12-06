@@ -1919,6 +1919,10 @@ export default function VehicleScreen() {
                   firmware: device?.firmware ?? null,
                 }),
                 restedOcvRestedS: restedForDisplay?.restedS ?? null,
+                // E52: the settling-corrected row's clock, the same one the gauge's last-rest figure uses.
+                restedOcvSinceEarliestStopS: restedForDisplay?.sinceEarliestStopS ?? null,
+                // E52 (review round 3): why that row has no clock, so its caption gives the true reason.
+                restedOcvNoClockWhy: restedForDisplay?.noClockWhy ?? null,
                 // ⚠️ THE NEWEST SETTLED READING, NOT ocv[ocv.length - 1] - which on a
                 // DESC list is the OLDEST row in the window (W1-070).
                 restedOcv: restedForDisplay?.volts ?? null,

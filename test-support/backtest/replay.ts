@@ -465,7 +465,7 @@ function calAt(fx: Fixture, tS: number): { deviceId: string; shuntMicroOhm?: num
  * frozen-run verdict) is therefore unexercised here; a fixture with 0.34.0 reads must mirror the app's.
  */
 function chargeInputsAt(view: PhoneView, sc: SocCountEntries, readingS: number | null, shuntMicroOhm: number | null):
-  { stopS: number | null; board: ReturnType<SocCountEntries['boardCountFromEstimator']> } {
+  { stopS: number | null; earliestStopS?: number | null; quietSinceS?: number | null; board: ReturnType<SocCountEntries['boardCountFromEstimator']> } {
   const log = sliceRows(view.log, view.tS - CHARGE_LOG_S, view.tS);
   const est = [...view.estimator].sort((a, b) => a.read_at - b.read_at).pop() ?? null;
   const parkStartS = est && est.park_open === 1 && est.park_seconds != null && Number.isFinite(est.park_seconds) ? est.read_at - est.park_seconds : null;
@@ -478,7 +478,34 @@ function chargeInputsAt(view: PhoneView, sc: SocCountEntries, readingS: number |
       tempValid: r.temp_c != null, excluded: (r.dq & mask) !== 0 })),
     shuntMicroOhm,
   });
-  return { stopS: readingS != null ? sc.stopForReading(stop, readingS) : null, board };
+  // E52: the settling correction's clock (socCharge.earliestStopForReading), as shownCharge.chargeFigureArgs passes it.
+  // Absent in baseline mode on a checkout without it, so a base replay is exactly as before.
+  const earliest = earliestStopEntry();
+  // E52 (round 3): where the quiet run the reading ends begins (socCharge.quietSinceForReading), likewise.
+  const quietSince = quietSinceEntry();
+  return {
+    stopS: readingS != null ? sc.stopForReading(stop, readingS) : null,
+    ...(earliest ? { earliestStopS: readingS != null ? earliest(stop, readingS) : null } : {}),
+    ...(quietSince ? { quietSinceS: readingS != null ? quietSince(stop, readingS) : null } : {}),
+    board,
+  };
+}
+
+/** E52 (round 3): socCharge.quietSinceForReading, or null in baseline mode on a checkout without it. */
+function quietSinceEntry(): ScMod['quietSinceForReading'] | null {
+  return need<ScMod['quietSinceForReading']>('src/domain/socCharge', 'quietSinceForReading', 'replay (E52 settling correction)');
+}
+
+/**
+ * E52's two clocks for the settling correction, or null each in baseline mode on a checkout without them (main before
+ * E52): socCharge.earliestStopForReading, and shownCharge.sinceEarliestStopOf for a settled rest.
+ */
+function earliestStopEntry(): ScMod['earliestStopForReading'] | null {
+  return need<ScMod['earliestStopForReading']>('src/domain/socCharge', 'earliestStopForReading', 'replay (E52 settling correction)');
+}
+type ShMod = typeof import('../../src/domain/shownCharge');
+function sinceEarliestStopEntry(): ShMod['sinceEarliestStopOf'] | null {
+  return need<ShMod['sinceEarliestStopOf']>('src/domain/shownCharge', 'sinceEarliestStopOf', 'replay (E52 settling correction)');
 }
 
 /** lib/tempHealth.ts inTempFault: inside a live annotation of one of TEMP_FAULT_KINDS. */
@@ -782,7 +809,8 @@ export interface ChargeReplayOpts {
  * annotations' tempInvalidAt, each pick re-judged by tempValidAt (confirmBest). An invalid pick travels on
  * with tempValid false, so neither the seed nor the last rest converts it.
  */
-function chargePicks(view: PhoneView, anns: readonly DqAnnotation[], device: string): { picked: Best | null; settled: Best | null; seed: Best | null } {
+function chargePicks(view: PhoneView, anns: readonly DqAnnotation[], device: string):
+  { picked: Best | null; settled: Best | null; seed: Best | null; settledSinceEarliestStopS?: number | null } {
   const log = sliceRows(view.log, view.tS - CHARGE_LOG_S, view.tS);
   const tv = tempValidityEntries();
   // Without B1.6 (baseline mode on main) the picks are unjudged, as main's vehicleCharge left them.
@@ -796,9 +824,14 @@ function chargePicks(view: PhoneView, anns: readonly DqAnnotation[], device: str
     const rests = buildRests({ log, board: view.board, stored: view.stored, reads: view.reads, ...(tempInvalidAt ? { tempInvalidAt } : {}) });
     // B4.4 (fleetCharge's legacySeed): the newest reading after 4 h or more of rest; absent before B4.4.
     const seedBest = entry<(r: typeof rests) => Best | null>('src/domain/alertInputs', 'legacySeedBest');
+    const settledPick = latestSettledBest(rests);
+    // E52 (shownCharge.shownLastRest): the settled rest's correction clock, when its rest saw the engine stop.
+    const since = sinceEarliestStopEntry();
+    const sinceS = since && settledPick?.best ? since(settledPick.rest, settledPick.best) : null;
     return {
-      picked: confirm(latestBest(rests)?.best ?? null), settled: confirm(latestSettledBest(rests)?.best ?? null),
+      picked: confirm(latestBest(rests)?.best ?? null), settled: confirm(settledPick?.best ?? null),
       seed: seedBest ? confirm(seedBest(rests)) : null,
+      ...(sinceS != null ? { settledSinceEarliestStopS: sinceS } : {}),
     };
   } catch { return { picked: null, settled: null, seed: null }; }
 }
@@ -807,14 +840,17 @@ function chargePicks(view: PhoneView, anns: readonly DqAnnotation[], device: str
  * The home screen's "last rest" (fleetCharge.ts): the newest settled rest pick, else restedOcvForDisplay;
  * a temperature that is not a measurement travels as null (B1.6), which chargeFigure refuses to convert.
  */
-function lastRestAt(view: PhoneView, settled: Best | null, anns: readonly DqAnnotation[], device: string):
-  { volts: number; tempC: number | null; ageS: number; restedS?: number | null; drivenSince?: boolean } | null {
+function lastRestAt(view: PhoneView, settled: Best | null, anns: readonly DqAnnotation[], device: string, settledSinceEarliestStopS?: number | null):
+  { volts: number; tempC: number | null; ageS: number; restedS?: number | null; drivenSince?: boolean; sinceEarliestStopS?: number } | null {
   // fleetCharge (B3.2): the rest it was read after, and whether an engine row is newer.
   const log = sliceRows(view.log, view.tS - CHARGE_LOG_S, view.tS);
   const driven = (atS: number) => log.some((r) => r.epoch_s > atS && r.volts >= CHARGING_VOLTS);
   // `=== false`, not falsy: main's Best has no tempValid, and there its temperature converts (baseline mode).
   if (settled) {
-    return { volts: settled.volts, tempC: settled.tempValid === false ? null : settled.tempC, ageS: view.tS - settled.atS, restedS: settled.restedS ?? null, drivenSince: driven(settled.atS) };
+    return {
+      volts: settled.volts, tempC: settled.tempValid === false ? null : settled.tempC, ageS: view.tS - settled.atS, restedS: settled.restedS ?? null, drivenSince: driven(settled.atS),
+      ...(settledSinceEarliestStopS != null && Number.isFinite(settledSinceEarliestStopS) ? { sinceEarliestStopS: settledSinceEarliestStopS } : {}),
+    };
   }
   const rested = restedOcvForDisplay(view.stored, view.tS);
   if (!rested || !tempValidityEntries()) return rested;
@@ -902,7 +938,7 @@ export function replayChargeHourly(fx: Fixture, mode: 'connected' | 'disconnecte
     chargeExcluded = replayChargeGate(view, anns);
     cal = calAt(fx, H);
     const newest = view.log.length ? view.log[view.log.length - 1] : null;
-    const { picked, settled, seed } = chargePicks(view, anns, device);
+    const { picked, settled, seed, settledSinceEarliestStopS } = chargePicks(view, anns, device);
     let state: SocState | null = null;
     if (mode === 'connected') {
       state = live;
@@ -938,10 +974,12 @@ export function replayChargeHourly(fx: Fixture, mode: 'connected' | 'disconnecte
     const figure = chargeFigure({
       socState: state,
       reading,
-      lastRest: lastRestAt(view, settled, anns, device),
+      lastRest: lastRestAt(view, settled, anns, device, settledSinceEarliestStopS),
       chemistry: chem,
       nowS: H,
       ...(sc && ci ? { battery: b, cal, stopS: ci.stopS, board: ci.board } : {}),
+      ...(ci && ci.earliestStopS !== undefined ? { earliestStopS: ci.earliestStopS } : {}),
+      ...(ci && ci.quietSinceS !== undefined ? { quietSinceS: ci.quietSinceS } : {}),
     });
     out.push({
       t: H, figure,

@@ -93,6 +93,50 @@ export const SETTLING_KNOTS = {
   hours: [65 / 60, 2, 4, 6, 8, 10, 11, 12],
   mV: [313, 282, 212, 150, 100, 52, 27, 0],
 } as const;
+/**
+ * E52 (Chris, 2026-12-05: "pick the resting voltage prediction method with the best error and have the soc
+ * guess utilize that"): the TYPICAL settling to 12 h, i.e. how much further a reading taken h hours after the
+ * engine stopped usually falls by 12 h. The voltage tiers subtract it, so their value is the most likely
+ * 12-hour voltage instead of the top of the settling range. Linear between knots; 0 at 12 h. It moves the
+ * value and the low edge, both down: the settling RANGE is still SETTLING_KNOTS, and the top edge, the tier, the caps
+ * and the reason are the uncorrected figure's (socCharge.voltsFigureApplied).
+ *
+ * The median, over 47 in-car rests with a C20 12-hour truth, of V25(h) - V25(12 h). V(h) is the 10-minute
+ * quiet median (test-support/backtest/truth.ts horizonValue 'raw'). That window skips any stretch holding a
+ * load, so the Corolla's ~0.9 A wake-ups 5-7 h after key-off do not drag it down. So a parked reading is corrected only
+ * after 10 minutes without a load before it (socCharge.SETTLING_QUIET_S; E52's third review): the first quiet rows
+ * after a wake-up read 80-130 mV low. Only time the log or the live frames saw counts (the fourth and fifth reviews: a
+ * log hole over socCharge.QUIET_RUN_GAP_S, a frame gap over socCharge.QUIET_FRAME_GAP_S, or the stretch before a
+ * reconnect, breaks the run). Both sides are corrected to
+ * 25 °C at the board temperature. The medians were made non-increasing (pool-adjacent-violators; it changed
+ * nothing) and rounded to the nearest mV: 106.5 / 99.7 / 93.9 / 81.1 / 71.3 / 63.1 / 52.2 / 41.8 / 29.5 /
+ * 21.3 / 13.9 / 7.0 mV.
+ *
+ * Every resting-voltage method the app has used was scored on the same in-car rests (E52): all 49, or these 47
+ * for the methods corrected to 25 °C, which need a board temperature at the 12-hour truth:
+ *   - the raw reading and the 10-minute EMA;
+ *   - the CDR three-window fit: its relaxation guard refused every one, and without the guard it missed by
+ *     220 mV RMS on the 31 where it produced a number;
+ *   - the power, stretched and exponential fits, and the 6 h projection;
+ *   - fitted offset, constant and linear models, scored out of sample.
+ * Against this correction scored leave-one-battery-out, no method's error was clearly lower at any horizon from
+ * 65 min to 12 h. Scored the same way, the only one nominally lower is its linear variant: by up to 12 mV at
+ * 65 min and by less at every later hour, always within the confidence intervals. It pulls every reading toward
+ * the fleet's typical voltage, so a weak battery would read healthier than it is. The physics fits scored 1.5 to
+ * 7 times worse depending on the hour, the raw reading 2 to 3 times.
+ *
+ * Applied as the voltage tier reads, on the two cars in use, scored leave-one-battery-out (in-sample is
+ * within 3 mV), the RMS error against the 12-hour truth falls:
+ *   - 1-2 h after the stop: 111 -> 46 mV (mean error +101 -> -4 mV);
+ *   - 2-4 h: 88 -> 36 mV;
+ *   - 4-6 h: 60 -> 37 mV;
+ *   - 6-8 h: 38 -> 22 mV;
+ *   - 8-10 h: 23 -> 12 mV.
+ */
+export const SETTLING_TYPICAL_KNOTS = {
+  hours: [65 / 60, 1.5, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+  mV: [107, 100, 94, 81, 71, 63, 52, 42, 30, 21, 14, 7, 0],
+} as const;
 /** 25 mV/h x (12 - h): the worst observed slide 22.4 mV/h plus a 12 % margin. */
 export const SETTLING_RATE_MV_PER_H = 25;
 /** Below 65 min after the stop the reading is still settling: the figure is withheld. */
@@ -389,7 +433,7 @@ export const SOH_BOX: ValidatedBox = { tempC: { lo: 21, hi: 67 }, ...OBSERVED_RA
 
 export const PROVENANCE_IDS = [
   'v-gain-uncal', 'v-gain-cal', 'ema-lag',
-  'settling-to-12h', 'relax-beyond-12h', 'ocv-tempco',
+  'settling-to-12h', 'settling-correction', 'relax-beyond-12h', 'ocv-tempco',
   'ocv-table-flooded', 'ocv-table-efb', 'ocv-table-agm', 'ocv-table-gel', 'ocv-band',
   'offset-csa-max', 'offset-adc-max', 'offset-drift-field', 'offset-drift-envelope',
   'offset-zeroed-floor', 'offset-itc-residual',
@@ -431,6 +475,12 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
     citation: 'Max of 1.25 x max(EMA(h) - V12) over 733a\'s primary rests with a 12-hour truth and 25 mV/h x (12 - h), rounded UP (see SETTLING_KNOTS). B1.5 computed the knots from rests.json on 13 rests; B2.1 re-derived them on the 12 C20 truths (#91 refused): the same maxima at 65 min-8 h, and 11 h raised 25 -> 27 mV on the EMA maximum. LOO with the knot refitted on the other 11 covers 12/12 at every horizon, time-ordered 9/9; the <= knot check itself is in-sample (C12).',
     n: 12, fixture: `${DATASET} rests.json`, metric: 'ocv.settlingKnotCoverage', validated: OCV_BOX,
     remedy: 'Wait until 12 h after the engine stopped.', date: DATE,
+  },
+  'settling-correction': {
+    value: SETTLING_TYPICAL_KNOTS, unit: 'mV at h hours since stop', kind: 'data-fit',
+    citation: 'E52: the median over 47 in-car rests with a C20 12-hour truth of V25(h) - V25(12 h), V(h) the 10-minute quiet median, made non-increasing and rounded to the mV (see SETTLING_TYPICAL_KNOTS). The rests come from three batteries in two cars: the Camry\'s old battery (21), its new one (10) and the Corolla\'s (16), boards 733a, cfae and ce4a, flooded and AGM, board 6-69.8 °C. Those fixtures are NOT in the repo: they are production logs with drive times in them. In the repo, __tests__/backtest/derivations.backtest.test.ts re-checks it on 733a\'s committed rests (in-sample there). This term is the HIGH side the correction opens: the voltage may fall less than is typical, down to not at all. Leave-one-battery-out, applied as the voltage tier reads, RMS against the 12-hour truth on the cars in use is 46 mV at 1-2 h after the stop, against 111 mV uncorrected. Its box is OCV_BOX, narrower than its rests: it never applies without settling-to-12h, whose box is OCV_BOX, so a wider box of its own would change no figure.',
+    n: 47, fixture: 'E52 fixtures pulled with bb-read (three boards, 2026-09-29 to 2026-12-05), not in the repo', metric: 'ocv.settlingCorrectionRms',
+    validated: OCV_BOX, remedy: 'Wait until 12 h after the engine stopped.', date: '2026-12-05',
   },
   'relax-beyond-12h': {
     value: BEYOND_12H_V, unit: 'V', kind: 'data-fit',

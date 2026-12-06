@@ -73,13 +73,23 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
 
 ### (a) Cold OCV tempco and settling below 16 °C
 - **Claim:** a resting-voltage charge figure keeps its settling bound, EMA lag and tempco box at any board temperature.
-- **Provenance:** `ocv-tempco`, `settling-to-12h`, `ema-lag`, `ocv-band`, `SETTLING_KNOTS`, `EMA_LAG_V`
+- **Provenance:** `ocv-tempco`, `settling-to-12h`, `settling-correction`, `ema-lag`, `ocv-band`, `SETTLING_KNOTS`, `EMA_LAG_V`
 - **Boxes:** `OCV_BOX.tempC`
-- **Metrics:** `ocv.settlingKnotCoverage`, `ocv.settlingKnotCoverageTimeOrdered`, `ocv.settlingKnotHeadroomMin`, `ocv.emaLagV`, `ocv.tempcoLatePark`
+- **Metrics:** `ocv.settlingKnotCoverage`, `ocv.settlingKnotCoverageTimeOrdered`, `ocv.settlingKnotHeadroomMin`, `ocv.settlingCorrectionRms`, `ocv.emaLagV`, `ocv.tempcoLatePark`
 - **Evidence:** 733a fixture. Settling knots cover 12 of 12 primary rests with a 12-hour truth under leave-one-out
   refitting (evidence, LOO) and 9 of 9 time-ordered (evidence); the smallest knot headroom is 0.15 mV (in-sample).
   EMA lag max 3.24 mV, n 12 (in-sample). The largest late-park tempco is 3.92 mV/°C, n 3 (in-sample), inside the
   K box 0-4.3 mV/°C (D24). No rest has the board below 16 °C; none below 10 °C at 12 h (generated table).
+  E52 (2026-12-05): the value is the reading less the typical settling still to come (`settling-correction`, the
+  median of 47 in-car rests on boards 733a, cfae and ce4a, flooded and AGM, board 6-69.8 °C; those fixtures are not
+  in the repo). On 733a's 10 truths with a 25 °C value it lowers the pooled RMS against the 12-hour truth from 94.4
+  to 35.5 mV, on the 119 horizon readings the tier would correct (in-sample: they are among the 47). Leave-one-battery-out at 1-2 h after the stop: 51 mV RMS on the 47
+  against 122 mV uncorrected, and 46 against 111 mV on the 26 rests of the two batteries in use. The settling bound is
+  unchanged: the band's top edge is the same and its low edge the same or lower, and the figure's tier, caps and
+  reason are the uncorrected figure's. A parked reading is corrected only after 10 minutes without a load before it
+  (`SETTLING_QUIET_S`), as the knots' readings were taken, and only time the log or the live frames saw counts: a log
+  hole over 2 minutes (`QUIET_RUN_GAP_S`), a gap over 5 s in the live frames (`QUIET_FRAME_GAP_S`) or a stretch before
+  a reconnect breaks the quiet run.
 - **Pinned by:** `__tests__/backtest/derivations.backtest.test.ts`, `__tests__/validationLedger.test.ts`
 - **Validated box:** board 16-60 °C, 640 CCA / 50 Ah flooded, 733a only. Below 16 °C every figure carries
   `outside-validated-domain` and is Rough at best (B4.8 checks 335 synthetic figures for that cap).
@@ -87,7 +97,8 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
 - **Widen when:** the settling LOO coverage on those rests is at least 9 of 10 and the tempco CI excludes both 0 and
   4.3 mV/°C. `OCV_BOX.tempC` then widens down to the coldest board temperature those rests recorded, and no further.
   `SETTLING_KNOTS` and `EMA_LAG_V` are global: a refit that lowers either needs a "Global resolutions" entry from two
-  or more devices (C23).
+  or more devices (C23). `settling-correction` shares `OCV_BOX`, but its own rests reach only 6 °C: a box widened
+  below 6 °C needs it re-derived on the colder rests too (the guard ratchet pins its knots against any change).
 - **Scope:** per device: `OCV_BOX` names only 733a, so a colder box on 733a's rests leaves every other board outside it.
 - **Owner:** Chris (winter rests), Luke (733a is his car), app (re-derivation)
 - **Status:** open: no rest below 16 °C yet.
@@ -643,7 +654,7 @@ B4.8 perturbation range: ambient temperature -20 to 45 °C (the board reaches ab
 
 | Box | Board °C | CCA | Ah | Chemistry | Devices | Narrower than the range in | Used by | Ledger rows |
 |---|---|---|---|---|---|---|---|---|
-| `OCV_BOX` | 16 to 60 | 640 | 50 | Flooded | 441d644f733a | tempC, cca, ah, chem, devices | `ema-lag`, `settling-to-12h`, `relax-beyond-12h`, `ocv-tempco`, `ocv-band`, `projection-method-error`, `cdr-method-error`, `fit-method-error` | tempC: (a); cca: (h); ah: (h); chem: (h); devices: (i) |
+| `OCV_BOX` | 16 to 60 | 640 | 50 | Flooded | 441d644f733a | tempC, cca, ah, chem, devices | `ema-lag`, `settling-to-12h`, `settling-correction`, `relax-beyond-12h`, `ocv-tempco`, `ocv-band`, `projection-method-error`, `cdr-method-error`, `fit-method-error` | tempC: (a); cca: (h); ah: (h); chem: (h); devices: (i) |
 | `OFFSET_BOX` | 19.8 to 60 | any | any | any | 441d644f733a, 441d644f7402 | tempC | `offset-drift-field` | tempC: (c) |
 | `SOH_BOX` | 21 to 67 | 640 | 50 | Flooded | 441d644f733a | tempC, cca, ah, chem, devices | `soh-precision`, `temp-curve`, `r-repeat`, `r25-condition`, `restart-r-bias`, `learned-scatter`, `learned-restart-offset`, `arrhenius-scatter` | tempC: (b); cca: (h); ah: (h); chem: (h); devices: (h) |
 
@@ -653,6 +664,7 @@ B4.8 perturbation range: ambient temperature -20 to 45 °C (the board reaches ab
 |---|---|---|---|---|---|---|---|
 | `ema-lag` | data-fit | 0.0041 | V | 12 | `ocv.emaLagV` | `OCV_BOX` | (a) |
 | `settling-to-12h` | data-fit | {"hours":[1.0833333333333333,2,4,6,8,10,11,12],"mV":[313,282,212,150,100,52,27,0]} | mV at h hours since stop | 12 | `ocv.settlingKnotCoverage` | `OCV_BOX` | (a) |
+| `settling-correction` | data-fit | {"hours":[1.0833333333333333,1.5,2,3,4,5,6,7,8,9,10,11,12],"mV":[107,100,94,81,71,63,52,42,30,21,14,7,0]} | mV at h hours since stop | 47 | `ocv.settlingCorrectionRms` | `OCV_BOX` | (a) |
 | `relax-beyond-12h` | data-fit | 0.162 | V | 3 | `ocv.beyond12hFall` | `OCV_BOX` | (g) (w) |
 | `ocv-tempco` | data-fit | {"kVPerC":{"lo":0,"hi":0.0043},"gapEarlyC":{"lo":-24,"hi":8},"gapLateC":{"lo":-10,"hi":4},"switchH":6} | V/°C and °C | - | `ocv.tempcoLatePark` | `OCV_BOX` | (a) (x) |
 | `ocv-band` | design | socFromOcv(V - U_lo) .. socFromOcv(V + U_hi) | points | - | - | `OCV_BOX` | (a) |

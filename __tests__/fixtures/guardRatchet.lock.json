@@ -2807,10 +2807,11 @@
     "cdr-method-error",
     "fit-method-error",
     "learned-scatter",
-    "learned-restart-offset"
+    "learned-restart-offset",
+    "settling-correction"
    ],
    "looserIs": "removed",
-   "why": "C11: provenance entries that carry a validated box. Dropping validated: from one removes outside-validated-domain from every figure that uses it. B5.3 tightened the lock with cdr-method-error and fit-method-error, which already carried OCV_BOX at a7164a6 but were not pinned (the ratchet reported 'tighten the lock').",
+   "why": "C11: provenance entries that carry a validated box. Dropping validated: from one removes outside-validated-domain from every figure that uses it. B5.3 tightened the lock with cdr-method-error and fit-method-error, which already carried OCV_BOX at a7164a6 but were not pinned (the ratchet reported 'tighten the lock'). E52 added settling-correction (OCV_BOX).",
    "addedBy": "B1.5"
   },
   {
@@ -6266,6 +6267,79 @@
    "looserIs": "any-change",
    "why": "OPEN_WORK E45 (detectClock v2, rule 3 floor-stamp). How far after a boot its own boot row on the true clock is looked for (a shorter reach misses it and re-times rows on a clock that was right), how far back one boot's rows with no temperature are walked, and the slack on the boot's life that bounds the floor rows. Either direction trades a missed block for right-clock rows re-timed, so any change needs the full-history comparison re-run (__tests__/dqFloorStamp.test.ts and the E45 PR's list of decisions).",
    "addedBy": "E45 A5 (2026-11-20)"
+  },
+  {
+   "id": "bands.settlingTypicalKnotsMv",
+   "module": "src/domain/provenance",
+   "export": "SETTLING_TYPICAL_KNOTS.mV",
+   "value": [
+    107,
+    100,
+    94,
+    81,
+    71,
+    63,
+    52,
+    42,
+    30,
+    21,
+    14,
+    7,
+    0
+   ],
+   "looserIs": "any-change",
+   "why": "E52: the typical settling still to come by 12 h (median of 47 in-car rests), taken off a voltage-tier or last-rest reading. Larger moves the value and the low edge further down; smaller moves the value back toward the reading, which reads high. Neither moves the top edge, the tier, the caps or the reason, which stay the uncorrected figure's (socCharge.voltsFigureApplied). Either needs the in-car comparison re-run (provenance settling-correction) and a recorded decision.",
+   "addedBy": "E52 (2026-12-05)"
+  },
+  {
+   "id": "bands.settlingTypicalKnotsHours",
+   "module": "src/domain/provenance",
+   "export": "SETTLING_TYPICAL_KNOTS.hours",
+   "value": [
+    1.0833333333333333,
+    1.5,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12
+   ],
+   "looserIs": "any-change",
+   "why": "E52: the horizons the typical-settling knots sit at. Moving one shifts the correction at every time between its neighbours.",
+   "addedBy": "E52 (2026-12-05)"
+  },
+  {
+   "id": "soc.settlingQuietS",
+   "module": "src/domain/socCharge",
+   "export": "SETTLING_QUIET_S",
+   "value": 600,
+   "looserIs": "lower",
+   "why": "E52 (third review, 2026-12-05): a parked reading is settling-corrected only after the current has been under REST.currentThresholdA for this long before it (EngineStop.quietSinceS, LiveEngineWatch.quietSinceS). The knots are the fall of 10-minute load-free medians (truth.ts RAW_HORIZON_WINDOW_S); the first quiet rows after a wake-up read 80-130 mV low and climb back over minutes. Lower corrects a reading that already reads low and lowers it further. Higher only corrects fewer readings.",
+   "addedBy": "E52 (2026-12-05)"
+  },
+  {
+   "id": "soc.quietRunGapS",
+   "module": "src/domain/socCharge",
+   "export": "QUIET_RUN_GAP_S",
+   "value": 120,
+   "looserIs": "higher",
+   "why": "E52 (fourth review, 2026-12-05): the longest hole between two log rows that a run of quiet rows spans (EngineStop.quietSinceS). A longer hole is a stretch nobody saw, which could hide a wake-up; in the committed logs parked rows are 60 s apart or less, with a few hundred gaps of 61-120 s. Higher counts unseen time as quiet and corrects a reading that may still read low after a load. Lower only corrects fewer readings.",
+   "addedBy": "E52 (2026-12-05)"
+  },
+  {
+   "id": "soc.quietFrameGapS",
+   "module": "src/domain/socCharge",
+   "export": "QUIET_FRAME_GAP_S",
+   "value": 5,
+   "looserIs": "higher",
+   "why": "E52 (fourth and fifth reviews, 2026-12-05): the longest gap the frames' run of quiet spans, between two live frames (state/liveEngine.ts quietSinceS, quietWholeWatch) and between the newest frame and the reading (quietSinceForReading, whose screen reading carries the render time). The board pushes a frame every 500 ms, through a log sync too, so this is ten frames missed; a wake-up (a median 55 s on 733a) fits inside the minute that breaks the watch itself (LIVE_FRAME_GAP_S). Higher counts a stretch the frames did not see as quiet and corrects a reading that may still read low after a load. Lower only corrects fewer readings.",
+   "addedBy": "E52 (2026-12-05)"
   }
  ]
 }

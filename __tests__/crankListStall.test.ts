@@ -491,7 +491,10 @@ describe('B: the home card\'s count is not judged without the gap\'s cranks eith
     // While the table is incomplete the engine stop is the log's newest row - the latest a crank the board
     // alone holds allows (review round 3; round 2's "unknown" read as 65 min, the NARROWEST settling term).
     expect(a.lastS).not.toBeNull();
-    expect(a.stop).toEqual({ stopS: a.lastS, asOfS: a.lastS });
+    // E52: the earliest stop is the log's newest engine row, which a missing crank cannot move; this quiet log has none,
+    // so no settling correction either (fleetCharge's incomplete-crank branch keeps logStop.earliestS). E52 round 3: the
+    // quiet run is taken to begin no earlier than the newest row, where a crank only the board holds may lie.
+    expect(a.stop).toEqual({ stopS: a.lastS, asOfS: a.lastS, earliestS: null, quietSinceS: a.lastS });
     // A later refresh (the home screen on its own, a relaunch) still refuses.
     await h.useApp.getState().refreshFleet();
     expect(homeCard().fig.kind).not.toBe('measured');

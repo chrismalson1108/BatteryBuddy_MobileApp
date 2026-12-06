@@ -845,8 +845,17 @@ export interface ChargeFigure {
 /** chargeFigure's result: the figure and its qualifier (B3.2). q is withheld whenever pct is null. */
 export type QualifiedChargeFigure = ChargeFigure & { q: Qualified };
 
-/** A rested reading chargeFigure's last-rest tier can quote (ChargeFigureArgs.lastRest and its prior). */
-export interface ChargeRestArg { volts: number; tempC: number | null; ageS: number; tempValid?: boolean; restedS?: number | null; drivenSince?: boolean }
+/**
+ * A rested reading chargeFigure's last-rest tier can quote (ChargeFigureArgs.lastRest and its prior).
+ * sinceEarliestStopS (E52): how long it had rested counted from the EARLIEST the engine can have stopped (the newest
+ * engine row before the rest), or null/absent. Only a rest read from the log with a known stop gives one. E52's
+ * settling correction counts from it and is not applied without it (socCharge.restingVoltsFigure).
+ */
+export interface ChargeRestArg {
+  volts: number; tempC: number | null; ageS: number; tempValid?: boolean; restedS?: number | null; drivenSince?: boolean; sinceEarliestStopS?: number | null;
+  /** E52 (review round 3): why there is no sinceEarliestStopS when the log says (ShownRest.noClockWhy); the methods panel's words. */
+  noClockWhy?: import('./socCharge').NoClockWhy;
+}
 
 /** What chargeFigure takes. Every B3.2 field is optional: a caller that predates it gets the conservative answer. */
 export interface ChargeFigureArgs {
@@ -877,8 +886,23 @@ export interface ChargeFigureArgs {
   cal?: import('./socCharge').ChargeCal | null;
   /** The board's own count (RawState and the log since its anchor), firmware 0.34.0+ only. */
   board?: import('./socCharge').BoardCountInput | null;
-  /** When the engine last stopped, epoch s (RawState.parkSeconds when live, else the log's last row at 13.2 V or above). */
+  /**
+   * When the engine last stopped, epoch s: the LATEST it can have been (socCharge.stopForReading), so the settling
+   * bound counts the shortest rest the evidence allows.
+   */
   stopS?: number | null;
+  /**
+   * E52: the EARLIEST the engine can have stopped, epoch s (socCharge.earliestStopForReading: the newest row at
+   * 13.2 V or above, or the live engine's last running second), never later than stopS. The settling correction
+   * counts from it, so a stop the log only brackets corrects by the smaller amount. Absent or null: no correction.
+   */
+  earliestStopS?: number | null;
+  /**
+   * E52 (review round 3): where the run of quiet rows and frames that ends at the reading begins, epoch s
+   * (socCharge.quietSinceForReading). The voltage tier settling-corrects a reading only after SETTLING_QUIET_S of
+   * quiet before it. Absent or null: no correction.
+   */
+  quietSinceS?: number | null;
   /**
    * E45 (b): when the current battery's readings begin (shownCharge.batteryChargeFromS: a replaced battery's install),
    * or null/absent for a vehicle's first battery. The caller has already left out everything older; with nothing of

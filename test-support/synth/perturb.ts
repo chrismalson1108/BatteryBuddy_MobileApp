@@ -59,8 +59,9 @@ import { combine, type Cap, type Qualified, type Tier } from '../../src/domain/q
 import { restedStart, timeFaultsOf } from '../../src/domain/restClass';
 import { LOG_GAP_S, buildRests, latestSettledBest, type Rest, type RestLogRow } from '../../src/domain/restReadings';
 import {
-  chargeCalFromSnapshots, engineStopFromLog, restingVoltsQualified, stopForReading,
+  chargeCalFromSnapshots, earliestStopForReading, engineStopFromLog, quietSinceForReading, restingVoltsQualified, stopForReading,
 } from '../../src/domain/socCharge';
+import { sinceEarliestStopOf } from '../../src/domain/shownCharge';
 import { capacityFor, chargeFigure, initialSocState, noteUnobservedTime, stepSoc, type SocState } from '../../src/domain/socEstimation';
 import {
   computeSoh, dqKindsAt, headlineWindow, HEADLINE_CRANK_WINDOW, LEGACY_ASSUMED_RATED_CCA, sohBand, type GradedCrank, type SohResult,
@@ -654,16 +655,22 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
     const stop = engineStopFromLog(log26, newest.epoch_s, { crankEpochs, parkStartS: null });
     const cal = chargeCalFromSnapshots(fx.calibration.filter((c) => c.read_at <= H), boardId);
     const past = settledOrder.filter((r) => r.lastLogS! <= H);
-    const settled = latestSettledBest(past)?.best ?? null;
+    const latest = latestSettledBest(past);
+    const settled = latest?.best ?? null;
+    // E52: the settling correction's clocks, as the app builds them (shownCharge: sinceEarliestStopOf for the rest,
+    // earliestStopForReading for the parked reading), so this harness scores the figure the app shows.
+    const sinceEarliest = latest ? sinceEarliestStopOf(latest.rest, latest.best) : null;
     const lastRest = settled ? {
       volts: settled.volts, tempC: settled.tempValid === false ? null : settled.tempC, ageS: H - settled.atS,
       restedS: settled.restedS ?? null, drivenSince: log26.some((x) => x.epoch_s > settled.atS && x.volts >= CHARGING_VOLTS),
+      ...(sinceEarliest != null ? { sinceEarliestStopS: sinceEarliest } : {}),
     } : null;
     const state: SocState = live.tempValid === false || !liveTempOk(newest) ? { ...live, tempValid: false } : live;
     const fig = chargeFigure({
       socState: state,
       reading: { epochS: newest.epoch_s, volts: newest.volts, amps: Number.isFinite(newest.amps) ? newest.amps : null, tempC: newest.temp_c, tempValid: liveTempOk(newest) },
-      lastRest, chemistry: chem, nowS: H, battery, cal, stopS: stopForReading(stop, newest.epoch_s), board: null,
+      lastRest, chemistry: chem, nowS: H, battery, cal, stopS: stopForReading(stop, newest.epoch_s),
+      earliestStopS: earliestStopForReading(stop, newest.epoch_s), quietSinceS: quietSinceForReading(stop, newest.epoch_s), board: null,
     });
     const kind = fig.kind === 'measured' ? `count-${fig.source ?? 'phone'}` : fig.kind;
     // B4.8 review round 4: the charge alert as B4.4 merged it, from the inputs store.ts's alert pass builds
@@ -671,7 +678,10 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
     const ai = chargeAlertInputs({
       socState: state, lastSample: { epoch_s: newest.epoch_s, volts: newest.volts, amps: Number.isFinite(newest.amps) ? newest.amps : null, temp_c: newest.temp_c },
       tempValid: liveTempOk(newest),
-      lastRest: settled ? { epochS: settled.atS, volts: settled.volts, tempC: lastRest!.tempC, restedS: lastRest!.restedS, drivenSince: lastRest!.drivenSince } : null,
+      lastRest: settled ? {
+        epochS: settled.atS, volts: settled.volts, tempC: lastRest!.tempC, restedS: lastRest!.restedS, drivenSince: lastRest!.drivenSince,
+        ...(sinceEarliest != null ? { sinceEarliestStopS: sinceEarliest } : {}),
+      } : null,
       chargeInputs: { stop, board: null, cal }, battery, deviceId: boardId,
     }, H);
     const legacySeed = legacySeedState(legacySeedBest([...past].reverse()), chem, H);
