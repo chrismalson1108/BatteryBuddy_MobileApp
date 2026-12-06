@@ -76,7 +76,7 @@ jest.mock('expo-sharing', () => ({}));
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 
 import { Alert } from 'react-native';
-import { openVehicleDisclosures, vehicleToggle } from '../test-utils/vehicleDisclosures';
+import { isFullVehicleScreen, openVehicleDisclosures, vehicleToggle } from '../test-utils/vehicleDisclosures';
 import * as DB from '../src/db';
 import { CFlag, TFlag } from '../src/device/contract';
 import {
@@ -1342,6 +1342,11 @@ describe('vehicle/[id] - sync result, no parked draw (E52), live caption, last r
       const V = Screen();
       const { text, tree } = await render(<V />);
       const flat = text.replace(/\s+/g, ' ');
+      // The positive control: a full vehicle screen, opened by openVehicleDisclosures (its checks ran), so the
+      // absences below are not read off a blank or collapsed render.
+      expect(isFullVehicleScreen(tree)).toBe(true);
+      expect(vehicleToggle(tree, 'vehicle-technical-toggle').props.accessibilityState).toEqual({ expanded: true });
+      expect(flat).toContain('How this is calculated');
       expect(flat).not.toMatch(/Parked current|parked draw|parked-draw/i);
       expect(flat).not.toContain('200 mA');
       for (const w of ['Too high', 'Elevated', 'Inconclusive', 'upper bound', 'Taken out', 'not a judged draw']) expect(flat).not.toContain(w);

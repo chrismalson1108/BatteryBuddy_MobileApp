@@ -160,7 +160,8 @@ describe('the unzeroed-channel caveat on every amp and amp-hour surface (W1-079)
   // SET. ParkedDrawCard refused a verdict with a 'Not calibrated' pill while
   // LiveCard, two cards up, coloured the SAME channel's 97 mA amber and said it
   // was 'drawing with everything off'. Trips printed amp-hours to two decimals
-  // from a channel with a +/-200 mA offset.
+  // from a channel with a +/-200 mA offset. (E52, 2026-12-05: ParkedDrawCard
+  // and every parked-draw figure have since been removed.)
   const { currentCaveat, fmtChargeAh } = require('../src/domain/currentCaveat');
 
   it('names the offset for an unzeroed (0) and an unknown (null/undefined) board', () => {

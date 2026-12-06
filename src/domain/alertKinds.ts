@@ -37,6 +37,10 @@ export const EVALUATED_ALERT_KINDS: readonly AlertKind[] = Object.keys(EVALUATED
  *
  * parasitic_drain (Chris, 2026-12-05: "The idle current draw should also be removed since we cannot measure that
  * effectively"): it accused the car from a parked current whose zero offset is the size of the draw.
+ *
+ * ⚠️ A RETIRED ID STAYS RETIRED. Every build carrying this list closes rows of the kind on every pass, so a later
+ * parked-draw alert (after a cable-off zero and a temperature model, say) must use a NEW kind id: one that reused
+ * 'parasitic_drain' would have its rows closed by every phone still on this build.
  */
 export const RETIRED_ALERT_KINDS: readonly string[] = ['parasitic_drain'];
 

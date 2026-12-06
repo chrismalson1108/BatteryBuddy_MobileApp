@@ -28,7 +28,7 @@ section Z for the current state.
 The work:
 1. Score every resting-voltage (OCV) method the app has used against the settled voltage, on in-car rests of the batteries in the cars now: Luke's Camry since its new battery (Nov 16) and Madison's Corolla. No bench rests. Pick the method with the best error.
 2. Make the state-of-charge figure use that method. Its qualifier and its refusal guard stay as strict as they are.
-3. Remove the idle (parked) current draw.
+3. Remove the idle (parked) current draw. That includes the `parasitic_drain` alert: it is retired (closed and hidden, never raised again), and its guard-ratchet entries are superseded under this decision.
 4. Answer: can the current channel read low currents? Is there filtering, bias or drift correction, or calibration that gives consistent low-current readings while keeping starts and high currents?
 5. Batch rule: build, review and show first. Nothing is published until Chris says go.
 

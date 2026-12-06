@@ -288,8 +288,11 @@ describe('E52: no parked-draw figure on Diagnostics', () => {
     }, Math.floor(Date.now() / 1000));
     const { tree, text } = await render();
     const closed = text();
+    // The research section is on every Diagnostics screen (closed by default, above), so opening it is required.
     const t = researchToggle(tree);
-    if (t) { await act(async () => { t.props.onPress(); }); await settle(); }
+    expect(t).toBeDefined();
+    await act(async () => { t.props.onPress(); }); await settle();
+    expect(researchToggle(tree).props.accessibilityState).toEqual({ expanded: true });
     for (const s of [closed, text()]) {
       expect(s).not.toMatch(/parked draw|parked current|parked-draw|quiescent|park_rest|while parked: \d/i);
       expect(s).not.toMatch(/\b200 mA\b|\b0\.200 A\b/);

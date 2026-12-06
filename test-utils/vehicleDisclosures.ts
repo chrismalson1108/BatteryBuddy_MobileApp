@@ -10,9 +10,10 @@ import { act, type ReactTestRenderer } from 'react-test-renderer';
 /**
  * The sections every full vehicle screen has on its default view, whatever data it holds. E32 (Chris, 2026-11-10):
  * Battery and monitor lost its toggle and is always open, so it is required as a shown section instead, and Manage
- * this vehicle, the last drop-down on the screen, joins the required toggles.
+ * this vehicle, the last drop-down on the screen, joins the required toggles. E52 (2026-12-05): Parked current is gone
+ * (the idle draw cannot be measured), and with it vehicle-parked-toggle.
  */
-const REQUIRED = ['vehicle-gauge-details-toggle', 'vehicle-technical-toggle', 'vehicle-parked-toggle', 'vehicle-manage-toggle'];
+const REQUIRED = ['vehicle-gauge-details-toggle', 'vehicle-technical-toggle', 'vehicle-manage-toggle'];
 /** Shown in full with no toggle, so its body is on the screen before anything is pressed. */
 const REQUIRED_OPEN = ['vehicle-battery'];
 /**
@@ -43,9 +44,18 @@ export function vehicleToggle(tree: ReactTestRenderer, id: string) {
   return tree.root.findAll((n) => n.props?.testID === id && typeof n.props?.onPress === 'function' && n.props?.accessibilityState != null)[0];
 }
 
+/**
+ * Whether this is the full vehicle screen: only it has the Technical details row, so "Vehicle not found" and other
+ * screens pass through openVehicleDisclosures. ⚠️ E52: this was keyed on the Parked current row; when that row was
+ * removed the key matched nothing and every vehicle check below went quietly off. Key it on a row every full vehicle
+ * screen has, whatever its data, and keep screens.smoke's positive control (it asserts this is true) beside it.
+ */
+export function isFullVehicleScreen(tree: ReactTestRenderer): boolean {
+  return tree.root.findAll((n) => n.props?.title === 'Technical details').length > 0;
+}
+
 export async function openVehicleDisclosures(tree: ReactTestRenderer): Promise<void> {
-  // Only the full vehicle screen has this section, so "Vehicle not found" and other screens pass through.
-  const fullVehicle = tree.root.findAll((n) => n.props?.title === 'Parked current').length > 0;
+  const fullVehicle = isFullVehicleScreen(tree);
   if (fullVehicle) {
     for (const id of REQUIRED) {
       if (!vehicleToggle(tree, id)) throw new Error(`vehicle screen without its ${id}: its assertions would read a collapsed screen`);
