@@ -19,6 +19,21 @@ section Z for the current state.
 
 ---
 
+## E53. Asked by Chris, 2026-12-08 (two screenshots of Camry "drives" with no start recorded): are they real drives? DIAGNOSED, NOTHING BUILT
+
+"What is up with these drives. They aren't real drives?"
+
+The screenshots are two Drive screens for the Camry from 2026-12-07: about 1,530 ft in 78 min and about 1.6 mi in 1 h 47 min, both "Starts: none recorded" and "No clear gain or loss", with GPS tracks that never leave the parking area.
+
+What the data says (board cfae; samples, location_points, link_events and app_events, read-only):
+- **Not drives: the engine idling with the car parked.** The board logged 13.8-14.1 V with the alternator's usual swings of about ±10 A for 78 and 107 minutes, so the engine ran. The car did not move. The phone connected when the engine started and stayed in range until it stopped (one reconnect partway), and lost the link within about two minutes of the engine stopping. Every GPS fix stayed within about 150 m of the first, with a fix accuracy of 20-98 m and a speed of about 0. The same day's two real drives went about 10 km at a median 15-18 m/s. In the app a drive is any run at or above CHARGING_VOLTS (13.2 V) lasting 2 minutes (trips.ts, deriveTrips), so idling counts as one, and the distance shown is GPS jitter added up.
+- **"Starts: none recorded" is a separate fault: the board's crank list stopped answering.** From late morning 2026-12-07, ListCranks has timed out before its first frame on every sync, 57 times. That includes the restart from seq 0 (crankListFetch.ts) and the 60 s first-frame allowance. Samples still sync. Every engine run in the two weeks before has its start; the five runs since have none, a real drive among them. The board did not reset (uptime 8.1 to 9.0 days). Its free heap fell from about 14.3 KB to about 12 KB in the same minutes the listing began failing; that is a coincidence in time, not a demonstrated cause. The starts are probably still in the board's flash; not confirmed.
+
+Proposed, not built:
+1. App: a run whose fixes never move beyond their own accuracy from where it started is shown as the engine running while parked, with no distance, and a drive's distance counts only movement beyond the fixes' accuracy. Product call for Chris: the wording, and whether parked runs stay in the drive list.
+2. App: while the board's lifetime crank count is above what has been downloaded, the drive screen says the start has not been downloaded yet instead of "none recorded".
+3. Firmware: find why ListCranks stopped answering on cfae. One candidate, unconfirmed: serviceBulk (Ble.cpp) holds a new request while pumpBulk reports a transfer in flight, so a transfer that never ends would starve every later request. Before anyone reboots the board, read the Diagnostics "Cranks recorded" count and capture the board's log during a sync. A reboot will probably clear it and let the starts sync, but the evidence goes with it. If the fix is an OTA, cfae's flash dump (E44) comes first.
+
 ## E52. Asked for by Chris, 2026-12-05 (while annotating the final report): the state of charge uses the resting-voltage prediction with the best in-car error; the idle current draw comes out; can low currents be read? BUILT, NOT PUBLISHED: #165 and #166 wait for Chris's go
 
 "Reading and annotating the final report now. Could you possibly pick the resting voltage prediction method with the best error and have the soc guess utilize that? The idle current draw should also be removed since we cannot measure that effectively"
