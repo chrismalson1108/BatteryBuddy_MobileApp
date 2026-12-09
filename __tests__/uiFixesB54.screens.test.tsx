@@ -481,10 +481,13 @@ describe('D5 / D2 / D1-D3 on the vehicle screen', () => {
 
 /* ------------------------------------------------------------------ D7, D8 */
 
-describe('D7: a closed park is judged on its own time; D8: the last 14 days are on the voltage chart', () => {
+describe('D7 (E52: no parked-draw card any more); D8: the last 14 days are on the voltage chart', () => {
   const V = () => require('../src/app/vehicle/[id]').default;
 
-  it('D7: a closed 17.5 h park under a ground test reads "overlaps a ground-wiring test", its amp-hours "not a judged draw"', async () => {
+  // RE-PINNED by E52 (OPEN_WORK.md, Chris 2026-12-05): D7 judged this closed park on its own time and printed "Not judged:
+  // this park overlaps a ground-wiring test" with its amp-hours "not a judged draw". The card is gone - the parked
+  // current cannot be measured - so the same park, read and annotation now print no park figure at all.
+  it('D7 / E52: a closed 17.5 h park under a ground test prints no parked-draw card, figure or amp-hours', async () => {
     const dev = 'b54park00001';
     const { vid, summary } = await addVehicle(dev);
     const L = 17.5 * H;
@@ -502,9 +505,9 @@ describe('D7: a closed park is judged on its own time; D8: the last 14 days are 
     setParams({ id: vid });
     const Vs = V();
     const text = await render(<Vs />);
-    expect(text).toContain('Not judged: this park overlaps a ground-wiring test');
-    expect(text).not.toContain('when this park happened is not known');
-    expect(text).toMatch(/Parked 17\.5 h Taken out \d+\.\d ± \d+\.\d Ah not a judged draw/);
+    expect(text).not.toMatch(/Parked current|this park overlaps|when this park happened|not a judged draw|Taken out|Parked 17\.5 h/);
+    // The screen still rendered the vehicle (the control that the assertions above read a real page).
+    expect(text).toContain('Technical details');
   });
 
   it('D8: with only raw readings from the last days, the hourly chart is drawn and captioned', async () => {

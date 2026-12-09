@@ -173,6 +173,191 @@ describe('settling to 12 h: the knots of plan 4.5 (C12)', () => {
   });
 });
 
+/* ------------------------------------------------------------ the settling correction (E52) */
+
+/**
+ * E52 (Chris, 2026-12-05): the voltage tier's value is the reading less the TYPICAL settling still to come by 12 h
+ * (provenance SETTLING_TYPICAL_KNOTS: the median slide of 47 in-car rests on three batteries). ⚠️ THOSE 47 INCLUDE
+ * THIS FIXTURE'S RESTS, so everything here is an IN-SAMPLE regression pin, not evidence: it stops the table drifting
+ * from the committed data. The out-of-sample figures (leave-one-battery-out) were measured on fixtures that are not
+ * in the repository; the registry entry says where.
+ *
+ * The reading at h is the newest row in the 10 min up to stop + h that is quiet (|I| < REST.currentThresholdA, the
+ * rest definition), 11.0 <= V < 13.0 and has a measured temperature; at 25 °C, less the
+ * 12-hour truth at 25 °C (the derivation's own space: the tier subtracts the correction from the reading and then
+ * converts at the reading's temperature, which is the same thing).
+ */
+type TypicalKnots = { hours: readonly number[]; mV: readonly number[] };
+const TYPICAL = needValue<TypicalKnots>('src/domain/provenance', 'SETTLING_TYPICAL_KNOTS', 'derivations');
+const withTypical = TYPICAL ? it : it.skip;
+const naTypical = TYPICAL ? it.skip : it;
+const TYP_QUIET_A = 0.5; // REST.currentThresholdA (chemistry.ts), the one definition of a load
+const SETTLING_MIN_H_DERIV = 65 / 60; // provenance SETTLING_MIN_H: the first hour a voltage figure is shown
+/**
+ * 733a's falls against the settling bound, quarter-hourly from 65 min (the regression pin below): the one nearest the
+ * bound (near 12 h, where both are a few mV) and the largest.
+ */
+const WORST_FALL_733A = { nearest: { ratio: 0.82, h: 11.83, mv: 4 }, largest: { ratio: 0.7, h: 1.08, mv: 220 } };
+const TYP_OCV_TEMPCO = needValue<number>('src/domain/chemistry', 'OCV_TEMPCO_V_PER_C', 'derivations');
+
+function typicalMv(k: TypicalKnots, h: number): number {
+  const { hours: xs, mV: ys } = k;
+  if (h <= xs[0]) return ys[0];
+  for (let i = 1; i < xs.length; i++) if (h <= xs[i]) return ys[i - 1] + ((ys[i] - ys[i - 1]) * (h - xs[i - 1])) / (xs[i] - xs[i - 1]);
+  return 0;
+}
+/**
+ * E52 (reviews 3 and 4): the tier corrects a reading only when the run of quiet rows that ends at it began this long
+ * before it (socCharge SETTLING_QUIET_S, the knots' own load-free window, truth.ts RAW_HORIZON_WINDOW_S), the run
+ * broken by a load, an unknown current, an engine row or a hole longer than socCharge QUIET_RUN_GAP_S.
+ */
+const TYP_QUIET_S = needValue<number>('src/domain/socCharge', 'SETTLING_QUIET_S', 'derivations');
+const TYP_QUIET_GAP_S = needValue<number>('src/domain/socCharge', 'QUIET_RUN_GAP_S', 'derivations');
+const TYP_ENGINE_V = needValue<number>('src/device/contract', 'CHARGING_VOLTS', 'derivations');
+/**
+ * The reading at h: the index of the newest row in the 10 min up to stop + h that is quiet, 11.0 <= V < 13.0 and has
+ * a measured temperature, or null.
+ */
+function readingIndexAt(r: HarnessRest, h: number): number | null {
+  if (r.engineStopS == null) return null;
+  const tH = r.engineStopS + h * 3600;
+  for (let i = r.rows.length - 1; i >= 0; i--) {
+    const x = r.rows[i];
+    if (x.epoch_s > tH) continue;
+    if (tH - x.epoch_s > 600) return null;
+    if (!Number.isFinite(x.volts) || !(x.volts >= 11.0 && x.volts < 13.0)) continue;
+    if (Number.isFinite(x.amps) && Math.abs(x.amps) >= TYP_QUIET_A) continue;
+    if (x.tempValidC == null || !Number.isFinite(x.tempValidC)) continue;
+    return i;
+  }
+  return null;
+}
+/**
+ * E52 (review round 5): the newest row at or before stop + h, if it is within the 10 min before it, else null. The tier
+ * reads the newest row: it does not look back past a newer one for an older reading it could correct.
+ */
+function newestRowIndexAt(r: HarnessRest, h: number): number | null {
+  if (r.engineStopS == null) return null;
+  const tH = r.engineStopS + h * 3600;
+  for (let i = r.rows.length - 1; i >= 0; i--) {
+    if (r.rows[i].epoch_s > tH) continue;
+    return tH - r.rows[i].epoch_s > 600 ? null : i;
+  }
+  return null;
+}
+/** Would the tier correct the reading at row i: socCharge quietRunStart's rule on the rows up to it. */
+function quietLongEnough(r: HarnessRest, i: number): boolean {
+  const quiet = (x: (typeof r.rows)[number]) => Number.isFinite(x.amps) && Math.abs(x.amps) < TYP_QUIET_A
+    && !(Number.isFinite(x.volts) && x.volts >= TYP_ENGINE_V!);
+  if (!quiet(r.rows[i])) return false;
+  let k = i;
+  while (k > 0 && quiet(r.rows[k - 1]) && r.rows[k].epoch_s - r.rows[k - 1].epoch_s <= TYP_QUIET_GAP_S!) k--;
+  return r.rows[i].epoch_s - r.rows[k].epoch_s >= TYP_QUIET_S!;
+}
+/**
+ * The slide at h in mV at 25 °C (reading at h - 12-hour truth), or null. 'every': the newest usable reading in the
+ * 10 min up to h (readingIndexAt; the settling bound holds every reading the range is built on). 'corrected': the
+ * newest row only (newestRowIndexAt, round 5), and only when the tier would correct it (quietLongEnough) and it can be
+ * scored at 25 °C (11.0 <= V < 13.0, a measured temperature); otherwise no point at h.
+ */
+function slide25Mv(r: HarnessRest, h: number, which: 'every' | 'corrected'): number | null {
+  const t = v12Truth(r);
+  if (!t || t.volts25 == null) return null;
+  const i = which === 'every' ? readingIndexAt(r, h) : newestRowIndexAt(r, h);
+  if (i == null) return null;
+  if (which === 'corrected') {
+    const y = r.rows[i];
+    if (!Number.isFinite(y.volts) || !(y.volts >= 11.0 && y.volts < 13.0)) return null;
+    if (y.tempValidC == null || !Number.isFinite(y.tempValidC)) return null;
+    if (!quietLongEnough(r, i)) return null;
+  }
+  const x = r.rows[i];
+  return (x.volts - TYP_OCV_TEMPCO! * (x.tempValidC! - 25) - t.volts25) * 1000;
+}
+
+describe('the settling correction (E52, provenance settling-correction)', () => {
+  const rms = (xs: readonly number[]) => Math.sqrt(xs.reduce((s, x) => s + x * x, 0) / xs.length);
+
+  withTypical('[IN-SAMPLE REGRESSION PIN] on 733a the correction lowers the error against the 12-hour truth at every horizon, and the bands still hold every rest', () => {
+    // The truths with a 25 °C value: 10 of the 12 (two fall where the temperature was not measured).
+    const truth25 = truthRests.filter((r) => v12Truth(r)!.volts25 != null);
+    expect(truth25.length).toBe(10);
+    const hours = TYPICAL!.hours.filter((h) => h < 12);
+    const per = hours.map((h) => {
+      const s = truth25.map((r) => slide25Mv(r, h, 'corrected')).filter((x): x is number => x != null);
+      const typ = typicalMv(TYPICAL!, h);
+      return { h, n: s.length, raw: rms(s), corr: rms(s.map((x) => x - typ)), min: Math.min(...s), max: Math.max(...s), typ, bound: A ? settlingBoundMv(A, h) : null };
+    });
+    // Every one of them has a reading the tier would correct at every horizon but 7 h. The tier reads the newest row
+    // (round 5): there one rest's newest row is a 0.5 A load, which is not quiet and not corrected, so it gives no point
+    // (round 4 looked back to a quiet row 60 s older).
+    expect(per.map((p) => [p.h, p.n])).toEqual(hours.map((h) => [h, h === 7 ? truth25.length - 1 : truth25.length]));
+    for (const p of per) {
+      // Better than the uncorrected reading at every horizon...
+      expect([p.h, p.corr < p.raw]).toEqual([p.h, true]);
+      // ...and inside the corrected band on both sides: the slide is positive (the high side, typ, covers it) and
+      // within the settling bound (the low side, bound - typ, covers it).
+      expect([p.h, p.min >= 0]).toEqual([p.h, true]);
+      if (p.bound != null) expect([p.h, p.max <= p.bound]).toEqual([p.h, true]);
+    }
+    const all = per.flatMap((p) => truth25.map((r) => slide25Mv(r, p.h, 'corrected')).filter((x): x is number => x != null).map((x) => ({ raw: x, corr: x - p.typ })));
+    const m = metric('ocv.settlingCorrectionRms', {
+      algorithm: 'ocv', unit: 'mV RMS (reading less typical settling - 12-hour truth, at 25 °C, all horizons pooled)', value: rms(all.map((x) => x.corr)),
+      n: truth25.length, direction: 'lower-is-better', inSample: true, baselineKey: 'ocv.settlingCorrectionRms', role: 'derivation', fixture: F733,
+      note: `E52: 733a's 10 truth rests with a 25 °C value are among the 47 the table came from, so this is an identity-like pin, not evidence. Per horizon, uncorrected -> corrected RMS: ${per.map((p) => `${p.h < 1.1 ? '65m' : `${p.h}h`} ${p.raw.toFixed(0)}->${p.corr.toFixed(0)}`).join(', ')} mV. Pooled uncorrected ${rms(all.map((x) => x.raw)).toFixed(1)} mV.`,
+    });
+    // Round 5: 94.1 and 35.4 when the 7 h point was the older quiet row; the newest-row rule drops it.
+    expect(all.length).toBe(119);
+    expect(+rms(all.map((x) => x.raw)).toFixed(1)).toBe(94.4);
+    expect(+assertMetric(m).toFixed(1)).toBe(35.5);
+  });
+
+  withTypical('[IN-SAMPLE REGRESSION PIN] every quarter hour from 65 min to 12 h, every fall on 733a is inside the settling bound the range reaches', () => {
+    // E52's detail says the range "still reaches past the largest fall seen": the corrected figure's low edge is at
+    // least the bound below the reading (bands.settlingCorrectedTerm, pinned in e52SettlingCorrection.test.ts), so a
+    // fall within the bound is inside the range. Here between the knots too. The 49 in-car rests on three batteries
+    // that E52 scored are not all in the repository; this is the one fixture that is (its largest fall is pinned below).
+    expect(A).not.toBeNull();
+    const truth25 = truthRests.filter((r) => v12Truth(r)!.volts25 != null);
+    let n = 0;
+    let worst = { ratio: -Infinity, h: 0, mv: 0 };
+    let largest = { ratio: 0, h: 0, mv: -Infinity };
+    for (let q = 0; SETTLING_MIN_H_DERIV + q * 0.25 < 12; q++) {
+      const h = SETTLING_MIN_H_DERIV + q * 0.25;
+      const bound = settlingBoundMv(A!, h);
+      for (const r of truth25) {
+        const s = slide25Mv(r, h, 'every');
+        if (s == null) continue;
+        n++;
+        expect([h, s <= bound]).toEqual([h, true]);
+        if (s / bound > worst.ratio) worst = { ratio: s / bound, h, mv: s };
+        if (s > largest.mv) largest = { ratio: s / bound, h, mv: s };
+      }
+    }
+    expect(n).toBeGreaterThan(400);
+    expect(+worst.ratio.toFixed(2)).toBeLessThan(1);
+    const pin = (x: typeof worst) => ({ ratio: +x.ratio.toFixed(2), h: +x.h.toFixed(2), mv: Math.round(x.mv) });
+    expect({ nearest: pin(worst), largest: pin(largest) }).toEqual(WORST_FALL_733A);
+  });
+
+  naTypical('the settling correction is absent on this checkout: its pin is n/a', () => {
+    expect(baselineMode()).toBe(true);
+    // (Through a list, as the B1.5 block above: the source rule counts each literal metric(...) registration once.)
+    for (const id of ['ocv.settlingCorrectionRms']) {
+      metricNA(id, { algorithm: 'ocv', unit: 'n/a', direction: 'none', inSample: true, baselineKey: id, role: 'derivation', fixture: F733 });
+    }
+  });
+});
+
+/** The settling bound at h in mV, from the knots and the rate bound (bands.settlingBoundV without its own-battery factor). */
+function settlingBoundMv(a: Api, h: number): number {
+  const { hours: xs, mV: ys } = a.knots;
+  let k = 0;
+  if (h <= xs[0]) k = ys[0];
+  else for (let i = 1; i < xs.length; i++) if (h <= xs[i]) { k = ys[i - 1] + ((ys[i] - ys[i - 1]) * (h - xs[i - 1])) / (xs[i] - xs[i - 1]); break; }
+  return Math.max(k, a.rateMvPerH * (a.horizonH - h));
+}
+
 /* ------------------------------------------------------------ beyond 12 h and the late-park tempco */
 
 /** The 12-hour truth's rule, moved to another horizon (36 h): same window, same refusals. */

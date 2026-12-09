@@ -62,6 +62,7 @@ import { WIFI_PROMPT_DISMISSED_SCOPE, forgetBoardWifi } from '../src/state/board
 import { resetPushGuard } from '../src/ui/nav';
 import { TFlag } from '../src/device/contract';
 import { flashRowText } from '../src/app/diagnostics';
+import { parkedCurrentText } from '../src/domain/vehicleView';
 import { FIX, fixtureStore, fixtureTransport, resetFixture, seedDatabase } from '../test-utils/storeFixture';
 import FW from './fixtures/firmware_vectors.json';
 
@@ -217,6 +218,23 @@ describe('the vehicle screen\'s "Via WiFi" card', () => {
     expect(text).toContain('12.47');
     expect(text).not.toContain('Right now');
     expect(text).not.toContain('Nothing newer for');
+  });
+
+  test('E52: a parked snapshot under 0.5 A shows no current figure, the reason instead; a parked load is shown with its ±', async () => {
+    fixtureStore.setState({ connection: { phase: 'disconnected' } });
+    (fetchDeviceLive as jest.Mock).mockResolvedValue(snapshot(180));   // parked, 31 mA out of the battery
+    setParams({ id: FIX.vehicleId });
+    const parked = (await render(React.createElement(V()))).replace(/\s+/g, ' ');
+    expect(parked).toContain('Via WiFi · 3 min ago');
+    expect(parked).toContain('not shown while parked');
+    expect(parked).toContain(parkedCurrentText());
+    expect(parked).not.toMatch(/instant reading|31 mA|-31\b/);
+
+    const load = snapshot(180);
+    (fetchDeviceLive as jest.Mock).mockResolvedValue({ ...load, telemetry: { ...load.telemetry, amps: -0.8 } });
+    const shown = (await render(React.createElement(V()))).replace(/\s+/g, ' ');
+    expect(shown).toMatch(/instant reading, 800 mA ± [\d.]+ m?A out of the battery \(not a verdict\)/);
+    expect(shown).not.toContain(parkedCurrentText());
   });
 
   test('an old snapshot says it is old, and what that can mean', async () => {

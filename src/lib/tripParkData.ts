@@ -8,8 +8,9 @@
  *
  * ⚠️ EVERY UNKNOWN IS THE WIDE SIDE. No calibration row: unzeroed, the
  * default shunt and its cap. A temperature verdict that cannot be reached
- * refuses the temperature. A read that cannot be listed leaves no read, so
- * the parked draw says "not measured" - never the log's 0.1 A amps.
+ * refuses the temperature. A read that cannot be listed leaves no read -
+ * never the log's 0.1 A amps in its place. (E52: the drive screens show no
+ * parked draw any more; the park reads still feed driveEnd.)
  */
 import * as DB from '../db';
 import type { DqAnnotation } from '../domain/dataQuality';

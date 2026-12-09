@@ -50,7 +50,7 @@ describe('resolveMissingAlerts closes only kinds this build evaluates', () => {
   test('every AlertKind is evaluated (the list is checked against the union at compile time), and nothing else', () => {
     expect([...EVALUATED_ALERT_KINDS].sort()).toEqual([
       'agm_undercharge', 'alternator_fault', 'alternator_high', 'alternator_low', 'battery_age', 'crank_weak',
-      'device_silent', 'device_unstable', 'no_start', 'parasitic_drain', 'rin_jump', 'sensor_fault', 'soc_critical',
+      'device_silent', 'device_unstable', 'no_start', 'rin_jump', 'sensor_fault', 'soc_critical',
       'soc_low', 'soh_replace', 'soh_watch', 'temp_sensor_fault', 'temperature_extreme',
     ]);
   });
@@ -101,19 +101,19 @@ describe('the alert selectors', () => {
   });
 
   test('the most severe row of a vehicle and kind stands for it: an older critical beside a newer warn is a critical', () => {
-    // Two phones raised parasitic_drain before syncing (pulled alerts are upserted by id, so both rows stay open), one
+    // Two phones raised alternator_fault before syncing (pulled alerts are upserted by id, so both rows stay open), one
     // as critical and, a minute later, one as warn. Newest-wins counted it as "1 thing to watch".
     const open = selectOpenAlerts([
-      row({ id: 'crit', kind: 'parasitic_drain', severity: 'critical', created_at: 1000 }),
-      row({ id: 'warn', kind: 'parasitic_drain', severity: 'warn', created_at: 1060 }),
+      row({ id: 'crit', kind: 'alternator_fault', severity: 'critical', created_at: 1000 }),
+      row({ id: 'warn', kind: 'alternator_fault', severity: 'warn', created_at: 1060 }),
     ], fleet);
     expect(open.map((a) => a.id)).toEqual(['crit']);
     expect(alertCounts(open).critical).toBe(1);
     expect(attentionBannerText(alertCounts(open))).toBe('1 needs attention now');
     // A tie on severity is still broken by the newest.
     expect(selectOpenAlerts([
-      row({ id: 'w1', kind: 'parasitic_drain', severity: 'warn', created_at: 1000 }),
-      row({ id: 'w2', kind: 'parasitic_drain', severity: 'warn', created_at: 1060 }),
+      row({ id: 'w1', kind: 'alternator_fault', severity: 'warn', created_at: 1000 }),
+      row({ id: 'w2', kind: 'alternator_fault', severity: 'warn', created_at: 1060 }),
     ], fleet).map((a) => a.id)).toEqual(['w2']);
   });
 

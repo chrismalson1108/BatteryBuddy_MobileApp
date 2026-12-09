@@ -193,6 +193,19 @@ export function quietClockFirmware(firmware: string | null | undefined): boolean
 export const BOARD_12H_MIN_S = TRUE_REST_S - 60;
 
 /**
+ * E52 (review round 4): is an ocv_readings row with this rest length the shape of the board's 65-minute result
+ * (within 60 s of BOARD_65_S)? ⚠️ ONLY THE SHAPE, as isBoard12hRestedS below: a phone method's row is never the board's.
+ * buildRests, the export's source column and the charge screens' stored fallback share this shape test. buildRests also
+ * asks that no phone read the board around the row and that the row has no board twin, which the export column and
+ * the stored fallback cannot see (review round 5): there a legacy row with no soc_method in 3840-3960 s that a phone
+ * read is captioned as the board's 65-minute result. It is the caption only: the fallback has no stop clock, so it is
+ * not corrected either way.
+ */
+export function isBoard65RestedS(restedS: number | null | undefined): boolean {
+  return restedS != null && Number.isFinite(restedS) && Math.abs(restedS - BOARD_65_S) <= 60;
+}
+
+/**
  * Is an ocv_readings row with this rest length the shape of the board's
  * 12-hour reading? Firmware before 0.47.0, or not known: within 60 s of
  * 43,200 s, as before. 0.47.0 and later: 43,140 s or more.
@@ -1110,7 +1123,7 @@ function buildRestsInner(a: {
     const byPhone = isPhoneSocMethod(s.soc_method);
     if (!byPhone && board.some((b) => Math.abs(b.epoch_s - s.epoch_s) <= SAME_READING_S)) continue;
     const boardShaped = !byPhone && !boardReadAround(s);
-    if (boardShaped && Math.abs(s.rested_s - BOARD_65_S) <= 60) {
+    if (boardShaped && isBoard65RestedS(s.rested_s)) {
       board.push({ epoch_s: s.epoch_s, method: null, volts: s.volts, temp_c: s.temp_c, rested_s: s.rested_s,
         v0: null, v1: null, v2: null, extrapolated: null, firmware: s.firmware ?? null });
     } else if (boardShaped && isBoard12hRestedS(s.rested_s, s.firmware)) {

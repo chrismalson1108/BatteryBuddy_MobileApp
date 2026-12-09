@@ -30,7 +30,6 @@ export function severityTone(s: AlertSeverity): Tone {
 export const WHAT_TO_DO: Readonly<Record<AlertKind, string>> = Object.freeze({
   soh_replace: 'Have the battery tested, and plan to replace it.',
   soh_watch: 'No action needed yet. Health is re-measured at engine starts that can be measured cleanly.',
-  parasitic_drain: 'Something may be drawing power while the car is parked. Check lights, chargers and accessories.',
   rin_jump: 'Check that the battery terminals are clean and tight, and watch the next few starts.',
   crank_weak: 'Watch the next few starts. If starting gets harder, have the battery tested.',
   no_start: 'If the car won\'t start, the battery may need charging or testing.',

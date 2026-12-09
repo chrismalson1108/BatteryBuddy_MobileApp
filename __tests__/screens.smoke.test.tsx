@@ -76,7 +76,7 @@ jest.mock('expo-sharing', () => ({}));
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 
 import { Alert } from 'react-native';
-import { openVehicleDisclosures, vehicleToggle } from '../test-utils/vehicleDisclosures';
+import { isFullVehicleScreen, openVehicleDisclosures, vehicleToggle } from '../test-utils/vehicleDisclosures';
 import * as DB from '../src/db';
 import { CFlag, TFlag } from '../src/device/contract';
 import {
@@ -84,6 +84,7 @@ import {
 } from '../test-utils/storeFixture';
 import { fakeRawState } from '../test-utils/fakeTransport';
 import type { VehicleSummary } from '../src/state/store';
+import { parkedCurrentText } from '../src/domain/vehicleView';
 
 const setParams = (p: Record<string, string>) => { require('expo-router').__params.current = p; };
 
@@ -176,8 +177,16 @@ describe('vehicle/[id]', () => {
     expect(text).toContain('Right now');
     expect(text).not.toContain('drawing with everything off');
     expect(text).toContain('never been zeroed');
-    // B4.1 (TEM-5): the instant reading with the unzeroed band, not a verdict.
-    expect(text.replace(/\s+/g, ' ')).toMatch(/instant reading, 97 mA ± [\d.]+ m?A out of the battery \(not a verdict\)/);
+    // RE-PINNED by E52 (OPEN_WORK.md, Chris 2026-12-05): the fixture's 97 mA parked draw is no longer shown
+    // (isParkedQuietCurrent); the reason is, in its place.
+    expect(text.replace(/\s+/g, ' ')).toContain(parkedCurrentText());
+    expect(text).not.toMatch(/instant reading/);
+    // B4.1 (TEM-5): a reading that IS shown (a parked load of 800 mA, a light left on) is the instant reading with the
+    // unzeroed band, not a verdict.
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ amps: -0.8 }) });
+    const { text: load } = await render(<V />);
+    expect(load).not.toContain('drawing with everything off');
+    expect(load.replace(/\s+/g, ' ')).toMatch(/instant reading, 800 mA ± [\d.]+ m?A out of the battery \(not a verdict\)/);
   });
 
   it('build 45: the Charge gauge reads the live voltage when nothing is measured, and says it is an estimate', async () => {
@@ -247,12 +256,14 @@ describe('vehicle/[id]', () => {
     // the zero (so the first test's 'never been zeroed' can fail) and the
     // instant line is rendered (so 'not.toContain' cannot pass on an empty card).
     patchFixtureDevice({ zeroed: 1 });
+    // RE-PINNED by E52: a parked load of 800 mA, since the fixture's 97 mA parked draw is no longer shown.
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ amps: -0.8 }) });
     setParams({ id: FIX.vehicleId });
     const V = Screen();
     const { text } = await render(<V />);
     const flat = text.replace(/\s+/g, ' ');
     expect(flat).not.toContain('drawing with everything off');
-    expect(flat).toMatch(/instant reading, 97 mA ± [\d.]+ m?A out of the battery \(not a verdict\)/);
+    expect(flat).toMatch(/instant reading, 800 mA ± [\d.]+ m?A out of the battery \(not a verdict\)/);
     expect(flat).not.toContain('never been zeroed');
     expect(flat).toContain('the zero temperature was not recorded');
   });
@@ -551,15 +562,11 @@ describe('history/[id] and the drive list', () => {
     expect(text).toContain('At the stop');
     // RE-PINNED by B3.4 (D31): the "Drawing while parked" figure was the
     // median of the log's 0.1 A amps (here -0.05 A, an unzeroed offset), shown
-    // as Math.abs. It is gone; without the board's park accumulator for this
-    // park the screen says the draw was not measured.
+    // as Math.abs. It is gone.
     expect(text).not.toContain('Drawing while parked');
-    expect(text).toContain("Parked draw not measured: the log's 0.1 A resolution cannot resolve parked current");
-    // RE-PINNED by B4.2 (the B3.4 hand-off): the screen now reads the board's park accumulator (its
-    // estimator reads, calibration and annotations). This seeded drive has no read covering its park, so it
-    // says exactly that - and no longer "this view does not read the board's park accumulator yet".
-    expect(text).toContain("no reading of the board's own park accumulator covers this park");
-    expect(text).not.toContain("this view does not read the board's park accumulator yet");
+    // RE-PINNED by E52 (OPEN_WORK.md, Chris 2026-12-05): the "Parked draw not measured: ..." line that replaced it
+    // is gone too - the trip screen says nothing about a parked draw, measured or not.
+    expect(text).not.toMatch(/parked draw|park accumulator/i);
     // B4.2: the voltages after the drive are terminal readings, not rested ones; every amp-hour has its band.
     expect(text).toContain('At the stop: terminal voltage (not rested)');
     expect(text).toMatch(/Net charge \+\d+\.\d Ah ± \d\.\d\d Ah/);
@@ -741,6 +748,13 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).not.toContain('40–95%');
     expect(flat).not.toMatch(/State of health[^%]{0,40}Range \d+–\d+%/);
     expect(flat).toMatch(/cranks like \d+–\d+ CCA/);
+    // E54 (Luke, 2026-12-08): the % shows its derivation - R25 against the rated-basis new resistance, 2 − ratio, the
+    // same % as the dial - and the CCA range names the rating it is compared with, and why it is wide.
+    const derivation = flatOf(textOf(tree.root.findAll((n) => n.props?.testID === 'gauge-health-derivation' && typeof n.type === 'string')[0]));
+    const dial = /State of health (\d+)%/.exec(flat)![1];
+    expect(derivation).toMatch(new RegExp(`^Resistance \\d+\\.\\d{2} mΩ at 25 °C = (\\d\\.\\d{2}) × new \\(\\d+\\.\\d{2} mΩ, rule of thumb for its ${FIX.ratedCca} CCA rating\\): 2 − \\1 = \\d\\.\\d{2}, so health ${dial}%$`));
+    expect(flat).toMatch(new RegExp(`cranks like \\d+–\\d+ CCA \\(rated ${FIX.ratedCca} CCA\\)`));
+    expect(flat).toContain('Wide because resistance becomes CCA through a rule of thumb');
     expect(flat).toMatch(/Why \d+%/);
     expect(flat).toContain('CCA rule-of-thumb constant 0.35-0.50:');
     // B4.1 review round 2: the rated-basis caption reads the constants. E21: with no range shown, it points at none.
@@ -762,6 +776,32 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     // E21: the health gauge's arc no longer draws the range.
     const healthArc = tree.root.findAll((n) => n.props?.testID === 'gauge-health')[0];
     expect(healthArc.findAll((n) => n.props?.testID === 'arc-band')).toHaveLength(0);
+  });
+
+  // ⚠️ E54 review 1: the derivation ends with the DIAL'S figure. A Rough figure is printed to the nearest 5 %, so a %
+  // worked out in the line read "72 %" beside a dial at "70%" - on every board since firmware 0.43 (segment D, Rough).
+  it('health (E54): a Rough 72 % reads "so health 70%" like the dial, and a width-withheld figure gets no derivation', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const soh = sohAt(0.72, nowS - 3600);
+    expect(soh.q && soh.q.tier).toBe('rough');
+    expect(Math.round(soh.q!.value!)).toBe(72);
+    withSummary({ soh });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const { text, tree } = await render(<Vs />);
+    const flat = flatOf(text);
+    expect(flat).toMatch(/State of health 70%/);
+    const derivation = flatOf(textOf(tree.root.findAll((n) => n.props?.testID === 'gauge-health-derivation' && typeof n.type === 'string')[0]));
+    expect(derivation).toMatch(/: 2 − 1\.28 = 0\.72, so health 70%$/);
+    expect(flat).not.toMatch(/72 ?%/);
+    // E12's wide figure: the dial shows a number beside a Withheld pill; the line would print a point it may not claim.
+    const wide = { ...soh, q: { ...soh.q!, tier: 'withheld' as const, value: null, lo: null, hi: null, reason: 'the range is wider than the Rough bar',
+      wideRangeFigure: { value: 72, lo: 35, hi: 95 } } };
+    withSummary({ soh: wide as any });
+    const again = await render(<Vs />);
+    expect(flatOf(again.text)).toMatch(/State of health \d+%/);
+    expect(again.tree.root.findAll((n) => n.props?.testID === 'gauge-health-derivation')).toHaveLength(0);
+    expect(flatOf(again.text)).not.toMatch(/× new \(/);
   });
 
   it('health: the temperature caption is read off the headline\'s own starts - two at 18 °C are said, never hidden', async () => {
@@ -1135,6 +1175,9 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).not.toMatch(/State of health \d/);
     expect(flat).not.toMatch(/Why \d+%/);
     expect(flat).not.toMatch(/Range \d+–\d+% cranks like/);
+    // E54: the derivation line carries the % it derives, so it is not shown beside a withheld figure.
+    expect(tree.root.findAll((n) => n.props?.testID === 'gauge-health-derivation')).toHaveLength(0);
+    expect(flat).not.toMatch(/× new \(/);
     // The CCA implied by the measured resistance is its own range (no rating needed), so it stays.
     expect(flat).toMatch(/cranks like \d+–\d+ CCA/);
     // The gauge's arc carries no band for a withheld figure (the charge gauge here may carry one).
@@ -1286,11 +1329,11 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
  * These write estimator rows into the shared database, so they run last: the
  * newest row wins latestEstimatorState, and each test writes a newer one.
  */
-describe('vehicle/[id] - sync result, parked draw, live caption, last restart', () => {
+describe('vehicle/[id] - sync result, no parked draw (E52), live caption, last restart', () => {
   const Screen = () => require('../src/app/vehicle/[id]').default;
   let readAt = Math.floor(Date.now() / 1000) + 1000;
 
-  /** A park of two hours at 200 mA out of the battery, as the board reports it. */
+  /** A park of two hours at 200 mA out of the battery, as the board reports it (E52: the screen shows none of it). */
   async function parkedAt200mA(parkRestIsNet: boolean | null) {
     readAt += 10;
     await DB.recordEstimatorState(FIX.deviceId, {
@@ -1334,38 +1377,28 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
     } finally { alert.mockRestore(); }
   });
 
-  it('a NET (0.28) park integral on a zeroed board is not banded without its zero temperature (B3.4)', async () => {
-    // RE-PINNED by B3.4 (plan TEM-5, D31, amendment C4). This used to be
-    // banded 'Too high' from the zeroed flag alone, with no temperature term.
-    // The verdict is now the interval one against the offset band, and the
-    // card (until B4.1 passes the calibration) carries only `zeroed`: an
-    // unknown zero temperature is banded as no zero (plan 4.5), so 200 mA is
-    // shown with its band and no verdict. 'Too high' on the zeroed, net,
-    // banded path is pinned in parasitic.test.ts.
-    await parkedAt200mA(true);
-    patchFixtureDevice({ zeroed: 1 });
-    setParams({ id: FIX.vehicleId });
-    const V = Screen();
-    const { text } = await render(<V />);
-    expect(text).toContain('Parked current');
-    expect(text).toContain('Measured 200 mA ±');
-    expect(text).toContain('zero cannot be credited');
-    expect(text).not.toContain('Too high');
-    expect(text).not.toContain('upper bound');
-    // B4.1 (TEM-5): the card is parkedDraw's - the figure with its band, and "Inconclusive" with no colour.
-    expect(text.replace(/\s+/g, ' ')).toMatch(/200 mA ± [\d.]+ m?A Inconclusive/);
-    expect(text).not.toContain('Not calibrated');
-  });
-
-  it('a RECTIFIED (pre-0.28) park integral is an upper bound, never Too high', async () => {
-    await parkedAt200mA(false);
-    patchFixtureDevice({ zeroed: 1 });
-    setParams({ id: FIX.vehicleId });
-    const V = Screen();
-    const { text } = await render(<V />);
-    expect(text).toContain('upper bound');
-    expect(text).not.toContain('Too high');
-  });
+  // E52 (OPEN_WORK.md, Chris 2026-12-05): "The idle current draw should also be removed since we cannot measure that
+  // effectively". These replace B3.4/B4.1's three parked-draw card tests (a net park "Inconclusive", a rectified park an
+  // "upper bound", a park under an annotation "Not judged"): the same board reads, and no Parked current row, figure or
+  // verdict at all.
+  it.each([['net (0.28+)', true], ['rectified (pre-0.28)', false], ['unknown integral', null]] as const)(
+    'E52: a zeroed board reporting a 2 h park at 200 mA (%s) shows no Parked current row, figure or verdict', async (_n, net) => {
+      await parkedAt200mA(net);
+      patchFixtureDevice({ zeroed: 1 });
+      setParams({ id: FIX.vehicleId });
+      const V = Screen();
+      const { text, tree } = await render(<V />);
+      const flat = text.replace(/\s+/g, ' ');
+      // The positive control: a full vehicle screen, opened by openVehicleDisclosures (its checks ran), so the
+      // absences below are not read off a blank or collapsed render.
+      expect(isFullVehicleScreen(tree)).toBe(true);
+      expect(vehicleToggle(tree, 'vehicle-technical-toggle').props.accessibilityState).toEqual({ expanded: true });
+      expect(flat).toContain('How this is calculated');
+      expect(flat).not.toMatch(/Parked current|parked draw|parked-draw/i);
+      expect(flat).not.toContain('200 mA');
+      for (const w of ['Too high', 'Elevated', 'Inconclusive', 'upper bound', 'Taken out', 'not a judged draw']) expect(flat).not.toContain(w);
+      expect(tree.root.findAll((n) => n.props?.testID === 'vehicle-parked-toggle')).toHaveLength(0);
+    });
 
   it('a charging current at rest is not "drawing with everything off"', async () => {
     // Zeroed and rested two hours, so only the sign stands between +200 mA
@@ -1377,6 +1410,9 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
     const { text } = await render(<V />);
     expect(text).toContain('Right now');
     expect(text).not.toContain('drawing with everything off');
+    // E52: parked and under 0.5 A, either sign, the current is not shown at all; the reason is.
+    expect(text.replace(/\s+/g, ' ')).toContain(parkedCurrentText());
+    expect(text).not.toMatch(/instant reading|200 mA/);
   });
 
   it('names a fault restart while reconnecting, on firmware that reports one (APP-RESET item 3)', async () => {
@@ -1407,39 +1443,10 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
     expect(t2).not.toContain('Last reported restart');
   });
 
-  it('B4.1 review: a park overlapping a current annotation is "Not judged" - no colour, no verdict, no figure', async () => {
-    const id = `${FIX.deviceId}:RAIL:1000`;
-    const now = Math.floor(Date.now() / 1000);
-    await DB.upsertAnnotation({
-      id, device_id: FIX.deviceId, kind: 'RAIL', from_s: 1000, to_s: null, source: 'owner', detector: null,
-      detector_version: null, params: null, note: 'B4.1 smoke', retracted_at: null, created_at: now, updated_at: now,
-    });
-    try {
-      await parkedAt200mA(true);
-      patchFixtureDevice({ zeroed: 1 });
-      setParams({ id: FIX.vehicleId });
-      const V = Screen();
-      const { text, tree } = await render(<V />);
-      const flat = text.replace(/\s+/g, ' ');
-      expect(flat).toContain('Parked current');
-      // E46 P1a (A.9 row 26c): the closed row says the pill's words; the figure (here "—") and its pill are in the card.
-      expect(flat).toMatch(/Parked current Not judged — Not judged/);
-      expect(flat).toContain('no parked-draw figure is published for it');
-      expect(flat).not.toContain('Too high');
-      expect(flat).not.toContain('Elevated');
-      expect(flat).not.toMatch(/Parked current [\d.]+ m?A/);
-      // The pill is the neutral faint colour, never a verdict colour.
-      const { lightTheme, darkTheme } = require('../src/ui/theme');
-      const pill = tree.root.findAll((n) => n.props?.label === 'Not judged' && n.props?.color != null)[0];
-      expect([lightTheme.textFaint, darkTheme.textFaint]).toContain(pill.props.color);
-      for (const th of [lightTheme, darkTheme]) expect([th.bad, th.watch, th.good]).not.toContain(pill.props.color);
-    } finally {
-      await DB.retractAnnotation(id);
-    }
-  });
-
   it('B4.1 review: the live caveat follows the newest calibration - Config "unzeroed" over a stale devices.zeroed = 1', async () => {
     patchFixtureDevice({ zeroed: 1 });
+    // RE-PINNED by E52: a parked load of 800 mA, so the instant reading and its ± line are on the card.
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ amps: -0.8 }) });
     const base = (fixtureStore.getState().fleet as VehicleSummary[])[0];
     fixtureStore.setState({ fleet: [{ ...base, chargeInputs: { ...(base.chargeInputs ?? {}), cal: { deviceId: FIX.deviceId, zeroed: false } } as any }] });
     setParams({ id: FIX.vehicleId });
@@ -1453,6 +1460,8 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
 
   it('B4.1 review round 2: with no zeroed in the charge inputs, the newest Config snapshot decides before the devices row', async () => {
     patchFixtureDevice({ zeroed: 1 });
+    // RE-PINNED by E52: a parked load of 800 mA, so the instant reading and its ± line are on the card.
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ amps: -0.8 }) });
     const base = (fixtureStore.getState().fleet as VehicleSummary[])[0];
     fixtureStore.setState({ fleet: [{ ...base, chargeInputs: { ...(base.chargeInputs ?? {}), cal: { deviceId: FIX.deviceId } } as any }] });
     const spy = jest.spyOn(DB, 'latestDeviceCalibration').mockResolvedValue({
@@ -2507,7 +2516,9 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     expect(flat).toContain('How sure is this?');
     // Chris, 2026-11-05 ("easy to read for customers ... but also allow for detail that is for us testers"): Resting
     // voltage, Health evidence and How this is calculated moved into one closed Technical details group, deliberately.
-    for (const row of ['Last start', 'Parked current', 'Technical details', 'Battery and monitor', 'Manage this vehicle']) expect(flat).toContain(row);
+    for (const row of ['Last start', 'Technical details', 'Battery and monitor', 'Manage this vehicle']) expect(flat).toContain(row);
+    // E52 (OPEN_WORK.md, Chris 2026-12-05): no Parked current row - the parked current cannot be measured.
+    expect(flat).not.toContain('Parked current');
     // E32 (Chris, 2026-11-10): the drop-downs, then Battery and monitor in full with no toggle, then Manage this vehicle
     // as the last drop-down.
     expect(flat.indexOf('Technical details')).toBeLessThan(flat.indexOf('Battery and monitor'));
@@ -2537,7 +2548,7 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     expect(tree.root.findAll((n) => n.props?.title === 'State of charge' && Array.isArray(n.props?.methods))).toHaveLength(0);
   });
 
-  it('Details opens the explanations, the definition box and the jump check, and closes again', async () => {
+  it('Details opens the explanations and the definition box, Why this status the jump check (E54), and it closes again', async () => {
     await withFlags(0x03);
     patchFixtureDevice({ firmware: '0.31.0' });
     setParams({ id: FIX.vehicleId });
@@ -2545,8 +2556,12 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     const { tree } = await render(<V />, { collapsed: true });
     const open = await press(tree, 'vehicle-gauge-details-toggle');
     expect(open).toContain(DEFINITION);
-    expect(open).toContain('Resistance-jump check');
-    expect(await press(tree, 'vehicle-gauge-details-toggle')).not.toContain(DEFINITION);
+    // E54 (Luke, 2026-12-08: "cut back on the text"): the jump check and Why this status are one tap further.
+    expect(open).not.toContain('Resistance-jump check');
+    expect(await press(tree, 'vehicle-status-why-toggle')).toContain('Resistance-jump check');
+    const closed = await press(tree, 'vehicle-gauge-details-toggle');
+    expect(closed).not.toContain(DEFINITION);
+    expect(closed).not.toContain('Resistance-jump check');
   });
 
   // Temperature normalisation and Open-circuit voltage need a measurable crank or a rest curve; uiFixesB54 and

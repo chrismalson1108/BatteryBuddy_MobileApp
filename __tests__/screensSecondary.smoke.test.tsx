@@ -20,7 +20,7 @@
  *   - rests and rest: the reading's own tier pill in place of "Settled" and
  *     "Rested 4 h+ - may read high", "N h after engine stop", no percentage
  *     where the qualifier withholds one, the 6-hour projection row wired;
- *   - trip: the parked draw from the board's park accumulator, terminal
+ *   - trip: no parked draw (E52), terminal
  *     voltages labelled "not rested", every amp-hour and the peak current with
  *     its band, no direction read off a net whose band spans zero, the
  *     implausible readings counted, the zeroed board's drift caveat; the
@@ -76,7 +76,6 @@ jest.mock('react-native-safe-area-context', () => require('react-native-safe-are
 import * as DB from '../src/db';
 import { LAG_TEMP_CAPTION, LAG_TEMP_LABEL } from '../src/domain/batteryTemp';
 import { qualify } from '../src/domain/qualifier';
-import { PARKED_NOT_MEASURED_TEXT, PARKED_NOT_READ_TEXT } from '../src/domain/tripStory';
 import { FIX, fixtureStore, patchFixtureDevice, resetFixture, seedDatabase, FIXTURE_CRANKS } from '../test-utils/storeFixture';
 import { fakeConfig, fakeRawState } from '../test-utils/fakeTransport';
 import { openVehicleDisclosures } from '../test-utils/vehicleDisclosures';
@@ -622,7 +621,7 @@ describe('trip/[id] and (tabs)/trips (TEM-5, SOC-8)', () => {
   const next = stop + 3 * H;
   const t2 = next + 2 * H;
   beforeAll(async () => {
-    // A zeroed board (zero at 25 °C, a day before), so the drift caveat and a judged parked draw apply.
+    // A zeroed board (zero at 25 °C, a day before), so the drift caveat applies; the closed-park read below is there to pin that E52 shows no parked draw from it.
     await DB.recordDeviceCalibration(FIX.deviceId, fakeConfig({ zeroed: true, zeroTempC: 25, calibratedAt: t0 - 86400, shuntMicroOhm: 100 }) as any, t0 - 86400 + 60);
     const rows: Row[] = [];
     for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: t0 + s, volts: 14.1, amps: s === 600 ? 1250 : 18, tempC: working(25, s), soc: null });
@@ -639,14 +638,15 @@ describe('trip/[id] and (tabs)/trips (TEM-5, SOC-8)', () => {
     }), next + 120);
   });
 
-  it('a drive: the parked draw from the park accumulator, terminal voltages not rested, bands, the implausible row, the drift caveat', async () => {
+  it('a drive: no parked draw (E52) though the board read the park, terminal voltages not rested, bands, the implausible row, the drift caveat', async () => {
     patchFixtureDevice({ zeroed: 1 });
     setParams({ id: `${FIX.deviceId}:${t0}` });
     const D = require('../src/app/trip/[id]').default;
     const text = await render(<D />);
-    expect(text).not.toContain(PARKED_NOT_READ_TEXT);
-    expect(text).not.toContain(PARKED_NOT_MEASURED_TEXT);
-    expect(text).toMatch(/\d+ mA/);
+    // E52: a zeroed board with a closed-park read covering this park (the B3.4 code printed a judged "200 mA" draw here).
+    expect(text).not.toMatch(/parked draw|draw not measured|park accumulator/i);
+    // The only milliamps left are the drift caveat's offset band ("43 mA per °C", "50 mA either way"), not a draw.
+    expect(text.match(/\d+ mA/g)).toEqual(['43 mA', '50 mA']);
     expect(text).toContain('At the stop: terminal voltage (not rested)');
     expect(text).toMatch(/min later: terminal voltage \(not rested\)/);
     expect(text).toContain('neither is a measurement of charge');

@@ -120,8 +120,8 @@ describe('Alerts: groups, words and the collapse', () => {
   it('a condition raised more than once is ONE card showing its most severe row, captioned with the others', async () => {
     const r = await mount([
       // Older critical, newer warn, of the same vehicle and kind: the critical stands for it.
-      row({ id: 'crit', kind: 'parasitic_drain', severity: 'critical', title: 'Drain: critical', created_at: NOW - 2 * DAY }),
-      row({ id: 'warn', kind: 'parasitic_drain', severity: 'warn', title: 'Drain: warn', created_at: NOW - DAY }),
+      row({ id: 'crit', kind: 'alternator_fault', severity: 'critical', title: 'Charging: critical', created_at: NOW - 2 * DAY }),
+      row({ id: 'warn', kind: 'alternator_fault', severity: 'warn', title: 'Charging: warn', created_at: NOW - DAY }),
       // Two warns of another kind: the newer one stands, the older is "earlier".
       row({ id: 'r-new', kind: 'rin_jump', severity: 'warn', title: 'Rin: new', created_at: NOW - 3600 }),
       row({ id: 'r-old', kind: 'rin_jump', severity: 'warn', title: 'Rin: old', created_at: NOW - 3 * DAY }),
@@ -136,8 +136,8 @@ describe('Alerts: groups, words and the collapse', () => {
     expect(textsIn(byID(r, 'alerts-crit')[0])).toContain(SEVERITY_WORDS.critical);
     await openVehicleDisclosures(r);
     const opened = texts(r);
-    expect(opened).toContain('Drain: critical');
-    expect(opened).not.toContain('Drain: warn');
+    expect(opened).toContain('Charging: critical');
+    expect(opened).not.toContain('Charging: warn');
     expect(opened).not.toContain('Rin: old');
   });
 
@@ -174,7 +174,9 @@ describe('Alerts: groups, words and the collapse', () => {
 
   it('every AlertKind has a What to do line and a closed Details whose first line is the domain title', async () => {
     const kinds = Object.keys(WHAT_TO_DO) as AlertKind[];
-    expect(kinds.length).toBeGreaterThanOrEqual(18);
+    // E52: 17 - parasitic_drain is retired (alertKinds.ts RETIRED_ALERT_KINDS) and has no line.
+    expect(kinds.length).toBeGreaterThanOrEqual(17);
+    expect(kinds as string[]).not.toContain('parasitic_drain');
     const rows = [...kinds, 'a_kind_added_later'].map((kind, i) => row({
       id: `k${i}`, kind, severity: 'info', title: `${FIX.vehicleName}: domain title for ${kind}`, body: `Body for ${kind}.`,
     }));

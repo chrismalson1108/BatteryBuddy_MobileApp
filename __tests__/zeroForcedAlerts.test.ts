@@ -44,14 +44,16 @@ async function parkedDraining(snaps: Record<string, any>[]): Promise<string> {
 const openKinds = async (vid: string) => (await h.DB.listOpenAlertKinds(vid)).sort();
 
 describe('runAlertPass: the parasitic_drain point rule and a forced zero', () => {
-  test('control: a real zero (devices.zeroed 1, the Corolla\'s snapshots) - 200 mA out at rest, settled, is raised', async () => {
+  // E52 (Chris, 2026-12-05): parasitic_drain is retired, so the control no longer raises either: no zero, real or
+  // forced, lets one parked reading accuse the car. Both cases now pin that the pass raises nothing.
+  test('control: a real zero (devices.zeroed 1, the Corolla\'s snapshots) - 200 mA out at rest, settled - E52: raises nothing', async () => {
     const vid = await parkedDraining(COROLLA.calibration);
     const f = h.useApp.getState().fleet.find((x: any) => x.vehicle.id === vid)!;
     expect(f.device?.zeroed).toBe(1);
     expect(f.chargeInputs?.cal?.zeroed).toBe(true);
     expect(f.chargeInputs?.cal?.zeroForced).toBeUndefined();
     await h.store.runAlertPass();
-    expect(await openKinds(vid)).toContain('parasitic_drain');
+    expect(await openKinds(vid)).not.toContain('parasitic_drain');
   });
 
   test('a forced zero (devices.zeroed 1, cfae\'s snapshots: the newest zero is forced) - the same reading raises nothing', async () => {

@@ -49,6 +49,16 @@ const readAt = (reads: Read[], t: number) => [...reads].filter((r) => r.read_at 
  * 1. parasitic_drain: the point rule's 30 minutes are this park's
  * ------------------------------------------------------------------ */
 
+/*
+ * ⚠️ E52 (Chris, 2026-12-05): parasitic_drain is retired, so evaluateAlerts raises it on none of these inputs. The
+ * E45 gate these tests pin lives on in the kept, unused parasitic.ts pointRuleSeverity and alertInputs.pointRuleQuietS,
+ * so the old-gate / new-gate comparisons now run on those pure functions; each test also pins that the alert itself
+ * is never raised.
+ */
+const pointRule = (amps: number, flags: number, restedSeconds: number | null | undefined) =>
+  pointRuleSeverity({ amps, atRest: (flags & TFlag.AT_REST) !== 0, restedSeconds: restedSeconds ?? 0, zeroed: true });
+const raisesDrain = (c: AlertContext) => evaluateAlerts(c).some((a) => (a.kind as string) === 'parasitic_drain');
+
 describe('E45 #1: the parasitic point rule is gated on the park\'s own quiet, never the legacy rest clock', () => {
   const C = FX.corolla_park_2026_11_17;
   const reads: Read[] = C.estimator_reads;
@@ -72,7 +82,7 @@ describe('E45 #1: the parasitic point rule is gated on the park\'s own quiet, ne
     const parkQuietS = pointRuleQuietS({ read, nowS: at, linkUpAtS: linkUpBefore(at), phoneQuietS: at - linkUpBefore(at), lastBusyAtS: null, amps: -0.199 });
     expect(parkQuietS).toBe(235);
     const c = ctx({ vehicleName: 'Silverback Corolla', telemetry: t, socState: legacySoc(C.legacy_rested_seconds), zeroed: true, parkQuietS });
-    expect(kindsOf(c)).not.toContain('parasitic_drain');
+    expect(kindsOf(c) as string[]).not.toContain('parasitic_drain');
   });
 
   /** One replay step: phone quiet and the last busy frame since this link came up, from the logged rows. */
@@ -91,8 +101,9 @@ describe('E45 #1: the parasitic point rule is gated on the park\'s own quiet, ne
       const phoneQuietS = t - Math.max(up, lastBusyAtS ?? -Infinity);
       const parkQuietS = pointRuleQuietS({ read: readAt(reads, t), nowS: t, linkUpAtS: up, phoneQuietS, lastBusyAtS, amps: r.amps });
       const base = { telemetry: telem(r, flags, t), zeroed: true, now: t };
-      if (evaluateAlerts(ctx({ ...base, socState: legacySoc(C.legacy_rested_seconds), parkQuietS: C.legacy_rested_seconds })).some((a) => a.kind === 'parasitic_drain')) oldRaises++;
-      if (evaluateAlerts(ctx({ ...base, socState: legacySoc(C.legacy_rested_seconds), parkQuietS })).some((a) => a.kind === 'parasitic_drain')) newRaises++;
+      if (pointRule(r.amps, flags, C.legacy_rested_seconds)) oldRaises++;
+      if (pointRule(r.amps, flags, parkQuietS)) newRaises++;
+      expect(raisesDrain(ctx({ ...base, socState: legacySoc(C.legacy_rested_seconds), parkQuietS: C.legacy_rested_seconds }))).toBe(false);
       expect(parkQuietS == null || parkQuietS < MIN_QUIESCENT_S).toBe(true);
     }
     expect(oldRaises).toBeGreaterThan(0);
@@ -115,7 +126,8 @@ describe('E45 #1: the parasitic point rule is gated on the park\'s own quiet, ne
       // cfae's real zero is FORCED (the point rule is closed there today); zeroed: true pins the clock gate itself.
       const base = { telemetry: telem(r, parkedFlags(r), t), zeroed: true, now: t, socState: legacySoc(3900) };
       if (pointRuleSeverity({ amps: r.amps, atRest: true, restedSeconds: 3900, zeroed: true })) oldRaises++;
-      if (evaluateAlerts(ctx({ ...base, parkQuietS })).some((a) => a.kind === 'parasitic_drain')) newRaises++;
+      if (pointRule(r.amps, parkedFlags(r), parkQuietS)) newRaises++;
+      expect(raisesDrain(ctx({ ...base, parkQuietS }))).toBe(false);
     }
     expect(oldRaises).toBeGreaterThan(0);
     expect(newRaises).toBe(0);
@@ -143,11 +155,12 @@ describe('E45 #1: the parasitic point rule is gated on the park\'s own quiet, ne
       const read = { ...rd, park_rest_as: null, park_rest_net: true } as never;
       const park = openParkOf(read, t);
       const firstHead = park && rd.read_at >= up ? Math.max(rd.park_rest_seconds, phoneQuietS) : phoneQuietS;
-      if (evaluateAlerts(ctx({ ...base, parkQuietS: firstHead })).some((a) => a.kind === 'parasitic_drain' && a.severity === 'critical')) firstHeadCriticals++;
+      if (pointRule(row.amps, flags, firstHead) === 'critical') firstHeadCriticals++;
       const q = pointRuleQuietS({ read, nowS: t, linkUpAtS: up, phoneQuietS, lastBusyAtS, amps: row.amps });
-      const a = evaluateAlerts(ctx({ ...base, parkQuietS: q })).find((x) => x.kind === 'parasitic_drain');
-      if (a?.severity === 'critical') criticals++;
-      if (a) raisedOn.push(row.amps);
+      const sev = pointRule(row.amps, flags, q);
+      if (sev === 'critical') criticals++;
+      if (sev) raisedOn.push(row.amps);
+      expect(raisesDrain(ctx({ ...base, parkQuietS: firstHead }))).toBe(false);
     }
     expect(wreads).toHaveLength(221);
     expect(firstHeadCriticals).toBeGreaterThan(0);
@@ -157,7 +170,7 @@ describe('E45 #1: the parasitic point rule is gated on the park\'s own quiet, ne
     expect(raisedOn.every((x) => Math.abs(x) <= 0.1)).toBe(true);
   });
 
-  test('a park the board counted 30 min quiet with this phone seeing every frame quiet still raises; so does 30 min of this phone\'s own quiet', () => {
+  test('a park the board counted 30 min quiet with this phone seeing every frame quiet passes the gate; so does 30 min of this phone\'s own quiet (E52: the alert is not raised)', () => {
     const K = FX.camry_park_2026_11_18;
     const last: Read = K.estimator_reads[K.estimator_reads.length - 1];
     const settled = { ...last, read_at: last.read_at + 1200, park_seconds: 1900, park_rest_seconds: 1800 };
@@ -166,9 +179,11 @@ describe('E45 #1: the parasitic point rule is gated on the park\'s own quiet, ne
     // The link came up 30 s ago, mid-park, and every frame since has been quiet: the board's count stands.
     const q = pointRuleQuietS({ read: { ...settled, read_at: now - 10 }, nowS: now, linkUpAtS: now - 30, phoneQuietS: 30, lastBusyAtS: null, amps: -0.2 });
     expect(q).toBe(1800);
-    expect(one(ctx({ telemetry: t, zeroed: true, now, parkQuietS: q }), 'parasitic_drain')?.severity).toBe('critical');
+    expect(pointRule(-0.2, TFlag.AT_REST, q)).toBe('critical');
+    expect(one(ctx({ telemetry: t, zeroed: true, now, parkQuietS: q }), 'parasitic_drain')).toBeUndefined();
     const phoneOnly = pointRuleQuietS({ read: null, nowS: now, linkUpAtS: null, phoneQuietS: 1800, lastBusyAtS: null, amps: -0.2 });
-    expect(one(ctx({ telemetry: t, zeroed: true, now, parkQuietS: phoneOnly }), 'parasitic_drain')?.severity).toBe('critical');
+    expect(pointRule(-0.2, TFlag.AT_REST, phoneOnly)).toBe('critical');
+    expect(one(ctx({ telemetry: t, zeroed: true, now, parkQuietS: phoneOnly }), 'parasitic_drain')).toBeUndefined();
   });
 
   test('pointRuleQuietS: a quiet frame only; the board\'s clock only while this link has seen no busy frame; else the phone\'s quiet', () => {

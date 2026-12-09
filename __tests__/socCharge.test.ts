@@ -437,7 +437,9 @@ describe('the inputs the app builds for chargeFigure (fleetCharge chargeInputsFo
   test('engineStopFromLog: the newest 13.2 V row', () => {
     const log = [...rows(NOW - 20 * 3600, NOW - 6 * 3600), { epoch_s: NOW - 5 * 3600, volts: 13.9 }, ...rows(NOW - 5 * 3600 + 600, NOW)]
       .sort((x, y) => x.epoch_s - y.epoch_s);
-    expect(engineStopFromLog(log, NOW)).toEqual({ stopS: NOW - 5 * 3600, asOfS: NOW });
+    // E52: earliestS, the settling correction's clock, is that same row (no hole, crank or park start moves the latest).
+    // E52 round 3: these rows carry no current, so none is known quiet and there is no quiet run (quietSinceS null).
+    expect(engineStopFromLog(log, NOW)).toEqual({ stopS: NOW - 5 * 3600, asOfS: NOW, earliestS: NOW - 5 * 3600, quietSinceS: null });
   });
 
   test('engineStopFromLog: with no engine row, the latest the log allows - its first row, the far end of a hole, a crank, an open park', () => {
@@ -447,7 +449,9 @@ describe('the inputs the app builds for chargeFigure (fleetCharge chargeInputsFo
     expect(engineStopFromLog(holed, NOW).stopS).toBe(NOW - 8 * 3600);
     expect(engineStopFromLog(log, NOW, { crankEpochs: [NOW - 3 * 3600, null] }).stopS).toBe(NOW - 3 * 3600);
     expect(engineStopFromLog(log, NOW, { parkStartS: NOW - 2 * 3600 }).stopS).toBe(NOW - 2 * 3600);
-    expect(engineStopFromLog([], NOW)).toEqual({ stopS: null, asOfS: null });
+    expect(engineStopFromLog([], NOW)).toEqual({ stopS: null, asOfS: null, earliestS: null, quietSinceS: null });
+    // E52: no engine row, no earliest stop, so no settling correction whatever the latest stop is.
+    expect(engineStopFromLog(holed, NOW, { crankEpochs: [NOW - 3 * 3600] }).earliestS).toBeNull();
   });
 
   test('stopForReading: a reading past the log\'s end by more than LOG_GAP_S has no known stop (65-minute bound), unless live frames cover it', () => {

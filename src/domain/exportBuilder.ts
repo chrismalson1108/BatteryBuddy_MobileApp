@@ -47,7 +47,7 @@ import { qualifiedReading, type ReadingSource } from './ocvQuality';
 import {
   PROJECTION_REFUSAL_TEXT, PROJECTION_SHOW_FORMULA_ON, projectionsForRests, qualifiedProjection, restV12,
 } from './ocvProjection';
-import { buildRests, isBoard12hRestedS, isPhoneSocMethod, preCrankRestReading, type RestLogRow } from './restReadings';
+import { buildRests, isBoard12hRestedS, isBoard65RestedS, isPhoneSocMethod, preCrankRestReading, type RestLogRow } from './restReadings';
 import { frozenRuns, ocvTempValid, type FrozenInterval } from './frozenTemp';
 import { restedStart, timeFaultsOf, type RestClass } from './restClass';
 import { captureRevFor, firmwareTimeline, type CaptureRevSource, type FirmwareSpan } from './firmwareTimeline';
@@ -1393,7 +1393,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         // upper limit), so it is matched by restReadings.isBoard12hRestedS - +-60 s of 43,200 for older or
         // unknown firmware, as before.
         const source: ReadingSource = isPhoneSocMethod(r.soc_method) ? 'phone'
-          : Math.abs(r.rested_s - 3900) <= 60 ? 'board-65'
+          : isBoard65RestedS(r.rested_s) ? 'board-65'
           : isBoard12hRestedS(r.rested_s, r.firmware) ? 'board-12h' : 'phone';
         const tValid = ctx.tempValidAt(r.epoch_s, r.temp_c);
         const b = ctx.batteryAt(r.epoch_s);
@@ -1543,12 +1543,12 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         'ocv_method', 'ocv_v0_5to25min', 'ocv_v1_25to45min', 'ocv_v2_45to65min',
         'ocv_extrapolated', 'ocv_prediction_error_mV',
         'state_saved_iso', 'reboots', 'rated_cca',
-        // Parked draw. The mean is emitted rather than left to be divided out,
-        // because the pair it comes from is easy to mix up with the other pair
-        // on the same row, and a quiescent mean computed from park_as instead
-        // of park_rest_as reads a radio left on as a parasitic fault.
+        // The board's park integrals, raw. ⚠️ E52 (OPEN_WORK.md, Chris 2026-12-05): no park_quiescent_mean_mA - the
+        // computed parked draw (-park_rest_as / park_rest_seconds) is not exported, because the parked current cannot be
+        // measured: the current channel's zero offset (up to ±200 mA through the 100 µΩ shunt) is as large as the draw.
+        // The integrals it was divided from stay, with the offset caveat at the top of the README.
         'park_as', 'park_seconds', 'park_rest_as', 'park_rest_seconds',
-        'park_quiescent_mean_mA', 'park_rest_semantics', 'park_open',
+        'park_rest_semantics', 'park_open',
         // --- B4.5, appended. The 0.34 anchor report, blank (never 0 or false) where the
         // firmware does not report it (rawStateMeaning), and the board's count qualified.
         'dq_flags', 'firmware', 'anchor_kind', 'anchor_age_max_s', 'current_refused', 'ocv_unanchored',
@@ -1598,11 +1598,6 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
           r.ocv_v0, r.ocv_v1, r.ocv_v2, r.ocv_extrapolated, err,
           iso(r.state_saved_at), r.reboots, r.rated_cca,
           r.park_as, r.park_seconds, r.park_rest_as, r.park_rest_seconds,
-          // Blank, never zero, when there is not enough quiescent time to
-          // divide by - an early mean is the modules going to sleep, not a draw.
-          (r.park_rest_as != null && r.park_rest_seconds != null && r.park_rest_seconds > 0)
-            ? (-r.park_rest_as / r.park_rest_seconds * 1000).toFixed(1)
-            : '',
           // ⚠️ 'rectified' UNLESS THE BOARD SAID 'net'. Before 0.28 park_rest_as
           // counted discharge passes only, so its mean is an UPPER BOUND that
           // noise inflates; 0.28 integrates both signs. Not reported is read
@@ -2045,7 +2040,7 @@ function readme(
       '  The figure is the offset band of plan 4.5 (src/domain/bands.ts) at an',
       '  unknown board temperature. Until zero is run with the vehicle cable off the',
       '  busbar it applies to amps (samples, locations), a_min, a_max and a_avg',
-      '  (rollups), and park_as, park_rest_as, park_quiescent_mean_mA, trip_chg_As',
+      '  (rollups), and park_as, park_rest_as, trip_chg_As',
       '  and trip_dsg_As (estimator) - an amp-second integral carries it per second.',
       '  Crank currents are hundreds of amps, so it is negligible there.',
       ...atTemps(dv, zero),
@@ -2266,10 +2261,12 @@ function readme(
     '                    exist for one rest. This is the 0.3% claim, measured.',
     '  park_as park_seconds  all charge out while parked, and the time',
     '  park_rest_as park_rest_seconds  the same over quiescent passes only',
-    '  park_quiescent_mean_mA  -park_rest_as / park_rest_seconds, + = draw',
+    '                    No parked-draw figure is computed from them: the',
+    '                    current channel\'s zero offset is as large as a parked',
+    '                    car\'s draw, so the parked current cannot be measured.',
     '  park_rest_semantics  net = a signed integral of both directions (firmware',
     '                    0.28+); rectified = discharge passes only (earlier, or',
-    '                    not reported), so the mean is an upper bound that',
+    '                    not reported), so the integral is an upper bound that',
     '                    sensor noise inflates.',
     '  park_open         1 = a park (engine off) was still in progress when the',
     '                    row was read, so park_* are a running total; 0 = the',
@@ -2330,7 +2327,16 @@ function readme(
     '                    (settling to 12 h at the shorter of the board\'s rested_s',
     '                    and the log\'s time since the engine stop, when the log',
     '                    holds that stop - beyond-12 h, tempco, the table, the gain);',
-    '                    rest_clock_s is the clock it used',
+    '                    rest_clock_s is the clock it used. Nothing is taken off',
+    '                    for settling: a board-65 row is the board\'s 65-minute',
+    '                    result, and any other row read before 12 h is the reading',
+    '                    as read, which reads high. The app\'s Charge figure takes',
+    '                    the typical settling still to come off a parked reading',
+    '                    after 10 minutes without a load that the log or the',
+    '                    phone saw, and off a reading the battery gave directly',
+    '                    (not a 65-minute result) in a rest whose engine stop the',
+    '                    log saw, timed from that stop and under 12 h after it',
+    '                    (E52); this column does not',
     '  source            ocv: board-65 (the board\'s 65-minute result, capped as a',
     '                    prediction), board-12h (rested_s within 60 s of 43200,',
     '                    or 43140 and up from firmware 0.47.0), or phone',
@@ -2371,7 +2377,7 @@ function readme(
     '                    home screen\'s tier 1 would be at that read',
     '  park_dq_flags trip_dq_flags count_dq_flags  estimator: the dq bits over the',
     '                    span each integral on the row covers, ending at the read:',
-    '                    park_as / park_rest_as / park_quiescent_mean_mA (since the',
+    '                    park_as / park_rest_as (since the',
     '                    engine stopped), trip_chg_As / trip_dsg_As (since the trip',
     '                    began) and board_count_soc_pct (since its anchor). The',
     '                    *_span_from_iso beside each is where that span starts,',
@@ -2390,6 +2396,11 @@ function readme(
     '                    undetermined = no capture revision was determined',
     '  eol/*.csv         the wear trend and the months to the condemn line;',
     '                    dq_flags covers the span of the battery\'s cranks',
+    '  alerts.csv        every alert for the selected vehicles, open or resolved.',
+    '                    parasitic_drain rows predate E52, which retired that',
+    '                    alert: their mA figures were never measurements (the',
+    '                    current channel\'s zero offset is the size of a parked',
+    '                    draw).',
     '  soc_band/*.csv    the board count\'s band per hour: w_pts is the larger',
     '                    half-width; term_<id>_lo/hi_pts each term\'s contribution',
     '                    to that side (a sigma term at 2 sigma, as combined);',

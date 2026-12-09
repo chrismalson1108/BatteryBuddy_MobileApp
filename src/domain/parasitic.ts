@@ -1,6 +1,16 @@
 /**
  * What the car draws while it is switched off, and whether that is a fault.
  *
+ * ⚠️ NOT SHOWN OR ALERTED ON SINCE E52 (OPEN_WORK.md, Chris 2026-12-05: "The idle current draw should also be
+ * removed since we cannot measure that effectively"), because the parked current cannot be measured: the current
+ * channel's zero offset (±20 µV, ±200 mA through the 100 µΩ shunt) is as large as a parked car's 10-50 mA, no board in
+ * a car has been zeroed with the cable off the busbar, and the drift differs per board. No screen, view model, export
+ * column or alert calls parkedDraw / parkedDrawFromRead / parkReadFor any more; this file is kept, pure and tested.
+ * TO RE-ENABLE: a board first needs a cable-off zero plus an offset-vs-temperature calibration, and the alert's ratchet
+ * entries were retired (__tests__/guardRatchet.test.ts, alerts.parasiticRetiredE52) - restoring it is a new decision,
+ * not an edit. fmtMilliamps and the re-exported thresholds are still used elsewhere (fmtMilliamps by every current
+ * band; PARASITIC_ELEVATED_A is provenance.ts UNOBSERVED_GAP_DRAW_A, the charge count's unobserved-gap term).
+ *
  * Chris, 2026-09-27: "if we're pulling 200 milliamps for a long duration of
  * time while the battery is just discharging, that should raise some concerns,
  * because we should be much lower than that."

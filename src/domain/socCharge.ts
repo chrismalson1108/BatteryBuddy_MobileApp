@@ -15,12 +15,26 @@
  *      parked draw (C5).
  *   3. VOLTAGE (SOC-8): the newest parked reading, with the settling bound for the hours since the engine
  *      stopped (unknown: the 65-minute bound), the voltage gain, the tempco, the table and the beyond-12 h
- *      term. Labelled "estimate, reads high · N h after engine off".
- *   4. LAST REST: the newest settled reading, as a single observation.
+ *      term. E52: with the stop known, an engine sighting before the reading, a reading taken while quiet
+ *      (|I| < REST.currentThresholdA) after at least SETTLING_QUIET_S of quiet before it that the log or the live frames
+ *      saw (as the knots were measured; quietSinceForReading) and 65 min to 12 h after the stop, the value is
+ *      the reading less the TYPICAL settling still to come (bands.settlingTypicalV, the median of 47 in-car rests,
+ *      counted from that sighting), labelled "estimate, corrected for settling · N h after engine off".
+ *      Otherwise it is the reading, labelled "estimate, reads high · ...", as before E52. A reading under a parked
+ *      load of 0.5-1.0 A, or within SETTLING_QUIET_S after one, is not a resting voltage and already reads low, so it
+ *      keeps the pre-E52 figure.
+ *   4. LAST REST: the newest settled reading, as a single observation. Settling-corrected the same way only for a
+ *      raw reading read before 12 h into a rest whose engine stop the log saw (ChargeRestArg.sinceEarliestStopS);
+ *      never a board's 65-minute prediction, which is already an extrapolated 12-hour voltage.
  *
  * ⚠️ IT ONLY LOWERS. Nothing here narrows a band bands.ts computes or lifts a cap: when an input is unknown
  * the term is taken at its widest (an unmeasured temperature for time with no record, the 65-minute bound
  * for an unknown stop, no rating = no count), and a figure whose band cannot be bounded is withheld.
+ * E52's settling correction moves a voltage figure's VALUE and LOW EDGE down, and nothing else: the top edge,
+ * the tier, the caps, the reason and the remedies stay the uncorrected figure's (voltsFigureApplied). When the
+ * corrected tier would be worse, the uncorrected figure is shown word for word. So chargeFigure chooses the
+ * same tier, in the same order, with and without the correction, and no SoC alert raises later or clears
+ * sooner. Pinned in e52SettlingCorrection.test.ts, for a figure alone and for a reading and a rest together.
  *
  * ⚠️ AN UNCONVERTIBLE REST DOES NOT HIDE A CAPPED COUNT (B1.6 hand-off, decided here). Before B3.2 a last
  * rest newer than the anchor outranked the count even when that rest could not be converted (its
@@ -33,10 +47,10 @@
  * (socEstimation reaches it only at call time).
  */
 import { CHARGING_VOLTS, Chemistry, RawFlag, type AnchorKind } from '../device/contract';
-import { isChemistry, socFromOcvChecked } from './chemistry';
+import { REST, isChemistry, socFromOcvChecked } from './chemistry';
 import {
-  beyond12hTerm, counterTerms, currentOffsetBandA, settlingTerm, socFromVoltsBand, tempcoTerm, voltsTerms,
-  type OffsetCal,
+  beyond12hTerm, counterTerms, currentOffsetBandA, settlingCorrectedTerm, settlingTerm, settlingTypicalV, socFromVoltsBand, tempcoTerm,
+  voltsTerms, type OffsetCal,
 } from './bands';
 import { OFFSET_BOX, SETTLING_MIN_H, UNOBSERVED_GAP_DRAW_A } from './provenance';
 import {
@@ -76,6 +90,35 @@ export const GAP_ACTIVE_A = 0.5;
  * the two reads). The phone syncs every 120 s while connected, so 300 s holds for a live read.
  */
 export const BOARD_SOC_READ_SLACK_S = 300;
+/**
+ * E52 (review 2026-12-05, round 3): a parked reading is settling-corrected only after the current has been under
+ * REST.currentThresholdA for this long before it, s. The knots are the fall of 10-minute load-free medians
+ * (test-support/backtest/truth.ts horizonValue 'raw', RAW_HORIZON_WINDOW_S): a window holding a load row gave no
+ * point. A wake-up pulls the terminal down and it climbs back over minutes: on the Corolla's logged wake-ups the
+ * first quiet row read 80-130 mV under the reading before the wake, about 20 mV at 2 min and 3-6 mV at 10 min.
+ * Corrected, such a reading read 12 points low against its 12-hour truth where the uncorrected one read 6 low. After a
+ * long or repeated load it is still 10-16 mV low at 10 min (a 540 s wake-up: 10 mV at 600 s, 7 mV at 1200 s), so a
+ * reading corrected then can still read about 1-2 points low.
+ */
+export const SETTLING_QUIET_S = 600;
+/**
+ * E52 (review round 4): the longest hole between two log rows that a run of quiet rows spans, s (EngineStop.quietSinceS).
+ * A longer hole is a stretch nobody saw, which could hide a wake-up, and unknown is no evidence of quiet. In the
+ * committed logs the gaps between parked rows are 60 s or less with a few hundred of 61-120 s, and a few dozen longer.
+ * Much shorter than LOG_GAP_S (20 min), the hole a drive could hide in.
+ */
+export const QUIET_RUN_GAP_S = 120;
+/**
+ * E52 (review rounds 4 and 5): the longest gap the frames' run of quiet spans, s: between two live frames
+ * (state/liveEngine.ts quietSinceS and quietWholeWatch) and between the newest frame and the reading
+ * (quietSinceForReading). A longer gap is a stretch the frames did not see. The board pushes a frame every 500 ms
+ * (its default stream rate, and it keeps pushing through a log sync, whose pump yields every 150 ms), so this is ten
+ * frames missed in a row. A wake-up (a median 55 s on 733a) fits in a gap far shorter than the minute that breaks the
+ * watch itself (LIVE_FRAME_GAP_S). The screen's live reading carries the render time, so frames that stall while the
+ * link stays up vouch for nothing after this. A stream slowed by hand (SetStreamRate, not persisted) gets no
+ * correction from its frames.
+ */
+export const QUIET_FRAME_GAP_S = 5;
 
 /* ------------------------------------------------------------------ *
  * Shared helpers
@@ -103,6 +146,17 @@ function minFinite(...xs: (number | null | undefined)[]): number | null {
 /** "N min" under 90 minutes, else "N h". */
 function durationText(s: number): string {
   return s < 90 * 60 ? `${Math.max(1, Math.round(s / 60))} min` : `${Math.round(s / 3600)} h`;
+}
+
+/**
+ * Two durations for one sentence: durationText's, or hours to one decimal for both when durationText prints them
+ * alike (E52 review round 3: "between 5 h and 5 h" for 4.6 h and 4.9 h). The notes that use it need the two at least
+ * CLOCKS_APART_S apart, so one decimal always tells them apart.
+ */
+function twoDurationsText(a: number, b: number): [string, string] {
+  const x = durationText(a);
+  const y = durationText(b);
+  return x !== y ? [x, y] : [`${(a / 3600).toFixed(1)} h`, `${(b / 3600).toFixed(1)} h`];
 }
 
 /** 0-100, rounded and clamped, for ChargeFigure.pct. */
@@ -582,38 +636,170 @@ function hoursSinceStop(stopS: number | null | undefined, atS: number): number |
   return finite(stopS) && atS >= stopS ? (atS - stopS) / 3600 : null;
 }
 
-/** A resting-voltage figure (voltage tier, last-rest tier) through the band catalogue. */
-function voltsFigure(a: {
-  volts: number; tempC: number; h: number | null; chem: Chemistry; voltsCalibrated: boolean; extraCaps?: Cap[]; domain?: DomainContext;
-  /** E40: keep the number of a figure withheld for width alone (qualify's showWide); chargeFigure's tiers 3 and 4 only. */
-  showWide?: boolean;
-}): Qualified {
-  const band = merge(
-    voltsTerms({ voltsCalibrated: a.voltsCalibrated, volts: a.volts, isEma: false }),
-    settlingTerm(a.h), beyond12hTerm(), tempcoTerm(a.tempC, a.h),
-  );
-  const r = socFromVoltsBand(a.volts, band, a.chem, a.tempC);
-  if (r.value == null) return withheldCharge('the temperature was not measured', r.caps);
-  const wide = a.showWide ? { showWide: true } : {};
-  return qualify('charge_pct', r.value, r.terms, [...r.caps, ...(a.extraCaps ?? [])],
-    a.domain ? { domain: a.domain, constituents: r.constituents, ...wide } : { constituents: r.constituents, ...wide });
+/**
+ * E52: the typical settling still to come that a voltage figure subtracts (bands.settlingTypicalV), volts, in whole
+ * millivolts: exactly the figure the label and detail print. 0 unless the correction is asked for and `hCorr` is
+ * known. 0 when it rounds to 0 mV (a few minutes before 12 h), so a figure never moves by an amount it does not name.
+ *
+ * ⚠️ `hCorr` IS THE HOURS SINCE THE EARLIEST THE ENGINE CAN HAVE STOPPED, NOT THE LATEST (review 2026-12-05). The
+ * settling bound takes the latest stop the log allows (engineStopFromLog), the wide side for the bound. For the
+ * correction that side is the WRONG one: a later stop means fewer hours, a larger correction and a lower figure. A
+ * 25-minute log hole 7.6 h into a 10 h park made a 2 h figure that read 10 points low. So the correction counts from
+ * the newest engine sighting before the reading (EngineStop.earliestS, ChargeRestArg.sinceEarliestStopS): the engine
+ * stopped at or after it, so this is the smallest correction the evidence allows. With no sighting, no correction.
+ */
+export function settlingCorrectionV(hCorr: number | null | undefined, corrected: boolean | undefined): number {
+  if (corrected !== true || !finite(hCorr)) return 0;
+  return Math.round(settlingTypicalV(hCorr) * 1000) / 1000;
+}
+
+/** The order of the tiers, best first: a smaller number is a better tier. */
+const TIER_RANK: Readonly<Record<Tier, number>> = { confirmed: 0, good: 1, estimated: 2, rough: 3, withheld: 4 };
+
+/** Why a resting-voltage figure carries no settling correction (E52; methodsSoc says it in words). */
+export type NoCorrectionWhy =
+  'not-asked' | 'no-stop' | 'under-65-min' | 'no-engine-sighting' | 'prediction' | 'lower-bound' | 'rested-12h' | 'clocks-disagree'
+  | 'none-left' | 'withheld' | 'less-certain';
+
+/**
+ * Why a rest's reading has no correction clock (ChargeRestArg.sinceEarliestStopS absent), when the log or the stored row
+ * says (shownCharge.noClockWhyOf, shownLastRest): a 65-minute result, already an estimate of the 12-hour voltage; or a
+ * reading in a rest whose engine stop the log saw, but not timed from that stop, so its rest clock is only a lower
+ * bound. Absent: the log did not see the engine stop.
+ */
+export type NoClockWhy = 'prediction' | 'lower-bound';
+
+/** The two clocks are told apart in the detail when they differ by this much or more, s (E52). */
+const CLOCKS_APART_S = 15 * 60;
+
+/**
+ * E52 (review 2026-12-05, round 2): when the log cannot place the engine stop to within CLOCKS_APART_S, the figure's
+ * hours (since the latest the engine can have stopped, for the range) and the correction's (since the earliest, for
+ * the value) differ, and "2h after engine off ... less 14 mV" would read as a 2-hour correction. So the detail says so.
+ */
+function clocksNote(h: number | null, hCorr: number | null): string {
+  if (!finite(h) || !finite(hCorr) || (hCorr - h) * 3600 < CLOCKS_APART_S) return '';
+  const [later, earlier] = twoDurationsText(h * 3600, hCorr * 3600);
+  return ` The log places the engine stop between ${later} and ${earlier} before this reading: the range counts from the later time and the correction from the earlier, so it takes off the least it could.`;
 }
 
 /**
- * A resting voltage's charge figure for display (the methods panel's rested row; chargeFigure's tiers 3
- * and 4 use the same terms): null temperature or an invalid one is withheld (D6); restedS unknown takes
- * the unknown-stop settling term.
+ * A resting-voltage figure (voltage tier, last-rest tier) through the band catalogue, the settling correction it
+ * applied (volts; 0 for none) and, with none, why.
+ *
+ * ⚠️ E52: WITH THE CORRECTION THE VALUE IS THE MEDIAN 12-HOUR VOLTAGE, NOT THE READING. The reading less the typical
+ * settling still to come (settlingCorrectionV, at `hCorr`). The band is bands.settlingCorrectedTerm, which in volts
+ * contains the uncorrected one with the same top edge.
+ *
+ * ⚠️ AND THE CORRECTION MOVES THE NUMBER, NEVER THE LABEL (reviews 2026-12-05).
+ * - Never a worse tier (D51). Near empty the corrected value sits on the table's 0 % with the whole range above it,
+ *   and a Rough "15 % (0-45 %)" became a withheld "0 % (0-45 %)", losing its low-charge alert. When the corrected
+ *   tier would be worse, the uncorrected figure is returned word for word.
+ * - Never a better tier (round 2). The tier is judged on the larger half-width, so a better-centred value in a range
+ *   no narrower earned one: withheld for width became Rough, Rough became Estimated where 0 % or 100 % clips a side,
+ *   and near full the corrected low edge dipped under 100 % and dropped the outside-validated-domain cap. A corrected
+ *   parked reading, newly Rough, then outranked a last rest that was raising soc_low, with a wider band. So the tier,
+ *   caps, reason and remedies are always the uncorrected figure's. One withheld for width stays withheld, with the
+ *   corrected number and range on wideRangeFigure (display only).
+ * - The top edge is the uncorrected figure's, exactly. bands.settlingCorrectedTerm makes the two equal, but floating
+ *   point differs by up to about 3e-13, and an alert edge must not move by even that. The low edge is the lower of
+ *   the two.
+ * So only the value and the low edge move, both down, and chargeFigure chooses the same tier slot with and without the
+ * correction: no SoC alert raises later or clears sooner (alerts.ts band, point and clear rules). Pinned in
+ * e52SettlingCorrection.test.ts, for a figure alone and for a parked reading with a last rest.
  */
-export function restingVoltsQualified(a: {
+function voltsFigureApplied(a: {
+  volts: number; tempC: number; h: number | null; chem: Chemistry; voltsCalibrated: boolean; extraCaps?: Cap[]; domain?: DomainContext;
+  /** E40: keep the number of a figure withheld for width alone (qualify's showWide); chargeFigure's tiers 3 and 4 only. */
+  showWide?: boolean;
+  /** E52: subtract the typical settling still to come; only takes effect with a known `hCorr` under 12 h. */
+  settlingCorrected?: boolean;
+  /** E52: the hours since the EARLIEST the engine can have stopped (an observed stop); absent or null: no correction. */
+  hCorr?: number | null;
+  /** E52 (review round 3): why there is no `hCorr`, when the caller knows (NoClockWhy); absent: 'no-engine-sighting'. */
+  noClockWhy?: NoClockWhy | null;
+}): { q: Qualified; corrV: number; why?: NoCorrectionWhy } {
+  const figure = (corr: number): Qualified => {
+    const band = merge(
+      voltsTerms({ voltsCalibrated: a.voltsCalibrated, volts: a.volts, isEma: false }),
+      corr > 0 ? settlingCorrectedTerm(a.h as number, corr) : settlingTerm(a.h), beyond12hTerm(), tempcoTerm(a.tempC, a.h),
+    );
+    const r = socFromVoltsBand(a.volts - corr, band, a.chem, a.tempC);
+    if (r.value == null) return withheldCharge('the temperature was not measured', r.caps);
+    const wide = a.showWide ? { showWide: true } : {};
+    return qualify('charge_pct', r.value, r.terms, [...r.caps, ...(a.extraCaps ?? [])],
+      a.domain ? { domain: a.domain, constituents: r.constituents, ...wide } : { constituents: r.constituents, ...wide });
+  };
+  const plain = figure(0);
+  const none = (why: NoCorrectionWhy) => ({ q: plain, corrV: 0, why });
+  // The corrected band needs the bound's clock (settlingCorrectedTerm); with none there is no correction. Under 65 minutes
+  // on the bound's clock the settling cap withholds the figure with no number, so nothing is corrected there: a figure
+  // nobody is shown keeps the uncorrected label and detail ("reads high"), never "corrected for settling".
+  if (a.settlingCorrected !== true) return none('not-asked');
+  if (!finite(a.h)) return none('no-stop');
+  if (a.h < SETTLING_MIN_H) return none('under-65-min');
+  if (!finite(a.hCorr)) {
+    // Review round 4: with no correction clock, a figure that had rested 12 h or more on the bound's clock (a lower bound
+    // on the time since the stop) has nothing to correct on any clock, and says that rather than why the clock is missing.
+    if (!(settlingCorrectionV(a.h, true) > 0)) return none('rested-12h');
+    return none(a.noClockWhy === 'prediction' || a.noClockWhy === 'lower-bound' ? a.noClockWhy : 'no-engine-sighting');
+  }
+  // hCorr counts from the earliest the engine can have stopped and h from the latest, so hCorr is never the shorter. A
+  // shorter one is bad data (say, a cached sinceEarliestStopS under restedS): no correction, rather than the larger one
+  // the bound's clock would give. With it, the correction is never more than the typical settling at h, itself never
+  // more than the bound.
+  if (a.hCorr < a.h) return none('clocks-disagree');
+  const corr = settlingCorrectionV(a.hCorr, true);
+  if (!(corr > 0)) return none('none-left');
+  const c = figure(corr);
+  if (TIER_RANK[c.tier] > TIER_RANK[plain.tier]) return none('less-certain');
+  if (plain.tier === 'withheld') {
+    // Withheld for width (E40): the corrected number and range, for display only. A figure withheld for any other
+    // reason, or for width with no number asked for (showWide), has no number to move.
+    const w = plain.wideRangeFigure;
+    if (!w) return none('withheld');
+    const n = c.tier === 'withheld' ? c.wideRangeFigure : { value: c.value, lo: c.lo, hi: c.hi };
+    if (!n || !finite(n.value) || !finite(n.lo)) return none('less-certain');
+    const shown = { value: n.value, lo: Math.min(n.lo, w.lo), hi: w.hi };
+    return { q: { ...plain, terms: c.terms, ...(c.constituents ? { constituents: c.constituents } : {}), wideRangeFigure: shown }, corrV: corr };
+  }
+  if (!finite(c.value) || !finite(c.lo) || !finite(plain.lo) || !finite(plain.hi)) return none('less-certain');
+  return {
+    q: { ...c, tier: plain.tier, caps: plain.caps, reason: plain.reason, unlocks: plain.unlocks, lo: Math.min(c.lo, plain.lo), hi: plain.hi },
+    corrV: corr,
+  };
+}
+
+/**
+ * A resting voltage's charge figure for display, and the settling correction it applied (volts; 0 for none). The
+ * methods panel's rested rows. chargeFigure's tiers 3 and 4 use the same terms (voltsFigureApplied).
+ * - A null or invalid temperature is withheld (D6).
+ * - An unknown restedS takes the unknown-stop settling term.
+ * - settlingCorrected (E52) gives the median 12-hour voltage's figure, but only with `sinceEarliestStopS`, the seconds since the
+ *   EARLIEST the engine can have stopped (ChargeRestArg.sinceEarliestStopS): a reading's own restedS can be a lower bound
+ *   (quiet seconds, a log that began mid-rest) or a board's 65-minute prediction, which must not be corrected again.
+ */
+export function restingVoltsFigure(a: {
   volts: number | null; tempC: number | null; tempValid: boolean; restedS: number | null | undefined; chem: Chemistry;
-  voltsCalibrated?: boolean; extraCaps?: Cap[]; domain?: DomainContext;
-}): Qualified {
-  if (!finite(a.volts) || !isChemistry(a.chem)) return withheldCharge('no reading');
-  if (!a.tempValid || !finite(a.tempC)) return withheldCharge('the temperature was not measured', ['temperature-invalid']);
-  return voltsFigure({
+  voltsCalibrated?: boolean; extraCaps?: Cap[]; domain?: DomainContext; settlingCorrected?: boolean; sinceEarliestStopS?: number | null;
+  /** E40: keep the number of a figure withheld for width alone, as chargeFigure's last-rest tier does (methodsSoc's corrected row). */
+  showWide?: boolean;
+  /** E52 (review round 3): why the rest has no sinceEarliestStopS (ShownRest.noClockWhy), for `why`. */
+  noClockWhy?: NoClockWhy | null;
+}): { q: Qualified; corrV: number; why?: NoCorrectionWhy } {
+  if (!finite(a.volts) || !isChemistry(a.chem)) return { q: withheldCharge('no reading'), corrV: 0 };
+  if (!a.tempValid || !finite(a.tempC)) return { q: withheldCharge('the temperature was not measured', ['temperature-invalid']), corrV: 0 };
+  return voltsFigureApplied({
     volts: a.volts, tempC: a.tempC, h: finite(a.restedS) ? a.restedS / 3600 : null, chem: a.chem,
-    voltsCalibrated: a.voltsCalibrated === true, extraCaps: a.extraCaps, domain: a.domain,
+    voltsCalibrated: a.voltsCalibrated === true, extraCaps: a.extraCaps, domain: a.domain, settlingCorrected: a.settlingCorrected,
+    hCorr: finite(a.sinceEarliestStopS) ? a.sinceEarliestStopS / 3600 : null, showWide: a.showWide === true,
+    noClockWhy: a.noClockWhy ?? null,
   });
+}
+
+/** restingVoltsFigure's figure alone. */
+export function restingVoltsQualified(a: Parameters<typeof restingVoltsFigure>[0]): Qualified {
+  return restingVoltsFigure(a).q;
 }
 
 /** The domain a figure is checked against (C11, fail closed: an unknown field is outside every box that constrains it). */
@@ -710,13 +896,36 @@ export function chargeFigureImpl(a: ChargeFigureArgs): QualifiedChargeFigure {
         tempRefused = true;
       } else {
         const h = hoursSinceStop(a.stopS, r.epochS);
-        const q = voltsFigure({
+        // E52: the value is the median 12-hour voltage (the reading less the typical settling still to come), on the
+        // correction's own clock: the hours since the newest engine sighting before the reading (a.earliestStopS, the
+        // earliest the engine can have stopped). A hole, a crank, a park start or an incomplete crank table only move
+        // the bound's stop (a.stopS) later; the correction stays counted from the sighting, so it is smaller, never
+        // larger. No sighting, or an unknown stop: no correction, the reading against the bound's range as before E52.
+        // ⚠️ ONLY A QUIET READING IS CORRECTED (review 2026-12-05, round 2). The knots are the fall of readings taken at
+        // |I| < REST.currentThresholdA. A reading under a parked load of 0.5-1.0 A already reads low, so correcting it
+        // takes it further from the truth. Refusing it instead (round 1) lost the soc_low and soc_critical that such a
+        // draining load raises. So it keeps the pre-E52 figure, word for word.
+        // ⚠️ AND ONLY AFTER SETTLING_QUIET_S OF QUIET BEFORE IT (round 3). The knots' readings are 10-minute load-free
+        // medians, and a quiet reading seconds after a wake-up still reads 80-130 mV low. a.quietSinceS is where the run
+        // of quiet rows and frames that ends at the reading begins (quietSinceForReading); unknown: no correction.
+        const hCorr = hoursSinceStop(a.earliestStopS, r.epochS);
+        const quiet = Math.abs(r.amps) < REST.currentThresholdA
+          && finite(a.quietSinceS) && a.quietSinceS <= r.epochS && r.epochS - a.quietSinceS >= SETTLING_QUIET_S;
+        const { q, corrV } = voltsFigureApplied({
           volts: r.volts, tempC: r.tempC as number, h: h ?? SETTLING_MIN_H, chem,
           voltsCalibrated: voltsCalibratedAt(cal, r.epochS), domain: domainFor(a, chem, r.tempC), showWide: true,
+          settlingCorrected: h != null && hCorr != null && quiet, hCorr,
         });
+        const corrMv = Math.round(corrV * 1000);
         const when = h == null ? 'engine-off time unknown (taken as 65 min)' : `${h < 1 ? h.toFixed(1) : Math.round(h)}h after engine off`;
-        const label = `estimate, reads high · ${when}${age >= 15 * 60 ? `, ${chargeAgoText(age)}` : ''}`;
-        const detail = `Estimated from ${r.volts.toFixed(2)} V while parked. A resting voltage reads high for hours after a drive; the range includes that, and a measured value replaces it after a 12-hour rest.`;
+        const label = `estimate, ${corrMv > 0 ? 'corrected for settling' : 'reads high'} · ${when}${age >= 15 * 60 ? `, ${chargeAgoText(age)}` : ''}`;
+        // "Reaches past the largest fall seen": the settling bound (B1.5's knots) is above every fall from h to 12 h in
+        // all 49 in-car rests E52 scored (580 rest-hours, three batteries; the largest is 264 mV at 65 min, 84 % of the
+        // bound). Those rests are production logs and are not in the repo. In the repo, the derivations backtest's E52
+        // block checks the same on 733a's 10 committed rests.
+        const detail = corrMv > 0
+          ? `Estimated from ${r.volts.toFixed(2)} V while parked, less ${corrMv} mV: how much further a resting voltage typically falls by 12 hours after a drive (the median of 47 rests in two cars).${clocksNote(h, hCorr)} The range still reaches past the largest fall seen, and a measured value replaces this after a 12-hour rest.`
+          : `Estimated from ${r.volts.toFixed(2)} V while parked. A resting voltage reads high for hours after a drive; the range includes that, and a measured value replaces it after a 12-hour rest.`;
         if (q.tier !== 'withheld' && q.value != null) return { pct: pctOf(q.value), kind: 'voltage', label, detail, q, ...extra() };
         // Withheld: kind 'none' and pct null (a withheld figure is always 'none' here), with the voltage tier's label
         // and why. ⚠️ E40 (Chris, 2026-11-11: "Why is it being withheld now? It should always be showing the latest
@@ -734,12 +943,23 @@ export function chargeFigureImpl(a: ChargeFigureArgs): QualifiedChargeFigure {
     const p = socFromOcvChecked(x.volts, c, x.tempC, x.tempValid !== false);
     if (p == null) return { tempRefused: true };
     const h = finite(x.restedS) ? x.restedS / 3600 : null;
-    const q = voltsFigure({
+    // E52: a rest read before 12 h is settling-corrected like the voltage tier, ONLY with sinceEarliestStopS: a raw reading in a
+    // rest whose start the log saw, on the clock of the newest engine row before it (ChargeRestArg.sinceEarliestStopS). A
+    // board's 65-minute prediction is already the extrapolated 12-hour voltage, and quiet seconds or a log that began
+    // mid-rest only bound the time since the stop from below: none of them is corrected (review 2026-12-05).
+    const { q, corrV } = voltsFigureApplied({
       volts: x.volts, tempC: x.tempC as number, h, chem: c, voltsCalibrated: voltsCalibratedAt(cal, a.nowS - x.ageS),
-      extraCaps: ['single-observation'], domain: domainFor(a, c, x.tempC), showWide: true,
+      extraCaps: ['single-observation'], domain: domainFor(a, c, x.tempC), showWide: true, settlingCorrected: true,
+      hCorr: finite(x.sinceEarliestStopS) ? x.sinceEarliestStopS / 3600 : null,
     });
+    const corrMv = Math.round(corrV * 1000);
     const label = `last rest, ${chargeAgoText(Math.max(0, x.ageS))}${x.drivenSince ? ' · has been driven since' : ''}`;
-    const detail = 'The last time the battery was measured at rest. It has been used since, so treat it as a starting point.';
+    const apart = finite(x.sinceEarliestStopS) && finite(x.restedS) && x.sinceEarliestStopS - x.restedS >= CLOCKS_APART_S;
+    const [into, sinceSeen] = finite(x.restedS) && finite(x.sinceEarliestStopS) && apart
+      ? twoDurationsText(x.restedS, x.sinceEarliestStopS) : [finite(x.restedS) ? durationText(x.restedS) : '', ''];
+    const corrFrom = apart ? `; the engine was last seen running ${sinceSeen} before it, and counted from then,` : ', so';
+    const detail = `The last time the battery was measured at rest. It has been used since, so treat it as a starting point.${corrMv > 0
+      ? ` It was read ${into} into that rest${corrFrom} the ${corrMv} mV it would typically still have fallen by 12 hours is taken off.` : ''}`;
     if (q.tier !== 'withheld' && q.value != null) return { shown: { pct: pctOf(q.value), kind: 'last-rest', label, detail, q, ...extra() } };
     // E40: withheld for width alone - its number for display only (q.wideRangeFigure), with its age in the label. Kind
     // 'none' and pct null as every withheld figure (the screens print the range and the label beside the number).
@@ -849,6 +1069,22 @@ export interface EngineStop {
   stopS: number | null;
   /** The newest log row the verdict rests on, epoch s (null: no log). */
   asOfS: number | null;
+  /**
+   * E52: the EARLIEST the engine can have stopped, epoch s: the newest log row at or above CHARGING_VOLTS. The engine
+   * or a charger was on then, so it stopped at or after it, whatever a hole, a crank or a park start says. Null when
+   * the log has no such row. Absent (a summary cached before E52): null. Only the settling correction reads it
+   * (settlingCorrectionV): counted from here the correction is the smallest the evidence allows.
+   */
+  earliestS?: number | null;
+  /**
+   * E52 (review round 3): where the run of quiet rows that ends at the log's newest row begins, epoch s: rows with a
+   * current under REST.currentThresholdA and below CHARGING_VOLTS, no hole longer than QUIET_RUN_GAP_S between them
+   * (round 4: a longer hole is a stretch nobody saw). Its first row is the first one after the last load, engine row or
+   * hole (or the log's first row). Null when the newest row is not quiet or its current is unknown. Absent (a summary
+   * cached before round 3): null. Only the voltage tier's settling correction reads it (quietSinceForReading,
+   * SETTLING_QUIET_S).
+   */
+  quietSinceS?: number | null;
 }
 
 /**
@@ -859,22 +1095,41 @@ export interface EngineStop {
  *  - the far end of any hole longer than LOG_GAP_S (a drive could hide in it);
  *  - the log's first row when none of these exists (the engine stopped at or before it).
  * Optional `parkStartS` (RawState: read_at - park_seconds of an open park) is one more candidate.
+ * E52: `earliestS` is the newest row at or above CHARGING_VOLTS alone (EngineStop.earliestS), and `quietSinceS` the
+ * start of the quiet run ending at the newest row (EngineStop.quietSinceS; rows without `amps` are not quiet).
  */
 export function engineStopFromLog(
-  rows: readonly { epoch_s: number; volts: number | null }[], atS: number,
+  rows: readonly { epoch_s: number; volts: number | null; amps?: number | null }[], atS: number,
   opts: { crankEpochs?: readonly (number | null | undefined)[]; parkStartS?: number | null } = {},
 ): EngineStop {
   const r = rows.filter((x) => x.epoch_s <= atS).sort((a, b) => a.epoch_s - b.epoch_s);
-  if (!r.length) return { stopS: null, asOfS: null };
+  if (!r.length) return { stopS: null, asOfS: null, earliestS: null, quietSinceS: null };
   let stop = r[0].epoch_s;
+  let earliestS: number | null = null;
   for (let k = 0; k < r.length; k++) {
-    if (finite(r[k].volts) && (r[k].volts as number) >= CHARGING_VOLTS) stop = Math.max(stop, r[k].epoch_s);
+    if (finite(r[k].volts) && (r[k].volts as number) >= CHARGING_VOLTS) {
+      stop = Math.max(stop, r[k].epoch_s);
+      earliestS = earliestS == null ? r[k].epoch_s : Math.max(earliestS, r[k].epoch_s);
+    }
     if (k > 0 && r[k].epoch_s - r[k - 1].epoch_s > LOG_GAP_S) stop = Math.max(stop, r[k].epoch_s);
   }
   const asOfS = r[r.length - 1].epoch_s;
   for (const t of opts.crankEpochs ?? []) if (finite(t) && t <= asOfS) stop = Math.max(stop, t);
   if (finite(opts.parkStartS) && opts.parkStartS <= asOfS) stop = Math.max(stop, opts.parkStartS);
-  return { stopS: stop, asOfS };
+  return { stopS: stop, asOfS, earliestS, quietSinceS: quietRunStart(r) };
+}
+
+/** A log row or live frame that is quiet: a known current under REST.currentThresholdA, below the engine's rail. */
+function quietRow(volts: number | null | undefined, amps: number | null | undefined): boolean {
+  return finite(amps) && Math.abs(amps) < REST.currentThresholdA && !(finite(volts) && volts >= CHARGING_VOLTS);
+}
+
+/** EngineStop.quietSinceS over rows sorted oldest first. */
+function quietRunStart(r: readonly { epoch_s: number; volts: number | null; amps?: number | null }[]): number | null {
+  let k = r.length - 1;
+  if (k < 0 || !quietRow(r[k].volts, r[k].amps)) return null;
+  while (k > 0 && quietRow(r[k - 1].volts, r[k - 1].amps) && r[k].epoch_s - r[k - 1].epoch_s <= QUIET_RUN_GAP_S) k--;
+  return r[k].epoch_s;
 }
 
 /**
@@ -882,7 +1137,23 @@ export function engineStopFromLog(
  * without a gap longer than a minute, and the newest one showing the engine (ENGINE_RUNNING, CHARGING or
  * 13.2 V and above) was at lastEngineS.
  */
-export interface LiveEngineWatch { sinceS: number; lastEngineS: number | null }
+export interface LiveEngineWatch {
+  sinceS: number;
+  lastEngineS: number | null;
+  /**
+   * E52 (review round 3): the first frame of the run of quiet frames (state/liveEngine.ts quietFrame) that ends at the
+   * newest one, in this unbroken watch; null when the newest frame is not quiet. Absent: unknown (no correction).
+   */
+  quietSinceS?: number | null;
+  /**
+   * E52 (review round 4): true when every frame of this watch has been quiet, so the run began at or before the watch did.
+   * Frames are stamped in whole seconds, so quietSinceS equal to sinceS cannot say it: a load in the watch's first frame
+   * and a quiet frame in the same second give the same stamps. Absent or false: the frames saw a load (or cannot say).
+   */
+  quietWholeWatch?: boolean | null;
+  /** E52 (review round 4): the newest frame, epoch s. Absent: unknown (the frames vouch for no quiet). */
+  lastFrameS?: number | null;
+}
 
 /**
  * The stop to quote for a reading taken at `readingEpochS` - or null (the 65-minute bound) when nothing
@@ -906,6 +1177,60 @@ export function stopForReading(stop: EngineStop | null | undefined, readingEpoch
   }
   if (!finite(readingEpochS) || readingEpochS - coveredTo > LOG_GAP_S) return null;
   return Math.min(s, readingEpochS);
+}
+
+/**
+ * E52: the EARLIEST the engine can have stopped before a reading at `readingEpochS` (chargeFigure's earliestStopS,
+ * the settling correction's clock), or null for no correction:
+ * - null whenever stopForReading is null (an unknown stop gets no correction);
+ * - otherwise the newest engine sighting: the log's (EngineStop.earliestS) or, under stopForReading's own coverage
+ *   rule, the live frames' (LiveEngineWatch.lastEngineS);
+ * - never after stopForReading's stop.
+ * A hole, a crank, a park start or an incomplete crank table can only make the true stop LATER than this, so a
+ * correction counted from here is never more than the true typical settling (settlingCorrectionV).
+ */
+export function earliestStopForReading(stop: EngineStop | null | undefined, readingEpochS: number, live?: LiveEngineWatch | null): number | null {
+  const latest = stopForReading(stop, readingEpochS, live);
+  if (latest == null || !stop) return null;
+  let e = finite(stop.earliestS) ? stop.earliestS : null;
+  if (live && finite(live.sinceS) && finite(stop.asOfS) && live.sinceS <= stop.asOfS + LIVE_WATCH_LOG_SLACK_S && finite(live.lastEngineS)) {
+    e = e == null ? live.lastEngineS : Math.max(e, live.lastEngineS);
+  }
+  return e == null ? null : Math.min(e, latest);
+}
+
+/**
+ * E52 (review rounds 3 and 4): where the run of quiet the reading at `readingEpochS` ends begins (chargeFigure's
+ * quietSinceS), or null (unknown: no settling correction for a parked reading). Only time the log or the frames saw
+ * counts as quiet.
+ * - The frames watched the reading when the watch began by it, its newest frame is no more than QUIET_FRAME_GAP_S
+ *   before it (round 5), and, for a reading after the log, the watch began within LIVE_WATCH_LOG_SLACK_S of the log's
+ *   end (stopForReading's rule).
+ * - Not watched: the run of the log's newest row (EngineStop.quietSinceS) for a reading at that row, else null.
+ * - Watched, and the newest frame not quiet, or its run begun after the reading: null.
+ * - The frames saw a load or missed over QUIET_FRAME_GAP_S (quietWholeWatch not true): the run starts after it. Where the log reaches into that run, the
+ *   later start of the two; a log that ends on a load inside it contradicts the frames, and gives null.
+ * - Every frame quiet: the log's run carries on only where the frames overlap the log (the watch began at or before
+ *   the log's end). A watch that began after it leaves a stretch between the two that neither saw, where a wake-up can
+ *   hide (a reconnect, a frame gap), so the run counts from the watch's start (review round 4). A log that ends on a
+ *   load inside the watch contradicts the frames: null.
+ */
+export function quietSinceForReading(stop: EngineStop | null | undefined, readingEpochS: number, live?: LiveEngineWatch | null): number | null {
+  if (!stop || !finite(stop.asOfS) || !finite(readingEpochS)) return null;
+  const logQ = finite(stop.quietSinceS) && stop.quietSinceS <= stop.asOfS ? stop.quietSinceS : null;
+  const atLogEnd = readingEpochS === stop.asOfS;
+  const watched = !!live && finite(live.sinceS) && live.sinceS <= readingEpochS
+    && finite(live.lastFrameS) && live.lastFrameS >= live.sinceS && readingEpochS - live.lastFrameS <= QUIET_FRAME_GAP_S
+    && (atLogEnd || (readingEpochS > stop.asOfS && live.sinceS <= stop.asOfS + LIVE_WATCH_LOG_SLACK_S));
+  if (!watched) return atLogEnd ? logQ : null;
+  const fq = finite(live.quietSinceS) && live.quietSinceS >= live.sinceS && live.quietSinceS <= readingEpochS ? live.quietSinceS : null;
+  if (fq == null) return null;
+  if (!(live.quietWholeWatch === true && fq === live.sinceS)) {
+    if (stop.asOfS < fq) return fq;
+    return logQ == null ? null : Math.max(fq, logQ);
+  }
+  if (live.sinceS > stop.asOfS) return live.sinceS;
+  return logQ;
 }
 
 /**

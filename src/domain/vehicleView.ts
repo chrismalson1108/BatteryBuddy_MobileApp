@@ -13,11 +13,12 @@
  * INTERVAL SPANS. A withheld figure is '—' with its reason; a range is part of
  * the number; and the health label comes from the full interval (theme.ts).
  */
+import type { CcaSource } from './batteryCatalog';
 import { crankLabel } from './crankKey';
 import { CFlag, RawFlag, TFlag, type CrankEvent } from '../device/contract';
 import { coveringAnnotations, DQ_POLICY, isDqKind, type DqAnnotation } from './dataQuality';
 import { crankRTerms, impliedCcaRange, SOH_VALIDATED_TEMP_C } from './bands';
-import { SETTLED_REST_S } from './chemistry';
+import { REST, SETTLED_REST_S } from './chemistry';
 import { OCV_GOOD_FROM_S, OCV_ROUGH_FROM_S } from './ocvQuality';
 import {
   displayRange, displayText, lowerTier, qualify, TIER_LABEL, tierText, TIER_ORDER, wideRangeDisplay, type Qualified, type Tier,
@@ -35,7 +36,6 @@ import {
 import { WEAR_MIN_SPAN_DAYS, type WearTrend } from './wearTrend';
 import { eolMethods } from './methodsSoh';
 import { isUncheckedSegment } from './firmwareTimeline';
-import type { ParkedDraw } from './parasitic';
 import { fmtMilliamps } from './parasitic';
 
 const finite = (x: number | null | undefined): x is number => x != null && Number.isFinite(x);
@@ -350,6 +350,58 @@ export function coulombRows(a: {
 /* ------------------------------------------------------------------ *
  * Health (PRE-4 surface, SOH-6, SOH-8)
  * ------------------------------------------------------------------ */
+
+/**
+ * How a rating is named beside a figure built on it (E54 review 2): a size-group midpoint or a listing's title is not
+ * the battery's own rating, and is not called one (batteryCatalog.ccaSourceText).
+ */
+export function ratingWords(ratedCca: number | null | undefined, source: CcaSource | null | undefined): { short: string; long: string } | null {
+  if (!finite(ratedCca) || !(ratedCca > 0)) return null;
+  const n = Math.round(ratedCca);
+  if (source === 'catalog-midpoint') return { short: `size-group typical ${n} CCA`, long: `${n} CCA, its size group's typical rating` };
+  if (source === 'barcode-title') return { short: `listed ${n} CCA`, long: `${n} CCA, the rating in its product listing` };
+  // A source NOT RECORDED (every battery set up before schema v22) is called the rating, as the Battery and monitor card
+  // ("Rated cold cranking amps") and the health band (bands.sohTerms widens only for the two sources above) treat it.
+  return { short: `rated ${n} CCA`, long: `its ${n} CCA rating` };
+}
+
+/**
+ * E54 (Luke, 2026-12-08: "include R0 normalized for R0 new ... for the %"): the health figure's own derivation, in
+ * one line - the measured resistance, what it is against a new battery's, and the formula that turns that into the %:
+ *   "Resistance 4.72 mΩ at 25 °C = 1.30 × new (3.63 mΩ, rule of thumb for its 625 CCA rating): 2 − 1.30 = 0.70, so health ≈70%"
+ * Health is clamp(2 − R25 / R_ref) (sohReference.sohFromRatio), so the line is the arithmetic the figure was made by,
+ * not a second estimate. ⚠️ THE % IS THE DIAL'S OWN TEXT, PASSED IN (E54 review 1): the dial rounds a Rough figure to
+ * the nearest 5 (qualifier.displayText), so a % worked out here read "72 %" beside a dial at "70%". The arithmetic is
+ * on the two decimals shown, so it always adds up as printed. Null with no headline ratio. ⚠️ The caller shows it
+ * only beside a tiered figure: a withheld one (E12's wide figure included) gets no line, so no 1 %-precise point
+ * appears beside a Withheld pill.
+ */
+export function healthDerivationText(
+  soh: Pick<SohResult, 'resistance' | 'reference' | 'basis'> | null | undefined,
+  shown: string, rating?: { ratedCca?: number | null; source?: CcaSource | null },
+): string | null {
+  if (!soh || !finite(soh.resistance) || !finite(soh.reference) || !(soh.resistance > 0) || !(soh.reference > 0)) return null;
+  if (soh.basis === 'insufficient-data' || !shown || shown === '—') return null;
+  const rShown = Math.round((soh.resistance / soh.reference) * 100) / 100;
+  const r = rShown.toFixed(2);
+  const words = ratingWords(rating?.ratedCca, rating?.source);
+  const from = soh.basis === 'baseline' ? 'its first rested starts'
+    : soh.basis === 'learned' ? 'its first starts'
+      : words ? `rule of thumb for ${words.long}` : 'rule of thumb for its rating';
+  const sum = rShown < 1 ? `under 1, so health ${shown} (capped)`
+    : rShown >= 2 ? `2 or more, so health ${shown}`
+      : `2 − ${r} = ${(2 - rShown).toFixed(2)}, so health ${shown}`;
+  return `Resistance ${(soh.resistance * 1000).toFixed(2)} mΩ at 25 °C = ${r} × new (${(soh.reference * 1000).toFixed(2)} mΩ, ${from}): ${sum}`;
+}
+
+/**
+ * E54 (Luke: "Shouldn't this just be CA? Why is the range so large?"). It stays CCA: the figure is (12.6 − 7.2 V) ×
+ * d / R25, the cold-cranking test's own end voltage, so it is the label's quantity and is compared with the label's
+ * rating; CA (at 0 °C) would read about a fifth higher and match nothing on the battery. The width is the rule of
+ * thumb d (0.35-0.50, bands.impliedCcaRange) AND the measurement's own scatter (headlineCcaRange, B5.4: the R25 rank
+ * interval and crankRTerms) - E54 review 2: on 733a the derate alone is x1.43 of a x1.96 range.
+ */
+export const CCA_RANGE_WHY = 'Wide because resistance becomes CCA through a rule of thumb (0.35-0.50) that varies by battery design, plus the scatter between starts.';
 
 /** "cranks like 355–505 CCA": impliedCcaRange over the derate 0.35-0.50, rounded OUTWARD to 5 CCA. */
 export function ccaRangeText(r25Ohm: number | null | undefined): string | null {
@@ -1113,15 +1165,13 @@ export function countSeedExclusion(
 }
 
 /* ------------------------------------------------------------------ *
- * TEM-5: the parked-draw and live cards
+ * TEM-5: the live card, and where a closed park lies
+ *
+ * ⚠️ E52 (OPEN_WORK.md, Chris 2026-12-05): THE PARKED-DRAW CARD IS GONE (parkedCard, parkedAhNote, ParkedCardView):
+ * the parked current cannot be measured - the current channel's zero offset is as large as a parked car's draw.
+ * closedParkSpan below has no caller since then; it is kept, pure and tested (uiFixesB54), for the day a board has a
+ * cable-off zero and an offset-vs-temperature calibration and parasitic.ts parkedDraw is shown again.
  * ------------------------------------------------------------------ */
-
-export interface ParkedCardView {
-  heading: string;
-  /** null: no pill (no colour) - every verdict short of 'assessed'. */
-  pill: { label: string; band: 'high' | 'elevated' | 'normal' | 'inconclusive' | 'excluded' } | null;
-  detail: string;
-}
 
 /** A board RawState read's park fields (db EstimatorStateRow). */
 export interface ParkRead {
@@ -1235,34 +1285,39 @@ function closedParkFromLog(
 }
 
 /**
- * The words under a parked-draw card's amp-hours when the verdict is not a judged draw (B5.4, D7): "3.4 ± 13.9
- * Ah" printed under "Not judged" read as a measured draw. Null for an assessed verdict.
- */
-export function parkedAhNote(kind: ParkedDraw['kind']): string | null {
-  return kind === 'assessed' ? null : 'not a judged draw';
-}
-
-/** The parked-draw card from parkedDraw: the figure with its band, and a pill only for a real verdict. */
-export function parkedCard(d: ParkedDraw): ParkedCardView {
-  const heading = d.drawA != null && d.bandA != null ? `${fmtMilliamps(d.drawA)} ± ${fmtMilliamps(d.bandA)}` : '—';
-  const pill: ParkedCardView['pill'] = d.kind === 'assessed' && d.band
-    ? { label: d.band === 'high' ? 'Too high' : d.band === 'elevated' ? 'Elevated' : 'Normal', band: d.band }
-    : d.kind === 'inconclusive' ? { label: 'Inconclusive', band: 'inconclusive' }
-      : d.kind === 'excluded' ? { label: 'Not judged', band: 'excluded' } : null;
-  return { heading, pill, detail: d.detail };
-}
-
-/**
  * The live card's current line: "instant reading, 97 mA (not a verdict)",
  * with the offset band at the gated board temperature. Never a colour, never
  * "drawing with everything off": an instant reading is not a parked-draw
- * verdict (parkedDraw is the one definition, TEM-5).
+ * verdict, and since E52 no parked draw is shown at all.
  */
 export function liveCurrentText(amps: number | null, bandA: number | null): string | null {
   if (amps == null || !Number.isFinite(amps)) return null;
   const band = bandA != null && Number.isFinite(bandA) ? ` ± ${fmtMilliamps(bandA)}` : '';
   const dir = amps > 0 ? 'into the battery' : 'out of the battery';
   return `instant reading, ${fmtMilliamps(Math.abs(amps))}${band} ${dir} (not a verdict)`;
+}
+
+/**
+ * Whether a live reading is the parked (idle) draw, which the live and WiFi cards do not show (E52, Chris 2026-12-05:
+ * "The idle current draw should also be removed since we cannot measure that effectively"). Both of these must hold:
+ * - the board says the engine is off (TFlag.AT_REST);
+ * - the reading is under REST.currentThresholdA, the app's one definition of "no meaningful load" (rest detection and
+ *   the charge figure's voltage tier use it too).
+ *
+ * ⚠️ AT_REST ALONE IS NOT ENOUGH. Since firmware W2-080 the flag means "engine off" (CarState Resting or ParkedActive),
+ * not "engine off and drawing nothing" (BleWire.h), so a light left on is AT_REST too. That is a load, not the idle
+ * draw, and is still shown with its ±, which says how far off it can be (at an unknown board temperature the band can
+ * be wider than the load). A null reading is not a parked draw: the card says "no reading".
+ */
+export function isParkedQuietCurrent(flags: number, amps: number | null): boolean {
+  if (amps == null || !Number.isFinite(amps)) return false;
+  return (flags & TFlag.AT_REST) !== 0 && Math.abs(amps) < REST.currentThresholdA;
+}
+
+/** What the live and WiFi cards say in place of a parked draw (isParkedQuietCurrent). */
+export function parkedCurrentText(): string {
+  return 'Not shown while parked: the current sensor\'s zero offset is as large as a parked car\'s draw, so that draw '
+    + `cannot be measured. A load of ${REST.currentThresholdA} A or more, such as a light left on, is shown with its ±.`;
 }
 
 /* ------------------------------------------------------------------ *

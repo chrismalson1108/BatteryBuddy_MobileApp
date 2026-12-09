@@ -16,7 +16,7 @@ import { pairLinkGaps, gapOverlaps, type LinkGap } from '../../domain/link';
 import { signSegments, signPathData, currentTicks } from '../../domain/trace';
 import { mapsAvailable, RouteMap } from '../../ui/RouteMap';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
-import { bandText, tripBands, tripCalAt, type TripBands } from '../../domain/tripBands';
+import { bandText, tripBands, type TripBands } from '../../domain/tripBands';
 import { tripBoardContext } from '../../lib/tripParkData';
 import { driveBoardKey, driveInputsKey, driveKey, driveWindowKey, type DriveWindows } from '../../lib/boardInputs';
 import { markFrozenTemps } from '../../lib/tempHealth';
@@ -391,8 +391,8 @@ export default function TripScreen() {
     const log = await DB.listSamples(deviceId, 0);
     const all = await DB.listCranks(deviceId, 500, null);
     const fleet = fleetRef.current;
-    // The board's park reads, calibration, annotations and temperature verdicts (B3.4 hand-off): the
-    // parked draw comes from its park accumulator through parkedDraw, and every amp figure carries its band.
+    // The board's park reads, calibration, annotations and temperature verdicts (B3.4 hand-off): every amp figure
+    // carries its band. E52: no parked draw is shown; the park reads go to driveEnd only.
     const boardOwner = summaryForBoard(fleet, deviceId);
     const ratedAh = boardsOf(boardOwner).find((b) => b.deviceId === deviceId)?.ratedAh ?? boardOwner?.battery?.rated_ah ?? null;
     // This phone's devices.zeroed goes into the board's calibration, where zeroState weighs it against the snapshots
@@ -449,12 +449,8 @@ export default function TripScreen() {
       // E48: another car's route was here and is not shown - say there is no route, not that no phone recorded one.
       next.routeRefused = next.route.length < 2 && att.excluded.some((x) => x.why === 'another-car' && x.toS >= lo && x.fromS <= hi);
       const first = tripCranks.find((c) => c.seq === found.startCrankSeq) ?? null;
-      // LogPoint rows carry volts, so frozenTemp's engine rule applies at the park's edges (B3.4 hand-off).
-      // ⚠️ THE CALIBRATION THE DRIVE AND ITS PARK WERE MEASURED UNDER, NOT TODAY'S (B4.2 review): a zero made
-      // after the drive does not narrow its band or its park's (tripCalAt; the park from the drive's end, the
-      // earlier and so wider side).
       const st = tripStory(found, log, first ? { seq: first.seq, vMin: first.vMin, epochS: first.epochS ?? null } : null,
-        fixes, prevEnd, nextStart, undefined, { ...board.park, cal: tripCalAt(board.cal, found.endedAt) });
+        fixes, prevEnd, nextStart);
       next.story = st;
       // E47: the drive's end from the evidence (domain/driveEnd.ts): the board's next row, a phone hearing the
       // engine stop, the park accumulator, the links, this phone's live frames and when it last checked for data.
@@ -915,10 +911,7 @@ export default function TripScreen() {
                       battery it still reads high at 12 h), so neither is a measurement of charge. The resting
                       voltage page shows the readings that are.
                     </Caption>
-                    {/* B3.4 (D31): the parked draw comes from the board's park accumulator
-                        through parkedDraw, or is "not measured" - never the log's
-                        0.1 A median, which printed Math.abs of an unzeroed offset. */}
-                    <Caption style={{ marginTop: 4 }}>{story.rest.parked.text}</Caption>
+                    {/* E52: no parked draw - the parked current cannot be measured (domain/tripStory.ts). */}
                   </>
                 ) : ended ? (
                   <Caption>The board's readings after the stop have not been downloaded yet.</Caption>

@@ -7,8 +7,26 @@
 import { isChemistry, socFromOcvChecked, socFromOcvCdrLine } from './chemistry';
 import { CHEMISTRY_LABEL, type Chemistry } from '../device/contract';
 import { fmtAge, type MethodResult } from './methodsCore';
-import { restingVoltsQualified, withheldCharge } from './socCharge';
+import { restingVoltsFigure, restingVoltsQualified, withheldCharge, type NoCorrectionWhy } from './socCharge';
 import type { Qualified } from './qualifier';
+
+/**
+ * E52: why the settling-corrected row has no correction, in words (restingVoltsFigure's `why`). 'not-asked' never
+ * reaches the row, which always asks; it is here so every reason has words.
+ */
+export const NO_CORRECTION_TEXT: Readonly<Record<NoCorrectionWhy, string>> = {
+  'not-asked': 'No correction was asked for',
+  'no-stop': 'How long it had rested is not known, so no correction is applied',
+  'under-65-min': 'Read under 65 minutes after the engine stopped, too early for the correction',
+  'no-engine-sighting': 'The log did not see the engine stop before this reading, so no correction is applied',
+  'prediction': 'This is a 65-minute result (the board’s, or rebuilt from its log with its rules), already an estimate of the 12-hour voltage, so no correction is applied',
+  'lower-bound': 'How long it had rested is known only as a lower bound (it was not timed from the engine stop), so no correction is applied',
+  'rested-12h': 'It had rested 12 hours or more before this reading, or so close to it that under 1 mV of settling was left to come, so there is nothing to correct',
+  'clocks-disagree': 'The log’s times for this rest disagree (it would have rested longer than the engine had been off), so no correction is applied',
+  'none-left': 'The engine was last seen running 12 hours or more before this reading, or so close to 12 hours before it that under 1 mV of settling was left to come, so there is nothing to correct',
+  'withheld': 'The figure is withheld for a reason a correction cannot change, so there is no number to correct',
+  'less-certain': 'Not corrected: here the corrected figure would be less certain than the plain one, so the plain one is shown',
+};
 
 /* ------------------------------------------------------------------ *
  * State of charge
@@ -64,6 +82,16 @@ export interface SocInputs {
   phoneCount?: { pct: number | null; qualified: Qualified } | null;
   /** How long restedOcv had rested when read, s (its settling term); unknown takes the unknown-stop bound. */
   restedOcvRestedS?: number | null;
+  /**
+   * E52: how long restedOcv had rested counted from the EARLIEST the engine can have stopped (ShownRest.sinceEarliestStopS),
+   * s, or null/absent: the settling-corrected row's clock. Absent: that row applies no correction.
+   */
+  restedOcvSinceEarliestStopS?: number | null;
+  /**
+   * E52 (review round 3): why restedOcv has no such clock when the log says (ShownRest.noClockWhy): 'prediction' or
+   * 'lower-bound'. Absent: the log did not see the engine stop. The settling-corrected row's caption says which.
+   */
+  restedOcvNoClockWhy?: 'prediction' | 'lower-bound' | null;
   /** Was the board's voltage gain calibrated (`cal volts`)? Unknown counts as not. */
   voltsCalibrated?: boolean;
   /**
@@ -144,6 +172,40 @@ export function socMethods(i: SocInputs): MethodResult[] {
         })
         : withheldCharge('the battery chemistry is not one the app knows'),
     },
+    // E52: the same reading less the typical settling still to come, i.e. the Charge figure's own method. Beside the
+    // row above, so the size of the correction is visible. The figure, its value and the millivolts it names are the
+    // one restingVoltsFigure computes, so the row cannot print a correction the figure did not apply.
+    ((): MethodResult => {
+      const finiteS = (x: number | null | undefined): x is number => x != null && Number.isFinite(x);
+      const since = finiteS(i.restedOcvSinceEarliestStopS) ? i.restedOcvSinceEarliestStopS : null;
+      const noClockWhy = i.restedOcvNoClockWhy === 'prediction' || i.restedOcvNoClockWhy === 'lower-bound' ? i.restedOcvNoClockWhy : null;
+      // showWide as chargeFigure's last-rest tier asks it, so a figure withheld for width alone is corrected here exactly
+      // when the gauge corrects it.
+      const fig = chemOk && !restEx
+        ? restingVoltsFigure({
+          volts: i.restedOcv, tempC: i.restedOcvTempC, tempValid: i.restedOcvTempValid === true, restedS: i.restedOcvRestedS,
+          chem: i.chemistry, voltsCalibrated: i.voltsCalibrated, extraCaps: ['single-observation'], settlingCorrected: true,
+          sinceEarliestStopS: since, showWide: true, noClockWhy,
+        })
+        : null;
+      const corr = fig?.corrV ?? 0;
+      return {
+        id: 'ocv-settling-corrected',
+        label: 'Rested voltage, settling-corrected (the Charge figure’s method)',
+        basis: 'The same BCI table at 25 °C, applied to the reading less how much further a resting voltage typically falls by 12 hours after the engine stops (the median of 47 rests in two cars). Scored on in-car rests against every resting-voltage method the app has used, none had a clearly lower error. The one nominally lower, by up to 12 mV, pulls every reading toward the fleet’s typical voltage, so a weak battery would read healthier than it is (E52).',
+        caveat: !chemOk ? 'Battery chemistry is not one the app knows, so no curve applies.'
+          : i.restedOcv == null ? 'No settled resting reading recorded yet.'
+          : restEx ? `Withheld: the reading is ${restEx}, so no charge is computed from it.`
+          : i.restedOcvTempC == null || !Number.isFinite(i.restedOcvTempC) || i.restedOcvTempValid !== true ? 'The temperature was not measured with this reading (the sensor was missing or stuck), so no charge is computed from it - assuming 25 °C could be off by 3-10 points.'
+          : corr > 0 ? `${Math.round(corr * 1000)} mV taken off for the settling still to come; the range still reaches past the largest fall seen, and the tier is the row above's.`
+          : `${NO_CORRECTION_TEXT[fig?.why ?? 'not-asked']}: the same as the row above.`,
+        value: restEx || i.restedOcv == null ? null : pct(i.restedOcv - corr, i.restedOcvTempC, i.restedOcvTempValid),
+        unit: '%',
+        qualified: restEx ? withheldCharge(`the reading is ${restEx}`, ['fault-in-window'])
+          : fig ? fig.q
+          : withheldCharge('the battery chemistry is not one the app knows'),
+      };
+    })(),
     {
       id: 'terminal',
       label: 'Terminal voltage',

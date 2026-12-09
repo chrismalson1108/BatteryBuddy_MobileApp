@@ -8,7 +8,7 @@
  */
 import { SOH_REPLACE_BELOW, SOH_WATCH_BELOW } from '../src/domain/sohEstimation';
 import {
-  chargeHintWords, healthDialWords, healthFigureShade, healthLabelWords, parkedWords, TOO_SOON_TO_CALL,
+  chargeHintWords, healthDialWords, healthFigureShade, healthLabelWords, TOO_SOON_TO_CALL,
 } from '../src/ui/statusWords';
 import { darkTheme, healthFigureColor, healthFigureWords, lightTheme, type HealthLabel, type Theme } from '../src/ui/theme';
 
@@ -95,18 +95,8 @@ describe('chargeHintWords (A.9 row 12a)', () => {
   });
 });
 
-describe('parkedWords (A.8.2)', () => {
-  it('the table, and no entry says "will"', () => {
-    const rows = [
-      ['Normal', 'Normal while parked'],
-      ['Elevated', 'Higher than usual while parked'],
-      ['Too high', 'Too high: something may be draining the battery'],
-      ['Inconclusive', 'Can\'t tell yet'],
-      ['Not judged', 'Not judged'],
-    ] as const;
-    for (const [pill, words] of rows) {
-      expect(parkedWords(pill)).toBe(words);
-      expect(words).not.toMatch(/\bwill\b/i);
-    }
+describe('E52: no Parked current summary words', () => {
+  it('statusWords exports no parkedWords', () => {
+    expect((require('../src/ui/statusWords') as Record<string, unknown>).parkedWords).toBeUndefined();
   });
 });

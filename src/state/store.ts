@@ -33,7 +33,6 @@ import type { WearTrend } from '../domain/wearTrend';
 import { batteryChargeFromS, socStateForBattery, type ShownRest } from '../domain/shownCharge';
 import type { PreliminaryEol } from '../domain/eolPreliminary';
 import { gapShowsActivity, type ChargeInputs } from '../domain/socCharge';
-import { pointRuleZeroed } from '../domain/zeroState';
 import { noteLiveEngine, resetLiveEngine } from './liveEngine';
 import { engineOffHeardEvent } from '../lib/engineEvents';
 import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
@@ -47,7 +46,8 @@ import { noteFleetRefreshed } from './refreshClock';
 import { countSeedExclusion } from '../domain/vehicleView';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
 import { AGM_ADVISORY, NEW_BATTERY_DAYS, NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
-import { agmChargingEvidence, boardOnCar, chargingHoursCached, isReplacementInstall, movingDuring, type ChargingHour, chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, pointRuleQuietS, type ParkRowCache } from '../domain/alertInputs';
+import { agmChargingEvidence, boardOnCar, chargingHoursCached, isReplacementInstall, movingDuring, type ChargingHour, chargeAlertInputs, openTempSensorFault } from '../domain/alertInputs';
+import { withoutRetiredAlerts } from '../domain/alertKinds';
 import { attributedLocations } from '../lib/routeHolds';
 import { armedParkedEpochs, endDrive, forgetDevice, noteBoardFrame, noteParkedLink, sessionDeviceId, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import * as keeper from './linkKeeper';
@@ -933,7 +933,8 @@ export const useApp = create<AppState>((set, get) => ({
         const cached = await loadFleetCache();
         if (cached && refreshesCompleted === 0) {
           let alerts: DB.AlertRow[] | null = null;
-          try { alerts = await DB.listAlerts(false); } catch { alerts = null; }
+          // E52: never a retired kind (alertKinds.ts withoutRetiredAlerts), so a parasitic_drain row still open shows nowhere.
+          try { alerts = withoutRetiredAlerts(await DB.listAlerts(false)); } catch { alerts = null; }
           if (alerts && refreshesCompleted === 0) {
             const fleet = sortFleet(cached.summaries.map((f) => ({ ...f, ...alertSummaryFor(alerts!, f.vehicle.id) })));
             set({ fleet, alerts, fleetCachedAt: cached.computedAtMs, fleetRefreshError: null, ready: true });
@@ -2369,10 +2370,6 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     // Same synchronous block as the install: from here a drop belongs to the
     // handler, not to this attempt's catch.
     installed = true;
-    // E45: when THIS connection came up (phone clock, as estimator_state.read_at), for the parasitic point rule's
-    // park clock: only a read taken after it describes the park this phone is watching (alertInputs.pointRuleQuietS).
-    linkUpAtS.set(info.deviceId, Math.floor(Date.now() / 1000));
-    lastBusyAtS.delete(info.deviceId);
     set({
       transport,
       activeDeviceId: info.deviceId,
@@ -2487,13 +2484,8 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     // E47: a stop this phone heard and saw hold for 30 s is the board's engine off, written for every phone and for the
     // drive's end (lib/engineEvents.ts). Here, not in the route recorder: a phone without location access records no
     // route but hears the stop all the same.
-    const heldStop = noteLiveEngine(info.deviceId, Math.floor(now / 1000), elapsedS, t.flags, t.volts);
+    const heldStop = noteLiveEngine(info.deviceId, Math.floor(now / 1000), elapsedS, t.flags, t.volts, t.amps);
     if (heldStop) logEvent({ ...engineOffHeardEvent(heldStop), deviceId: info.deviceId });
-    // E45 (review B1): a non-quiet frame on this link (|I| >= 0.5 A, the engine, charging, or no current reading)
-    // ends the board park clock's say for the parasitic point rule until the next link (alertInputs.pointRuleQuietS).
-    if (t.amps == null || !(Math.abs(t.amps) < REST.currentThresholdA) || (t.flags & (TFlag.ENGINE_RUNNING | TFlag.CHARGING)) !== 0) {
-      lastBusyAtS.set(info.deviceId, Math.floor(now / 1000));
-    }
 
     const entry = get().fleet.find((f) => f.device?.device_id === info.deviceId);
     if (entry) connBattery = entry.battery;
@@ -2796,7 +2788,8 @@ async function refreshFleetOnce(): Promise<void> {
   const summaries: VehicleSummary[] = [];
   try {
     const vehicles = await DB.listVehicles();
-    const alerts = await DB.listAlerts(false);
+    // E52: never a retired kind (alertKinds.ts withoutRetiredAlerts): state.alerts, the banner, badge and status words.
+    const alerts = withoutRetiredAlerts(await DB.listAlerts(false));
 
     for (const vehicle of vehicles) {
       const battery = await DB.currentBattery(vehicle.id);
@@ -2910,13 +2903,6 @@ const alertFirstSeen = new Map<string, Partial<Record<AlertKind, number>>>();
  */
 const alertAltLowAmps = new Map<string, AmpsTracker>();
 
-/**
- * E45: when each board's current connection came up, phone epoch seconds (set where connectTo installs the
- * transport). The parasitic point rule trusts the board's park clock only from a read taken after it.
- */
-const linkUpAtS = new Map<string, number>();
-/** E45 (review B1): when this phone last received a non-quiet frame from each board on its current link. */
-const lastBusyAtS = new Map<string, number>();
 /** E45 (review S2d): the AGM advisory's closed charging hours, per device (alertInputs.chargingHoursCached). */
 const agmHourCache = new Map<string, { hours: Map<number, ChargingHour>; closedTo: number }>();
 
@@ -2930,8 +2916,8 @@ const agmHourCache = new Map<string, { hours: Map<number, ChargingHour>; closedT
  * candidates PLUS kindsToKeepOpen - the open kinds whose clear point has not
  * been reached - and feeds the sustain clock (updateFirstSeen) so a condition
  * must hold for SUSTAIN seconds before it raises. recentBoots is what
- * device_unstable counts; zeroed is what lets parasitic_drain accuse the car
- * at all (never on an unzeroed board, which today is every board).
+ * device_unstable counts. No parked-draw alert is raised (E52; alertKinds.ts
+ * RETIRED_ALERT_KINDS), and an open one is closed here by resolveMissingAlerts.
  */
 export async function runAlertPass(): Promise<number> {
   // ⚠️ NEVER ON THE CACHED FLEET (F1). A fleet kept from an earlier launch is shown with its age; an alert
@@ -2969,14 +2955,7 @@ export async function runAlertPass(): Promise<number> {
     // B4.4 (C6: this block only): the qualified inputs, built by
     // domain/alertInputs exactly as the screens build them. Each fails closed
     // to "no input", which leaves the alert to today's rule (D51).
-    // E45: this phone's own watched quiet (PhoneCount.quietS) on the connected board only; the board's park
-    // clock is judged against when this connection came up.
-    const liveCount = state.activeDeviceId === f.device.device_id ? state.liveSoc?.count ?? null : null;
     const { inputs: q, holdOpen } = await alertQualifiedInputs(f, now, cranks[0] ?? null, {
-      phoneQuietS: liveCount ? liveCount.quietS : null,
-      linkUpAtS: live ? linkUpAtS.get(f.device.device_id) ?? null : null,
-      lastBusyAtS: live ? lastBusyAtS.get(f.device.device_id) ?? null : null,
-      amps: live?.amps ?? null,
       cranksOnBattery: cranks.length,
     });
     const base: AlertContext = {
@@ -2989,10 +2968,6 @@ export async function runAlertPass(): Promise<number> {
       installedAt: f.battery?.installed_at ?? null,
       lastSeenAt: f.device.last_seen_at,
       now,
-      // null = never read Config from this board; the rule treats it as unzeroed. ⚠️ A FORCED ZERO IS NOT A ZERO for the
-      // point rule either (zeroState.pointRuleZeroed, OPEN_WORK E38 review 119-1): the flag is the raw cfg.zeroed, 1 after a
-      // forced zero, and one reading must not accuse the car from a zero the board says may hold real current.
-      zeroed: pointRuleZeroed(f.device.zeroed, f.chargeInputs?.cal),
       firmware: f.device.firmware,
       recentBoots: boots ? { n6h: boots.n, lastResetReason: boots.lastResetReason } : null,
       rinJump: rinJumpFromFlags(est?.flags),
@@ -3069,13 +3044,6 @@ export async function runAlertPass(): Promise<number> {
 }
 
 /**
- * The open park's log rows per device, kept between alert passes (round-2 review): a connected multi-day
- * park re-read thousands of rows on every pass. parkRowsIncremental reuses them only when the row count
- * over the cached span is unchanged, so a pass always sees exactly what a full read would return.
- */
-const parkRowCache = new Map<string, ParkRowCache>();
-
-/**
  * The Config write that tells the board which battery it is on - rating, capacity and (firmware 0.31.1+) the install
  * date - or nothing when the board already agrees (configWriteBack). Moved out of connectInner so the device sync can
  * run it too (E45 (e)): a replacement recorded on another phone reaches this one by the cloud pull, and the board
@@ -3110,9 +3078,6 @@ async function writeBackBattery(
 /**
  * The B4.4 alert inputs for one vehicle (amendment C6: part of the alert-context block):
  *  - charge / chargeCeiling: the home card's Charge figure qualifier, and a width-withheld count's top edge;
- *  - parked: parkedDraw over the newest RawState read's open park (TEM-5), with the log rows from
- *    park.fromS - FROZEN_LOOK_S carrying volts (frozenRuns' engine rule), the annotations and
- *    Config.calibratedAt;
  *  - tempSensorFault / hardware: the open temperature-sensor annotation (TEM-2);
  *  - postCrankRows: the log from the newest crank to NO_START_ENGINE_LOOK_S after it (D19), left out while
  *    the crank table is incomplete over that window (C1, crankListMark.ts);
@@ -3121,7 +3086,7 @@ async function writeBackBattery(
  */
 async function alertQualifiedInputs(
   f: VehicleSummary, now: number, newest: CrankEvent | null,
-  link: { phoneQuietS: number | null; linkUpAtS: number | null; lastBusyAtS: number | null; amps: number | null; cranksOnBattery: number },
+  link: { cranksOnBattery: number },
 ): Promise<{ inputs: Partial<AlertContext>; holdOpen: AlertKind[] }> {
   const holdOpen: AlertKind[] = [];
   const device = f.device!;
@@ -3137,38 +3102,13 @@ async function alertQualifiedInputs(
   // ⚠️ AN UNREADABLE ANNOTATION TABLE IS NOT A RECOVERED SENSOR (review round 1): temp_sensor_fault is not
   // a hysteresis kind, so a null here would resolve the open alert and the next good pass would raise a new
   // one. The caller holds it open instead.
-  // The parked band needs the annotations too (a park inside a temperature fault is judged at an invalid
-  // temperature): without them it is not computed, and an open parasitic_drain is held the same way.
   let annsRead = true;
-  try { anns = await DB.listAnnotations(id); } catch { anns = []; annsRead = false; holdOpen.push('temp_sensor_fault', 'parasitic_drain'); }
+  try { anns = await DB.listAnnotations(id); } catch { anns = []; annsRead = false; holdOpen.push('temp_sensor_fault'); }
   out.tempSensorFault = openTempSensorFault(anns, id);
   // E45: an engine start on this battery and no open BENCH: the only thing that lets temperature_extreme say
   // "engine bay". An unreadable annotation table says nothing (null), which takes the board-only wording.
   out.onCar = annsRead ? boardOnCar(link.cranksOnBattery, anns, id, now) : null;
-  let read: Awaited<ReturnType<typeof DB.latestEstimatorState>> = null;
-  try { read = await DB.latestEstimatorState(id); } catch { read = null; }
-  // E45: the parasitic point rule's quiet - the board's park clock from THIS connection, or this phone's watched
-  // quiet; never the legacy socState.restedSeconds (AlertContext.parkQuietS).
-  out.parkQuietS = pointRuleQuietS({
-    read, nowS: now, linkUpAtS: link.linkUpAtS, phoneQuietS: link.phoneQuietS, lastBusyAtS: link.lastBusyAtS, amps: link.amps,
-  });
-  if (annsRead) try {
-    const win = parkRowWindow(read, now);
-    if (read && win) {
-      const prev = parkRowCache.get(id) ?? null;
-      const cached = await parkRowsIncremental(prev, id, win.fromS, win.toS + 600, {
-        list: async (a, b) => (await DB.listSamples(id, a, b)).map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })),
-        count: (a, b) => DB.countSamples(id, a, b),
-      });
-      parkRowCache.set(id, cached);
-      const rows = cached.rows;
-      const calRow = await DB.latestDeviceCalibration(id).catch(() => null);
-      out.parked = parkedForAlert({
-        read, nowS: now, cal: f.chargeInputs?.cal ?? { deviceId: id, zeroed: device.zeroed === 1 },
-        calibratedAt: calRow?.calibrated_at ?? null, rows, annotations: anns, ratedAh: f.battery?.rated_ah ?? null,
-      });
-    }
-  } catch { out.parked = null; }
+  // E52: no parked-draw input (parkedDraw, the point rule's quiet clock): parasitic_drain is retired.
   // E45: the AGM charging advisory's evidence, over the current battery's last AGM_ADVISORY.windowDays. Only for an
   // AGM. Review S2c: a failed read HOLDS an open advisory (a missing reading never clears one).
   out.chemistry = f.battery?.chemistry ?? null;
