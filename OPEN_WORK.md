@@ -19,6 +19,10 @@ section Z for the current state.
 
 ---
 
+## E56. Asked for by Chris, 2026-12-09 (after E55): "Get rid of the wide range part. Get rid of it on the my vehicles screen too". IN PROGRESS
+
+The status line under the vehicle's name (vehicle screen and My Vehicles card) read "State of charge has a wide range: 40-100% · last rest, 35 h ago · has been driven since" when the charge figure was withheld for width and shown with its range (E40). The ask: that wide-range wording goes from the status line on both screens.
+
 ## E55. Asked by Chris, 2026-12-09 (a screenshot of the Camry's status: "State of charge has a wide range: 40-100% · last rest, 35 h ago · has been driven since"). DIAGNOSED; the fix waits on Chris
 
 What the data says (board cfae, read-only; the vehicle screen replayed from production rows through the real sync on current main, in a scratch test that was not committed):
