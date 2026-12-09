@@ -1079,6 +1079,66 @@ export function sohHistoryCaption(
   return parts.join(' ');
 }
 
+/*
+ * E54 (Luke, 2026-12-08: "3 sentences summary max ... focus more on the plots and derivations"). Each history chart's
+ * About opens with one of these: what is drawn and how it is derived, at most three sentences. The caption above
+ * (socHistoryCaption / sohHistoryCaption) is unchanged and one tap further, under "Full details", so no caveat is lost.
+ */
+
+/** The unzeroed-channel sentence of the charge summary, or null on a board whose zero is trusted. */
+function socSummaryCaveat(h: SocHistory, zeroed: number | boolean | null | undefined): string | null {
+  const zeroedNow = h.caveats ? h.caveats.zeroedNow : isZeroed(zeroed);
+  if (zeroedNow) return null;
+  const head = h.caveats?.zeroForced === true ? "The current sensor's zero was forced, so it is not trusted"
+    : 'The current sensor has never been zeroed';
+  return h.offsetPtsPerDay != null && Number.isFinite(h.offsetPtsPerDay)
+    ? `${head}, so the line can drift up to ${h.offsetPtsPerDay.toFixed(1)} points a day between resting readings.`
+    : `${head}, so treat the line between resting readings as approximate.`;
+}
+
+/**
+ * The charge chart's summary. ⚠️ THE UNZEROED CAVEAT IS IN THE SUMMARY, NOT ONLY IN THE DETAILS: a coulomb count on an
+ * unzeroed channel drifts while looking reasonable (CLAUDE.md), and that is the one thing about the line a reader must
+ * not miss.
+ */
+export function socHistorySummary(h: SocHistory, zeroed: number | boolean | null | undefined): string {
+  const s = ["Dots are resting readings: the battery's voltage after it has rested, read on its chemistry's charge curve at "
+    + 'its temperature - filled when measured directly, hollow when estimated.'];
+  if (!h.counted.length) {
+    s.push('The monitor logged no running count in this window: it counts only once a resting reading has anchored it.');
+    return s.join(' ');
+  }
+  s.push('The line starts from the last resting reading and adds the amp-hours in and out (÷ capacity), so it drifts until '
+    + 'the next resting reading re-anchors it; where the two disagree, the dot is the better guide.');
+  const caveat = socSummaryCaveat(h, zeroed);
+  if (caveat) s.push(caveat);
+  else if (h.counted.some((p) => p.lo != null)) s.push('The shading is how far the count may be off since it was last re-anchored.');
+  return s.join(' ');
+}
+
+/** The health chart's summary: the formula, what one point is, and the one limit that matters most here. */
+export function sohHistorySummary(series: SohHistoryPoint[]): string {
+  if (!series.length) return '';
+  const s = ['Each point is health = 2 − R ÷ R_new, capped at 100 % (0 % at twice the new resistance).',
+    'R is the resistance measured during a start (ΔV ÷ ΔI, voltage and current sampled at the same instant), corrected to '
+    + "25 °C and the median of up to ten starts from the last 45 days; R_new is the battery's own when new, from its first "
+    + 'starts or, until those exist, its CCA rating.'];
+  const byBattery = new Map<string, { from: number; to: number }>();
+  for (const p of series) {
+    const k = p.batteryId ?? '';
+    const x = byBattery.get(k);
+    if (x) x.to = Math.max(x.to, p.t); else byBattery.set(k, { from: p.t, to: p.t });
+  }
+  const spanDays = Math.max(...[...byBattery.values()].map((x) => (x.to - x.from) / 86400));
+  const breaks = series.filter((p) => p.breakBefore && !p.batteryBreak).length;
+  if (spanDays < WEAR_TREND_MIN_DAYS) {
+    s.push(`Too short a span to show wear yet: one start scatters about ${Math.round(CRANK_R_UNCERTAINTY * 100)} %, more than a healthy battery ages in a year.`);
+  } else if (breaks) {
+    s.push("A step where the line breaks is a change in the monitor's crank capture, not wear.");
+  }
+  return s.join(' ');
+}
+
 /* ------------------------------------------------------------------ *
  * The crank screen's implied CCA (PRE-4, D49; B4.2 review rounds 2-3)
  * ------------------------------------------------------------------ */

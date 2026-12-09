@@ -391,6 +391,8 @@ describe.each(QA_WIDTHS)('at %i pt', (W) => {
     expect(textById(tree, 'vehicle-status-updated')).toBe('Updated just now');
     // The hero's "Updated" and "Why this status" read the same age in the same format (fmtAgo, spec B.4).
     await press(tree, 'vehicle-gauge-details-toggle');
+    // E54: Why this status is one tap further, inside "How sure is this?".
+    await press(tree, 'vehicle-status-why-toggle');
     expect(under(byId(tree, 'vehicle-status-why'))).toContain('Updated just now');
   });
 
@@ -557,6 +559,9 @@ describe('connection errors (lastError) each have their row', () => {
     // The attempt count is in Explain, not at Glance.
     expect(flat(textOf(tree.toJSON()))).not.toMatch(/attempt \d/);
     await press(tree, 'vehicle-gauge-details-toggle');
+    // E54: the attempt count is in Why this status, one tap further.
+    expect(flat(textOf(tree.toJSON()))).not.toMatch(/attempt \d/);
+    await press(tree, 'vehicle-status-why-toggle');
     expect(flat(textOf(tree.toJSON()))).toContain('Looking for the monitor: attempt 4');
   });
 });

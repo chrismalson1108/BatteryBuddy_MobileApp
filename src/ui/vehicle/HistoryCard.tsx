@@ -19,13 +19,13 @@ import { STATUS_REPLACE_PCT, STATUS_WATCH_PCT } from '../../domain/batteryStatus
 import { SOC_LOW_PCT } from '../../domain/alerts';
 import { SOH_REPLACE_BELOW, SOH_WATCH_BELOW } from '../../domain/estimation';
 import {
-  restedPointText, socHistoryCaption, socPointText, sohHistoryCaption, sohPointText,
+  restedPointText, socHistoryCaption, socHistorySummary, socPointText, sohHistoryCaption, sohHistorySummary, sohPointText,
   type BatteryCount, type BatteryMarker, type SocHistory, type SohHistoryPoint, type SohTempGap,
 } from '../../domain/history';
 import { ChartFrame, type ChartState, type LegendItem } from '../ChartFrame';
 import { TrendChart, type TrendPoint } from '../charts';
 import { trendSummary } from '../chartA11y';
-import { Button, Caption, Card, Heading } from '../components';
+import { Button, Caption, Card, Heading, MoreText } from '../components';
 import type { Layout } from '../layout';
 import type { TrendBand, TrendMark } from '../TrendPlot';
 import { chargeColor, space, type Theme } from '../theme';
@@ -49,6 +49,25 @@ export function sohEmptyText(n: number): string {
 }
 export const SOC_ABOUT_LEAD = 'Measured directly means the Confirmed or Good tier; estimated means Estimated or Rough.';
 export const SOC_LOW_ZONE = `Low below ${SOC_LOW_PCT} %`;
+
+/**
+ * ⚠️ E54 (Luke, 2026-12-08: "remove half of the plot because 50% below is not even on our plot"): THE CHARGE AXIS
+ * STARTS AT 50 %, AND ONLY LOWER WHEN SOMETHING ON IT DOES. A fixed 0-100 axis squeezed a battery that lives at
+ * 85-100 % into the top strip of the chart over an empty "Low" zone. The floor is the lowest of every plotted value,
+ * shading edge and resting reading, less 5 points, rounded down to 10 and never above 50, so nothing drawn and none of
+ * the estimate's range is ever cut off: a battery that does run low gets the lower axis and the Low zone back.
+ */
+export function socAxisFloor(values: readonly number[]): number {
+  const v = values.filter(Number.isFinite);
+  if (!v.length) return 0;
+  return Math.max(0, Math.min(50, Math.floor((Math.min(...v) - 5) / 10) * 10));
+}
+
+/** The charge axis's ticks from that floor: the old ones on a full axis, else floor, middle, 100. */
+export function socAxisTicks(floor: number, compact: boolean): number[] {
+  if (floor <= 0) return compact ? [0, 50, 100] : [0, 25, 50, 75, 100];
+  return [floor, Math.round((floor + 100) / 2), 100];
+}
 export const SOH_WATCH_ZONE = `Wearing below ${STATUS_WATCH_PCT} %`;
 export const SOH_REPLACE_ZONE = `Replace below ${STATUS_REPLACE_PCT} %`;
 
@@ -101,6 +120,10 @@ export const HistoryCard = React.memo(function HistoryCard({
     { from: 0, to: SOC_LOW_PCT, color: chargeColor(t, 0), label: SOC_LOW_ZONE },
   ], [t]);
   const socShaded = useMemo(() => socShown.counted.some((p) => p.lo != null && p.hi != null), [socShown]);
+  const socFloor = useMemo(() => socAxisFloor([
+    ...socData.flatMap((d) => [d.v, d.lo ?? d.v, d.ilo ?? d.v]), ...socMarks.map((m) => m.v),
+  ]), [socData, socMarks]);
+  const socTicks = useMemo(() => socAxisTicks(socFloor, compact), [socFloor, compact]);
 
   /* ---- State of health ---- */
   const sohData = useMemo<TrendPoint[]>(() => sohShown.map((p) => ({
@@ -137,6 +160,9 @@ export const HistoryCard = React.memo(function HistoryCard({
     [socShown, zeroedFlag, earlierNote, socNote]);
   const sohAbout = useMemo(() => sohHistoryCaption([...sohShown], { frozenLeftOut, gaps: sohGaps }) + earlierNote + (sohNote ? ` ${sohNote}` : ''),
     [sohShown, frozenLeftOut, sohGaps, earlierNote, sohNote]);
+  // E54 (Luke: "3 sentences summary max"): each About opens with how the chart is derived; the full text is one tap on.
+  const socSummary = useMemo(() => socHistorySummary(socShown, zeroedFlag), [socShown, zeroedFlag]);
+  const sohSummary = useMemo(() => sohHistorySummary([...sohShown]), [sohShown]);
   const socLegend = useMemo<LegendItem[]>(() => [
     { kind: 'line', color: t.chartSeries, label: "Monitor's running estimate" },
     { kind: 'dot', color: t.chartRest, label: 'Resting reading, measured directly' },
@@ -182,8 +208,11 @@ export const HistoryCard = React.memo(function HistoryCard({
           legend={socLegend} aboutTestID="vehicle-soc-history-about-toggle"
           about={(
             <>
-              <Caption>{SOC_ABOUT_LEAD}</Caption>
-              <Caption>{socAbout}</Caption>
+              <Caption testID="vehicle-soc-history-summary">{socSummary}</Caption>
+              <MoreText testID="vehicle-soc-history-full-toggle" title="Full details" style={{ marginTop: space.xs }}>
+                <Caption>{SOC_ABOUT_LEAD}</Caption>
+                <Caption>{socAbout}</Caption>
+              </MoreText>
             </>
           )}
         >
@@ -192,7 +221,7 @@ export const HistoryCard = React.memo(function HistoryCard({
               testID="vehicle-soc-chart"
               data={socData} marks={socMarks} markers={markers}
               width={width} height={height}
-              color={t.chartSeries} unit="%" yMin={0} yMax={100} yTicks={yTicks}
+              color={t.chartSeries} unit="%" yMin={socFloor} yMax={100} yTicks={socTicks}
               gapS={3 * 3600}
               bands={socBands}
               xDomain={xDomain} windowStartS={socWindowStartS}
@@ -208,7 +237,14 @@ export const HistoryCard = React.memo(function HistoryCard({
           loadingText={LOADING_TEXT} failedText={FAILED_TEXT} onRetry={historyState === 'failed' ? onRetry : undefined}
           emptyText={provisionalHealth ? SOH_PROVISIONAL_EMPTY_TEXT : sohEmptyText(sohN)}
           legend={sohLegend} aboutTestID="vehicle-soh-history-about-toggle"
-          about={<Caption>{sohAbout}</Caption>}
+          about={sohSummary ? (
+            <>
+              <Caption testID="vehicle-soh-history-summary">{sohSummary}</Caption>
+              <MoreText testID="vehicle-soh-history-full-toggle" title="Full details" style={{ marginTop: space.xs }}>
+                <Caption>{sohAbout}</Caption>
+              </MoreText>
+            </>
+          ) : <Caption>{sohAbout}</Caption>}
         >
           {(width) => (
             <TrendChart

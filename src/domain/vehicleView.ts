@@ -350,6 +350,35 @@ export function coulombRows(a: {
  * Health (PRE-4 surface, SOH-6, SOH-8)
  * ------------------------------------------------------------------ */
 
+/**
+ * E54 (Luke, 2026-12-08: "include R0 normalized for R0 new ... for the %"): the health figure's own derivation, in
+ * one line - the measured resistance, what it is against a new battery's, and the formula that turns that into the %:
+ *   "Resistance 3.40 mΩ at 25 °C = 1.02 × new (3.33 mΩ, its first starts): 2 − 1.02 = 98 %"
+ * Health is clamp(2 − R25 / R_ref) (sohReference.sohFromRatio), so the line is the arithmetic the figure was made by,
+ * not a second estimate. A ratio under 1 reads "capped at 100 %", over 2 "0 %". Null with no headline ratio (no
+ * reference, no median), so a figure never shows a derivation it was not made from.
+ */
+export function healthDerivationText(soh: Pick<SohResult, 'resistance' | 'reference' | 'basis'> | null | undefined, ratedCca?: number | null): string | null {
+  if (!soh || !finite(soh.resistance) || !finite(soh.reference) || !(soh.resistance > 0) || !(soh.reference > 0)) return null;
+  if (soh.basis === 'insufficient-data') return null;
+  const rho = soh.resistance / soh.reference;
+  const r = rho.toFixed(2);
+  const from = soh.basis === 'baseline' ? 'its first rested starts'
+    : soh.basis === 'learned' ? 'its first starts'
+      : finite(ratedCca) && ratedCca > 0 ? `rule of thumb for its ${Math.round(ratedCca)} CCA rating` : 'rule of thumb for its rating';
+  const pct = Math.round(Math.max(0, Math.min(1, 2 - rho)) * 100);
+  const sum = rho <= 1 ? `under 1, so ${pct} % (capped)` : rho >= 2 ? `2 or more, so 0 %` : `2 − ${r} = ${pct} %`;
+  return `Resistance ${(soh.resistance * 1000).toFixed(2)} mΩ at 25 °C = ${r} × new (${(soh.reference * 1000).toFixed(2)} mΩ, ${from}): ${sum}`;
+}
+
+/**
+ * E54 (Luke: "Shouldn't this just be CA? Why is the range so large?"). It stays CCA: the figure is (12.6 − 7.2 V) ×
+ * d / R25, the cold-cranking test's own end voltage, so it is the label's quantity and is compared with the label's
+ * rating; CA (at 0 °C) would read about a fifth higher and match nothing on the battery. The width is the rule of
+ * thumb d (0.35-0.50, bands.impliedCcaRange), not the measurement.
+ */
+export const CCA_RANGE_WHY = 'Wide because resistance becomes CCA through a rule of thumb that varies by battery design; the resistance above is the measurement.';
+
 /** "cranks like 355–505 CCA": impliedCcaRange over the derate 0.35-0.50, rounded OUTWARD to 5 CCA. */
 export function ccaRangeText(r25Ohm: number | null | undefined): string | null {
   if (!finite(r25Ohm)) return null;
