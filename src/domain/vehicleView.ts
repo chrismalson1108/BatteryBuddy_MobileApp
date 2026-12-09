@@ -735,7 +735,7 @@ export function rinJumpCard(a: {
     return { state: 'none-reported', text: 'No sharp rise reported: the board\'s own health gate admitted a start since it restarted, and the start did not read more than 20% above this battery\'s baseline.' };
   }
   if (a.liveFlags == null) {
-    return { state: 'not-evaluated', text: 'Not evaluated on this screen: whether the board\'s own health gate has admitted a start since it restarted is read only while it is connected.' };
+    return { state: 'not-evaluated', text: 'Checked only while the monitor is connected.' };
   }
   // ⚠️ THE FLAG IS THE REASON ONLY UP TO 0.43. From 0.44.0 the board's gate admits a SAMPLES_LOST start (E13), so on a
   // board just updated, with no start since, naming the run would blame the flag for a check that has simply not run yet.

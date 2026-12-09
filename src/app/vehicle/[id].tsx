@@ -31,12 +31,11 @@ import { CAP_TEXT } from '../../domain/qualifier';
 import { terminalTrend } from '../../domain/terminalTrend';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { TIER_LABEL, tierColor } from '../../ui/QualifiedFigure';
-import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods, restVoltageMethods } from '../../domain/methods';
+import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods } from '../../domain/methods';
 import { currentRest, currentRestStop } from '../../domain/ocvFit';
 import { OCV_ROUGH_FROM_S, observedSettling, qualifiedReading, settlingSampleOf, type ReadingSource } from '../../domain/ocvQuality';
-import { projectionsForRests } from '../../domain/ocvProjection';
-import { clock, hoursText, latestBest, latestSettledBest, LOG_GAP_S, mainReading65, settlingLine, unsettledHint } from '../../domain/restReadings';
-import { ocvEma, restEma } from '../../domain/ocvEma';
+import { clock, hoursText, latestBest, latestSettledBest, LOG_GAP_S, settlingLine, unsettledHint } from '../../domain/restReadings';
+import { ocvEma } from '../../domain/ocvEma';
 import {
   batteryChartNote, batteryMarkers, batterySohInput, batterySpans, breakAtMarkers, clipSocHistory, inSpan, joinBoardPoints, joinSocHistory,
   rebootSpansFrom, resistanceAcrossBatteries, resistanceChartSeries, socAcrossBatteries, socAnchorsFrom, socHistoryForSpan,
@@ -108,9 +107,13 @@ const HISTORY_CRANK_LIMIT = 100_000;
  * 'temp-arrhenius' in tempMethods) for now - reverses the 2026-09-25 "show both" call now that the
  * measured case against Arrhenius (SOH-6, D14) is one-sided. The rows stay computed in methodsSoh.ts;
  * this is the only filter standing between them and the screen, so showing them again later is cheap.
+ * E58 (Chris, 2026-12-09: "remove that text jargon and the extra text that we don't need to see"): the three
+ * superseded rows go the same way - 'ocv-cdr-line' (socMethods, decision D1), 'r0-sae-endpoint' (sohMethods, D3) and
+ * 'soh-regression' (eolMethods, C29). Each was withheld on screen with a decision number as its reason; the rows
+ * stay computed and tested in methodsSoc.ts / methodsSoh.ts.
  */
-const HIDDEN_METHOD_IDS = new Set(['r0-endpoint-arrhenius', 'temp-arrhenius']);
-const hideArrhenius = (methods: ReturnType<typeof sohMethods>) => methods.filter((m) => !HIDDEN_METHOD_IDS.has(m.id));
+const HIDDEN_METHOD_IDS = new Set(['r0-endpoint-arrhenius', 'temp-arrhenius', 'ocv-cdr-line', 'r0-sae-endpoint', 'soh-regression']);
+const hideMethods = <M extends { id: string }>(methods: M[]): M[] => methods.filter((m) => !HIDDEN_METHOD_IDS.has(m.id));
 
 export default function VehicleScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -575,11 +578,6 @@ export default function VehicleScreen() {
     const x = r.hasLog ? settlingSampleOf(r) : null;
     return x ? [x] : [];
   })), [rests]);
-  // OCV-2: the 6-hour projection for each rest in hand, prequential, never crossing a trend boundary. It
-  // never headlines: it is a row of the two-ways panel only.
-  const projections = useMemo(() => {
-    try { return projectionsForRests(rests, { annotations, deviceId: summary?.device?.device_id ?? undefined }); } catch { return null; }
-  }, [rests, annotations, summary?.device?.device_id]);
   const newestRest = useMemo(() => latestBest(rests), [rests]);
   // ⚠️ THE HEADLINE AND THE CHARGE FALLBACK QUOTE A SETTLED READING (R2). In
   // the hours after a drive the newest rest is still settling - surface
@@ -587,20 +585,6 @@ export default function VehicleScreen() {
   // card leads with the last rest that settled and says the newer one is
   // still settling, rather than printing surface charge as the charge.
   const settledRest = useMemo(() => latestSettledBest(rests), [rests]);
-  // The shown rest's 65-minute reading beside its tracking average
-  // (ocvEma.ts), for the two-way panel under the card. Memoised for the same
-  // reason as the rests: it walks a day of samples.
-  const restTwoWays = useMemo(() => {
-    const r = (settledRest ?? newestRest)?.rest;
-    if (!r) return null;
-    const i = rests.indexOf(r);
-    // Calibrated only when the calibration predates every input of THIS rest, which can be a board reading
-    // days older than the log (B4.1 review round 2), never from the log's oldest row.
-    return {
-      r65: mainReading65(r), ema: restEma(r), proj: projections && i >= 0 ? projections[i] ?? null : null,
-      voltsCalibrated: restVoltsCalibrated({ voltsCalibrated: restCalOn, voltsCalibratedAtS: restCalAtS }, r),
-    };
-  }, [settledRest, newestRest, rests, projections, restCalOn, restCalAtS]);
 
   // All hooks must run even while the fleet is loading or being archived.
   // R3: the store's anchors when it has them - they add each refused crank's
@@ -1664,20 +1648,6 @@ export default function VehicleScreen() {
               ) : null}
             </Card>
 
-            {/* ⚠️ BESIDE THE CARD, NOT IN IT. The card's headline is the reading
-                that counts (restReadings.ts) and stays so; this sets the board's
-                frozen 65-minute number next to the tracking average of the same
-                rest, labelled, without picking one (ocvEma.ts). */}
-            {restTwoWays && (restTwoWays.r65?.volts != null || restTwoWays.ema) ? (
-              <MethodComparison
-                plain
-                title="Resting voltage, two ways"
-                methods={restVoltageMethods(restTwoWays.r65, restTwoWays.ema, restTwoWays.proj, { voltsCalibrated: restTwoWays.voltsCalibrated, chem: chemOk ? chem : null })}
-                hint={restTwoWays.ema
-                  ? `Same rest as above. The tracking average is as of ${clock(restTwoWays.ema.atS)}; the 65-minute reading never changes after it is taken. Tap a row for how each is worked out.`
-                  : 'Same rest as above. No tracking average: this phone holds no quiet logged readings for this rest.'}
-              />
-            ) : null}
             </>
             ) : null}
 
@@ -1849,7 +1819,7 @@ export default function VehicleScreen() {
             <MethodComparison
               plain
               title="State of charge"
-              methods={socMethods({
+              methods={hideMethods(socMethods({
                 // ⚠️ PROVENANCE, OR NOTHING (W1-069). telemetry.soc is already gated
                 // on the board's anchor (main.cpp writes est.socPct only when
                 // g_soc.anchored(), since before 0.22). The app-side fallback was
@@ -1897,12 +1867,12 @@ export default function VehicleScreen() {
                 liveTempC: isLive ? telemetry?.tempC ?? null : null,
                 liveTempValid: liveTempOk,
                 chemistry: chem,
-              })}
+              }))}
             />
             <MethodComparison
               plain
               title="State of health"
-              methods={hideArrhenius(sohMethods({
+              methods={hideMethods(sohMethods({
                 // SOH-14 / C4: the crank itself (marked: frozen, data quality), so every row reads the app's own
                 // dV/|I| on the CDR curve and a refused temperature voids the normalised rows; the board's r_int
                 // gets its own row. The deprecated normalised inputs are not passed.
@@ -1958,7 +1928,7 @@ export default function VehicleScreen() {
               <MethodComparison
                 plain
                 title="Temperature normalisation"
-                methods={hideArrhenius(tempMethods({
+                methods={hideMethods(tempMethods({
                   r0Raw: lastMeasurableCrank.rInt,
                   // A stuck sensor is no temperature (frozenTemp.ts), and neither is one under a temperature-purpose
                   // annotation (TEMP_INVALID, ...; sohMethods voids its rows the same way): no correction from it.
@@ -2002,12 +1972,12 @@ export default function VehicleScreen() {
             <MethodComparison
               plain
               title="End of life"
-              methods={eolMethods({
+              methods={hideMethods(eolMethods({
                 // SOH-11 / C4: the wear trend fleetHealth fitted; its qualifier decides whether months are shown.
                 wear: summary.wear ?? null,
                 ratedCca: battery?.rated_cca ?? null,
                 baselineResistance: battery?.baseline_resistance ?? null,
-              })}
+              }))}
             />
             </>
             ) : null}

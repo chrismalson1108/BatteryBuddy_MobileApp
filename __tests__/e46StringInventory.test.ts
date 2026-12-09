@@ -477,6 +477,20 @@ const GONE: readonly Gone[] = [
   // a charge past the Rough bar has no words under its number on the vehicle screen (My Vehicles never printed them).
   // What stays in their place is the range beside the number (E40), checked here in every scene they went from.
   { was: /^(Well charged|Partly charged|Low - drive or charge it soon) \(wide range\)$/, why: 'E56 (no wide-range wording)', now: /^\d+–\d+% · / },
+  // E58 (OPEN_WORK.md, Chris 2026-12-09: "remove that text jargon and the extra text that we don't need to see", after
+  // Luke's "Why is this here again? I thought we use the offset no matter what"): the "Resting voltage, two ways" panel
+  // on the vehicle and rest screens - the board's uncorrected 65-minute reading beside the EMA tracking average and the
+  // EMA-slope projection. Nothing replaces it: the resting-voltage card above it (the reading that counts, unchanged)
+  // and, on the rest screen, the 65-minute reading's own row and workings (with how far it reads high) stay.
+  { was: /^(Resting voltage, two ways|Board's 65-minute prediction · Rough|12\.618 V|Tracking average, 10-min EMA \(a reading, not a forecast\)( · still settling · Estimated)?|Projected 12-hour voltage \(EMA slope at 6 h\)|Not shown: (the engine stop was not seen in the log|not yet 6 h since the engine stopped|A smoothed reading of the terminal, not a prediction - it follows the car's own parked draw and the engine bay cooling as well as the battery settling)\.|Same rest as above\. No tracking average: this phone holds no quiet logged readings for this rest\.|The tracking average is as of .*\. Tap a row for how each is worked out\.)$/,
+    why: 'E58 (the two-ways panel)', now: null },
+  // E58, the same ask: the three superseded rows of "How this is calculated", each withheld with a decision number as
+  // its reason. Still computed and tested (methodsSoc.ts, methodsSoh.ts); hidden as the Arrhenius rows are.
+  { was: /^(CDR linear 11\.82–12\.80 V \(superseded\)|Health vs 5\.4\/CCA \(superseded reference\)|Health trend \(superseded\)|Not shown: superseded by decision D[13] .*)$/,
+    why: 'E58 (superseded methods)', now: null },
+  // E58, the same ask: the "To improve" list names no ledger row or decision number; what to do is unchanged.
+  { was: /^To improve: .*\(ledger row g\)\. A battery-case temperature probe \(D35\) or a two-temperature tempco measurement on one battery\.$/,
+    why: 'E58 (plain remedies)', now: /^To improve: .*Zero the current channel, then record two parks of 36 h or more\. A temperature probe on the battery case, or one battery measured at two temperatures\.$/ },
 ];
 
 /**
@@ -612,6 +626,7 @@ if (OUT) {
     expect(GONE.filter((g) => g.now == null).map((g) => g.why)).toEqual([
       'row 44 (above a password field)', 'row 55 (the header says "Add a monitor")',
       'E52 (the parked current cannot be measured)',
+      'E58 (the two-ways panel)', 'E58 (superseded methods)',
     ]);
   });
 

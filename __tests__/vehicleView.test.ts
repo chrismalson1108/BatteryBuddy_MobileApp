@@ -352,7 +352,10 @@ describe('SOH-3 Phase A: "No sharp rise" only when the board\'s own gate ran', (
       .toContain('(every start since #14 carries SAMPLES_LOST)');
   });
   it('not connected: not evaluated here; older firmware or no crank: no card', () => {
-    expect(rinJumpCard({ firmware: '0.31.0', rawFlags: 0x03, liveFlags: null, cranks: cranks(3, 99) })!.text).toMatch(/^Not evaluated on this screen/);
+    // RE-PINNED by E58 (Chris, 2026-12-09: "remove that text jargon"): the sentence that said what the board's health
+    // gate is and when it is read became one plain line. Same state ('not-evaluated'), same condition (not connected).
+    const nc = rinJumpCard({ firmware: '0.31.0', rawFlags: 0x03, liveFlags: null, cranks: cranks(3, 99) })!;
+    expect(nc).toEqual({ state: 'not-evaluated', text: 'Checked only while the monitor is connected.' });
     expect(rinJumpCard({ firmware: '0.30.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(3, 99) })).toBeNull();
     expect(rinJumpCard({ firmware: '0.31.0', rawFlags: 0x03, liveFlags: 0, cranks: [] })).toBeNull();
   });

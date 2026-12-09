@@ -208,3 +208,26 @@ const B15_RATCHET_IDS = [
   'bands.capacityFactorKnotsTempC', 'bands.settlingOwnFactor', 'bands.settlingHorizonH',
   'bands.restCapH.under12', 'bands.restCapH.under24',
 ];
+
+/**
+ * E58 (OPEN_WORK.md, Chris 2026-12-09: "remove that text jargon"): a remedy is printed under "To improve" on the
+ * vehicle screen, so it names what to do, never a ledger row, a decision or a procedure number. The board commands
+ * (`cal volts`, `zero`, ...) stay: they are what is typed in Developer Mode.
+ */
+describe('E58: remedies carry no internal reference', () => {
+  const { PROVENANCE: P } = require('../src/domain/provenance');
+  const { CAP_TEXT: C } = require('../src/domain/qualifier');
+  const INTERNAL = /ledger row|\bdecision\b|\bprocedure\b|\b[PDC]\d{1,2}\b/;
+  const remedies: [string, string][] = [
+    ...Object.entries(P as Record<string, { remedy?: string }>).filter(([, e]) => e.remedy).map(([id, e]) => [`provenance ${id}`, e.remedy!] as [string, string]),
+    ...Object.entries(C as Record<string, { remedy: string }>).map(([id, e]) => [`cap ${id}`, e.remedy] as [string, string]),
+  ];
+  it('every one, provenance and cap alike', () => {
+    expect(remedies.length).toBeGreaterThan(30);
+    expect(remedies.filter(([, r]) => INTERNAL.test(r))).toEqual([]);
+  });
+  it('the two that were on the Camry\'s screen read plainly', () => {
+    expect((P as any)['relax-beyond-12h'].remedy).toBe('Zero the current channel, then record two parks of 36 h or more.');
+    expect((P as any)['ocv-tempco'].remedy).toBe('A temperature probe on the battery case, or one battery measured at two temperatures.');
+  });
+});
