@@ -19,6 +19,18 @@ section Z for the current state.
 
 ---
 
+## E54. Asked for by Chris, 2026-12-08 (evening): act on Luke's pre-expo review of the app, then publish everything. IN PROGRESS
+
+"Can you look at all the things that Luke said, and you don't have to do every single one, but look at it and see if it's what needs to be changed, what should we do, what shouldn't we do, and go ahead and make the respective changes. Once you're done, go ahead and push everything live to the mobile app."
+
+Luke's review (a text message to Chris, 2026-12-08, asked to go through the app before the expo):
+1. "The soc plot is hard to read since the known rested points cover the estimated values. We should also remove half of the plot because 50% below is not even on our plot."
+2. "There is an essays worth of text for each block for about this reading. 3 sentences summary max I think."
+3. "The soh says cranks like a 360-760CCA. Shouldn't this just be CA? Why is the range so large? Maybe include R0 normalized for R0 new for this displayed into as well for the %."
+4. "Overall it looks really good but we need to cut back on the text and focus more on the plots and derivations."
+
+The work: judge each point (do, change, or decline with the reason), build what is worth building, gate and check the screens, then publish one batch OTA with E52's #165 and #166, which were waiting for Chris's go.
+
 ## E53. Asked by Chris, 2026-12-08 (two screenshots of Camry "drives" with no start recorded): are they real drives? DIAGNOSED, NOTHING BUILT
 
 "What is up with these drives. They aren't real drives?"
