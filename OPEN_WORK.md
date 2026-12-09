@@ -19,7 +19,7 @@ section Z for the current state.
 
 ---
 
-## E54. Asked for by Chris, 2026-12-08 (evening): act on Luke's pre-expo review of the app, then publish everything. IN PROGRESS
+## E54. Asked for by Chris, 2026-12-08 (evening): act on Luke's pre-expo review of the app, then publish everything. SHIPPED in JS build 83 (#167, published 2026-12-09 03:52 UTC)
 
 "Can you look at all the things that Luke said, and you don't have to do every single one, but look at it and see if it's what needs to be changed, what should we do, what shouldn't we do, and go ahead and make the respective changes. Once you're done, go ahead and push everything live to the mobile app."
 
@@ -30,6 +30,14 @@ Luke's review (a text message to Chris, 2026-12-08, asked to go through the app 
 4. "Overall it looks really good but we need to cut back on the text and focus more on the plots and derivations."
 
 The work: judge each point (do, change, or decline with the reason), build what is worth building, gate and check the screens, then publish one batch OTA with E52's #165 and #166, which were waiting for Chris's go.
+
+What was decided and built (2026-12-08, branch `e54/luke-review`, shipped in JS build 83, #167):
+1. **Charge chart: both halves done.** The axis starts at 50 %. It goes lower, in steps of 10, only when something drawn (the line, its shading or a dot) is lower, so nothing is ever clipped. A resting-reading ring is now hollow and is drawn UNDER the estimate line: the ring used to be filled with the card colour and drawn last, so each dot cut a hole in the line exactly where the two are compared. With the floor at 50 the "Low below 50 %" zone is off the axis, which is right: nothing plotted is in it.
+2. **Shorter text, done as summary first, not by deleting caveats.** Each history chart's About opens with at most three sentences on how the chart is derived. The original text is unchanged one tap further, under "Full details". The never-zeroed (or forced-zero) current caveat stays in the charge summary itself, because it is the one thing about that line a reader must not miss. In "How sure is this?", Why this status and the resistance-jump check are behind their own toggle; the two figures and the charge-vs-health definition stay open. The resistance chart's note now opens with R = ΔV ÷ ΔI from simultaneous samples. Left as they were: the live card's "About this reading" (already one toggle holding the current-sensor caveats), the end-of-life and voltage notes (two or three sentences already), and the drive screens.
+3. **Kept CCA, declined CA, explained the width, built Luke's R/R_new line.** The figure is (12.6 − 7.2 V) × d ÷ R25: 7.2 V is the cold-cranking test's end voltage, and the figure is set beside the label's CCA rating. CA is rated at 0 °C and reads about a fifth higher, so it would match nothing on the battery. The width has two causes: the rule-of-thumb derate d (0.35-0.50, which varies by plate design) and the scatter between starts. On 733a the derate alone is ×1.43 of a ×1.96 range. The range now names the rating it is compared with, e.g. "(rated 640 CCA)". A size-group midpoint reads "size-group typical N CCA" and a product listing's rating reads "listed N CCA", because neither is the battery's own rating. One line under the range says why it is wide. The health block now shows the derivation, e.g. "Resistance 4.72 mΩ at 25 °C = 1.30 × new (3.63 mΩ, rule of thumb for its 625 CCA rating): 2 − 1.30 = 0.70, so health 70%". The arithmetic is done on the two decimals shown. The % at the end is the dial's own text, so a Rough figure, rounded to the nearest 5, matches the dial. The line is shown only beside a tiered figure the dial shows, never beside a withheld one, including E12's wide figure. Screen tests pin both cases.
+4. Covered by 1-3.
+
+Checks: the gate on the batch; the Simulator on Luke's Camry from the expo seed (before and after screenshots); an independent review. The review's blocking finding was that the line's own rounded % ("= 72 %") sat beside a Rough dial at 70%. It was fixed with its wording points, and the fix was reviewed again.
 
 ## E53. Asked by Chris, 2026-12-08 (two screenshots of Camry "drives" with no start recorded): are they real drives? DIAGNOSED, NOTHING BUILT
 
@@ -46,7 +54,7 @@ Proposed, not built:
 2. App: while the board's lifetime crank count is above what has been downloaded, the drive screen says the start has not been downloaded yet instead of "none recorded".
 3. Firmware: find why ListCranks stopped answering on cfae. One candidate, unconfirmed: serviceBulk (Ble.cpp) holds a new request while pumpBulk reports a transfer in flight, so a transfer that never ends would starve every later request. Before anyone reboots the board, read the Diagnostics "Cranks recorded" count and capture the board's log during a sync. A reboot will probably clear it and let the starts sync, but the evidence goes with it. If the fix is an OTA, cfae's flash dump (E44) comes first.
 
-## E52. Asked for by Chris, 2026-12-05 (while annotating the final report): the state of charge uses the resting-voltage prediction with the best in-car error; the idle current draw comes out; can low currents be read? BUILT, NOT PUBLISHED: #165 and #166 wait for Chris's go
+## E52. Asked for by Chris, 2026-12-05 (while annotating the final report): the state of charge uses the resting-voltage prediction with the best in-car error; the idle current draw comes out; can low currents be read? SHIPPED in JS build 83 (#167); the cloud parasitic_drain UPDATE waits until every phone has it
 
 "Reading and annotating the final report now. Could you possibly pick the resting voltage prediction method with the best error and have the soc guess utilize that? The idle current draw should also be removed since we cannot measure that effectively"
 
@@ -72,8 +80,10 @@ Decisions for Chris:
 - **The live and WiFi cards** (#166's last commit): keep it or drop it.
 - **Which rests the knots come from.** They are fitted on all 47 in-car rests, the old Camry battery's included. Fitted on the two batteries in use now only, they would be 101 / 94 / 87 / 74 / 66 / 60 / 44 / 38 / 27 / 20 / 13 / 7 / 0 mV (up to 8 mV smaller). Keep the 47, or switch.
 
+Shipped 2026-12-08 in JS build 83 (#167), on Chris's "push everything live" (E54). The two open choices went out at their defaults: #166's live and WiFi cards commit is kept, and the knots are the 47-rest fit. Either can change in a later build. Still waiting: the cloud parasitic_drain UPDATE, after every phone has build 83, with Chris's approval.
+
 Not done:
-- No screen was opened on a phone or simulator.
+- Not opened on a phone. The JS build 83 Release bundle was opened on the Simulator (vehicle, Drives, Alerts, Settings) on 2026-12-08.
 - The six replay ranges that missed the truth, all read under a 0.5-1.0 A parked load, miss as on main. A 0.5 A gate on the voltage tier fixed them but lost the low-charge alerts such a draining load raises, so it was dropped.
 - CLAUDE.md's "worst-case offset ... ±200 mA" is the 25 °C maximum; over temperature it is ±3 A. Left for Chris.
 - The corners where the correction is withheld though it could apply (all fail-safe: the pre-E52 figure is shown), and the pre-0.34 logs that cannot see a wake shorter than 60 s, are listed in #165 under Not done.
