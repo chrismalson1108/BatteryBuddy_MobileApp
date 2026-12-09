@@ -19,9 +19,15 @@ section Z for the current state.
 
 ---
 
-## E56. Asked for by Chris, 2026-12-09 (after E55): "Get rid of the wide range part. Get rid of it on the my vehicles screen too". IN PROGRESS
+## E56. Asked for by Chris, 2026-12-09 (after E55): "Get rid of the wide range part. Get rid of it on the my vehicles screen too". BUILT (#169, JS build 84); not published until Chris says go
 
 The status line under the vehicle's name (vehicle screen and My Vehicles card) read "State of charge has a wide range: 40-100% · last rest, 35 h ago · has been driven since" when the charge figure was withheld for width and shown with its range (E40). The ask: that wide-range wording goes from the status line on both screens.
+
+Built (#169):
+- Status R16: a wide charge adds no line; the headline stands alone ("Battery health looks good"). R7a ("Charge may be low") keeps the figure's age, not its range.
+- The vehicle screen's dial printed "Well charged (wide range)" under a wide figure; it now prints no words there, as My Vehicles always did.
+- Kept on purpose: the number's range beside it on both screens, and Withheld in Details. Without the range a figure that failed the Rough bar would read as a bare number (E12/E40).
+- Verified on the Camry's production rows replayed through the real sync, main against the branch: both screens' status reads "Battery health looks good"; the figure and its range are unchanged.
 
 ## E55. Asked by Chris, 2026-12-09 (a screenshot of the Camry's status: "State of charge has a wide range: 40-100% · last rest, 35 h ago · has been driven since"). DIAGNOSED; the fix waits on Chris
 
