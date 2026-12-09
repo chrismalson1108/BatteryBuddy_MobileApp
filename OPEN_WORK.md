@@ -19,6 +19,13 @@ section Z for the current state.
 
 ---
 
+## E57. Forwarded by Chris from Luke, 2026-12-09 (evening): "the syncing is not working"; "Could you do all of the text reduction as well please"; a screenshot of "Resting voltage, two ways" - "Why is this here again? I thought we use the offset no matter what"; "Parked current too". DIAGNOSED; waiting on Chris
+
+- **Luke's phone was on JS 82.** The phone events on the account came from two builds all day, 82 and 83, both on runtime 1bacf11d. The phone holding the Camry's connection reported 82 until 23:10 UTC, then the same connection was taken over by a JS 83 launch ("iOS relaunched the app for the monitor"). So the text reduction (E54) and the removal of the parked current (E52), both in 83, were not on his phone when he looked. 82 and 83 share a runtime, so it needed only a cold launch.
+- **Syncing: samples sync, starts do not.** It is E53: the board's crank list has timed out before its first frame on every sync since 2026-12-07, still on JS 83 at 23:12 UTC. Board side. A restart of the board will probably clear it (Diagnostics > Reboot device); E53's note on capturing evidence first stands.
+- **"Resting voltage, two ways" is still in JS 83.** It predates E52 and leads with the board's 65-minute reading, which E52 found reads high in a car, beside the EMA tracking average and the EMA-slope projection. It never shows the settling-corrected value (E52's "offset"). On Luke's rest: the 65-minute reading rebuilt from the log was 12.643 V, the battery read 12.558 V at 14 h, and the offset method at 65 min gives about 12.54 V. Separately, the charge figure applies the offset only to readings it takes from the log with the engine stop seen; a board 65-minute reading is used uncorrected (E52 review round 4: treated as already a 12-hour estimate), which is why the Camry's fallback in E55 was 40-100 %. "The offset no matter what" would mean correcting those too, which needs a backtest like E52's.
+- **The wide-range wording** is E56 (#169); its cause on the Camry is E55.
+
 ## E56. Asked for by Chris, 2026-12-09 (after E55): "Get rid of the wide range part. Get rid of it on the my vehicles screen too". BUILT (#169, JS build 84); not published until Chris says go
 
 The status line under the vehicle's name (vehicle screen and My Vehicles card) read "State of charge has a wide range: 40-100% · last rest, 35 h ago · has been driven since" when the charge figure was withheld for width and shown with its range (E40). The ask: that wide-range wording goes from the status line on both screens.
