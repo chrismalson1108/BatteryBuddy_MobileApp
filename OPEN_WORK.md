@@ -19,6 +19,10 @@ section Z for the current state.
 
 ---
 
+## E58. Asked for by Chris, 2026-12-09 (late evening, after E57): "Can you fix all the issues and remove that text jargon and the extra text that we don't need to see? Once everything's done, go ahead and publish everything." IN PROGRESS
+
+His go for E55's data fix and E56, and a new ask: cut the jargon and the extra text on the vehicle screen. Rule kept: anything that qualifies a number stays (its range, its confidence word, why it is withheld). Internal references, superseded methods, method-comparison panels and duplicated prose go.
+
 ## E57. Forwarded by Chris from Luke, 2026-12-09 (evening): "the syncing is not working"; "Could you do all of the text reduction as well please"; a screenshot of "Resting voltage, two ways" - "Why is this here again? I thought we use the offset no matter what"; "Parked current too". DIAGNOSED; waiting on Chris
 
 - **Luke's phone was on JS 82.** The phone events on the account came from two builds all day, 82 and 83, both on runtime 1bacf11d. The phone holding the Camry's connection reported 82 until 23:10 UTC, then the same connection was taken over by a JS 83 launch ("iOS relaunched the app for the monitor"). So the text reduction (E54) and the removal of the parked current (E52), both in 83, were not on his phone when he looked. 82 and 83 share a runtime, so it needed only a cold launch.
@@ -36,15 +40,15 @@ Built (#169):
 - Kept on purpose: the number's range beside it on both screens, and Withheld in Details. Without the range a figure that failed the Rough bar would read as a bare number (E12/E40).
 - Verified on the Camry's production rows replayed through the real sync, main against the branch: both screens' status reads "Battery health looks good"; the figure and its range are unchanged.
 
-## E55. Asked by Chris, 2026-12-09 (a screenshot of the Camry's status: "State of charge has a wide range: 40-100% · last rest, 35 h ago · has been driven since"). DIAGNOSED; the fix waits on Chris
+## E55. Asked by Chris, 2026-12-09 (a screenshot of the Camry's status: "State of charge has a wide range: 40-100% · last rest, 35 h ago · has been driven since"). DATA FIXED 2026-12-09 23:41 UTC (Chris's go, E58); the detector and firmware items are open
 
 What the data says (board cfae, read-only; the vehicle screen replayed from production rows through the real sync on current main, in a scratch test that was not committed):
 - **One false data-quality flag threw away a 14-hour rest.** detectInterleave v5 wrote an INTERLEAVED row over a single sample, mid-rest on 2026-12-09: one minute-row 17 mV below the rows either side of it, on the board's own 60 s cadence, with no extra row. The spike pass read it as a second stream's row because its temperature was 0.06 °C outside rule 4's same-stream tolerance (SPIKE_PASS_SAME_STREAM_TEMP_C = 0.13 °C). The board's temperature moved 0.2-0.3 °C minute to minute in the same stretch. INTERLEAVED excludes resting voltage, so the whole rest (14.3 h, settled) gave no number: "A newer rest, 6 h ago, gives no number: it is inside a data-quality window that excludes resting voltage (interleaved log streams)."
 - **So the status quoted the rest before it, which is wide.** E40 then quotes the newest older reading, the board's 65-minute prediction from 2026-12-08, withheld for width and shown with its range (40-100 %). It is that wide because firmware 0.46.0 restarts its rest clock at every short parked wake: the board called it 65 minutes rested when the engine had been off about 6 hours. The Camry wakes briefly every 1.5-2.5 h while parked (0.5-0.8 A for about a minute). 0.47.0's quiet clock (E45) pauses instead of restarting; cfae is still on 0.46.0 and its next OTA waits on the flash dump (E44).
 - **Replayed with that one row retracted**, the screen reads "Battery looks healthy · Well charged · last rest, 6 h ago · has been driven since", 90 % (Rough, 69-100 %, "only one observation"). Nothing else changes.
 
-Proposed, not done:
-1. Data (needs Chris's approval of the SQL): retract that one row by hand in the cloud, as the false v1/v4 rows were (E31, E40, E44): set retracted_at and a note saying why. No delete.
+Proposed:
+1. DONE 2026-12-09 23:41 UTC on Chris's go: that one row retracted by hand in the cloud, as the false v1/v4 rows were (E31, E40, E44): retracted_at set and a note saying why (detectInterleave v5 false positive; E55). No delete. Read back after: retracted. Phones drop it at their next annotation pull.
 2. App: rule 4's temperature tolerance is tighter than this board's temperature noise. Widening it loosens a guard, so it needs what v5 had: every board's full history re-run, and every row that changes listed and checked by hand. Separately, whether one flagged row should cost a rest whose reading is built from rows far from it.
 3. Firmware: 0.47.0 on cfae (after the E44 dump) stops the 65-minute readings being timed from a wake.
 
