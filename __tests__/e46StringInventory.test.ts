@@ -473,6 +473,10 @@ const GONE: readonly Gone[] = [
   { was: "Each point is one start that passes the health checks, normalised to 25 °C. Filled points follow 8 h or more of rest. The line breaks where the monitor's crank capture changed.",
     why: 'E54 (the derivation of R first)', now: /^Each point is one start's internal resistance, R = ΔV ÷ ΔI from simultaneously sampled voltage and current, normalised to 25 °C; only starts that pass the health checks are shown\. Filled points follow 8 h or more of rest\./ },
   { was: /^cranks like \d+–\d+ CCA$/, why: 'E54 (the rating beside the CCA range)', now: /^cranks like \d+–\d+ CCA \(rated \d+ CCA\)/ },
+  // E56 (OPEN_WORK.md, Chris 2026-12-09: "Get rid of the wide range part. Get rid of it on the my vehicles screen too"):
+  // a charge past the Rough bar has no words under its number on the vehicle screen (My Vehicles never printed them).
+  // What stays in their place is the range beside the number (E40), checked here in every scene they went from.
+  { was: /^(Well charged|Partly charged|Low - drive or charge it soon) \(wide range\)$/, why: 'E56 (no wide-range wording)', now: /^\d+–\d+% · / },
 ];
 
 /**

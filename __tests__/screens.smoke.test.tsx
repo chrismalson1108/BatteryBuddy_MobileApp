@@ -212,7 +212,11 @@ describe('vehicle/[id]', () => {
     expect(text).toContain('Shown only with its range: the range is wider than the Rough bar');
     // E46 P1a (spec A.8.2 "Under State of charge: chargeWords, then the age hint. Plain words first"): the plain words
     // now sit between the number and its range; the range is still beside the number at Glance (E40).
-    expect(text.replace(/\s+/g, ' ')).toMatch(/State of charge \d+% (Well charged|Partly charged|Low - drive or charge it soon) \(wide range\) \d+–\d+% · estimate, reads high · engine-off time unknown \(taken as 65 min\)/);
+    // RE-PINNED (OPEN_WORK E56, Chris 2026-12-09: "Get rid of the wide range part"): the words "<words> (wide range)"
+    // sat between the number and its range. A wide figure has no words now (My Vehicles never printed them), and the
+    // status line no longer says "State of charge has a wide range". The range is still beside the number (E40).
+    expect(text.replace(/\s+/g, ' ')).toMatch(/State of charge \d+% \d+–\d+% · estimate, reads high · engine-off time unknown \(taken as 65 min\)/);
+    expect(text).not.toMatch(/wide range/i);
   });
 
   it('B3.2 review: the methods panel\'s phone row is the SOC-7 count, never the legacy fields (alerts only, D51)', async () => {
@@ -1023,7 +1027,10 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     // withheld for width alone. E40 shows that number with its range beside it (E12's rule); the tier, the reason and
     // "To improve" stay. The '—' with "No number:" is pinned on a figure that has no number, in the next test.
     // E46 P1a (spec A.8.2: plain words first, then the age hint with E40's range).
-    expect(flat).toMatch(/State of charge \d+% [A-Z][^·%]* \(wide range\) \d+–\d+% · estimate, reads high/);
+    // RE-PINNED (OPEN_WORK E56): no "<words> (wide range)" between the number and its range, and no wide-range
+    // wording anywhere on the screen; the range is still beside the number.
+    expect(flat).toMatch(/State of charge \d+% \d+–\d+% · estimate, reads high/);
+    expect(flat).not.toMatch(/wide range/i);
     expect(flat).toContain('Withheld');
     expect(flat).toContain('Shown only with its range: the range is wider than the Rough bar.');
     expect(flat).not.toContain('No number: the range is wider than the Rough bar.');

@@ -76,6 +76,11 @@ export interface BatteryStatusInput {
   chargeFromRest: boolean;
   /** chargeClosedHint(cv, charge, !!movedBoard) */
   chargeAgeHint: string | null;
+  /**
+   * E56: for a figure past the Rough bar (chargeWide), its label without the range ("last rest, 35 h ago · has been
+   * driven since"); null otherwise. The status line never prints that range: the figure under it does (E12/E40).
+   */
+  chargeWideLabel?: string | null;
   /** lastUpdatedAt(summary, nowS) */
   updatedAtS: number | null;
   /** Vehicle screen only: rinJump?.state === 'rise'. */
@@ -257,8 +262,9 @@ function verdict(i: BatteryStatusInput, open: { critical: StatusAlert[]; warn: S
   }
 
   if (chargePct != null && chargePct < SOC_LOW_PCT) {
-    // A wide figure says "may"; a rest says when; only a firm, current figure says "is".
-    if (i.chargeWide) return v('R7a', 'watch', 'triangle', 'Charge may be low', hint);
+    // A wide figure says "may"; a rest says when; only a firm, current figure says "is". E56: "may" with the figure's
+    // age, never its range (the figure under the status line keeps the range beside its number).
+    if (i.chargeWide) return v('R7a', 'watch', 'triangle', 'Charge may be low', i.chargeWideLabel ?? null);
     if (i.chargeFromRest) return v('R7b', 'watch', 'triangle', 'Charge was low at the last rest', withHint('Drive or charge it soon', hint));
     return v('R7c', 'bad', 'triangle', 'Charge is low', withHint('Drive or charge it soon', hint));
   }
@@ -307,7 +313,10 @@ function verdict(i: BatteryStatusInput, open: { critical: StatusAlert[]; warn: S
     return v('R15', 'good', 'check', 'Battery health looks good', hint ? `Partly charged · ${hint}` : 'Partly charged. A longer drive helps.');
   }
   // R16: charge unknown or wide. A wide or unknown charge is never "Well charged".
-  const r16 = i.chargeWide ? (hint ? `State of charge has a wide range: ${hint}` : 'State of charge has a wide range')
+  // ⚠️ E56 (Chris, 2026-12-09: "Get rid of the wide range part. Get rid of it on the my vehicles screen too"): a wide
+  // charge adds no line here. It read "State of charge has a wide range: 40–100% · last rest, 35 h ago · ..." on both
+  // screens; the figure under the status line already prints that number with its range beside it.
+  const r16 = i.chargeWide ? null
     : hint === 'no reading yet' ? 'No charge reading yet'
       : hint === 'withheld' ? 'State of charge: no number yet'
         : null;

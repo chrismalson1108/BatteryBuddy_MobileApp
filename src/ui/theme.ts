@@ -301,15 +301,15 @@ export function healthFigureColor(t: Theme, value01: number | null | undefined):
 /**
  * The one plain-English line under the charge gauge (Chris, 2026-11-05: "easy to read for customers that know
  * nothing about batteries"). ⚠️ THE SAME LINES AS chargeColor, so the words and the colour never disagree. No
- * number, no line: a dash on the dial is explained by the captions already under it. `wide` (E40: a number past the
- * Rough bar, shown with its range) says so, as healthFigureWords' `early` does, so the line never reads firmer than
- * the figure it describes.
+ * number, no line: a dash on the dial is explained by the captions already under it.
+ * ⚠️ NOT FOR A NUMBER PAST THE ROUGH BAR (E40's wide figure, shown with its range): the callers print no words for it,
+ * so the line never reads firmer than the figure. It used to add " (wide range)"; E56 (Chris, 2026-12-09) took that
+ * wording off the screens, so both screens now do what My Vehicles always did.
  */
-export function chargeWords(value01: number | null | undefined, wide = false): string | null {
+export function chargeWords(value01: number | null | undefined): string | null {
   if (value01 == null || !Number.isFinite(value01)) return null;
   const pct = value01 * 100;
-  const words = pct < SOC_LOW_PCT ? 'Low - drive or charge it soon' : pct < SOC_GOOD_FROM_PCT ? 'Partly charged' : 'Well charged';
-  return wide ? `${words} (wide range)` : words;
+  return pct < SOC_LOW_PCT ? 'Low - drive or charge it soon' : pct < SOC_GOOD_FROM_PCT ? 'Partly charged' : 'Well charged';
 }
 
 /**

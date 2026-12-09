@@ -906,7 +906,9 @@ export default function VehicleScreen() {
   // E35/E40: the line under the number, as My Vehicles prints it (a figure past the Rough bar with its range beside it).
   const chargeHint = chargeClosedHint(cgv, charge, !!movedBoard);
   const chargeShown01 = shownFraction(plainFigure(cgv.label), cgv.value01);
-  const chargeWordsText = chargeWords(chargeShown01, !!wideFigureRange(cgv));
+  // E56: no words under a number past the Rough bar (it read "Well charged (wide range)"); as on My Vehicles, the
+  // range under the number says what it is, and "Well charged" alone would read firmer than the figure.
+  const chargeWordsText = wideFigureRange(cgv) ? null : chargeWords(chargeShown01);
   // Why a shown charge figure has its tier (plan B4.1's q.reason, in Details since 2026-11-04), unless the detail says it.
   const chargeReason = tierReasonLine(cgv, [chargeDetailText, charge.label]);
   // B3.1 hand-off: the current rest's points judged by the same temperature verdict as the rests above,
