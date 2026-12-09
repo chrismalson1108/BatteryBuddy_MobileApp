@@ -1115,8 +1115,9 @@ export function socHistorySummary(h: SocHistory, zeroed: number | boolean | null
     + 'the dot is the better guide.');
   const caveat = socSummaryCaveat(h, zeroed);
   // E54 review 4c: a zeroed board's drift caveat (the zero cannot be credited at every temperature) is the caption's,
-  // always, so it outranks the shading sentence here.
-  const drift = h.caveats?.driftCaveat ?? null;
+  // always, so it outranks the shading sentence here - its first sentence only (zeroDriftCaveat is two: the drift, then
+  // what it does to amps and amp-hours, which Full details keeps), so the summary stays at three.
+  const drift = h.caveats?.driftCaveat?.split(/(?<=\.)\s+(?=[A-Z])/)[0] ?? null;
   if (caveat) s.push(caveat);
   else if (drift) s.push(drift);
   else if (h.counted.some((p) => p.lo != null)) s.push('The shading is how far the count may be off since it was last re-anchored.');

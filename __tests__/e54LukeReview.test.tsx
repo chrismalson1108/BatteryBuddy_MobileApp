@@ -105,10 +105,15 @@ describe('the history charts open with three sentences at most (Luke 2)', () => 
     expect(zeroed).toContain('The shading is how far the count may be off');
     expect(sentences(zeroed).length).toBeLessThanOrEqual(3);
     // E54 review 4c: a zeroed board's drift caveat is the caption's always, so it outranks the shading sentence.
-    const drift = 'The zero cannot be credited at every temperature.';
+    // zeroDriftCaveat's shape: two sentences, the drift and then what it does to amps and amp-hours. Only the first is
+    // the summary's (the re-review: a real one made the summary four sentences); Full details keeps both.
+    const head = 'Zeroed at 20 °C; the current channel drifts about 12 mA per °C away from it until the temperature coefficient is set.';
+    const drift = `${head} Amps and amp-hours are within ± 0.3 A at 35 °C.`;
     const withDrift = socHistorySummary({ ...base, caveats: { zeroedNow: true, currentCaveat: null, driftCaveat: drift } }, true);
-    expect(withDrift).toContain(drift);
+    expect(withDrift).toContain(head);
+    expect(withDrift).not.toContain('Amps and amp-hours are within');
     expect(withDrift).not.toContain('The shading is');
+    expect(sentences(withDrift)).toHaveLength(3);
   });
 
   it('charge with no running count says so, in two sentences', () => {

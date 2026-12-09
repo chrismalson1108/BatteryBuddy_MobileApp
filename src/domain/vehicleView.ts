@@ -360,6 +360,8 @@ export function ratingWords(ratedCca: number | null | undefined, source: CcaSour
   const n = Math.round(ratedCca);
   if (source === 'catalog-midpoint') return { short: `size-group typical ${n} CCA`, long: `${n} CCA, its size group's typical rating` };
   if (source === 'barcode-title') return { short: `listed ${n} CCA`, long: `${n} CCA, the rating in its product listing` };
+  // A source NOT RECORDED (every battery set up before schema v22) is called the rating, as the Battery and monitor card
+  // ("Rated cold cranking amps") and the health band (bands.sohTerms widens only for the two sources above) treat it.
   return { short: `rated ${n} CCA`, long: `its ${n} CCA rating` };
 }
 
