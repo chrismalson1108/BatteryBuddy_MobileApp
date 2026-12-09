@@ -2487,7 +2487,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null, expec
     // E47: a stop this phone heard and saw hold for 30 s is the board's engine off, written for every phone and for the
     // drive's end (lib/engineEvents.ts). Here, not in the route recorder: a phone without location access records no
     // route but hears the stop all the same.
-    const heldStop = noteLiveEngine(info.deviceId, Math.floor(now / 1000), elapsedS, t.flags, t.volts);
+    const heldStop = noteLiveEngine(info.deviceId, Math.floor(now / 1000), elapsedS, t.flags, t.volts, t.amps);
     if (heldStop) logEvent({ ...engineOffHeardEvent(heldStop), deviceId: info.deviceId });
     // E45 (review B1): a non-quiet frame on this link (|I| >= 0.5 A, the engine, charging, or no current reading)
     // ends the board park clock's say for the parasitic point rule until the next link (alertInputs.pointRuleQuietS).

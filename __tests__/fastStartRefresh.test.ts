@@ -50,6 +50,15 @@
  * Falcon's summaries and every other field of 733a's are byte-identical.
  * Both re-writes above were merged on batch/js-build-82 and the golden regenerated there: checked field by field
  * against origin/main's file, 733a's summaries differ ONLY in those two ways and the Falcon's are byte-identical.
+ * Re-written again for OPEN_WORK.md E52 (Chris, 2026-12-05: the charge estimate uses the in-car resting-voltage
+ * predictor with the best error, the settling correction): checked field by field against the previous file, the ONLY
+ * changes are two added fields in all four summaries, the correction's clock: `chargeInputs.stop.earliestS` (733a
+ * 1792520631, its newest 13.2 V row; the Falcon null, none in its log) and `lastRest.sinceEarliestStopS` (733a 61,878 s,
+ * the Falcon 54,032 s; both rests read after 12 h, so neither is corrected). With those two keys removed every summary
+ * is byte-identical. No figure moved. Then, for E52's third review (a parked reading is corrected only after 10 minutes
+ * without a load), one more added field in all four, `chargeInputs.stop.quietSinceS`, where the run of quiet rows that
+ * ends at the log's newest row begins (733a null, its newest row not quiet; the Falcon 1790915807). With it removed
+ * every summary is byte-identical to the previous file. No figure moved.
  *
  * ⚠️ LABELS. These are IN-SAMPLE REGRESSION PINS: "the same inputs give the same outputs as before". They
  * say nothing about accuracy. The fixtures are loaded as test-utils/fixtureDb.ts approximates a phone's

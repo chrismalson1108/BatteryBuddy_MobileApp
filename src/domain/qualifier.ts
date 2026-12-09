@@ -49,6 +49,13 @@ export interface Term {
   hi: number;
   /** Terms in one group are correlated and sum linearly. */
   group?: string;
+  /**
+   * Added to its side's combined half-width AFTER the root-sum-square, never inside it, so no other term can shrink
+   * it. E52: the settling correction moves a figure's value down by the typical settling, and its high side carries
+   * the band back up by exactly that. Inside the RSS it came back short, and the top edge fell below the uncorrected
+   * one (review 2026-12-05). Ignores `group`.
+   */
+  addLinearly?: boolean;
   /** False while the term's magnitude is not yet established (it blocks Confirmed). */
   resolved: boolean;
 }
@@ -95,7 +102,7 @@ export interface Qualified {
    * regardless: this is a display-only escape hatch, not a looser tier.
    *
    * AND charge_pct, ONLY WHEN ITS PRODUCER ASKS (QualifyContext.showWide; OPEN_WORK E40, Chris 2026-11-11: "It
-   * should always be showing the latest SOC"): chargeFigure's two resting-voltage tiers (socCharge.ts voltsFigure).
+   * should always be showing the latest SOC"): chargeFigure's two resting-voltage tiers (socCharge.ts voltsFigureApplied).
    * The same rule, the same reason only; the counts and every other charge_pct figure never carry it.
    */
   wideRangeFigure?: { value: number; lo: number; hi: number } | null;
@@ -325,12 +332,19 @@ const contribution = (t: Term, side: 'lo' | 'hi') => {
 /**
  * Combine terms into half-widths {lo, hi}. Inside a group each side sums
  * linearly (bound as-is, sigma as 2 sigma); groups combine by RSS. With
- * linear = true everything sums linearly (the D1 fallback). A non-finite
+ * linear = true everything sums linearly (the D1 fallback). A term marked
+ * addLinearly is added to the RSS, never inside it (E52). A non-finite
  * term magnitude gives an infinite half-width, never a silently dropped one.
  */
 export function combine(terms: readonly Term[], linear = false): { lo: number; hi: number } {
   const groups = new Map<string, { lo: number; hi: number }>();
+  const added = { lo: 0, hi: 0 };
   terms.forEach((t, i) => {
+    if (t.addLinearly === true) {
+      added.lo += contribution(t, 'lo');
+      added.hi += contribution(t, 'hi');
+      return;
+    }
     const k = t.group != null ? `g:${t.group}` : `t:${i}`;
     const g = groups.get(k) ?? { lo: 0, hi: 0 };
     g.lo += contribution(t, 'lo');
@@ -338,10 +352,10 @@ export function combine(terms: readonly Term[], linear = false): { lo: number; h
     groups.set(k, g);
   });
   const vs = [...groups.values()];
-  if (linear) return { lo: vs.reduce((s, g) => s + g.lo, 0), hi: vs.reduce((s, g) => s + g.hi, 0) };
+  if (linear) return { lo: vs.reduce((s, g) => s + g.lo, 0) + added.lo, hi: vs.reduce((s, g) => s + g.hi, 0) + added.hi };
   return {
-    lo: Math.sqrt(vs.reduce((s, g) => s + g.lo * g.lo, 0)),
-    hi: Math.sqrt(vs.reduce((s, g) => s + g.hi * g.hi, 0)),
+    lo: Math.sqrt(vs.reduce((s, g) => s + g.lo * g.lo, 0)) + added.lo,
+    hi: Math.sqrt(vs.reduce((s, g) => s + g.hi * g.hi, 0)) + added.hi,
   };
 }
 

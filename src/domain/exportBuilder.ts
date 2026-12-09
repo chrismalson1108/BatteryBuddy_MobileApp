@@ -47,7 +47,7 @@ import { qualifiedReading, type ReadingSource } from './ocvQuality';
 import {
   PROJECTION_REFUSAL_TEXT, PROJECTION_SHOW_FORMULA_ON, projectionsForRests, qualifiedProjection, restV12,
 } from './ocvProjection';
-import { buildRests, isBoard12hRestedS, isPhoneSocMethod, preCrankRestReading, type RestLogRow } from './restReadings';
+import { buildRests, isBoard12hRestedS, isBoard65RestedS, isPhoneSocMethod, preCrankRestReading, type RestLogRow } from './restReadings';
 import { frozenRuns, ocvTempValid, type FrozenInterval } from './frozenTemp';
 import { restedStart, timeFaultsOf, type RestClass } from './restClass';
 import { captureRevFor, firmwareTimeline, type CaptureRevSource, type FirmwareSpan } from './firmwareTimeline';
@@ -1393,7 +1393,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         // upper limit), so it is matched by restReadings.isBoard12hRestedS - +-60 s of 43,200 for older or
         // unknown firmware, as before.
         const source: ReadingSource = isPhoneSocMethod(r.soc_method) ? 'phone'
-          : Math.abs(r.rested_s - 3900) <= 60 ? 'board-65'
+          : isBoard65RestedS(r.rested_s) ? 'board-65'
           : isBoard12hRestedS(r.rested_s, r.firmware) ? 'board-12h' : 'phone';
         const tValid = ctx.tempValidAt(r.epoch_s, r.temp_c);
         const b = ctx.batteryAt(r.epoch_s);
@@ -2330,7 +2330,16 @@ function readme(
     '                    (settling to 12 h at the shorter of the board\'s rested_s',
     '                    and the log\'s time since the engine stop, when the log',
     '                    holds that stop - beyond-12 h, tempco, the table, the gain);',
-    '                    rest_clock_s is the clock it used',
+    '                    rest_clock_s is the clock it used. Nothing is taken off',
+    '                    for settling: a board-65 row is the board\'s 65-minute',
+    '                    result, and any other row read before 12 h is the reading',
+    '                    as read, which reads high. The app\'s Charge figure takes',
+    '                    the typical settling still to come off a parked reading',
+    '                    after 10 minutes without a load that the log or the',
+    '                    phone saw, and off a reading the battery gave directly',
+    '                    (not a 65-minute result) in a rest whose engine stop the',
+    '                    log saw, timed from that stop and under 12 h after it',
+    '                    (E52); this column does not',
     '  source            ocv: board-65 (the board\'s 65-minute result, capped as a',
     '                    prediction), board-12h (rested_s within 60 s of 43200,',
     '                    or 43140 and up from firmware 0.47.0), or phone',

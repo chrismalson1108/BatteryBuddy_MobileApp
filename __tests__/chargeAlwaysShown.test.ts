@@ -205,6 +205,33 @@ describe('chargeAlertInputs (E40): the alerts never read the display-only number
     expect(evaluateAlerts(ctx(inputs)).map((a) => a.kind).filter(isSoc).length).toBe(1);
   });
 
+  test('E52: with the engine stop seen, the same reading moves down inside the same range - still withheld for width, still no alert', () => {
+    // The settling correction (OPEN_WORK E52) takes the typical settling still to come off the value, counted from the
+    // newest engine row (earliestS). It moves the number and the low edge only: the tier stays the uncorrected figure's
+    // (withheld for width) and the top edge is the uncorrected one exactly, so the alert pass reads what it read before E52.
+    const plain = lowReading(2 * H);
+    const seen = summary({
+      ...plain,
+      // E52 round 3: the log quiet since the row after the engine's (quietSinceS), so the correction may apply.
+      chargeInputs: {
+        stop: { stopS: NOW - 2 * H, asOfS: NOW - 600, earliestS: NOW - 2 * H, quietSinceS: NOW - 2 * H + 60 }, board: null, cal: { deviceId: BOARD },
+      } as never,
+    });
+    const a = shownChargeFigure(plain, NOW);
+    const b = shownChargeFigure(seen, NOW);
+    expect(a.label).toBe('estimate, reads high · 2h after engine off');
+    expect(b.label).toBe('estimate, corrected for settling · 2h after engine off');
+    expect(b.detail).toContain('Estimated from 12.10 V while parked, less 96 mV');
+    expect(b.q.tier).toBe('withheld');
+    expect(b.q.wideRangeFigure!.hi).toBe(a.q.wideRangeFigure!.hi);
+    expect(b.q.wideRangeFigure!.lo).toBeLessThanOrEqual(a.q.wideRangeFigure!.lo);
+    expect(b.q.wideRangeFigure!.value).toBeCloseTo(17.72, 1);
+    expect(a.q.wideRangeFigure!.value).toBeCloseTo(31.46, 1);
+    const inputs = chargeAlertInputs(seen, NOW);
+    expect(inputs.charge).toMatchObject({ tier: 'withheld', value: null, lo: null, hi: null });
+    expect(evaluateAlerts(ctx(inputs)).map((x) => x.kind).filter(isSoc)).toEqual([]);
+  });
+
   // A settled 12.10 V rest (about 30 %, Rough, under the 50 % line), 3 days old and NOT driven since (the log has a hole
   // after it, not a drive), behind a newer rest a ground test excludes.
   const lowPrior: NonNullable<ShownRest['prior']> = { epochS: NOW - 3 * DAY, volts: 12.1, tempC: 18.85, tempValid: true, restedS: 16 * H, drivenSince: false };

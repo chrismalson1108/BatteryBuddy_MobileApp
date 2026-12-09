@@ -25,7 +25,7 @@ import {
   COLD_CURVE, COUNTER_SKILL_DEMONSTRATED, CRANK_R_SIGMA, CURRENT_GAIN, EMA_LAG_V, HEALTH_TEMP_CURVE_FRACTION,
   MEDIAN_INTERVAL, OCV_TEMPCO_BOX, OFFSET_ADC_TYPICAL_K_OUTSIDE_FIT, OFFSET_BOX, OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C,
   LEARNED_REF_HIGH_MAX, OFFSET_UV, RESTART_R_BIAS, SELF_CURRENT_A,
-  SETTLING_KNOTS, SETTLING_MIN_H, SETTLING_RATE_MV_PER_H, SETTLING_UNKNOWN_STOP_MV, SOH_BOX, V_GAIN,
+  SETTLING_KNOTS, SETTLING_MIN_H, SETTLING_RATE_MV_PER_H, SETTLING_TYPICAL_KNOTS, SETTLING_UNKNOWN_STOP_MV, SOH_BOX, V_GAIN,
   inOffsetFit, type ProvenanceId,
 } from './provenance';
 import { isUncheckedSegment } from './firmwareTimeline';
@@ -124,6 +124,53 @@ export function settlingTerm(h: number | null | undefined, own?: OwnSettling): B
   return {
     terms: [term('settling-to-12h', 'Still settling: the voltage at 12 h is lower', settlingBoundV(h, own), 0, { group: 'relaxation' })],
     caps,
+  };
+}
+
+/**
+ * E52: the TYPICAL settling still to come, in volts, at h hours since the engine stopped: how much further a
+ * resting voltage usually falls by 12 h (SETTLING_TYPICAL_KNOTS, the median of 47 in-car rests, 25 °C space).
+ * The voltage tiers subtract it from the reading.
+ * - Linear between knots.
+ * - 0 at the 12 h horizon or later.
+ * - 0 when h is unknown: no correction without a stop time. The unknown-stop range already covers that case.
+ * - Below 65 min, the 65-minute knot. settlingTerm's cap withholds the figure there anyway.
+ * Never more than settlingBoundV(h) (pinned by e52SettlingCorrection.test.ts), so the corrected term's low
+ * side is never negative.
+ */
+export function settlingTypicalV(h: number | null | undefined): number {
+  if (!finite(h) || h >= SETTLING_HORIZON_H) return 0;
+  return interp(SETTLING_TYPICAL_KNOTS.hours, SETTLING_TYPICAL_KNOTS.mV, Math.max(h, SETTLING_MIN_H)) / 1000;
+}
+
+/**
+ * E52: the settling terms for a figure whose value has been lowered by `typV` volts, the typical settling the caller
+ * subtracted (socCharge.settlingCorrectionV). Two clocks:
+ * - `h` is the hours since the LATEST the engine can have stopped, for the bound (the wide side);
+ * - typV was taken at the hours since the EARLIEST it can have stopped (the small side).
+ * So typV <= settlingTypicalV(h) <= settlingBoundV(h).
+ * The terms:
+ *   - 'settling-to-12h' keeps the low side: bound - typV, in group relaxation with the beyond-12 h term, as before
+ *     (the voltage at 12 h may be that much lower still);
+ *   - 'settling-correction' carries the high side: typV (the voltage may fall less than is typical, down to not
+ *     falling at all). It is added LINEARLY (Term.addLinearly), outside the other groups' root-sum-square.
+ * ⚠️ THE INTERVAL IN VOLTS CONTAINS THE UNCORRECTED ONE (review 2026-12-05):
+ * - The top edge is the uncorrected one: (reading - typV) + typV + the other groups' RSS, equal in exact arithmetic.
+ *   Floating point differs by up to about 3e-13, so the figure takes the uncorrected top edge itself
+ *   (socCharge.voltsFigureApplied). In group relaxation, as first built, the RSS returned less than typV and the top
+ *   edge fell by up to 75 mV.
+ * - The low edge is the uncorrected one or lower (triangle inequality: sqrt((b - t)^2 + S^2) + t >= sqrt(b^2 + S^2)).
+ * Pinned in e52SettlingCorrection.test.ts.
+ * Same caps as settlingTerm(h). Call it only with a known h; for an unknown stop, use settlingTerm.
+ */
+export function settlingCorrectedTerm(h: number, typV: number, own?: OwnSettling): Band {
+  const t = finite(typV) && typV > 0 ? typV : 0;
+  return {
+    terms: [
+      term('settling-to-12h', 'Still settling: the voltage at 12 h may be lower still', Math.max(0, settlingBoundV(h, own) - t), 0, { group: 'relaxation' }),
+      term('settling-correction', 'Settling correction: the voltage may fall less than is typical', 0, t, { addLinearly: true }),
+    ],
+    caps: settlingTerm(h, own).caps,
   };
 }
 
