@@ -104,16 +104,7 @@ export function chargeHintWords(hint: string | null): string | null {
   }
 }
 
-/** The Parked current summary words for the existing pill label (A.8.2 table). The figure and its ± stay in the open card. */
-export function parkedWords(pill: 'Normal' | 'Elevated' | 'Too high' | 'Inconclusive' | 'Not judged'): string {
-  switch (pill) {
-    case 'Normal': return 'Normal while parked';
-    case 'Elevated': return 'Higher than usual while parked';
-    case 'Too high': return 'Too high: something may be draining the battery';
-    case 'Inconclusive': return 'Can\'t tell yet';
-    default: return 'Not judged';
-  }
-}
+/* E52: parkedWords (the Parked current row's summary words) went with the row - the parked current cannot be measured. */
 
 /* --------------------------------------------------------------- the inputs */
 

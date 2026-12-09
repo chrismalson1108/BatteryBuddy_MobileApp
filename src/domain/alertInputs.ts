@@ -10,6 +10,11 @@
  *  - parkedForAlert: parkedDraw over the latest RawState read's OPEN park
  *    (TEM-5), with the log rows from park.fromS - FROZEN_LOOK_S carrying
  *    their volts, so frozenRuns' engine rule applies (B3.4 hand-off).
+ *    ⚠️ E52 (2026-12-05): parkedForAlert, parkRowWindow, parkRowsIncremental
+ *    and pointRuleQuietS have NO CALLER in the app: parasitic_drain is retired
+ *    (the parked current cannot be measured; alertKinds.ts
+ *    RETIRED_ALERT_KINDS). They are kept, pure and tested, with the unused
+ *    parasitic.ts (PARK_READ_FRESH_S is ratchet-pinned).
  *  - openTempSensorFault: the open TEMP_FROZEN / TEMP_STUCK_REPORTED /
  *    TEMP_ABSENT annotation behind temp_sensor_fault (TEM-2), dated from the
  *    start of the contiguous fault run it ends.

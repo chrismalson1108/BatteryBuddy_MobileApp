@@ -583,7 +583,13 @@ describe('C1 acceptance 2: B2.3 synthetic batteries at 20-45 % true SoC - the ra
 
 /* ========================================================= parked draw */
 
-describe('TEM-5 / D52 / C14: parasitic_drain from the parked band OR today\'s point rule; Math.abs is gone', () => {
+/*
+ * E52 (Chris, 2026-12-05): parasitic_drain is retired. These were TEM-5 / D52 / C14's raise, body and hold tests
+ * for the parked band and the point rule; they now pin that neither raises it nor holds it open, on the same
+ * C14 grid and the same parked bands. parkedDraw itself is kept (unused by the app) and still tested in
+ * parasitic.test.ts; parkedForAlert below is its kept, unused alert-input helper.
+ */
+describe('E52: parasitic_drain is never raised from the parked band or the point rule, and never held open', () => {
   const zeroedAt30 = { deviceId: '441d644f733a', zeroed: true, zeroTempC: 30, shuntMicroOhm: 100 };
   /** A 10 h park of a working sensor (1 LSB steps around T), the accumulator at `drawA` out of the battery. */
   const parkAt = (drawA: number, T: number, net: boolean): ParkedDraw => {
@@ -594,57 +600,38 @@ describe('TEM-5 / D52 / C14: parasitic_drain from the parked band OR today\'s po
   // E45: "settled" is the park's own quiet (parkQuietS), no longer the legacy socState.restedSeconds (kept at 3600 so
   // the grid is otherwise unchanged).
   const point = (amps: number, T: number) => ({ telemetry: telem({ amps, tempC: T }), zeroed: true, socState: legacySoc({ restedSeconds: 3600 }), parkQuietS: 3600 });
-  /** Batch-1 head's rule, verbatim (alerts.ts @ 349b78c): zeroed, at rest, settled, not a sensor fault, |amps|. */
-  const batch1 = (amps: number): 'critical' | 'warn' | null => {
-    const drainA = Math.abs(amps);
-    return drainA > 0.15 ? 'critical' : drainA > 0.085 ? 'warn' : null;
-  };
-  const sevOf = (c: AlertContext) => evaluateAlerts(c).find((a) => a.kind === 'parasitic_drain')?.severity ?? null;
+  const sevOf = (c: AlertContext) => evaluateAlerts(c).find((a) => (a.kind as string) === 'parasitic_drain')?.severity ?? null;
 
-  test('C14 grid (zeroed at 30 °C, 100 µΩ): every lowered severity is a charging current (the sign fix); one raise', () => {
-    const lowered: string[] = [];
+  test('the C14 grid (zeroed at 30 °C, 100 µΩ; -400..+400 mA; 15-50 °C; net and rectified) raises nothing', () => {
     const raised: string[] = [];
-    const rank = (x: string | null) => (x === 'critical' ? 2 : x === 'warn' ? 1 : 0);
     for (let mA = -400; mA <= 400; mA += 5) {
       for (const T of [15, 20, 25, 30, 35, 40, 50]) {
         for (const net of [true, false]) {
           const a = mA / 1000;
-          const after = sevOf(ctx({ ...point(-a, T), parked: parkAt(a, T, net) }));
-          const before = batch1(-a);
-          if (rank(after) < rank(before)) lowered.push(`${mA}@${T}${net ? 'n' : 'r'}`);
-          if (rank(after) > rank(before)) raised.push(`${mA}@${T}${net ? 'n' : 'r'}:${before}->${after}`);
+          if (sevOf(ctx({ ...point(-a, T), parked: parkAt(a, T, net) })) != null) raised.push(`${mA}@${T}${net ? 'n' : 'r'}`);
         }
       }
     }
-    expect(lowered.length).toBe(882);
-    expect(lowered.every((x) => Number(x.split('@')[0]) < 0)).toBe(true);
-    expect(raised).toEqual(['150@30n:warn->critical']);
+    expect(raised).toEqual([]);
   });
-  test('+0.08 A (charging) never raises it, from the instant or the accumulator; an unzeroed board never raises it', () => {
+  test('a parked band \'high\' (it raised critical: "200 mA ± 62 mA averaged over the park") raises nothing', () => {
+    expect(parkAt(0.2, 31, true).band).toBe('high');
+    expect(sevOf(ctx({ parked: parkAt(0.2, 31, true) }))).toBeNull();
+    expect(sevOf(ctx({ parked: parkAt(0.12, 31, true) }))).toBeNull();
+  });
+  test('charging, unzeroed and sensor-fault readings raise nothing either (as before)', () => {
     expect(sevOf(ctx({ ...point(0.08, 25), parked: parkAt(-0.08, 25, true) }))).toBeNull();
     expect(sevOf(ctx({ ...point(0.3, 25) }))).toBeNull();
-    const unz = { ...zeroedAt30, zeroed: false };
-    const p = parkedDraw({ parkRestAs: -0.3 * 36000, parkRestSeconds: 36000, parkRestIsNet: true, cal: unz, park: { fromS: NOW - 36000, toS: NOW }, parkTempRows: [], annotations: [], ratedAh: 50 });
-    expect(sevOf(ctx({ telemetry: telem({ amps: -0.3 }), zeroed: false, socState: legacySoc({ restedSeconds: 3600 }), parked: p }))).toBeNull();
-  });
-  test('band bodies: the averaged figure with its band when the band raised it', () => {
-    const c = one(ctx({ parked: parkAt(0.2, 31, true) }), 'parasitic_drain')!;
-    expect(c.severity).toBe('critical');
-    expect(c.body).toMatch(/^200 mA ± 62 mA averaged over the park\. Normal is under 50 mA\./);
-  });
-  test('a sensor fault reading is not a drain (the point rule\'s !sensorFault is passed)', () => {
+    expect(sevOf(ctx({ telemetry: telem({ amps: -0.3 }), zeroed: false, socState: legacySoc({ restedSeconds: 3600 }) }))).toBeNull();
     expect(sevOf(ctx({ telemetry: telem({ amps: -40 }), zeroed: true, socState: legacySoc({ restedSeconds: 3600 }) }))).toBeNull();
   });
-  test('round-2 review (M7): a sensor-fault frame beside a parked band \'high\' raises no parasitic_drain', () => {
-    // The band alone raises critical; the same band beside a -50 A at-rest frame (a sensor fault) raises nothing.
-    expect(sevOf(ctx({ parked: parkAt(0.2, 31, true) }))).toBe('critical');
-    expect(sevOf(ctx({ telemetry: telem({ amps: -50 }), zeroed: true, socState: legacySoc({ restedSeconds: 3600 }), parked: parkAt(0.2, 31, true) }))).toBeNull();
-  });
-  test('an open parked band holds the alert open; the clear keeps |amps| (the strict direction)', () => {
-    const hold = ctx({ telemetry: telem({ amps: -0.01 }), parked: parkAt(0.2, 31, true) });
-    expect(shouldClear('parasitic_drain', hold)).toBe(false);
-    expect(shouldClear('parasitic_drain', ctx({ telemetry: telem({ amps: -0.01 }) }))).toBe(true);
-    expect(shouldClear('parasitic_drain', ctx({ telemetry: telem({ amps: 0.1 }) }))).toBe(false);
+  test('an open parasitic_drain is not held open by a parked band still at \'high\', nor by any reading', () => {
+    for (const c of [
+      ctx({ telemetry: telem({ amps: -0.01 }), parked: parkAt(0.2, 31, true) }),
+      ctx({ telemetry: telem({ amps: -0.3 }), zeroed: true, parkQuietS: 3600 }),
+      ctx({ telemetry: telem({ amps: 0.1 }) }),
+      ctx({ telemetry: null }),
+    ]) expect(kindsToKeepOpen(['parasitic_drain'], [], c)).toEqual([]);
   });
   test('parkedForAlert: only a fresh OPEN park; rows from park.fromS - FROZEN_LOOK_S with volts', () => {
     const read = { read_at: NOW, park_seconds: 36000, park_rest_as: -0.2 * 36000, park_rest_seconds: 36000, park_open: 1, park_rest_net: 1 };

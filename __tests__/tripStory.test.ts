@@ -4,12 +4,9 @@
  * of 2026-10-02; the rest are built so each rule is shown discriminating.
  */
 import { CHARGING_VOLTS, deriveTrips, MAX_GAP_S, type LogPoint, type Trip } from '../src/domain/trips';
-import { tripStory, START_FIX_WINDOW_S, PARKED_MAX_AGE_S, PARKED_NOT_MEASURED_TEXT, PARKED_NOT_READ_TEXT, type Fix } from '../src/domain/tripStory';
-import { parkReadFor, type ParkRead } from '../src/domain/parasitic';
+import { tripStory, START_FIX_WINDOW_S, PARKED_MAX_AGE_S, type Fix } from '../src/domain/tripStory';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadFixture } from '../test-support/backtest/load';
-import { harnessRows, restsOf } from '../test-support/backtest/rests';
 
 const FX = require('./fixtures/lukesmobile_2026-10-02_drive.json') as {
   log: [number, number, number][]; fixes: [number, number, number][]; cranks: [number, number][];
@@ -118,7 +115,7 @@ test('an engine-off reading days later is not this drive\'s rest', () => {
   expect(tripStory(tripOf(log), log, null, [], null, null).rest).toBeNull();
 });
 
-test('the rest: voltage at the stop and later, never the next drive; no parked draw from the log', () => {
+test('the rest: voltage at the stop and later, never the next drive; no parked draw (E52)', () => {
   const stop = T0 + 21 * 60;
   const rest = [
     ...parked(stop, 4, 12.9, -2.5),                          // accessories winding down
@@ -130,147 +127,34 @@ test('the rest: voltage at the stop and later, never the next drive; no parked d
   const first = trips.find((t) => t.startedAt === T0)!;
   const story = tripStory(first, log, null, [], null, next);
   expect(story.rest!.voltsAtStop).toBe(12.9);
-  // B3.4 (D31): the 0.1 A log cannot resolve parked current; without the
-  // board's accumulator the draw is "not measured", whatever the log reads.
-  // B3.4 review: with no reads given, the text may not claim that no
-  // accumulator read covers the park - nobody looked (PARKED_NOT_READ_TEXT).
-  expect(story.rest!.parked).toEqual({ draw: null, text: PARKED_NOT_READ_TEXT });
-  expect(PARKED_NOT_READ_TEXT).toMatch(/^Parked draw not measured: the log's 0\.1 A resolution cannot resolve parked current/);
-  expect(PARKED_NOT_READ_TEXT).toMatch(/this view does not read the board's park accumulator yet/);
-  expect(PARKED_NOT_READ_TEXT).not.toMatch(/covers this park/);
-  expect(PARKED_NOT_MEASURED_TEXT).toMatch(/^Parked draw not measured: the log's 0\.1 A resolution cannot resolve parked current/);
+  // E52: the rest carries no parked draw, whatever the log reads (the 400 mA above is an unzeroed offset as much as a draw).
+  expect(story.rest).not.toHaveProperty('parked');
+  expect(Object.keys(story.rest!).sort()).toEqual(['fromS', 'laterAfterMin', 'readings', 'toS', 'voltsAtStop', 'voltsLater']);
   expect(story.rest!.toS).toBeLessThan(next);                 // stops at the next drive
   expect(story.rest!.laterAfterMin).toBeLessThanOrEqual(40);
 });
 
-/* ---- the parked draw from the board's accumulator (B3.4) [synthetic] ------ */
+/* ---- E52: no parked draw (OPEN_WORK E52, Chris 2026-12-05) ------------- */
 
-describe('the parked draw after a drive comes from the board accumulator through parkedDraw', () => {
-  /*
-   * A WORKING sensor at 31 °C: 31, +1 LSB, 31, -1 LSB, ... (B1.6 x B3.4
-   * integration). One value held for 3 h or more is a frozen sensor under
-   * B1.6's parked rule, and parkedDraw no longer bands a park at it. The
-   * toggle's mean is 31 °C, so U is still 62 mA.
-   */
-  const at31 = (p: LogPoint, k: number): LogPoint => ({ ...p, temp_c: 31 + [0, 0.0625, 0, -0.0625][k % 4] });
-  const stop = T0 + 20 * 60 + 60;                            // first engine-off row
-  const parkH = 6;
-  const next = stop + parkH * 3600;                          // the next drive
-  const log = [...drive(T0, 20), ...parked(stop, parkH * 60 - 1, 12.6, 0, 60).map(at31), ...drive(next, 10)];
-  const trip = deriveTrips('D', log, []).find((t) => t.startedAt === T0)!;
-  /** The closed-park read the board reports once the next drive starts. */
-  const read = (drawA: number, over: object = {}) => ({
-    read_at: next + 120, park_seconds: parkH * 3600, park_rest_as: -drawA * (parkH * 3600 - 300),
-    park_rest_seconds: parkH * 3600 - 300, park_open: 0, park_rest_net: 1, ...over,
-  });
-  const cal = { zeroed: true, zeroTempC: 30, shuntMicroOhm: 100, deviceId: '441d644f733a' };
-
-  test('a read that brackets the park gives parkedDraw, judged at the logged temperature', () => {
-    const story = tripStory(trip, log, null, [], null, next, next + 3600, { reads: [read(0.2)], cal, ratedAh: 50 });
-    const d = story.rest!.parked.draw!;
-    expect(d.kind).toBe('assessed');
-    expect(d.band).toBe('high');                             // 200 mA ± 62 mA at 31 °C, zeroed at 30 °C
-    expect(d.bandA).toBeCloseTo(0.062, 3);
-    expect(story.rest!.parked.text).toBe(d.detail);
-  });
-
-  test('an unzeroed board: a number, no verdict', () => {
-    const story = tripStory(trip, log, null, [], null, next, next + 3600,
-      { reads: [read(0.2)], cal: { zeroed: false, shuntMicroOhm: 100, deviceId: '441d644f733a' }, ratedAh: 50 });
-    expect(story.rest!.parked.draw!.kind).toBe('inconclusive');
-    expect(story.rest!.parked.text).toMatch(/never been zeroed/);
-  });
-
-  test('a read of another park is not this one: not measured', () => {
-    const story = tripStory(trip, log, null, [], null, next, next + 3600,
-      { reads: [read(0.2, { park_seconds: 2 * 3600 })], cal, ratedAh: 50 });
-    expect(story.rest!.parked).toEqual({ draw: null, text: PARKED_NOT_MEASURED_TEXT });
-  });
-
-  test('B3.4 review: reads given but none covers the park -> the "no reading covers this park" text; no reads given -> the "not read here" text', () => {
-    const given = tripStory(trip, log, null, [], null, next, next + 3600, { reads: [], cal, ratedAh: 50 });
-    expect(given.rest!.parked).toEqual({ draw: null, text: PARKED_NOT_MEASURED_TEXT });
-    expect(given.rest!.parked.text).toMatch(/no reading of the board's own park accumulator covers this park/);
-    const none = tripStory(trip, log, null, [], null, next, next + 3600, null);
-    expect(none.rest!.parked).toEqual({ draw: null, text: PARKED_NOT_READ_TEXT });
-    expect(none.rest!.parked.text).not.toMatch(/covers this park/);
-  });
-
-  test('B3.4 review: a zero during this park (calibratedAt inside it) -> excluded, no figure; a zero before it -> judged', () => {
-    const mid = tripStory(trip, log, null, [], null, next, next + 3600, { reads: [read(0.2)], cal, calibratedAt: stop + 3600, ratedAh: 50 });
-    expect(mid.rest!.parked.draw!.kind).toBe('excluded');
-    expect(mid.rest!.parked.draw!.excludedBy).toEqual(['CALIBRATION_CHANGE']);
-    expect(mid.rest!.parked.draw!.drawA).toBeNull();
-    const before = tripStory(trip, log, null, [], null, next, next + 3600, { reads: [read(0.2)], cal, calibratedAt: stop - 3600, ratedAh: 50 });
-    expect(before.rest!.parked.draw!.kind).toBe('assessed');
-  });
-
-  test('B3.4 review: nextParkFromS = Infinity is not honoured; the bound comes from the log', () => {
-    const nextStop = next + 10 * 60 + 60;
-    const third = nextStop + parkH * 3600;
-    const log3 = [...log, ...parked(nextStop, parkH * 60 - 1, 12.6, 0, 60).map(at31), ...drive(third, 10)];
-    const trip1 = deriveTrips('D', log3, []).find((t) => t.startedAt === T0)!;
-    const laterRead = read(0.2, { read_at: third + 120 });
-    const story = tripStory(trip1, log3, null, [], null, next, third + 3600, { reads: [laterRead], cal, ratedAh: 50, nextParkFromS: Infinity });
-    expect(story.rest!.parked).toEqual({ draw: null, text: PARKED_NOT_MEASURED_TEXT });
-  });
-
-  test('a park under a ground test is excluded, with no figure', () => {
-    const gt = { id: 'g', device_id: '441d644f733a', kind: 'GROUND_TEST' as const, from_s: stop + 3600, to_s: null,
-      source: 'analysis' as const, detector: null, detector_version: 1, params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0 };
-    const story = tripStory(trip, log, null, [], null, next, next + 3600, { reads: [read(0.2)], cal, ratedAh: 50, annotations: [gt] });
-    expect(story.rest!.parked.draw!.kind).toBe('excluded');
-    expect(story.rest!.parked.draw!.drawA).toBeNull();
-  });
-
-  /*
-   * B3.4 review: parkedFor passed no upper bound, so the closing-read search
-   * took the first closed read of matching length however much later - on
-   * 733a, a 10.8 h park took a read 361 h later. The bound is the next park's
-   * start: the first engine-off row after the next drive.
-   */
-  describe('a closed read of a LATER park of the same length is not this park\'s', () => {
-    const nextStop = next + 10 * 60 + 60;                    // the park after the next drive
-    const third = nextStop + parkH * 3600;                   // ...also parkH long, then a third drive
-    const log3 = [
-      ...log,
-      ...parked(nextStop, parkH * 60 - 1, 12.6, 0, 60).map(at31),
-      ...drive(third, 10),
-    ];
-    const trip1 = deriveTrips('D', log3, []).find((t) => t.startedAt === T0)!;
-    const laterRead = read(0.2, { read_at: third + 120 });   // park 2's closing read, same length
-
-    test('derived from the log: not measured', () => {
-      const story = tripStory(trip1, log3, null, [], null, next, third + 3600, { reads: [laterRead], cal, ratedAh: 50 });
-      expect(story.rest!.parked).toEqual({ draw: null, text: PARKED_NOT_MEASURED_TEXT });
-    });
-
-    test('given by the caller: not measured', () => {
-      const story = tripStory(trip1, log3, null, [], null, next, third + 3600,
-        { reads: [laterRead], cal, ratedAh: 50, nextParkFromS: nextStop });
-      expect(story.rest!.parked.draw).toBeNull();
-    });
-
-    test("control: this park's own closing read, among them, is still found", () => {
-      const story = tripStory(trip1, log3, null, [], null, next, third + 3600, { reads: [laterRead, read(0.2)], cal, ratedAh: 50 });
-      expect(story.rest!.parked.draw!.band).toBe('high');
-    });
-
-    test('a next drive the log does not show: the bound is unknown, so no closing read', () => {
-      // 60 s before the logged drive: no derived drive starts there, so the next
-      // park cannot be placed. The read would match this park's length (60 s off).
-      const story = tripStory(trip, log, null, [], null, next - 60, next + 3600, { reads: [read(0.2)], cal, ratedAh: 50 });
-      expect(story.rest!.parked.draw).toBeNull();
-      // Control: the same read, with the caller placing the next park, is found.
-      const placed = tripStory(trip, log, null, [], null, next - 60, next + 3600, { reads: [read(0.2)], cal, ratedAh: 50, nextParkFromS: next + 3600 });
-      expect(placed.rest!.parked.draw!.band).toBe('high');
-    });
-  });
-
-  test('[source-text] tripStory exports no parkedDrawA and computes nothing from the log amps', () => {
+describe('E52: tripStory computes no parked draw', () => {
+  test('[source-text] no parked draw, no park-accumulator read, nothing from the log amps', () => {
     const src = readFileSync(join(__dirname, '..', 'src', 'domain', 'tripStory.ts'), 'utf8');
     expect(src).not.toMatch(/parkedDrawA/);
     expect(src).not.toMatch(/\.amps\b/);
+    expect(src).not.toMatch(/parkedDraw(FromRead)?\(|parkReadFor\(|parkedFor\(/);
+    expect(src).not.toMatch(/^\s*parked:/m);
+  });
+
+  test('a park the board read in full still gives no draw on the story', () => {
+    // A 6 h park with a closing accumulator read that the B3.4 code turned into a 200 mA "high" draw.
+    const stop = T0 + 20 * 60 + 60;
+    const next = stop + 6 * 3600;
+    const log = [...drive(T0, 20), ...parked(stop, 6 * 60 - 1, 12.6, 0, 60), ...drive(next, 10)];
+    const trip = deriveTrips('D', log, []).find((t) => t.startedAt === T0)!;
+    const story = tripStory(trip, log, null, [], null, next, next + 3600);
+    expect(story.rest).not.toBeNull();
+    expect(story.rest).not.toHaveProperty('parked');
+    expect(JSON.stringify(story)).not.toMatch(/draw|mA/i);
   });
 });
 
@@ -283,63 +167,4 @@ test('a drive with no fixes at all still has a full story apart from the places'
   expect(story.end.place).toBeNull();
   expect(story.rest!.readings).toBeGreaterThan(60);
   expect(MAX_GAP_S).toBe(300);                                 // the end rule leans on it
-});
-
-/* ---- real data: the parked draw through tripStory [in-sample regression pin] ----
- * B3.4 review: with no bound, 28 of 76 rests on 733a took another park's
- * read. Every derived drive of the 733a and 7402 fixtures is run through
- * tripStory with the board's estimator reads, as B4.2 will pass them, and
- * every parked draw it publishes must come from a read taken before the next
- * park began (the app's own rest cut, restsOf). Not accuracy evidence.
- */
-describe.each([
-  ['441d644f733a_20260929_20261020.bbfx.json.gz', 37, [1, 45, 57, 71]],
-  ['441d644f7402_20260925_20261002.bbfx.json.gz', 1, []],
-])('%s: no parked draw from another park\'s read [in-sample regression pin]', (name, wantDraws, boundaryIdx) => {
-  const fx = loadFixture(name);
-  const rows = harnessRows(fx) as unknown as LogPoint[];
-  const rests = restsOf(fx);
-  const reads = fx.estimator as unknown as ParkRead[];
-  const lastS = rows[rows.length - 1].epoch_s;
-  const trips = deriveTrips('D', rows, []).sort((a, b) => a.startedAt - b.startedAt);
-  const stories = trips.map((t, i) => {
-    const next = trips[i + 1]?.startedAt ?? null;
-    return { next, story: tripStory(t, rows, null, [], null, next, lastS + 86400,
-      { reads, cal: { zeroed: false, deviceId: fx.header.device }, ratedAh: fx.header.battery.rated_ah }) };
-  }).filter((x) => x.story.rest != null);
-
-  /** The reads a published ParkedDraw could have come from. */
-  const sourcesOf = (d: { quiescentS: number | null; drawA: number | null }) => reads.filter((r) =>
-    r.park_rest_seconds === d.quiescentS
-    && (d.drawA == null || Math.abs(-(r.park_rest_as as number) / (r.park_rest_seconds as number) - d.drawA) < 1e-12));
-
-  test('every published draw comes from a read inside its own park', () => {
-    const published = stories.filter((x) => x.story.rest!.parked.draw != null);
-    expect(published.length).toBe(wantDraws);
-    for (const { next, story } of published) {
-      const nextRest = next == null ? null : rests.find((r) => r.startS > next) ?? null;
-      const ok = sourcesOf(story.rest!.parked.draw!).some((r) =>
-        r.read_at > story.rest!.fromS && (nextRest == null || r.read_at <= nextRest.startS + 30));
-      expect(ok).toBe(true);
-    }
-  });
-
-  test("it picks the bounded parks.py read, except where the log's drive boundary is not the board's", () => {
-    // On the listed rests the next DRIVE starts later than the board's park
-    // closed (a short engine run, or a log hole), so the closing read falls
-    // before the rest's end and tripStory takes a partial read of the same
-    // park or none: the refusing direction (open issue for B4.2).
-    const differ: number[] = [];
-    for (const { story } of stories) {
-      const k = rests.findIndex((r) => r.startS === story.rest!.fromS);
-      expect(k).toBeGreaterThanOrEqual(0);
-      const r = rests[k];
-      const want = parkReadFor(reads, r.startS, r.endS, rests[k + 1]?.startS ?? (r.endS != null ? lastS : null));
-      const got = story.rest!.parked.draw;
-      if ((want == null) === (got == null) && (got == null || got.quiescentS === want!.read.park_rest_seconds)) continue;
-      differ.push(r.idx);
-      if (got != null) expect(sourcesOf(got).some((x) => x.read_at > r.startS && x.read_at <= (r.endS ?? Infinity) + 30)).toBe(true);
-    }
-    expect(differ).toEqual(boundaryIdx);
-  });
 });

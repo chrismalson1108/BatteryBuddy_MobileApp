@@ -47,7 +47,7 @@
  *         SAYS it as it was - "zeroed with the force option, the zero is not trusted", never "has never been zeroed" - for a
  *         window that began under it (socCharge.calForWindow);
  *       - the live Config gets the same rule (socCharge.configZeroed / configZeroForced: zeroed and not forced) wherever a
- *         screen holds it while connected (Diagnostics, zeroCoversWindow), and the alerts' point rule asks pointRuleZeroed.
+ *         screen holds it while connected (Diagnostics, zeroCoversWindow); the alerts' point rule asked pointRuleZeroed until E52.
  *     What this does not see: the local flag with NO snapshot (rule 2) cannot say whether the zero it read was forced.
  *     The Config read that writes the flag records a snapshot of the same frame (store.ts), so that is only a lost write.
  *     Rule 5 reads the RAW `zeroed` of each snapshot on purpose: the local flag is written from the raw cfg.zeroed,
@@ -132,7 +132,10 @@ export function boardChargeCal(
 }
 
 /**
- * ⚠️ THE ALERTS' POINT RULE (store.ts runAlertPass -> AlertContext.zeroed -> parasitic.pointRuleSeverity): `true` lets
+ * ⚠️ E52 (2026-12-05): NO CALLER IN THE APP. The alert pass stopped passing AlertContext.zeroed when parasitic_drain was
+ * retired (the parked current cannot be measured); kept with parasitic.ts, which is kept unused. What it did:
+ *
+ * THE ALERTS' POINT RULE (store.ts runAlertPass -> AlertContext.zeroed -> parasitic.pointRuleSeverity): `true` lets
  * parasitic_drain accuse the car from ONE telemetry reading, on a board whose zero is credited. It has always read this
  * phone's devices.zeroed (a live pass runs after this connect's Config read wrote the flag and a snapshot together), and a
  * forced zero is a zero in that flag (written from the raw cfg.zeroed). It must not accuse a car from a zero the board

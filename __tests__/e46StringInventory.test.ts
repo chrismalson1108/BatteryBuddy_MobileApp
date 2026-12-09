@@ -456,6 +456,17 @@ const GONE: readonly Gone[] = [
     why: 'A.2.4 ("crank event" and "waveform" retired; QA pass 2, iphone17-light-manage-2)',
     now: 'Archiving takes this vehicle out of your fleet list. Its battery record, every engine start, start graph and reading are kept and can be restored — nothing is deleted.' },
   { was: 'same instant as Vmin', why: 'A.2.4 / A.9 (no "Vmin" in consumer copy; QA pass 2, ipad13-light-start-luke-2)', now: 'at the same instant as the lowest voltage' },
+  // E52 (OPEN_WORK.md, Chris 2026-12-05: "The idle current draw should also be removed since we cannot measure that
+  // effectively"): the vehicle's Parked current row and its card's words, and the drive's parked-draw line. Nothing
+  // replaces them on purpose - the parked current cannot be measured, so no screen says anything about it.
+  { was: /^(Parked current|No parked time recorded yet\.|This monitor does not report parked current\. Firmware 0\.21\.0 or newer is needed\.|Parked draw not measured: .*)$/,
+    why: 'E52 (the parked current cannot be measured)', now: null },
+  // E52, the same decision, on the live card: parked (the board's engine-off flag) and under REST.currentThresholdA, the
+  // Current tile shows no figure and the card says why; a load of 0.5 A or more is still shown with its ±
+  // (vehicleView isParkedQuietCurrent). These two scenes are parked at 97 mA.
+  { was: /^(-97|mA|discharging)$/, why: 'E52 (the live card shows no parked draw)', now: 'not shown while parked' },
+  { was: /^instant reading, 97 mA ± .* out of the battery \(not a verdict\)$/, why: 'E52 (the live card shows no parked draw)',
+    now: /^Not shown while parked: the current sensor's zero offset is as large as a parked car's draw, so that draw cannot be measured\./ },
 ];
 
 /**
@@ -590,6 +601,7 @@ if (OUT) {
   test('only these strings have nothing in their place', () => {
     expect(GONE.filter((g) => g.now == null).map((g) => g.why)).toEqual([
       'row 44 (above a password field)', 'row 55 (the header says "Add a monitor")',
+      'E52 (the parked current cannot be measured)',
     ]);
   });
 

@@ -17,7 +17,7 @@ import { crankLabel } from './crankKey';
 import { CFlag, RawFlag, TFlag, type CrankEvent } from '../device/contract';
 import { coveringAnnotations, DQ_POLICY, isDqKind, type DqAnnotation } from './dataQuality';
 import { crankRTerms, impliedCcaRange, SOH_VALIDATED_TEMP_C } from './bands';
-import { SETTLED_REST_S } from './chemistry';
+import { REST, SETTLED_REST_S } from './chemistry';
 import { OCV_GOOD_FROM_S, OCV_ROUGH_FROM_S } from './ocvQuality';
 import {
   displayRange, displayText, lowerTier, qualify, TIER_LABEL, tierText, TIER_ORDER, wideRangeDisplay, type Qualified, type Tier,
@@ -35,7 +35,6 @@ import {
 import { WEAR_MIN_SPAN_DAYS, type WearTrend } from './wearTrend';
 import { eolMethods } from './methodsSoh';
 import { isUncheckedSegment } from './firmwareTimeline';
-import type { ParkedDraw } from './parasitic';
 import { fmtMilliamps } from './parasitic';
 
 const finite = (x: number | null | undefined): x is number => x != null && Number.isFinite(x);
@@ -1113,15 +1112,13 @@ export function countSeedExclusion(
 }
 
 /* ------------------------------------------------------------------ *
- * TEM-5: the parked-draw and live cards
+ * TEM-5: the live card, and where a closed park lies
+ *
+ * ⚠️ E52 (OPEN_WORK.md, Chris 2026-12-05): THE PARKED-DRAW CARD IS GONE (parkedCard, parkedAhNote, ParkedCardView):
+ * the parked current cannot be measured - the current channel's zero offset is as large as a parked car's draw.
+ * closedParkSpan below has no caller since then; it is kept, pure and tested (uiFixesB54), for the day a board has a
+ * cable-off zero and an offset-vs-temperature calibration and parasitic.ts parkedDraw is shown again.
  * ------------------------------------------------------------------ */
-
-export interface ParkedCardView {
-  heading: string;
-  /** null: no pill (no colour) - every verdict short of 'assessed'. */
-  pill: { label: string; band: 'high' | 'elevated' | 'normal' | 'inconclusive' | 'excluded' } | null;
-  detail: string;
-}
 
 /** A board RawState read's park fields (db EstimatorStateRow). */
 export interface ParkRead {
@@ -1235,34 +1232,39 @@ function closedParkFromLog(
 }
 
 /**
- * The words under a parked-draw card's amp-hours when the verdict is not a judged draw (B5.4, D7): "3.4 ± 13.9
- * Ah" printed under "Not judged" read as a measured draw. Null for an assessed verdict.
- */
-export function parkedAhNote(kind: ParkedDraw['kind']): string | null {
-  return kind === 'assessed' ? null : 'not a judged draw';
-}
-
-/** The parked-draw card from parkedDraw: the figure with its band, and a pill only for a real verdict. */
-export function parkedCard(d: ParkedDraw): ParkedCardView {
-  const heading = d.drawA != null && d.bandA != null ? `${fmtMilliamps(d.drawA)} ± ${fmtMilliamps(d.bandA)}` : '—';
-  const pill: ParkedCardView['pill'] = d.kind === 'assessed' && d.band
-    ? { label: d.band === 'high' ? 'Too high' : d.band === 'elevated' ? 'Elevated' : 'Normal', band: d.band }
-    : d.kind === 'inconclusive' ? { label: 'Inconclusive', band: 'inconclusive' }
-      : d.kind === 'excluded' ? { label: 'Not judged', band: 'excluded' } : null;
-  return { heading, pill, detail: d.detail };
-}
-
-/**
  * The live card's current line: "instant reading, 97 mA (not a verdict)",
  * with the offset band at the gated board temperature. Never a colour, never
  * "drawing with everything off": an instant reading is not a parked-draw
- * verdict (parkedDraw is the one definition, TEM-5).
+ * verdict, and since E52 no parked draw is shown at all.
  */
 export function liveCurrentText(amps: number | null, bandA: number | null): string | null {
   if (amps == null || !Number.isFinite(amps)) return null;
   const band = bandA != null && Number.isFinite(bandA) ? ` ± ${fmtMilliamps(bandA)}` : '';
   const dir = amps > 0 ? 'into the battery' : 'out of the battery';
   return `instant reading, ${fmtMilliamps(Math.abs(amps))}${band} ${dir} (not a verdict)`;
+}
+
+/**
+ * Whether a live reading is the parked (idle) draw, which the live and WiFi cards do not show (E52, Chris 2026-12-05:
+ * "The idle current draw should also be removed since we cannot measure that effectively"). Both of these must hold:
+ * - the board says the engine is off (TFlag.AT_REST);
+ * - the reading is under REST.currentThresholdA, the app's one definition of "no meaningful load" (rest detection and
+ *   the charge figure's voltage tier use it too).
+ *
+ * ⚠️ AT_REST ALONE IS NOT ENOUGH. Since firmware W2-080 the flag means "engine off" (CarState Resting or ParkedActive),
+ * not "engine off and drawing nothing" (BleWire.h), so a light left on is AT_REST too. That is a load, not the idle
+ * draw, and is still shown with its ±, which says how far off it can be (at an unknown board temperature the band can
+ * be wider than the load). A null reading is not a parked draw: the card says "no reading".
+ */
+export function isParkedQuietCurrent(flags: number, amps: number | null): boolean {
+  if (amps == null || !Number.isFinite(amps)) return false;
+  return (flags & TFlag.AT_REST) !== 0 && Math.abs(amps) < REST.currentThresholdA;
+}
+
+/** What the live and WiFi cards say in place of a parked draw (isParkedQuietCurrent). */
+export function parkedCurrentText(): string {
+  return 'Not shown while parked: the current sensor\'s zero offset is as large as a parked car\'s draw, so that draw '
+    + `cannot be measured. A load of ${REST.currentThresholdA} A or more, such as a light left on, is shown with its ±.`;
 }
 
 /* ------------------------------------------------------------------ *

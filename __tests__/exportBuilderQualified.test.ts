@@ -1201,11 +1201,17 @@ describe('B4.5 review round 3, real data 733a (IN-SAMPLE REGRESSION PINS on the 
   const PARK_READS = ['2026-10-20T18:14:26.000Z', '2026-10-20T18:15:52.000Z', '2026-10-20T18:17:52.000Z',
     '2026-10-20T18:19:54.000Z', '2026-10-20T18:21:54.000Z', '2026-10-20T18:23:53.000Z'];
 
-  it('the six reads after the 10-20 park (62915 s, 182.6 mA) carry GROUND_TEST bit 256; the read instant alone did not', () => {
+  // RE-PINNED by E52: the park was also identified by its park_quiescent_mean_mA, a column E52 removed (no computed
+  // parked draw is exported); the raw park integrals it came from identify it instead.
+  it('the six reads after the 10-20 park (62915 s) carry GROUND_TEST bit 256; the read instant alone did not', () => {
     const live = d.annotations![dev];
+    expect(e.head).not.toContain('park_quiescent_mean_mA');
     for (const t of PARK_READS) {
       const i = e.all('read_at_iso').indexOf(t);
-      expect([t, e.col(i, 'park_seconds'), e.col(i, 'park_quiescent_mean_mA')]).toEqual([t, '62915', '182.6']);
+      // The raw integrals the removed 182.6 mA mean was computed from (-11367.68 A s over 62241 s) are still
+      // exported unchanged, so this stays as strong a pin on the park as before.
+      expect([t, e.col(i, 'park_seconds'), e.col(i, 'park_as'), e.col(i, 'park_rest_as'), e.col(i, 'park_rest_seconds'), e.col(i, 'park_rest_semantics')])
+        .toEqual([t, '62915', '-12196.34375', '-11367.6826171875', '62241', 'net']);
       expect([t, Number(e.col(i, 'dq_flags')) & 256, Number(e.col(i, 'park_dq_flags')) & 256]).toEqual([t, 256, 256]);
       // The park began after the last read showing none (10-19T21:11:48, park_seconds 0) - no later than the
       // engine stop after crank #94 (~10-20T00:41), so the span is never shorter than the truth.

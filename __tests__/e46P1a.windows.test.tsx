@@ -108,12 +108,16 @@ const flatStyle = (s: unknown) => (StyleSheet.flatten(s as any) ?? {}) as Record
  * fixture has no health figure, so neither before nor after E46 does it print health words; e46VehicleHonesty renders
  * them at every width.)
  */
+/** E52: removed on purpose with the Parked current row; must resolve at no width. */
+const E52_GONE_IDS = ['vehicle-parked-toggle'];
+
 const PRE_E46_IDS = [
   'gauge-charge', 'gauge-health', 'gauge-charge-words',
   'vehicle-gauge-details-toggle', 'vehicle-gauge-details',
   'vehicle-history-card', 'vehicle-soc-history', 'vehicle-soh-history', 'vehicle-soc-chart', 'vehicle-soh-chart',
   'vehicle-soc-history-about-toggle', 'vehicle-soh-history-about-toggle',
-  'vehicle-cranking-toggle', 'vehicle-parked-toggle', 'vehicle-technical-toggle', 'vehicle-technical',
+  // E52 (OPEN_WORK.md, Chris 2026-12-05): 'vehicle-parked-toggle' went with the Parked current row (see E52_GONE_IDS).
+  'vehicle-cranking-toggle', 'vehicle-technical-toggle', 'vehicle-technical',
   'vehicle-resting-toggle', 'vehicle-health-toggle', 'vehicle-resistance-history-toggle', 'vehicle-resistance-history-about-toggle',
   'vehicle-voltage-history-toggle', 'vehicle-voltage-history-about-toggle', 'vehicle-how-calculated-toggle',
   'vehicle-battery', 'vehicle-manage-toggle', 'recover-starts', 'recover-starts-note',
@@ -173,6 +177,7 @@ describe('every pre-E46 vehicle testID resolves at 390 and 1032', () => {
     const shown = ids(tree);
     const missing = PRE_E46_IDS.filter((id) => !shown.has(id));
     expect(missing).toEqual([]);
+    expect(E52_GONE_IDS.filter((id) => shown.has(id))).toEqual([]);
   });
 });
 
@@ -226,7 +231,7 @@ describe('the grid (spec A.3.2)', () => {
     const order = tree.root.findAll((n) => typeof n.props?.testID === 'string' && typeof n.type === 'string')
       .map((n) => n.props.testID as string);
     const pos = (id: string) => order.indexOf(id);
-    const seq = ['vehicle-hero', 'vehicle-history-card', 'vehicle-live', 'vehicle-cranking-toggle', 'vehicle-parked-toggle',
+    const seq = ['vehicle-hero', 'vehicle-history-card', 'vehicle-live', 'vehicle-cranking-toggle',
       'vehicle-technical-toggle', 'vehicle-battery', 'vehicle-live-actions', 'vehicle-manage-toggle'];
     for (const id of seq) expect(pos(id)).toBeGreaterThanOrEqual(0);
     for (let i = 1; i < seq.length; i++) expect(pos(seq[i - 1])).toBeLessThan(pos(seq[i]));
@@ -237,7 +242,8 @@ describe('the grid (spec A.3.2)', () => {
     const columns = tree.root.findAll((n) => n.props?.testID === 'vehicle-columns' && typeof n.type === 'string')[0];
     const [left, right] = columns.children as any[];
     const inside = (node: any, id: string) => node.findAll((n: any) => n.props?.testID === id).length > 0;
-    for (const id of ['vehicle-cranking-toggle', 'vehicle-parked-toggle']) expect(inside(left, id)).toBe(true);
+    for (const id of ['vehicle-cranking-toggle']) expect(inside(left, id)).toBe(true);
+    expect(inside(columns, 'vehicle-parked-toggle')).toBe(false);   // E52: no Parked current row
     for (const id of ['vehicle-battery', 'vehicle-live-actions']) expect(inside(right, id)).toBe(true);
     expect(inside(columns, 'vehicle-technical-toggle')).toBe(false);
     expect(inside(columns, 'vehicle-manage-toggle')).toBe(false);
@@ -253,6 +259,7 @@ describe('the grid (spec A.3.2)', () => {
     const tree = await at(w);
     const shown = ids(tree);
     expect(PRE_E46_IDS.filter((id) => !shown.has(id))).toEqual([]);
+    expect(E52_GONE_IDS.filter((id) => shown.has(id))).toEqual([]);
     const soc = composite(tree, 'vehicle-soc-chart');
     expect([soc.props.width, soc.props.height]).toEqual([L.innerWidth('dashboard'), L.chart.trend]);
     expect(composite(tree, 'gauge-charge').props.size).toBe(L.gauge.size);

@@ -688,8 +688,9 @@ describe('the README states the caveats a reader needs (W2-068, W2-072)', () => 
     // fixed "+/-200 mA".
     expect(r).toMatch(/can be out by up to \d+(\.\d+)? (mA|A) either way at an unknown board temperature/);
     expect(r).not.toContain('200 mA');
-    for (const c of ['amps', 'a_avg', 'park_as', 'park_rest_as', 'park_quiescent_mean_mA',
+    for (const c of ['amps', 'a_avg', 'park_as', 'park_rest_as',
                      'trip_chg_As', 'trip_dsg_As']) expect(r).toContain(c);
+    expect(r).not.toContain('park_quiescent_mean_mA');   // E52: the column is gone
   });
 
   test('an unknown zero state is treated as unzeroed', () => {
@@ -752,14 +753,27 @@ describe('the OCV columns say which curve and which method (X-01, X-10)', () => 
   });
 });
 
-describe('parked draw says what kind of mean it is (X-09)', () => {
+describe('the park integral says what kind it is (X-09); E52: no parked-draw figure is computed from it', () => {
   const est = (over: any) => input({ estimator: { dev1: [{ ...input().estimator.dev1[0],
     park_rest_as: -36, park_rest_seconds: 1800, ...over }] } });
 
   test('a 0.28 net integral is labelled net', () => {
     const t = table(buildExport(all, est({ park_rest_net: 1 })), 'estimator/toyota-grandpa-car.csv');
-    expect(t.col(0, 'park_quiescent_mean_mA')).toBe('20.0');
     expect(t.col(0, 'park_rest_semantics')).toBe('net');
+  });
+
+  test('E52: the raw integrals are kept; the computed mean (park_quiescent_mean_mA) is not exported', () => {
+    const es = buildExport(all, est({ park_rest_net: 1 }));
+    const t = table(es, 'estimator/toyota-grandpa-car.csv');
+    expect(t.head).not.toContain('park_quiescent_mean_mA');
+    expect([t.col(0, 'park_rest_as'), t.col(0, 'park_rest_seconds')]).toEqual(['-36', '1800']);
+    for (const c of ['park_as', 'park_seconds', 'park_rest_as', 'park_rest_seconds', 'park_rest_semantics', 'park_open']) expect(t.head).toContain(c);
+    // -36 A·s over 1800 s is the 20 mA the column printed; nowhere in the archive now.
+    for (const e of es) {
+      const body = new TextDecoder().decode(e.data);
+      expect([e.name, /\b20\.0\b.*mA|park_quiescent_mean/.test(body)]).toEqual([e.name, false]);
+    }
+    expect(text(es, 'README.txt')).toContain('No parked-draw figure is computed from them');
   });
 
   test('older firmware, or not reported, is rectified - an upper bound', () => {

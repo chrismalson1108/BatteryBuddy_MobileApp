@@ -20,6 +20,7 @@ import {
 } from '../../ui/alertDisplay';
 import { useRenderOnResume } from '../../lib/clock';
 import { alertGroupKey, selectOpenAlerts } from '../../domain/openAlerts';
+import { withoutRetiredAlerts } from '../../domain/alertKinds';
 
 /** The reading width from which a card's three buttons sit side by side (spec A.8.7); stacked below it. */
 export const ALERT_BUTTONS_SIDE_BY_SIDE_FROM = 480;
@@ -74,7 +75,9 @@ export default function AlertsScreen() {
 
   const load = useCallback(async () => {
     try {
-      setRows(await DB.listAlerts(showAll));
+      // E52: a retired kind (parasitic_drain) is listed nowhere, dismissed or not (alertKinds.ts withoutRetiredAlerts):
+      // it rested on a parked current the monitor cannot measure. The rows stay in the database and the export.
+      setRows(withoutRetiredAlerts(await DB.listAlerts(showAll)));
       setFailed(false);
     } catch {
       setFailed(true);

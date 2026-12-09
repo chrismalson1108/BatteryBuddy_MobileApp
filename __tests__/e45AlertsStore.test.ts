@@ -1,8 +1,9 @@
 /**
  * OPEN_WORK E45 (A4): the new alert inputs through the REAL store over the REAL database (test-utils/storeHarness),
  * so the wiring in store.ts runAlertPass / alertQualifiedInputs is exercised, not only the pure rules:
- *  - parasitic_drain's point rule reads this phone's own watched quiet (liveSoc.count.quietS), never the legacy
- *    restedSeconds of the saved state (the Corolla's false critical, 2026-11-17 00:25:26Z);
+ *  - parasitic_drain's point rule read this phone's own watched quiet (liveSoc.count.quietS), never the legacy
+ *    restedSeconds of the saved state (the Corolla's false critical, 2026-11-17 00:25:26Z). E52 retired the alert:
+ *    those cases now pin that the pass raises it on neither clock;
  *  - the AGM charging advisory is built from the stored 12 h readings and the RAW log's hourly maxima (DB.hourlyVoltMax:
  *    the rollups hold only hours older than the 14-day retention), on the Corolla's real rows shifted to now;
  *  - temperature_extreme on a board with no crank on its battery says nothing of an engine bay.
@@ -43,11 +44,10 @@ describe('E45 through runAlertPass', () => {
     h.useApp.setState({ activeDeviceId: DEV, liveSoc: { ...live, count: { ...live.count, quietS: 37 } }, telemetry } as any);
     await h.store.runAlertPass();
     expect(await openKinds(vid)).not.toContain('parasitic_drain');
-    // The same reading after 30 min of this phone's own quiet: raised, critical.
+    // The same reading after 30 min of this phone's own quiet: it was raised, critical. E52: nothing.
     h.useApp.setState({ liveSoc: { ...live, count: { ...live.count, quietS: 1800 } } } as any);
     await h.store.runAlertPass();
-    const a = (await openAlerts(vid)).find((x: any) => x.kind === 'parasitic_drain');
-    expect(a?.severity).toBe('critical');
+    expect((await openAlerts(vid)).find((x: any) => x.kind === 'parasitic_drain')).toBeUndefined();
   });
 
   test('parasitic_drain (review B1): a module wake (-0.9 A) after 30 min of quiet gets no settle gate at all', async () => {

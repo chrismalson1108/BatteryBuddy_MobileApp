@@ -82,7 +82,7 @@ describe('alertHeadline', () => {
 
 describe('WHAT_TO_DO', () => {
   it('is total over AlertKind (every kind in the union has a line)', () => {
-    expect(KINDS.length).toBe(18);
+    expect(KINDS.length).toBe(17); // E52: parasitic_drain retired
     expect(Object.keys(WHAT_TO_DO).sort()).toEqual([...KINDS].sort());
     for (const k of KINDS) expect(whatToDo(k)).toBe(WHAT_TO_DO[k as AlertKind]);
   });
@@ -91,7 +91,6 @@ describe('WHAT_TO_DO', () => {
     expect(WHAT_TO_DO).toEqual({
       soh_replace: 'Have the battery tested, and plan to replace it.',
       soh_watch: 'No action needed yet. Health is re-measured at engine starts that can be measured cleanly.',
-      parasitic_drain: 'Something may be drawing power while the car is parked. Check lights, chargers and accessories.',
       rin_jump: 'Check that the battery terminals are clean and tight, and watch the next few starts.',
       crank_weak: 'Watch the next few starts. If starting gets harder, have the battery tested.',
       no_start: 'If the car won\'t start, the battery may need charging or testing.',
@@ -138,9 +137,9 @@ describe('groupAlerts', () => {
   });
 
   it('collapse keeps the MOST SEVERE row of a vehicle and kind, then the newest, and counts the rest', () => {
-    const oldCritical = row({ kind: 'parasitic_drain', severity: 'critical', created_at: NOW - 9000 });
-    const newWarn = row({ kind: 'parasitic_drain', severity: 'warn', created_at: NOW - 10 });
-    const newerWarn = row({ kind: 'parasitic_drain', severity: 'warn', created_at: NOW - 5 });
+    const oldCritical = row({ kind: 'alternator_fault', severity: 'critical', created_at: NOW - 9000 });
+    const newWarn = row({ kind: 'alternator_fault', severity: 'warn', created_at: NOW - 10 });
+    const newerWarn = row({ kind: 'alternator_fault', severity: 'warn', created_at: NOW - 5 });
     const g = groupAlerts([newWarn, oldCritical, newerWarn], fleet);
     expect(g).toHaveLength(1);
     expect(g[0].items).toEqual([{ row: oldCritical, earlier: 2 }]);

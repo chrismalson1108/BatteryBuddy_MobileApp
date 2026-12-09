@@ -453,7 +453,12 @@
    "value": 0.04,
    "looserIs": "higher",
    "why": "An open parasitic alert clears only below 0.8 x PARASITIC_NORMAL_A (40 mA); a higher clear point clears it sooner.",
-   "addedBy": "B0.1"
+   "addedBy": "B0.1",
+   "supersededBy": "alerts.parasiticRetiredE52",
+   "stricterProof": {
+    "decision": "OPEN_WORK.md E52: Chris, 2026-12-05 - \"The idle current draw should also be removed since we cannot measure that effectively\"; the parked (idle) current draw comes out of the app, and with it the parasitic_drain alert.",
+    "argument": "Not a loosening of a measured guard: the retirement of an unguarded figure. parasitic_drain accused the car of a drain from a parked current whose zero offset is the size of the signal. No board in a car has been zeroed with the cable off the busbar; the amplifier's offset is +/-20 uV max at 25 degC, which is +/-200 mA through the 100 uOhm shunt - more than every parasitic threshold (50 / 85 / 150 mA) - and +/-300 uV (+/-3 A) over -40..125 degC; and the offset drifts per board, in sign and size (from about -1 to +11 mA/degC across the boards in cars, and a bench board in the chamber moved from +110 to -245 mA). Removing an alert that rests on an unmeasurable number removes an unguarded figure; it does not hide a measured one. The successor alerts.parasiticRetiredE52 pins, any-change, that evaluateAlerts never returns parasitic_drain and kindsToKeepOpen never holds it on every vector that ever raised or held it, on the raise and clear points' own contexts over their whole searched range (0-1 A), and on every other alert context in the ratchet, and that the kind stays retired and unevaluated (alertKinds.ts). No open parasitic_drain is held open any more, so there is no clear point to pin: an open row is resolved on the vehicle's next alert pass (resolveMissingAlerts closes RETIRED_ALERT_KINDS) and is hidden from every screen. The successor's boundary:drawAt element is this entry's own context over its whole 0-1 A search range, never held."
+   }
   },
   {
    "id": "alerts.raiseVectors",
@@ -514,7 +519,12 @@
    ],
    "looserIs": "removed",
    "why": "Gate semantics, D51 (alerts never get rarer): contexts on which today's rules raise, as '<vector>:<family>:<severity>+' for every severity at or below the one raised. soh_watch/soh_replace are family 'soh' and soc_low/soc_critical family 'soc' (one condition at two severities); every other kind is its own family. So an escalation (watch -> replace, low -> critical) only ADDS an element - a tightening - while a lost raise, a lowered severity or a de-escalation loses one. The vectors sit at fixed points (the parasitic ones 1 mA over today's point rules); the raise and clear BOUNDARIES are pinned by the alerts.*Below / *Above / *AboveA probe entries. OPEN_WORK E45 (appended, tightenings): agm-undercharge (info), soh-watch-new-battery-rated and soh-replace-new-battery-rated (a new battery on the rated basis still raises, at the same severity). Review R-A4 S3 (appended): alternator-fault-no-motion (a WARN: without the car seen moving the board cannot tell a dead alternator from a key left on).",
-   "addedBy": "B0.1"
+   "addedBy": "B0.1",
+   "supersededBy": "alerts.parasiticRetiredE52",
+   "stricterProof": {
+    "decision": "OPEN_WORK.md E52: Chris, 2026-12-05 - \"The idle current draw should also be removed since we cannot measure that effectively\"; the parked (idle) current draw comes out of the app, and with it the parasitic_drain alert.",
+    "argument": "Not a loosening of a measured guard: the retirement of an unguarded figure. parasitic_drain accused the car of a drain from a parked current whose zero offset is the size of the signal. No board in a car has been zeroed with the cable off the busbar; the amplifier's offset is +/-20 uV max at 25 degC, which is +/-200 mA through the 100 uOhm shunt - more than every parasitic threshold (50 / 85 / 150 mA) - and +/-300 uV (+/-3 A) over -40..125 degC; and the offset drifts per board, in sign and size (from about -1 to +11 mA/degC across the boards in cars, and a bench board in the chamber moved from +110 to -245 mA). Removing an alert that rests on an unmeasurable number removes an unguarded figure; it does not hide a measured one. The successor alerts.parasiticRetiredE52 pins, any-change, that evaluateAlerts never returns parasitic_drain and kindsToKeepOpen never holds it on every vector that ever raised or held it, on the raise and clear points' own contexts over their whole searched range (0-1 A), and on every other alert context in the ratchet, and that the kind stays retired and unevaluated (alertKinds.ts). The 5 parasitic_drain elements this entry held (parasitic-critical:parasitic_drain:critical+, parasitic-critical:parasitic_drain:info+, parasitic-critical:parasitic_drain:warn+, parasitic-warn:parasitic_drain:info+, parasitic-warn:parasitic_drain:warn+) are in the successor as never raised / never held. Its other 45 elements carry over unchanged into alerts.raiseVectorsE52 (looserIs removed), which keeps guarding every other kind."
+   }
   },
   {
    "id": "alerts.neverRaiseVectors",
@@ -580,7 +590,12 @@
    ],
    "looserIs": "removed",
    "why": "Gate semantics: open alerts that stay open (still in breach, or a missing reading). Losing one clears an alert that has not demonstrably gone.",
-   "addedBy": "B0.1"
+   "addedBy": "B0.1",
+   "supersededBy": "alerts.parasiticRetiredE52",
+   "stricterProof": {
+    "decision": "OPEN_WORK.md E52: Chris, 2026-12-05 - \"The idle current draw should also be removed since we cannot measure that effectively\"; the parked (idle) current draw comes out of the app, and with it the parasitic_drain alert.",
+    "argument": "Not a loosening of a measured guard: the retirement of an unguarded figure. parasitic_drain accused the car of a drain from a parked current whose zero offset is the size of the signal. No board in a car has been zeroed with the cable off the busbar; the amplifier's offset is +/-20 uV max at 25 degC, which is +/-200 mA through the 100 uOhm shunt - more than every parasitic threshold (50 / 85 / 150 mA) - and +/-300 uV (+/-3 A) over -40..125 degC; and the offset drifts per board, in sign and size (from about -1 to +11 mA/degC across the boards in cars, and a bench board in the chamber moved from +110 to -245 mA). Removing an alert that rests on an unmeasurable number removes an unguarded figure; it does not hide a measured one. The successor alerts.parasiticRetiredE52 pins, any-change, that evaluateAlerts never returns parasitic_drain and kindsToKeepOpen never holds it on every vector that ever raised or held it, on the raise and clear points' own contexts over their whole searched range (0-1 A), and on every other alert context in the ratchet, and that the kind stays retired and unevaluated (alertKinds.ts). The 2 parasitic_drain elements this entry held (parasitic-no-reading:parasitic_drain, parasitic-still-drawing:parasitic_drain) are in the successor as never raised / never held. Its other 11 elements carry over unchanged into alerts.holdOpenVectorsE52 (looserIs removed), which keeps guarding every other kind."
+   }
   },
   {
    "id": "bands.ccaDeratePlausible",
@@ -1318,7 +1333,12 @@
    "value": 0.15,
    "looserIs": "higher",
    "why": "D51/D52 raise point, found by boundary search through evaluateAlerts on a zeroed, settled (1 h), at-rest board: the smallest draw that raises parasitic_drain at critical. Today > 0.150 A. Higher is a critical raise lost (C14: 150-200 mA losing critical).",
-   "addedBy": "B0.1 review 2"
+   "addedBy": "B0.1 review 2",
+   "supersededBy": "alerts.parasiticRetiredE52",
+   "stricterProof": {
+    "decision": "OPEN_WORK.md E52: Chris, 2026-12-05 - \"The idle current draw should also be removed since we cannot measure that effectively\"; the parked (idle) current draw comes out of the app, and with it the parasitic_drain alert.",
+    "argument": "Not a loosening of a measured guard: the retirement of an unguarded figure. parasitic_drain accused the car of a drain from a parked current whose zero offset is the size of the signal. No board in a car has been zeroed with the cable off the busbar; the amplifier's offset is +/-20 uV max at 25 degC, which is +/-200 mA through the 100 uOhm shunt - more than every parasitic threshold (50 / 85 / 150 mA) - and +/-300 uV (+/-3 A) over -40..125 degC; and the offset drifts per board, in sign and size (from about -1 to +11 mA/degC across the boards in cars, and a bench board in the chamber moved from +110 to -245 mA). Removing an alert that rests on an unmeasurable number removes an unguarded figure; it does not hide a measured one. The successor alerts.parasiticRetiredE52 pins, any-change, that evaluateAlerts never returns parasitic_drain and kindsToKeepOpen never holds it on every vector that ever raised or held it, on the raise and clear points' own contexts over their whole searched range (0-1 A), and on every other alert context in the ratchet, and that the kind stays retired and unevaluated (alertKinds.ts). The critical raise point (0.15 A) it pinned no longer exists: nothing raises parasitic_drain at any draw (the successor's boundary:parasiticAt element is this entry's own context over its whole 0-1 A search range)."
+   }
   },
   {
    "id": "alerts.parasiticWarnAboveA",
@@ -1328,7 +1348,12 @@
    "value": 0.085,
    "looserIs": "higher",
    "why": "D51/D52 raise point, same context: the smallest draw that raises parasitic_drain at warn or worse. Today > 0.085 A. Higher is a warn raise lost.",
-   "addedBy": "B0.1 review 2"
+   "addedBy": "B0.1 review 2",
+   "supersededBy": "alerts.parasiticRetiredE52",
+   "stricterProof": {
+    "decision": "OPEN_WORK.md E52: Chris, 2026-12-05 - \"The idle current draw should also be removed since we cannot measure that effectively\"; the parked (idle) current draw comes out of the app, and with it the parasitic_drain alert.",
+    "argument": "Not a loosening of a measured guard: the retirement of an unguarded figure. parasitic_drain accused the car of a drain from a parked current whose zero offset is the size of the signal. No board in a car has been zeroed with the cable off the busbar; the amplifier's offset is +/-20 uV max at 25 degC, which is +/-200 mA through the 100 uOhm shunt - more than every parasitic threshold (50 / 85 / 150 mA) - and +/-300 uV (+/-3 A) over -40..125 degC; and the offset drifts per board, in sign and size (from about -1 to +11 mA/degC across the boards in cars, and a bench board in the chamber moved from +110 to -245 mA). Removing an alert that rests on an unmeasurable number removes an unguarded figure; it does not hide a measured one. The successor alerts.parasiticRetiredE52 pins, any-change, that evaluateAlerts never returns parasitic_drain and kindsToKeepOpen never holds it on every vector that ever raised or held it, on the raise and clear points' own contexts over their whole searched range (0-1 A), and on every other alert context in the ratchet, and that the kind stays retired and unevaluated (alertKinds.ts). The warn raise point (0.085 A) it pinned no longer exists: nothing raises parasitic_drain at any draw (the successor's boundary:parasiticAt element is this entry's own context over its whole 0-1 A search range)."
+   }
   },
   {
    "id": "alerts.sohReplaceBelow",
@@ -5411,7 +5436,12 @@
    ],
    "looserIs": "removed",
    "why": "Gate semantics, B4.4 (C1, C2, D51, D52, TEM-2, the alternator-low band verdict): contexts on which a qualified rule raises, encoded as alerts.raiseVectors is (family, every severity at or below). C1: the band rule raises at ANY tier not withheld when the whole band is under 50/35 % (Rough counts); the point rule at Estimated or better; the ceiling of a width-withheld count - OPEN_WORK.md E8 / L-0119 (2026-11-04) extends this to a width-withheld HEALTH figure's own precision band (soh-ceiling-replace, soh-ceiling-watch), the same C1 precedent. D52: parked band 'high' critical, 'elevated' warn. TEM-2: temp_sensor_fault on an open sensor annotation. D12: a 'threshold' precision band raises soh_replace. D16 vs D51 (provisional): an unrated battery's legacy figure graded at the assumed 600 CCA still raises. An inconclusive alternator_low current band no longer suppresses. Losing one makes an alert rarer.",
-   "addedBy": "B4.4, extended by E8"
+   "addedBy": "B4.4, extended by E8",
+   "supersededBy": "alerts.parasiticRetiredE52",
+   "stricterProof": {
+    "decision": "OPEN_WORK.md E52: Chris, 2026-12-05 - \"The idle current draw should also be removed since we cannot measure that effectively\"; the parked (idle) current draw comes out of the app, and with it the parasitic_drain alert.",
+    "argument": "Not a loosening of a measured guard: the retirement of an unguarded figure. parasitic_drain accused the car of a drain from a parked current whose zero offset is the size of the signal. No board in a car has been zeroed with the cable off the busbar; the amplifier's offset is +/-20 uV max at 25 degC, which is +/-200 mA through the 100 uOhm shunt - more than every parasitic threshold (50 / 85 / 150 mA) - and +/-300 uV (+/-3 A) over -40..125 degC; and the offset drifts per board, in sign and size (from about -1 to +11 mA/degC across the boards in cars, and a bench board in the chamber moved from +110 to -245 mA). Removing an alert that rests on an unmeasurable number removes an unguarded figure; it does not hide a measured one. The successor alerts.parasiticRetiredE52 pins, any-change, that evaluateAlerts never returns parasitic_drain and kindsToKeepOpen never holds it on every vector that ever raised or held it, on the raise and clear points' own contexts over their whole searched range (0-1 A), and on every other alert context in the ratchet, and that the kind stays retired and unevaluated (alertKinds.ts). The 5 parasitic_drain elements this entry held (parasitic-band-elevated:parasitic_drain:info+, parasitic-band-elevated:parasitic_drain:warn+, parasitic-band-high:parasitic_drain:critical+, parasitic-band-high:parasitic_drain:info+, parasitic-band-high:parasitic_drain:warn+) are in the successor as never raised / never held. Its other 26 elements carry over unchanged into alerts.qualifiedRaiseVectorsE52 (looserIs removed), which keeps guarding every other kind."
+   }
   },
   {
    "id": "alerts.qualifiedNeverRaiseVectors",
@@ -5456,7 +5486,12 @@
    ],
    "looserIs": "removed",
    "why": "C2 (B4.4) on computeSoh's full shape: an unknown band, a withheld qualifier, a precision lower edge at 85 %, or a legacy figure at 85 % (at any confidence, as batch-1 compared it; round 2) never clears an open soh alert; a charge figure at 62 % holds an open soc alert (stricter than today's clear, never sooner); a parked band still high holds parasitic_drain. Losing one clears an alert that has not demonstrably gone.",
-   "addedBy": "B4.4"
+   "addedBy": "B4.4",
+   "supersededBy": "alerts.parasiticRetiredE52",
+   "stricterProof": {
+    "decision": "OPEN_WORK.md E52: Chris, 2026-12-05 - \"The idle current draw should also be removed since we cannot measure that effectively\"; the parked (idle) current draw comes out of the app, and with it the parasitic_drain alert.",
+    "argument": "Not a loosening of a measured guard: the retirement of an unguarded figure. parasitic_drain accused the car of a drain from a parked current whose zero offset is the size of the signal. No board in a car has been zeroed with the cable off the busbar; the amplifier's offset is +/-20 uV max at 25 degC, which is +/-200 mA through the 100 uOhm shunt - more than every parasitic threshold (50 / 85 / 150 mA) - and +/-300 uV (+/-3 A) over -40..125 degC; and the offset drifts per board, in sign and size (from about -1 to +11 mA/degC across the boards in cars, and a bench board in the chamber moved from +110 to -245 mA). Removing an alert that rests on an unmeasurable number removes an unguarded figure; it does not hide a measured one. The successor alerts.parasiticRetiredE52 pins, any-change, that evaluateAlerts never returns parasitic_drain and kindsToKeepOpen never holds it on every vector that ever raised or held it, on the raise and clear points' own contexts over their whole searched range (0-1 A), and on every other alert context in the ratchet, and that the kind stays retired and unevaluated (alertKinds.ts). The 1 parasitic_drain elements this entry held (parasitic-band-still-high:parasitic_drain) are in the successor as never raised / never held. Its other 6 elements carry over unchanged into alerts.qualifiedHoldOpenVectorsE52 (looserIs removed), which keeps guarding every other kind."
+   }
   },
   {
    "id": "alerts.socCeilingInputVectors",
@@ -6242,8 +6277,8 @@
    "looserIs": "lower",
    "why": "OPEN_WORK E45: alternator_fault (critical) raises only after ENGINE_RUNNING without CHARGING under 13.0 V has held this long. A key-on engine stop reads exactly that for as long as the key stays on (firmware CarState.h RunningNotCharging; the Camry 2026-11-09 ~00:55Z, ~65 s); the board's own engine hold is 120 s. Shorter raises a critical 'the alternator is not charging' on a parked car with the key on. Review R-A4 S3: and CRITICAL only with the car seen moving during the window (AlertContext.movingDuringFault); otherwise a WARN.",
    "addedBy": "E45 A4"
-   },
-   {
+  },
+  {
    "id": "tracker.loadEdge",
    "module": "src/domain/streamTracker",
    "export": "TRACKER_LOAD_EDGE",
@@ -6339,6 +6374,160 @@
    "value": 5,
    "looserIs": "higher",
    "why": "E52 (fourth and fifth reviews, 2026-12-05): the longest gap the frames' run of quiet spans, between two live frames (state/liveEngine.ts quietSinceS, quietWholeWatch) and between the newest frame and the reading (quietSinceForReading, whose screen reading carries the render time). The board pushes a frame every 500 ms, through a log sync too, so this is ten frames missed; a wake-up (a median 55 s on 733a) fits inside the minute that breaks the watch itself (LIVE_FRAME_GAP_S). Higher counts a stretch the frames did not see as quiet and corrects a reading that may still read low after a load. Lower only corrects fewer readings.",
+   "addedBy": "E52 (2026-12-05)"
+  },
+  {
+   "id": "alerts.raiseVectorsE52",
+   "module": "src/domain/alerts",
+   "export": "evaluateAlerts",
+   "probe": "alerts.raiseVectors",
+   "value": [
+    "agm-undercharge:agm_undercharge:info+",
+    "alternator-fault-no-motion:alternator_fault:info+",
+    "alternator-fault-no-motion:alternator_fault:warn+",
+    "alternator-fault:alternator_fault:critical+",
+    "alternator-fault:alternator_fault:info+",
+    "alternator-fault:alternator_fault:warn+",
+    "alternator-high:alternator_high:critical+",
+    "alternator-high:alternator_high:info+",
+    "alternator-high:alternator_high:warn+",
+    "alternator-low:alternator_low:info+",
+    "alternator-low:alternator_low:warn+",
+    "battery-age:battery_age:info+",
+    "crank-weak:crank_weak:info+",
+    "crank-weak:crank_weak:warn+",
+    "device-silent:device_silent:info+",
+    "device-unstable:device_unstable:info+",
+    "device-unstable:device_unstable:warn+",
+    "no-start:no_start:critical+",
+    "no-start:no_start:info+",
+    "no-start:no_start:warn+",
+    "rin-jump:rin_jump:info+",
+    "rin-jump:rin_jump:warn+",
+    "sensor-fault:sensor_fault:info+",
+    "sensor-fault:sensor_fault:warn+",
+    "soc-critical:soc:critical+",
+    "soc-critical:soc:info+",
+    "soc-critical:soc:warn+",
+    "soc-low-at-confidence-gate:soc:info+",
+    "soc-low-at-confidence-gate:soc:warn+",
+    "soc-low:soc:info+",
+    "soc-low:soc:warn+",
+    "soh-replace-new-battery-rated:soh:critical+",
+    "soh-replace-new-battery-rated:soh:info+",
+    "soh-replace-new-battery-rated:soh:warn+",
+    "soh-replace:soh:critical+",
+    "soh-replace:soh:info+",
+    "soh-replace:soh:warn+",
+    "soh-watch-at-confidence-gate:soh:info+",
+    "soh-watch-at-confidence-gate:soh:warn+",
+    "soh-watch-new-battery-rated:soh:info+",
+    "soh-watch-new-battery-rated:soh:warn+",
+    "soh-watch:soh:info+",
+    "soh-watch:soh:warn+",
+    "temperature-extreme:temperature_extreme:info+",
+    "temperature-extreme:temperature_extreme:warn+"
+   ],
+   "looserIs": "removed",
+   "why": "alerts.raiseVectors after OPEN_WORK.md E52, with the same probe and the same meaning (see alerts.raiseVectors's why): every element it held except the parasitic_drain ones, which E52 retired (alerts.parasiticRetiredE52 pins those as never raised / never held). Losing any element is a loosening.",
+   "addedBy": "E52 (2026-12-05)"
+  },
+  {
+   "id": "alerts.qualifiedRaiseVectorsE52",
+   "module": "src/domain/alerts",
+   "export": "evaluateAlerts",
+   "probe": "alerts.qualifiedRaiseVectors",
+   "value": [
+    "alternator-low-inconclusive:alternator_low:info+",
+    "alternator-low-inconclusive:alternator_low:warn+",
+    "soc-band-rough-under-35:soc:critical+",
+    "soc-band-rough-under-35:soc:info+",
+    "soc-band-rough-under-35:soc:warn+",
+    "soc-band-rough-under-50:soc:info+",
+    "soc-band-rough-under-50:soc:warn+",
+    "soc-ceiling-42:soc:info+",
+    "soc-ceiling-42:soc:warn+",
+    "soc-point-estimated-45:soc:info+",
+    "soc-point-estimated-45:soc:warn+",
+    "soh-ceiling-replace:soh:critical+",
+    "soh-ceiling-replace:soh:info+",
+    "soh-ceiling-replace:soh:warn+",
+    "soh-ceiling-watch:soh:info+",
+    "soh-ceiling-watch:soh:warn+",
+    "soh-legacy-assumed-rating:soh:critical+",
+    "soh-legacy-assumed-rating:soh:info+",
+    "soh-legacy-assumed-rating:soh:warn+",
+    "soh-threshold-band:soh:critical+",
+    "soh-threshold-band:soh:info+",
+    "soh-threshold-band:soh:warn+",
+    "temp-sensor-absent:temp_sensor_fault:info+",
+    "temp-sensor-absent:temp_sensor_fault:warn+",
+    "temp-sensor-frozen:temp_sensor_fault:info+",
+    "temp-sensor-frozen:temp_sensor_fault:warn+"
+   ],
+   "looserIs": "removed",
+   "why": "alerts.qualifiedRaiseVectors after OPEN_WORK.md E52, with the same probe and the same meaning (see alerts.qualifiedRaiseVectors's why): every element it held except the parasitic_drain ones, which E52 retired (alerts.parasiticRetiredE52 pins those as never raised / never held). Losing any element is a loosening.",
+   "addedBy": "E52 (2026-12-05)"
+  },
+  {
+   "id": "alerts.holdOpenVectorsE52",
+   "module": "src/domain/alerts",
+   "export": "kindsToKeepOpen",
+   "probe": "alerts.holdOpenVectors",
+   "value": [
+    "alternator-high-still-high:alternator_high",
+    "alternator-low-no-reading:alternator_low",
+    "soc-critical-recovering:soc_critical",
+    "soc-low-recovering:soc_low",
+    "soc-no-state:soc_low",
+    "soh-no-result:soh_watch",
+    "soh-replace-still-weak:soh_replace",
+    "soh-unknown-band-insufficient-data:soh_replace",
+    "soh-watch-still-weak:soh_watch",
+    "temperature-no-reading:temperature_extreme",
+    "temperature-still-hot:temperature_extreme"
+   ],
+   "looserIs": "removed",
+   "why": "alerts.holdOpenVectors after OPEN_WORK.md E52, with the same probe and the same meaning (see alerts.holdOpenVectors's why): every element it held except the parasitic_drain ones, which E52 retired (alerts.parasiticRetiredE52 pins those as never raised / never held). Losing any element is a loosening.",
+   "addedBy": "E52 (2026-12-05)"
+  },
+  {
+   "id": "alerts.qualifiedHoldOpenVectorsE52",
+   "module": "src/domain/alerts",
+   "export": "kindsToKeepOpen",
+   "probe": "alerts.qualifiedHoldOpenVectors",
+   "value": [
+    "soc-band-raised-figure-at-62:soc_low",
+    "soh-legacy-at-85:soh_watch",
+    "soh-legacy-unconfident-at-85:soh_watch",
+    "soh-precision-at-85:soh_watch",
+    "soh-unknown-full-shape:soh_replace",
+    "soh-withheld-q:soh_replace"
+   ],
+   "looserIs": "removed",
+   "why": "alerts.qualifiedHoldOpenVectors after OPEN_WORK.md E52, with the same probe and the same meaning (see alerts.qualifiedHoldOpenVectors's why): every element it held except the parasitic_drain ones, which E52 retired (alerts.parasiticRetiredE52 pins those as never raised / never held). Losing any element is a loosening.",
+   "addedBy": "E52 (2026-12-05)"
+  },
+  {
+   "id": "alerts.parasiticRetiredE52",
+   "module": "src/domain/alerts",
+   "export": "evaluateAlerts",
+   "probe": "alerts.parasiticRetiredE52",
+   "value": [
+    "boundary:drawAt:never",
+    "boundary:parasiticAt:never",
+    "everyAlertVector:never:never",
+    "holdOpen:parasitic-no-reading:never",
+    "holdOpen:parasitic-still-drawing:never",
+    "kind:not-evaluated:retired",
+    "qualifiedHoldOpen:parasitic-band-still-high:never",
+    "qualifiedRaise:parasitic-band-elevated:never",
+    "qualifiedRaise:parasitic-band-high:never",
+    "raise:parasitic-critical:never",
+    "raise:parasitic-warn:never"
+   ],
+   "looserIs": "any-change",
+   "why": "OPEN_WORK.md E52: parasitic_drain is retired - the parked current it judged cannot be measured (its zero offset is the size of the draw). Listed: every vector that ever raised or held it (raise / qualifiedRaise / holdOpen / qualifiedHoldOpen), the superseded raise and clear points' own contexts over their whole 0-1 A search (boundary:parasiticAt, boundary:drawAt), every other alert context in this file, and the kind's status (not evaluated, retired). Each must read 'never' / 'not-evaluated:retired'; any change is a violation, so bringing the alert back needs its own decision and a lock change (and, first, a cable-off zero and an offset-versus-temperature calibration on the board it judges).",
    "addedBy": "E52 (2026-12-05)"
   }
  ]

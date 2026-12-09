@@ -14,7 +14,7 @@ import { readRuns, type BoardOcv, type BoardRead, type BoardReadRow } from '../d
 import { CONNECTION_PRAGMAS, MIGRATIONS } from './schema';
 import { PLAUSIBLE_EPOCH_FLOOR, MIN_PLAUSIBLE_VOLTS, hourFloor } from '../domain/plausibility';
 import { SAMPLE_PUSH_OVERLAP_S, SAMPLE_RETENTION_S } from '../domain/syncWindows';
-import { EVALUATED_ALERT_KINDS } from '../domain/alertKinds';
+import { EVALUATED_ALERT_KINDS, RETIRED_ALERT_KINDS } from '../domain/alertKinds';
 import { DQ_SOURCES, annotationProblem, expectedAnnotationId, type DqAnnotation } from '../domain/dataQuality';
 import { ROUTE_REFUSAL_DETECTOR, ROUTE_REFUSAL_KIND } from '../domain/routeAttribution';
 import { REKEY_SEQ_SPAN, boardSeqOf, currentKeyByBoardSeq, isRekeyed, placeCrank, type CrankIdentity } from '../domain/crankKey';
@@ -2034,6 +2034,8 @@ export async function raiseAlert(a: Omit<AlertRow, 'id' | 'created_at' | 'acknow
  *
  * ⚠️ E46: AND ONLY KINDS THIS BUILD EVALUATES (`evaluated`, by default every kind domain/alerts knows). A kind
  * added by a newer build is that build's to close: a JS 80 phone closed JS 81's agm_undercharge on every pass.
+ * E52: the default also closes the kinds this build RETIRED (domain/alertKinds.ts RETIRED_ALERT_KINDS): it knows
+ * them and knows they never fire, so an open one is resolved rather than left open for good.
  *
  * ⚠️ SCOPED TO ONE VEHICLE AND CALLED ONLY WITH THE KINDS THAT WERE ACTUALLY
  * EVALUATED. Passing an empty list for a vehicle whose device is absent would
@@ -2041,7 +2043,7 @@ export async function raiseAlert(a: Omit<AlertRow, 'id' | 'created_at' | 'acknow
  * every warning it had raised.
  */
 export async function resolveMissingAlerts(
-  vehicleId: Id, stillFiring: string[], evaluated: readonly string[] = EVALUATED_ALERT_KINDS,
+  vehicleId: Id, stillFiring: string[], evaluated: readonly string[] = [...EVALUATED_ALERT_KINDS, ...RETIRED_ALERT_KINDS],
 ): Promise<number> {
   // E46: never a kind this build does not evaluate (domain/alertKinds.ts). An empty `evaluated` closes nothing.
   if (!evaluated.length) return 0;

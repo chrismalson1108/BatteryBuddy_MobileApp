@@ -2,8 +2,8 @@
  * B4.4: the alert kinds and bodies it introduces, actually rendered on the Alerts tab (a green suite cannot
  * catch a screen nobody opened). The screen renders every alert generically (title, body, severity pill);
  * these pin that the new kind (temp_sensor_fault) and the new bodies - a soc alert raised by the band rule
- * with its range and tier, a soc alert raised by the count's ceiling, a parked-band drain, the health
- * threshold body - come through whole. Synthetic rows, not data.
+ * with its range and tier, a soc alert raised by the count's ceiling, the health threshold body - come through
+ * whole (the parked-band drain went with E52). Synthetic rows, not data.
  */
 import React from 'react';
 import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
@@ -49,11 +49,12 @@ describe('Alerts tab with the B4.4 alerts (rendered)', () => {
   beforeEach(() => resetFixture());
   afterEach(() => jest.restoreAllMocks());
 
-  test('temp_sensor_fault, a band-rule and a ceiling soc alert, a parked-band drain and the threshold health alert all render whole', async () => {
+  test('temp_sensor_fault, a band-rule and a ceiling soc alert and the threshold health alert all render whole (E52: no parked-band drain)', async () => {
     const rows = rowsFrom([
       ctx({ tempSensorFault: { kind: 'TEMP_ABSENT', fromS: 1792321957 }, hardware: null }),
       ctx({ charge: { quantity: 'charge_pct', value: 30, lo: 5, hi: 40, tier: 'rough', caps: [], terms: [], reason: '', unlocks: [] } }),
       ctx({ vehicleName: 'Falcon', chargeCeiling: { hiPct: 33 } }),
+      // E52: a parked band 'high' raised parasitic_drain here ("200 mA ± 62 mA averaged over the park"); it raises nothing now.
       ctx({ parked: { kind: 'assessed', band: 'high', drawA: 0.2, bandA: 0.062, detail: '', net: true, charging: false, quiescentS: 36000, caps: [], tempInvalidFraction: 0, excludedBy: [] } }),
       ctx({ soh: {
         soh: 0.66, band: 'threshold', confidence: 0.9, precisionLo: 0.64, precisionHi: 0.68, caption: null, estimatedCca: 400,
@@ -61,7 +62,7 @@ describe('Alerts tab with the B4.4 alerts (rendered)', () => {
         legacy: { soh: null, band: 'unknown', confidence: 0, n: 0 },
       } as never }),
     ]);
-    expect(rows.map((r) => r.kind)).toEqual(['temp_sensor_fault', 'soc_low', 'soc_critical', 'parasitic_drain', 'soh_replace']);
+    expect(rows.map((r) => r.kind)).toEqual(['temp_sensor_fault', 'soc_low', 'soc_critical', 'soh_replace']);
     jest.spyOn(DB, 'listAlerts').mockResolvedValue(rows);
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const Screen = require('../src/app/(tabs)/alerts').default;
@@ -81,7 +82,7 @@ describe('Alerts tab with the B4.4 alerts (rendered)', () => {
     expect(all.some((t) => t.includes('If this is a V2.8 board, its temperature sensor may not be fitted.'))).toBe(true);
     expect(all).toContain('Charge is ≈30% (5–40%, Rough). A longer drive or a charger would bring it back up.');
     expect(all.some((t) => t.startsWith('The charge count is too uncertain to show a figure, but the whole of its range is below 35 %.'))).toBe(true);
-    expect(all.some((t) => t.startsWith('200 mA ± 62 mA averaged over the park.'))).toBe(true);
+    expect(all.some((t) => t.includes('averaged over the park'))).toBe(false);
     expect(all).toContain('Truck: battery is at the replace threshold');
     // Severity pills: warn and critical both shown, in words (E46 spec A.9 row 47: "critical" / "warn" became
     // "Needs attention" / "Check soon"; the raw severity is never a pill).
