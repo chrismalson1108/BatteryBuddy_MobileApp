@@ -19,6 +19,18 @@ section Z for the current state.
 
 ---
 
+## E55. Asked by Chris, 2026-12-09 (a screenshot of the Camry's status: "State of charge has a wide range: 40-100% · last rest, 35 h ago · has been driven since"). DIAGNOSED; the fix waits on Chris
+
+What the data says (board cfae, read-only; the vehicle screen replayed from production rows through the real sync on current main, in a scratch test that was not committed):
+- **One false data-quality flag threw away a 14-hour rest.** detectInterleave v5 wrote an INTERLEAVED row over a single sample, mid-rest on 2026-12-09: one minute-row 17 mV below the rows either side of it, on the board's own 60 s cadence, with no extra row. The spike pass read it as a second stream's row because its temperature was 0.06 °C outside rule 4's same-stream tolerance (SPIKE_PASS_SAME_STREAM_TEMP_C = 0.13 °C). The board's temperature moved 0.2-0.3 °C minute to minute in the same stretch. INTERLEAVED excludes resting voltage, so the whole rest (14.3 h, settled) gave no number: "A newer rest, 6 h ago, gives no number: it is inside a data-quality window that excludes resting voltage (interleaved log streams)."
+- **So the status quoted the rest before it, which is wide.** E40 then quotes the newest older reading, the board's 65-minute prediction from 2026-12-08, withheld for width and shown with its range (40-100 %). It is that wide because firmware 0.46.0 restarts its rest clock at every short parked wake: the board called it 65 minutes rested when the engine had been off about 6 hours. The Camry wakes briefly every 1.5-2.5 h while parked (0.5-0.8 A for about a minute). 0.47.0's quiet clock (E45) pauses instead of restarting; cfae is still on 0.46.0 and its next OTA waits on the flash dump (E44).
+- **Replayed with that one row retracted**, the screen reads "Battery looks healthy · Well charged · last rest, 6 h ago · has been driven since", 90 % (Rough, 69-100 %, "only one observation"). Nothing else changes.
+
+Proposed, not done:
+1. Data (needs Chris's approval of the SQL): retract that one row by hand in the cloud, as the false v1/v4 rows were (E31, E40, E44): set retracted_at and a note saying why. No delete.
+2. App: rule 4's temperature tolerance is tighter than this board's temperature noise. Widening it loosens a guard, so it needs what v5 had: every board's full history re-run, and every row that changes listed and checked by hand. Separately, whether one flagged row should cost a rest whose reading is built from rows far from it.
+3. Firmware: 0.47.0 on cfae (after the E44 dump) stops the 65-minute readings being timed from a wake.
+
 ## E54. Asked for by Chris, 2026-12-08 (evening): act on Luke's pre-expo review of the app, then publish everything. SHIPPED in JS build 83 (#167, published 2026-12-09 03:52 UTC)
 
 "Can you look at all the things that Luke said, and you don't have to do every single one, but look at it and see if it's what needs to be changed, what should we do, what shouldn't we do, and go ahead and make the respective changes. Once you're done, go ahead and push everything live to the mobile app."
