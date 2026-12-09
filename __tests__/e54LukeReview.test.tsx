@@ -15,7 +15,7 @@ import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 
 import { socHistorySummary, sohHistorySummary, type SocHistory, type SohHistoryPoint } from '../src/domain/history';
-import { CCA_RANGE_WHY, healthDerivationText } from '../src/domain/vehicleView';
+import { CCA_RANGE_WHY, healthDerivationText, ratingWords } from '../src/domain/vehicleView';
 import { TrendChart } from '../src/ui/charts';
 import { socAxisFloor, socAxisTicks } from '../src/ui/vehicle/HistoryCard';
 import { setWindow } from '../test-utils/window';
@@ -90,19 +90,25 @@ describe('the history charts open with three sentences at most (Luke 2)', () => 
     const s = socHistorySummary(base, false);
     expect(sentences(s).length).toBeLessThanOrEqual(3);
     expect(s).toContain('Dots are resting readings');
+    expect(s).toContain("The line is the monitor's own count");
     expect(s).toContain('amp-hours in and out');
     // ⚠️ THE UNZEROED CAVEAT IS IN THE SUMMARY: the drift of an unzeroed count is what a reader must not miss.
-    expect(s).toContain('The current sensor has never been zeroed, so the line can drift up to 8.3 points a day');
+    expect(s).toContain('The current sensor has never been zeroed, so its offset alone can move the line up to 8.3 points a day');
     expect(s).not.toMatch(TIER_WORD);
   });
 
   it('charge, a forced zero is said as forced; a trusted zero says what the shading is instead', () => {
     expect(socHistorySummary({ ...base, caveats: { zeroedNow: false, currentCaveat: null, driftCaveat: null, zeroForced: true } }, true))
-      .toContain("The current sensor's zero was forced and is not trusted, so the line can drift up to 8.3 points a day");
+      .toContain("The current sensor's zero was forced and is not trusted, so its offset alone can move the line up to 8.3 points a day");
     const zeroed = socHistorySummary({ ...base, caveats: { zeroedNow: true, currentCaveat: null, driftCaveat: null } }, true);
     expect(zeroed).not.toContain('zeroed');
     expect(zeroed).toContain('The shading is how far the count may be off');
     expect(sentences(zeroed).length).toBeLessThanOrEqual(3);
+    // E54 review 4c: a zeroed board's drift caveat is the caption's always, so it outranks the shading sentence.
+    const drift = 'The zero cannot be credited at every temperature.';
+    const withDrift = socHistorySummary({ ...base, caveats: { zeroedNow: true, currentCaveat: null, driftCaveat: drift } }, true);
+    expect(withDrift).toContain(drift);
+    expect(withDrift).not.toContain('The shading is');
   });
 
   it('charge with no running count says so, in two sentences', () => {
@@ -130,28 +136,57 @@ describe('the history charts open with three sentences at most (Luke 2)', () => 
 });
 
 describe('the health figure shows its derivation (Luke 3)', () => {
-  it('R25 against the new battery\'s, and 2 − ratio, with where R_new came from', () => {
-    expect(healthDerivationText({ resistance: 0.00472, reference: 0.00363, basis: 'rated' }, 625))
-      .toBe('Resistance 4.72 mΩ at 25 °C = 1.30 × new (3.63 mΩ, rule of thumb for its 625 CCA rating): 2 − 1.30 = 70 %');
-    expect(healthDerivationText({ resistance: 0.0055, reference: 0.005, basis: 'baseline' }, 625))
-      .toBe('Resistance 5.50 mΩ at 25 °C = 1.10 × new (5.00 mΩ, its first rested starts): 2 − 1.10 = 90 %');
-    expect(healthDerivationText({ resistance: 0.0055, reference: 0.005, basis: 'learned' }, null)).toContain('its first starts');
+  const rated = { ratedCca: 625, source: 'label' as const };
+  it('R25 against the new battery\'s, 2 − ratio on the decimals shown, then the dial\'s own figure', () => {
+    expect(healthDerivationText({ resistance: 0.00472, reference: 0.00363, basis: 'rated' }, '70%', rated))
+      .toBe('Resistance 4.72 mΩ at 25 °C = 1.30 × new (3.63 mΩ, rule of thumb for its 625 CCA rating): 2 − 1.30 = 0.70, so health 70%');
+    expect(healthDerivationText({ resistance: 0.0055, reference: 0.005, basis: 'baseline' }, '90%', rated))
+      .toBe('Resistance 5.50 mΩ at 25 °C = 1.10 × new (5.00 mΩ, its first rested starts): 2 − 1.10 = 0.90, so health 90%');
+    expect(healthDerivationText({ resistance: 0.0055, reference: 0.005, basis: 'learned' }, '90%')).toContain('its first starts');
+  });
+
+  it('⚠️ E54 review 1: a Rough figure is printed as the dial rounds it (nearest 5), never as a 1 %-precise point beside it', () => {
+    // 2 − 1.28 = 0.72: the dial prints a Rough 72 as "70%" (qualifier.displayText), so the line ends "so health 70%".
+    const s = healthDerivationText({ resistance: 0.00464, reference: 0.003625, basis: 'rated' }, '70%', rated)!;
+    expect(s).toMatch(/= 1\.28 × new .*: 2 − 1\.28 = 0\.72, so health 70%$/);
+    expect(s).not.toMatch(/72 ?%/);
+  });
+
+  it('the arithmetic adds up as printed, even at a rounding tie', () => {
+    for (let i = 0; i < 2000; i += 1) {
+      const rho = 1 + i / 2000;
+      const s = healthDerivationText({ resistance: rho * 0.004, reference: 0.004, basis: 'baseline' }, 'x')!;
+      const m = /2 − (\d\.\d{2}) = (\d\.\d{2}),/.exec(s);
+      if (!m) continue; // the clamps
+      expect(Math.round((2 - Number(m[1])) * 100)).toBe(Math.round(Number(m[2]) * 100));
+    }
   });
 
   it('the clamps are said as clamps, not as arithmetic that does not add up', () => {
-    expect(healthDerivationText({ resistance: 0.0045, reference: 0.005, basis: 'baseline' }, null)).toMatch(/= 0\.90 × new .*: under 1, so 100 % \(capped\)$/);
-    expect(healthDerivationText({ resistance: 0.011, reference: 0.005, basis: 'baseline' }, null)).toMatch(/= 2\.20 × new .*: 2 or more, so 0 %$/);
+    expect(healthDerivationText({ resistance: 0.0045, reference: 0.005, basis: 'baseline' }, '100%')).toMatch(/= 0\.90 × new .*: under 1, so health 100% \(capped\)$/);
+    expect(healthDerivationText({ resistance: 0.011, reference: 0.005, basis: 'baseline' }, '0%')).toMatch(/= 2\.20 × new .*: 2 or more, so health 0%$/);
   });
 
-  it('nothing without both resistances, or without a reference', () => {
-    expect(healthDerivationText(null, 625)).toBeNull();
-    expect(healthDerivationText({ resistance: null, reference: 0.005, basis: 'rated' }, 625)).toBeNull();
-    expect(healthDerivationText({ resistance: 0.005, reference: null, basis: 'rated' }, 625)).toBeNull();
-    expect(healthDerivationText({ resistance: 0.005, reference: 0.005, basis: 'insufficient-data' }, 625)).toBeNull();
+  it('nothing without both resistances, a reference, or a figure the dial shows', () => {
+    expect(healthDerivationText(null, '70%', rated)).toBeNull();
+    expect(healthDerivationText({ resistance: null, reference: 0.005, basis: 'rated' }, '70%', rated)).toBeNull();
+    expect(healthDerivationText({ resistance: 0.005, reference: null, basis: 'rated' }, '70%', rated)).toBeNull();
+    expect(healthDerivationText({ resistance: 0.005, reference: 0.005, basis: 'insufficient-data' }, '70%', rated)).toBeNull();
+    expect(healthDerivationText({ resistance: 0.005, reference: 0.005, basis: 'rated' }, '—', rated)).toBeNull();
   });
 
-  it('the CCA range says why it is wide, and that it stays CCA (the label\'s quantity) is not a second number', () => {
-    expect(CCA_RANGE_WHY).toContain('rule of thumb');
-    expect(CCA_RANGE_WHY).not.toMatch(/\d/);
+  it('⚠️ E54 review 3: a size-group midpoint or a listing\'s rating is not called the battery\'s rating', () => {
+    expect(ratingWords(675, 'catalog-midpoint')).toEqual({ short: 'size-group typical 675 CCA', long: "675 CCA, its size group's typical rating" });
+    expect(ratingWords(640, 'barcode-title')!.short).toBe('listed 640 CCA');
+    expect(ratingWords(640, 'label')!.short).toBe('rated 640 CCA');
+    expect(ratingWords(640, null)!.short).toBe('rated 640 CCA');
+    expect(ratingWords(null, 'label')).toBeNull();
+    expect(healthDerivationText({ resistance: 0.0047, reference: 0.0036, basis: 'rated' }, '70%', { ratedCca: 675, source: 'catalog-midpoint' }))
+      .toContain("rule of thumb for 675 CCA, its size group's typical rating");
+  });
+
+  it('the CCA range says why it is wide - the rule of thumb and the scatter between starts', () => {
+    expect(CCA_RANGE_WHY).toContain('rule of thumb (0.35-0.50)');
+    expect(CCA_RANGE_WHY).toContain('scatter between starts');
   });
 });

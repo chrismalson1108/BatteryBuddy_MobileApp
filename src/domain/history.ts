@@ -1092,7 +1092,7 @@ function socSummaryCaveat(h: SocHistory, zeroed: number | boolean | null | undef
   const head = h.caveats?.zeroForced === true ? "The current sensor's zero was forced and is not trusted"
     : 'The current sensor has never been zeroed';
   return h.offsetPtsPerDay != null && Number.isFinite(h.offsetPtsPerDay)
-    ? `${head}, so the line can drift up to ${h.offsetPtsPerDay.toFixed(1)} points a day between resting readings.`
+    ? `${head}, so its offset alone can move the line up to ${h.offsetPtsPerDay.toFixed(1)} points a day between resting readings.`
     : `${head}, so treat the line between resting readings as approximate.`;
 }
 
@@ -1108,10 +1108,17 @@ export function socHistorySummary(h: SocHistory, zeroed: number | boolean | null
     s.push('The monitor logged no running count in this window: it counts only once a resting reading has anchored it.');
     return s.join(' ');
   }
-  s.push('The line starts from the last resting reading and adds the amp-hours in and out (÷ capacity), so it drifts until '
-    + 'the next resting reading re-anchors it; where the two disagree, the dot is the better guide.');
+  // E54 review 4b: the count is anchored on the monitor's OWN resting readings (socHistoryCaption: "of its own"), not on
+  // the dots drawn here.
+  s.push("The line is the monitor's own count: it starts from a resting reading the monitor took itself and adds the "
+    + 'amp-hours in and out (÷ capacity), so it drifts until its next one re-anchors it; where the line and a dot disagree, '
+    + 'the dot is the better guide.');
   const caveat = socSummaryCaveat(h, zeroed);
+  // E54 review 4c: a zeroed board's drift caveat (the zero cannot be credited at every temperature) is the caption's,
+  // always, so it outranks the shading sentence here.
+  const drift = h.caveats?.driftCaveat ?? null;
   if (caveat) s.push(caveat);
+  else if (drift) s.push(drift);
   else if (h.counted.some((p) => p.lo != null)) s.push('The shading is how far the count may be off since it was last re-anchored.');
   return s.join(' ');
 }
@@ -1120,9 +1127,9 @@ export function socHistorySummary(h: SocHistory, zeroed: number | boolean | null
 export function sohHistorySummary(series: SohHistoryPoint[]): string {
   if (!series.length) return '';
   const s = ['Each point is health = 2 − R ÷ R_new, capped at 100 % (0 % at twice the new resistance).',
-    'R is the resistance measured during a start (ΔV ÷ ΔI, voltage and current sampled at the same instant), corrected to '
-    + "25 °C and the median of up to ten starts from the last 45 days; R_new is the battery's own when new, from its first "
-    + 'starts or, until those exist, its CCA rating.'];
+    'R is the resistance measured during a start (ΔV ÷ ΔI from simultaneously sampled voltage and current), corrected to '
+    + "25 °C on the monitor's board temperature, the median of up to ten starts from the last 45 days; R_new is the "
+    + "battery's resistance when new, learned from its first starts if the monitor saw them, otherwise worked out from its CCA rating."];
   const byBattery = new Map<string, { from: number; to: number }>();
   for (const p of series) {
     const k = p.batteryId ?? '';

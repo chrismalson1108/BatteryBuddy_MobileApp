@@ -13,6 +13,7 @@
  * INTERVAL SPANS. A withheld figure is '—' with its reason; a range is part of
  * the number; and the health label comes from the full interval (theme.ts).
  */
+import type { CcaSource } from './batteryCatalog';
 import { crankLabel } from './crankKey';
 import { CFlag, RawFlag, TFlag, type CrankEvent } from '../device/contract';
 import { coveringAnnotations, DQ_POLICY, isDqKind, type DqAnnotation } from './dataQuality';
@@ -351,23 +352,43 @@ export function coulombRows(a: {
  * ------------------------------------------------------------------ */
 
 /**
+ * How a rating is named beside a figure built on it (E54 review 2): a size-group midpoint or a listing's title is not
+ * the battery's own rating, and is not called one (batteryCatalog.ccaSourceText).
+ */
+export function ratingWords(ratedCca: number | null | undefined, source: CcaSource | null | undefined): { short: string; long: string } | null {
+  if (!finite(ratedCca) || !(ratedCca > 0)) return null;
+  const n = Math.round(ratedCca);
+  if (source === 'catalog-midpoint') return { short: `size-group typical ${n} CCA`, long: `${n} CCA, its size group's typical rating` };
+  if (source === 'barcode-title') return { short: `listed ${n} CCA`, long: `${n} CCA, the rating in its product listing` };
+  return { short: `rated ${n} CCA`, long: `its ${n} CCA rating` };
+}
+
+/**
  * E54 (Luke, 2026-12-08: "include R0 normalized for R0 new ... for the %"): the health figure's own derivation, in
  * one line - the measured resistance, what it is against a new battery's, and the formula that turns that into the %:
- *   "Resistance 3.40 mΩ at 25 °C = 1.02 × new (3.33 mΩ, its first starts): 2 − 1.02 = 98 %"
+ *   "Resistance 4.72 mΩ at 25 °C = 1.30 × new (3.63 mΩ, rule of thumb for its 625 CCA rating): 2 − 1.30 = 0.70, so health ≈70%"
  * Health is clamp(2 − R25 / R_ref) (sohReference.sohFromRatio), so the line is the arithmetic the figure was made by,
- * not a second estimate. A ratio under 1 reads "capped at 100 %", over 2 "0 %". Null with no headline ratio (no
- * reference, no median), so a figure never shows a derivation it was not made from.
+ * not a second estimate. ⚠️ THE % IS THE DIAL'S OWN TEXT, PASSED IN (E54 review 1): the dial rounds a Rough figure to
+ * the nearest 5 (qualifier.displayText), so a % worked out here read "72 %" beside a dial at "70%". The arithmetic is
+ * on the two decimals shown, so it always adds up as printed. Null with no headline ratio. ⚠️ The caller shows it
+ * only beside a tiered figure: a withheld one (E12's wide figure included) gets no line, so no 1 %-precise point
+ * appears beside a Withheld pill.
  */
-export function healthDerivationText(soh: Pick<SohResult, 'resistance' | 'reference' | 'basis'> | null | undefined, ratedCca?: number | null): string | null {
+export function healthDerivationText(
+  soh: Pick<SohResult, 'resistance' | 'reference' | 'basis'> | null | undefined,
+  shown: string, rating?: { ratedCca?: number | null; source?: CcaSource | null },
+): string | null {
   if (!soh || !finite(soh.resistance) || !finite(soh.reference) || !(soh.resistance > 0) || !(soh.reference > 0)) return null;
-  if (soh.basis === 'insufficient-data') return null;
-  const rho = soh.resistance / soh.reference;
-  const r = rho.toFixed(2);
+  if (soh.basis === 'insufficient-data' || !shown || shown === '—') return null;
+  const rShown = Math.round((soh.resistance / soh.reference) * 100) / 100;
+  const r = rShown.toFixed(2);
+  const words = ratingWords(rating?.ratedCca, rating?.source);
   const from = soh.basis === 'baseline' ? 'its first rested starts'
     : soh.basis === 'learned' ? 'its first starts'
-      : finite(ratedCca) && ratedCca > 0 ? `rule of thumb for its ${Math.round(ratedCca)} CCA rating` : 'rule of thumb for its rating';
-  const pct = Math.round(Math.max(0, Math.min(1, 2 - rho)) * 100);
-  const sum = rho <= 1 ? `under 1, so ${pct} % (capped)` : rho >= 2 ? `2 or more, so 0 %` : `2 − ${r} = ${pct} %`;
+      : words ? `rule of thumb for ${words.long}` : 'rule of thumb for its rating';
+  const sum = rShown < 1 ? `under 1, so health ${shown} (capped)`
+    : rShown >= 2 ? `2 or more, so health ${shown}`
+      : `2 − ${r} = ${(2 - rShown).toFixed(2)}, so health ${shown}`;
   return `Resistance ${(soh.resistance * 1000).toFixed(2)} mΩ at 25 °C = ${r} × new (${(soh.reference * 1000).toFixed(2)} mΩ, ${from}): ${sum}`;
 }
 
@@ -375,9 +396,10 @@ export function healthDerivationText(soh: Pick<SohResult, 'resistance' | 'refere
  * E54 (Luke: "Shouldn't this just be CA? Why is the range so large?"). It stays CCA: the figure is (12.6 − 7.2 V) ×
  * d / R25, the cold-cranking test's own end voltage, so it is the label's quantity and is compared with the label's
  * rating; CA (at 0 °C) would read about a fifth higher and match nothing on the battery. The width is the rule of
- * thumb d (0.35-0.50, bands.impliedCcaRange), not the measurement.
+ * thumb d (0.35-0.50, bands.impliedCcaRange) AND the measurement's own scatter (headlineCcaRange, B5.4: the R25 rank
+ * interval and crankRTerms) - E54 review 2: on 733a the derate alone is x1.43 of a x1.96 range.
  */
-export const CCA_RANGE_WHY = 'Wide because resistance becomes CCA through a rule of thumb that varies by battery design; the resistance above is the measurement.';
+export const CCA_RANGE_WHY = 'Wide because resistance becomes CCA through a rule of thumb (0.35-0.50) that varies by battery design, plus the scatter between starts.';
 
 /** "cranks like 355–505 CCA": impliedCcaRange over the derate 0.35-0.50, rounded OUTWARD to 5 CCA. */
 export function ccaRangeText(r25Ohm: number | null | undefined): string | null {

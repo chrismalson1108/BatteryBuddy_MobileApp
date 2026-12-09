@@ -54,13 +54,14 @@ export const SOC_LOW_ZONE = `Low below ${SOC_LOW_PCT} %`;
  * ⚠️ E54 (Luke, 2026-12-08: "remove half of the plot because 50% below is not even on our plot"): THE CHARGE AXIS
  * STARTS AT 50 %, AND ONLY LOWER WHEN SOMETHING ON IT DOES. A fixed 0-100 axis squeezed a battery that lives at
  * 85-100 % into the top strip of the chart over an empty "Low" zone. The floor is the lowest of every plotted value,
- * shading edge and resting reading, less 5 points, rounded down to 10 and never above 50, so nothing drawn and none of
- * the estimate's range is ever cut off: a battery that does run low gets the lower axis and the Low zone back.
+ * shading edge and resting reading, less 5 points, rounded down to 10 and never above the Low line (SOC_LOW_PCT, 50),
+ * so nothing drawn and none of the estimate's range is ever cut off: a battery that does run low gets the lower axis
+ * and the Low zone back.
  */
 export function socAxisFloor(values: readonly number[]): number {
   const v = values.filter(Number.isFinite);
   if (!v.length) return 0;
-  return Math.max(0, Math.min(50, Math.floor((Math.min(...v) - 5) / 10) * 10));
+  return Math.max(0, Math.min(SOC_LOW_PCT, Math.floor((Math.min(...v) - 5) / 10) * 10));
 }
 
 /** The charge axis's ticks from that floor: the old ones on a full axis, else floor, middle, 100. */
@@ -176,8 +177,9 @@ export const HistoryCard = React.memo(function HistoryCard({
   const markerWords = useMemo(() => markers.map((m) => ({ t: m.t, label: m.label })), [markers]);
   const socA11y = useMemo(() => trendSummary({
     title: 'State of charge', unit: '%', points: socData, seriesName: "Monitor's running estimate",
-    marks: socMarks, marksName: 'resting readings', markers: markerWords, zones: [{ label: SOC_LOW_ZONE }], shaded: socShaded,
-  }), [socData, socMarks, markerWords, socShaded]);
+    // E54 review 7: the low zone is announced only when the axis reaches into it (with the floor at 50 it is not drawn).
+    marks: socMarks, marksName: 'resting readings', markers: markerWords, zones: socFloor < SOC_LOW_PCT ? [{ label: SOC_LOW_ZONE }] : [], shaded: socShaded,
+  }), [socData, socMarks, markerWords, socShaded, socFloor]);
   const sohA11y = useMemo(() => trendSummary({
     title: 'State of health', unit: '%', points: sohData, seriesName: 'Health at each measured engine start',
     markers: markerWords, zones: [{ label: SOH_WATCH_ZONE }, { label: SOH_REPLACE_ZONE }], shaded: sohShaded,

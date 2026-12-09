@@ -48,7 +48,7 @@ import { offsetCalFrom } from '../../lib/tripParkData';
 import type { TripCal } from '../../domain/tripBands';
 import { findGroup } from '../../domain/batteryCatalog';
 import {
-  headlineCcaRangeText, healthDerivationText, CCA_RANGE_WHY, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
+  headlineCcaRangeText, healthDerivationText, ratingWords, CCA_RANGE_WHY, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
   chargeClosedHint, movedBoardText, plainFigure, topUnlocks, wideFigureRange, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, restClockFromLog, liveCurrentText, isParkedQuietCurrent, parkedCurrentText, ocvHorizonText, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restVoltsCalibrated, rinJumpCard,
   noHealthFigureLine, staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
@@ -1308,10 +1308,13 @@ export default function VehicleScreen() {
     </View>
   );
   // E54: the health figure's derivation, and the CCA range with the rating it is compared to (Luke, 2026-12-08).
-  const healthDerivation = healthDerivationText(soh, battery?.rated_cca ?? null);
+  // ⚠️ ONLY BESIDE A TIERED FIGURE THE DIAL SHOWS, AND WITH THE DIAL'S OWN TEXT (E54 review 1): a withheld figure -
+  // "—", or E12's wide figure beside a Withheld pill - gets no line, and the % is healthShownText, the dial's own text.
+  const rating = { ratedCca: battery?.rated_cca ?? null, source: battery?.rated_cca_source ?? null };
+  const healthDerivation = !prov && hq && hv.value01 != null && hv.tier !== 'withheld' ? healthDerivationText(soh, healthShownText, rating) : null;
   const ccaText = headlineCcaRangeText(soh);
-  const ccaWithRating = ccaText && battery?.rated_cca != null && Number.isFinite(battery.rated_cca) && battery.rated_cca > 0
-    ? `${ccaText} (rated ${Math.round(battery.rated_cca)} CCA)` : ccaText;
+  const ratingShort = ratingWords(rating.ratedCca, rating.source)?.short ?? null;
+  const ccaWithRating = ccaText && ratingShort ? `${ccaText} (${ratingShort})` : ccaText;
   const healthGroup = (
     <View testID="vehicle-gauge-details-health" style={{ flex: L.heroRow ? 1 : undefined, minWidth: 0, maxWidth: MEASURE }}>
       <Row style={{ justifyContent: 'space-between' }}>
@@ -1322,8 +1325,7 @@ export default function VehicleScreen() {
       {hq && hLabel !== 'Unknown' ? <Caption testID="gauge-health-label" style={{ marginTop: 2, color: t.text }}>{hLabel}</Caption> : null}
       {prov ? <Caption style={{ marginTop: 2, color: t.text }}>Provisional</Caption> : null}
       {/* E54 (Luke): the derivation of the % - R25 against a new battery's, and 2 - ratio - before any other words. */}
-      {/* ⚠️ ONLY BESIDE A NUMBER THE DIAL SHOWS: a withheld figure ("No number yet") must not reappear here as "= N %". */}
-      {!prov && hq && hv.value01 != null && healthDerivation ? (
+      {healthDerivation ? (
         <Caption testID="gauge-health-derivation" style={{ marginTop: 2, color: t.text }}>{healthDerivation}</Caption>
       ) : null}
       <Caption style={{ marginTop: 2 }}>
@@ -1771,7 +1773,7 @@ export default function VehicleScreen() {
                 <Card>
                   <ResistanceChart points={resistanceChart.points} width={techChartW} height={L.chart.resistance} axisFont={L.chart.tickFont} labelFont={L.chart.labelFont} dateTicks="auto" color={t.chartSeries} markers={markers} />
                   <MoreText testID="vehicle-resistance-history-about-toggle" style={{ marginTop: space.sm }}>
-                    <Caption>{'Each point is one start\'s internal resistance, R = ΔV ÷ ΔI with voltage and current sampled at the same instant, '
+                    <Caption>{'Each point is one start\'s internal resistance, R = ΔV ÷ ΔI from simultaneously sampled voltage and current, '
                       + 'normalised to 25 °C; only starts that pass the health checks are shown. Filled points follow 8 h or more of rest. '
                       + `The line breaks where the monitor's crank capture changed.${earlierNote}${rNote ? ` ${rNote}` : ''}`}</Caption>
                   </MoreText>

@@ -471,7 +471,7 @@ const GONE: readonly Gone[] = [
   // be CA? Why is the range so large?"): the resistance chart's note opens with how R is measured, and the CCA range
   // names the rating it is compared with.
   { was: "Each point is one start that passes the health checks, normalised to 25 °C. Filled points follow 8 h or more of rest. The line breaks where the monitor's crank capture changed.",
-    why: 'E54 (the derivation of R first)', now: /^Each point is one start's internal resistance, R = ΔV ÷ ΔI with voltage and current sampled at the same instant, normalised to 25 °C; only starts that pass the health checks are shown\. Filled points follow 8 h or more of rest\./ },
+    why: 'E54 (the derivation of R first)', now: /^Each point is one start's internal resistance, R = ΔV ÷ ΔI from simultaneously sampled voltage and current, normalised to 25 °C; only starts that pass the health checks are shown\. Filled points follow 8 h or more of rest\./ },
   { was: /^cranks like \d+–\d+ CCA$/, why: 'E54 (the rating beside the CCA range)', now: /^cranks like \d+–\d+ CCA \(rated \d+ CCA\)/ },
 ];
 
