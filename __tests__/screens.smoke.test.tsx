@@ -748,6 +748,13 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).not.toContain('40–95%');
     expect(flat).not.toMatch(/State of health[^%]{0,40}Range \d+–\d+%/);
     expect(flat).toMatch(/cranks like \d+–\d+ CCA/);
+    // E54 (Luke, 2026-12-08): the % shows its derivation - R25 against the rated-basis new resistance, 2 − ratio, the
+    // same % as the dial - and the CCA range names the rating it is compared with, and why it is wide.
+    const derivation = flatOf(textOf(tree.root.findAll((n) => n.props?.testID === 'gauge-health-derivation' && typeof n.type === 'string')[0]));
+    const dial = /State of health (\d+)%/.exec(flat)![1];
+    expect(derivation).toMatch(new RegExp(`^Resistance \\d+\\.\\d{2} mΩ at 25 °C = (\\d\\.\\d{2}) × new \\(\\d+\\.\\d{2} mΩ, rule of thumb for its ${FIX.ratedCca} CCA rating\\): 2 − \\1 = \\d\\.\\d{2}, so health ${dial}%$`));
+    expect(flat).toMatch(new RegExp(`cranks like \\d+–\\d+ CCA \\(rated ${FIX.ratedCca} CCA\\)`));
+    expect(flat).toContain('Wide because resistance becomes CCA through a rule of thumb');
     expect(flat).toMatch(/Why \d+%/);
     expect(flat).toContain('CCA rule-of-thumb constant 0.35-0.50:');
     // B4.1 review round 2: the rated-basis caption reads the constants. E21: with no range shown, it points at none.
@@ -769,6 +776,32 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     // E21: the health gauge's arc no longer draws the range.
     const healthArc = tree.root.findAll((n) => n.props?.testID === 'gauge-health')[0];
     expect(healthArc.findAll((n) => n.props?.testID === 'arc-band')).toHaveLength(0);
+  });
+
+  // ⚠️ E54 review 1: the derivation ends with the DIAL'S figure. A Rough figure is printed to the nearest 5 %, so a %
+  // worked out in the line read "72 %" beside a dial at "70%" - on every board since firmware 0.43 (segment D, Rough).
+  it('health (E54): a Rough 72 % reads "so health 70%" like the dial, and a width-withheld figure gets no derivation', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const soh = sohAt(0.72, nowS - 3600);
+    expect(soh.q && soh.q.tier).toBe('rough');
+    expect(Math.round(soh.q!.value!)).toBe(72);
+    withSummary({ soh });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const { text, tree } = await render(<Vs />);
+    const flat = flatOf(text);
+    expect(flat).toMatch(/State of health 70%/);
+    const derivation = flatOf(textOf(tree.root.findAll((n) => n.props?.testID === 'gauge-health-derivation' && typeof n.type === 'string')[0]));
+    expect(derivation).toMatch(/: 2 − 1\.28 = 0\.72, so health 70%$/);
+    expect(flat).not.toMatch(/72 ?%/);
+    // E12's wide figure: the dial shows a number beside a Withheld pill; the line would print a point it may not claim.
+    const wide = { ...soh, q: { ...soh.q!, tier: 'withheld' as const, value: null, lo: null, hi: null, reason: 'the range is wider than the Rough bar',
+      wideRangeFigure: { value: 72, lo: 35, hi: 95 } } };
+    withSummary({ soh: wide as any });
+    const again = await render(<Vs />);
+    expect(flatOf(again.text)).toMatch(/State of health \d+%/);
+    expect(again.tree.root.findAll((n) => n.props?.testID === 'gauge-health-derivation')).toHaveLength(0);
+    expect(flatOf(again.text)).not.toMatch(/× new \(/);
   });
 
   it('health: the temperature caption is read off the headline\'s own starts - two at 18 °C are said, never hidden', async () => {
@@ -1142,6 +1175,9 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).not.toMatch(/State of health \d/);
     expect(flat).not.toMatch(/Why \d+%/);
     expect(flat).not.toMatch(/Range \d+–\d+% cranks like/);
+    // E54: the derivation line carries the % it derives, so it is not shown beside a withheld figure.
+    expect(tree.root.findAll((n) => n.props?.testID === 'gauge-health-derivation')).toHaveLength(0);
+    expect(flat).not.toMatch(/× new \(/);
     // The CCA implied by the measured resistance is its own range (no rating needed), so it stays.
     expect(flat).toMatch(/cranks like \d+–\d+ CCA/);
     // The gauge's arc carries no band for a withheld figure (the charge gauge here may carry one).
@@ -2512,7 +2548,7 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     expect(tree.root.findAll((n) => n.props?.title === 'State of charge' && Array.isArray(n.props?.methods))).toHaveLength(0);
   });
 
-  it('Details opens the explanations, the definition box and the jump check, and closes again', async () => {
+  it('Details opens the explanations and the definition box, Why this status the jump check (E54), and it closes again', async () => {
     await withFlags(0x03);
     patchFixtureDevice({ firmware: '0.31.0' });
     setParams({ id: FIX.vehicleId });
@@ -2520,8 +2556,12 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     const { tree } = await render(<V />, { collapsed: true });
     const open = await press(tree, 'vehicle-gauge-details-toggle');
     expect(open).toContain(DEFINITION);
-    expect(open).toContain('Resistance-jump check');
-    expect(await press(tree, 'vehicle-gauge-details-toggle')).not.toContain(DEFINITION);
+    // E54 (Luke, 2026-12-08: "cut back on the text"): the jump check and Why this status are one tap further.
+    expect(open).not.toContain('Resistance-jump check');
+    expect(await press(tree, 'vehicle-status-why-toggle')).toContain('Resistance-jump check');
+    const closed = await press(tree, 'vehicle-gauge-details-toggle');
+    expect(closed).not.toContain(DEFINITION);
+    expect(closed).not.toContain('Resistance-jump check');
   });
 
   // Temperature normalisation and Open-circuit voltage need a measurable crank or a rest curve; uiFixesB54 and

@@ -20,7 +20,8 @@ const REQUIRED_OPEN = ['vehicle-battery'];
  * And the ones nested inside a group, checked once everything is open. How this is calculated sits inside Technical
  * details since Chris's 2026-11-05 redesign; it is still required, one level further in.
  */
-const REQUIRED_NESTED = ['vehicle-how-calculated-toggle'];
+// E54 (Luke, 2026-12-08): Why this status, with the resistance-jump check, is one tap further inside "How sure is this?".
+const REQUIRED_NESTED = ['vehicle-how-calculated-toggle', 'vehicle-status-why-toggle'];
 /**
  * The drop-downs every loaded drive screen has (E37), whatever the drive: Started and Ended need the drive's story,
  * and About these numbers (inside Charge in and out) needs a caveat, so those are opened when present but not

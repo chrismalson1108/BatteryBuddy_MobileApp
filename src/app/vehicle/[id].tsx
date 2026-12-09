@@ -48,7 +48,7 @@ import { offsetCalFrom } from '../../lib/tripParkData';
 import type { TripCal } from '../../domain/tripBands';
 import { findGroup } from '../../domain/batteryCatalog';
 import {
-  headlineCcaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
+  headlineCcaRangeText, healthDerivationText, ratingWords, CCA_RANGE_WHY, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
   chargeClosedHint, movedBoardText, plainFigure, topUnlocks, wideFigureRange, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, restClockFromLog, liveCurrentText, isParkedQuietCurrent, parkedCurrentText, ocvHorizonText, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restVoltsCalibrated, rinJumpCard,
   noHealthFigureLine, staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
@@ -1307,6 +1307,14 @@ export default function VehicleScreen() {
       ) : null}
     </View>
   );
+  // E54: the health figure's derivation, and the CCA range with the rating it is compared to (Luke, 2026-12-08).
+  // ⚠️ ONLY BESIDE A TIERED FIGURE THE DIAL SHOWS, AND WITH THE DIAL'S OWN TEXT (E54 review 1): a withheld figure -
+  // "—", or E12's wide figure beside a Withheld pill - gets no line, and the % is healthShownText, the dial's own text.
+  const rating = { ratedCca: battery?.rated_cca ?? null, source: battery?.rated_cca_source ?? null };
+  const healthDerivation = !prov && hq && hv.value01 != null && hv.tier !== 'withheld' ? healthDerivationText(soh, healthShownText, rating) : null;
+  const ccaText = headlineCcaRangeText(soh);
+  const ratingShort = ratingWords(rating.ratedCca, rating.source)?.short ?? null;
+  const ccaWithRating = ccaText && ratingShort ? `${ccaText} (${ratingShort})` : ccaText;
   const healthGroup = (
     <View testID="vehicle-gauge-details-health" style={{ flex: L.heroRow ? 1 : undefined, minWidth: 0, maxWidth: MEASURE }}>
       <Row style={{ justifyContent: 'space-between' }}>
@@ -1316,11 +1324,19 @@ export default function VehicleScreen() {
       {/* The exact label (the hero carries its plain words; E21: never a health range here). */}
       {hq && hLabel !== 'Unknown' ? <Caption testID="gauge-health-label" style={{ marginTop: 2, color: t.text }}>{hLabel}</Caption> : null}
       {prov ? <Caption style={{ marginTop: 2, color: t.text }}>Provisional</Caption> : null}
+      {/* E54 (Luke): the derivation of the % - R25 against a new battery's, and 2 - ratio - before any other words. */}
+      {healthDerivation ? (
+        <Caption testID="gauge-health-derivation" style={{ marginTop: 2, color: t.text }}>{healthDerivation}</Caption>
+      ) : null}
       <Caption style={{ marginTop: 2 }}>
         {prov ? prov.reason
-          : hq ? [headlineCcaRangeText(soh), soh?.caption].filter(Boolean).join(' · ') || hv.tierSentence
+          : hq ? [ccaWithRating, soh?.caption].filter(Boolean).join(' · ') || hv.tierSentence
             : soh?.cranksSeen ? 'No health reading yet' : 'Needs a few engine starts'}
       </Caption>
+      {/* E54 (Luke: "Why is the range so large?"): said once, where the range is. */}
+      {!prov && hq && ccaWithRating ? (
+        <Caption testID="gauge-health-cca-why" style={{ marginTop: 2, color: t.textFaint }}>{CCA_RANGE_WHY}</Caption>
+      ) : null}
       {shownHv && shownHv.tier === 'withheld' ? (
         <Caption style={{ marginTop: 2, color: t.watchText }}>{shownHv.tierSentence}</Caption>
       ) : healthReason ? (
@@ -1340,14 +1356,6 @@ export default function VehicleScreen() {
         {chargeGroup}
         {healthGroup}
       </View>
-      {/* Why this status (spec A.7): the inputs that decided it, in plain words. */}
-      <View testID="vehicle-status-why" style={{ maxWidth: MEASURE }}>
-        <Text style={[T.label, { color: t.text }]}>Why this status</Text>
-        {status.why.map((w, i) => <Caption key={i} style={{ marginTop: 2 }}>{w}</Caption>)}
-        {reconnecting && !isLive && reconnectAttempts > 0 ? (
-          <Caption style={{ marginTop: 2 }}>{`Looking for the monitor: attempt ${reconnectAttempts + 1}`}</Caption>
-        ) : null}
-      </View>
       {/* Charge vs health is the single most confused pair in this domain,
           so the distinction is stated here rather than assumed. */}
       <View style={{ padding: space.md, backgroundColor: t.surfaceAlt, borderRadius: radius.md, maxWidth: MEASURE }}>
@@ -1356,21 +1364,31 @@ export default function VehicleScreen() {
           <Text style={{ fontWeight: '700', color: t.textDim }}>State of health</Text> is read from internal resistance: 100 % at a new battery&apos;s, 0 % at twice that — it only goes down.
         </Text>
       </View>
-
-      {/* ⚠️ SOH-3 PHASE A: "NO SHARP RISE" ONLY WHEN THE CHECK RAN. A clear
-          bit is not a clean result while the board's own health gate has
-          admitted no start since it restarted (TFlag.SOH_VALID clear): on
-          733a every start since #14 carries SAMPLES_LOST, which the board's
-          gate refuses, so its jump check has not run at all. */}
-      {rinJump && rinJump.state !== 'rise' ? (
-        <View style={{ maxWidth: MEASURE }}>
-          <Row style={{ justifyContent: 'space-between' }}>
-            <Text style={[T.label, { color: t.text }]}>Resistance-jump check</Text>
-            <Pill label={rinJump.state === 'none-reported' ? 'Checked' : 'Not evaluated'} color={rinJump.state === 'none-reported' ? t.good : t.unknown} />
-          </Row>
-          <Caption style={{ marginTop: space.xs }}>{rinJump.text}</Caption>
+      {/* E54 (Luke, 2026-12-08: "cut back on the text"): the two figures and the definition above are the summary. Why
+          this status (spec A.7: the inputs that decided it, in plain words) and the resistance-jump check are one tap on,
+          verbatim - they restate the figures above, and the hero already says the status. */}
+      <MoreText testID="vehicle-status-why-toggle" title="Why this status" color={t.link} style={{ maxWidth: MEASURE }}>
+        <View testID="vehicle-status-why" style={{ marginTop: space.xs, maxWidth: MEASURE }}>
+          {status.why.map((w, i) => <Caption key={i} style={{ marginTop: 2 }}>{w}</Caption>)}
+          {reconnecting && !isLive && reconnectAttempts > 0 ? (
+            <Caption style={{ marginTop: 2 }}>{`Looking for the monitor: attempt ${reconnectAttempts + 1}`}</Caption>
+          ) : null}
         </View>
-      ) : null}
+        {/* ⚠️ SOH-3 PHASE A: "NO SHARP RISE" ONLY WHEN THE CHECK RAN. A clear
+            bit is not a clean result while the board's own health gate has
+            admitted no start since it restarted (TFlag.SOH_VALID clear): on
+            733a every start since #14 carries SAMPLES_LOST, which the board's
+            gate refuses, so its jump check has not run at all. */}
+        {rinJump && rinJump.state !== 'rise' ? (
+          <View style={{ maxWidth: MEASURE, marginTop: space.sm }}>
+            <Row style={{ justifyContent: 'space-between' }}>
+              <Text style={[T.label, { color: t.text }]}>Resistance-jump check</Text>
+              <Pill label={rinJump.state === 'none-reported' ? 'Checked' : 'Not evaluated'} color={rinJump.state === 'none-reported' ? t.good : t.unknown} />
+            </Row>
+            <Caption style={{ marginTop: space.xs }}>{rinJump.text}</Caption>
+          </View>
+        ) : null}
+      </MoreText>
     </View>
   );
 
@@ -1755,7 +1773,8 @@ export default function VehicleScreen() {
                 <Card>
                   <ResistanceChart points={resistanceChart.points} width={techChartW} height={L.chart.resistance} axisFont={L.chart.tickFont} labelFont={L.chart.labelFont} dateTicks="auto" color={t.chartSeries} markers={markers} />
                   <MoreText testID="vehicle-resistance-history-about-toggle" style={{ marginTop: space.sm }}>
-                    <Caption>{'Each point is one start that passes the health checks, normalised to 25 °C. Filled points follow 8 h or more of rest. '
+                    <Caption>{'Each point is one start\'s internal resistance, R = ΔV ÷ ΔI from simultaneously sampled voltage and current, '
+                      + 'normalised to 25 °C; only starts that pass the health checks are shown. Filled points follow 8 h or more of rest. '
                       + `The line breaks where the monitor's crank capture changed.${earlierNote}${rNote ? ` ${rNote}` : ''}`}</Caption>
                   </MoreText>
                 </Card>

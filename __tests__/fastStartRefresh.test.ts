@@ -59,6 +59,10 @@
  * without a load), one more added field in all four, `chargeInputs.stop.quietSinceS`, where the run of quiet rows that
  * ends at the log's newest row begins (733a null, its newest row not quiet; the Falcon 1790915807). With it removed
  * every summary is byte-identical to the previous file. No figure moved.
+ * Re-written again for OPEN_WORK.md E54 (Luke's review, 2026-12-08: show R against a new battery's R behind the health
+ * %): checked field by field against the previous file, the ONLY change is 733a's `soh` gaining `reference` (cold and
+ * warm alike, 0.0035437 ohm: the rated-basis R_ref its 43.9 % was taken against). With that key removed every summary
+ * is byte-identical; the Falcon's (no headline health figure) did not move at all. No figure moved.
  *
  * ⚠️ LABELS. These are IN-SAMPLE REGRESSION PINS: "the same inputs give the same outputs as before". They
  * say nothing about accuracy. The fixtures are loaded as test-utils/fixtureDb.ts approximates a phone's

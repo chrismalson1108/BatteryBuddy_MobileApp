@@ -1541,6 +1541,11 @@ export interface SohResult {
   resistance: number | null;
   /** What that resistance implies in CCA terms. */
   estimatedCca: number | null;
+  /**
+   * E54: R_ref, the new-battery resistance `soh` was taken against (ohms, 25 °C): soh = clamp(2 - resistance /
+   * reference). Set only on a headline figure; absent on every result with no ratio (vehicleView.healthDerivationText).
+   */
+  reference?: number | null;
   /** Which reference the ratio was taken against. 'learned': this battery's first starts (E45 (d)). */
   basis: 'baseline' | 'learned' | 'rated' | 'insufficient-data';
   /** E45 (d): the learned reference the figure was taken against (basis 'learned'); absent otherwise. */
@@ -1935,7 +1940,7 @@ export function computeSoh(input: SohInput): SohResult {
   const q = qualify('health_pct', soh * 100, hTerms, withLoadedCap(terms.caps, recent));
 
   return {
-    soh, sohByArrhenius, confidence, resistance: resistance25, estimatedCca, basis, ...(refInfo.learned ? { learned: refInfo.learned } : {}), band: headline.band,
+    soh, sohByArrhenius, confidence, resistance: resistance25, estimatedCca, reference: ref!, basis, ...(refInfo.learned ? { learned: refInfo.learned } : {}), band: headline.band,
     headlineSet, caption, precisionLo: headline.precisionLo, precisionHi: headline.precisionHi, coverage: headline.coverage,
     asOfEpochS: headline.asOfEpochS, segment, q, subsets, legacy, factors,
     cranksSeen: cranks.length, cranksUsable: usable.length, monthsRemaining: null,

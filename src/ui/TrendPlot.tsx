@@ -453,11 +453,15 @@ export const TrendPlot = React.memo(function TrendPlot({ geo, stroke }: { geo: T
       {/* The theme's shading opacities: dark mode needs a stronger one to be seen at all (theme.ts chartRibbon). */}
       {band ? <Path d={band} fill={stroke} opacity={t.chartRibbon} /> : null}
       {inner ? <Path d={inner} fill={stroke} opacity={t.chartRibbonInner} /> : null}
+      {/* ⚠️ MARKS UNDER THE LINE, AND A RING IS HOLLOW (E54, Luke 2026-12-08: "the known rested points cover the
+          estimated values"). A ring used to be filled with the card colour and drawn last, so every resting reading
+          punched a hole in the estimate line exactly where the two are compared. Now the ring is see-through and the
+          line is drawn over every mark: the line is whole, and a mark still shows on both sides of it. */}
+      {inMarks.map((m, i) => (
+        <Circle key={`m${i}`} cx={x(m.t)} cy={y(m.v)} r={4} fill={m.fill ?? 'none'} stroke={m.color} strokeWidth={2} />
+      ))}
       {data.length ? <Path d={line} stroke={stroke} strokeWidth={2} fill="none" strokeLinejoin="round" strokeLinecap="round" /> : null}
       {lone.map((d, i) => <Circle key={`l${i}`} cx={x(d.t)} cy={y(d.v)} r={1.8} fill={stroke} />)}
-      {inMarks.map((m, i) => (
-        <Circle key={`m${i}`} cx={x(m.t)} cy={y(m.v)} r={4} fill={m.fill ?? t.surface} stroke={m.color} strokeWidth={2} />
-      ))}
       {zones.map(({ b, top, place }, i) => (b.label && place
         ? <ZoneLabel key={`z${i}`} label={b.label} color={b.color} top={top} place={place} text={lt} t={t} />
         : null))}
