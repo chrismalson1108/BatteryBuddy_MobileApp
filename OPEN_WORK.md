@@ -19,6 +19,276 @@ section Z for the current state.
 
 ---
 
+## E54. Asked for by Chris, 2026-12-08 (evening): act on Luke's pre-expo review of the app, then publish everything. IN PROGRESS
+
+"Can you look at all the things that Luke said, and you don't have to do every single one, but look at it and see if it's what needs to be changed, what should we do, what shouldn't we do, and go ahead and make the respective changes. Once you're done, go ahead and push everything live to the mobile app."
+
+Luke's review (a text message to Chris, 2026-12-08, asked to go through the app before the expo):
+1. "The soc plot is hard to read since the known rested points cover the estimated values. We should also remove half of the plot because 50% below is not even on our plot."
+2. "There is an essays worth of text for each block for about this reading. 3 sentences summary max I think."
+3. "The soh says cranks like a 360-760CCA. Shouldn't this just be CA? Why is the range so large? Maybe include R0 normalized for R0 new for this displayed into as well for the %."
+4. "Overall it looks really good but we need to cut back on the text and focus more on the plots and derivations."
+
+The work: judge each point (do, change, or decline with the reason), build what is worth building, gate and check the screens, then publish one batch OTA with E52's #165 and #166, which were waiting for Chris's go.
+
+## E53. Asked by Chris, 2026-12-08 (two screenshots of Camry "drives" with no start recorded): are they real drives? DIAGNOSED, NOTHING BUILT
+
+"What is up with these drives. They aren't real drives?"
+
+The screenshots are two Drive screens for the Camry from 2026-12-07: about 1,530 ft in 78 min and about 1.6 mi in 1 h 47 min, both "Starts: none recorded" and "No clear gain or loss", with GPS tracks that never leave the parking area.
+
+What the data says (board cfae; samples, location_points, link_events and app_events, read-only):
+- **Not drives: the engine idling with the car parked.** The board logged 13.8-14.1 V with the alternator's usual swings of about ±10 A for 78 and 107 minutes, so the engine ran. The car did not move. The phone connected when the engine started and stayed in range until it stopped (one reconnect partway), and lost the link within about two minutes of the engine stopping. Every GPS fix stayed within about 150 m of the first, with a fix accuracy of 20-98 m and a speed of about 0. The same day's two real drives went about 10 km at a median 15-18 m/s. In the app a drive is any run at or above CHARGING_VOLTS (13.2 V) lasting 2 minutes (trips.ts, deriveTrips), so idling counts as one, and the distance shown is GPS jitter added up.
+- **"Starts: none recorded" is a separate fault: the board's crank list stopped answering.** From late morning 2026-12-07, ListCranks has timed out before its first frame on every sync, 57 times. That includes the restart from seq 0 (crankListFetch.ts) and the 60 s first-frame allowance. Samples still sync. Every engine run in the two weeks before has its start; the five runs since have none, a real drive among them. The board did not reset (uptime 8.1 to 9.0 days). Its free heap fell from about 14.3 KB to about 12 KB in the same minutes the listing began failing; that is a coincidence in time, not a demonstrated cause. The starts are probably still in the board's flash; not confirmed.
+
+Proposed, not built:
+1. App: a run whose fixes never move beyond their own accuracy from where it started is shown as the engine running while parked, with no distance, and a drive's distance counts only movement beyond the fixes' accuracy. Product call for Chris: the wording, and whether parked runs stay in the drive list.
+2. App: while the board's lifetime crank count is above what has been downloaded, the drive screen says the start has not been downloaded yet instead of "none recorded".
+3. Firmware: find why ListCranks stopped answering on cfae. One candidate, unconfirmed: serviceBulk (Ble.cpp) holds a new request while pumpBulk reports a transfer in flight, so a transfer that never ends would starve every later request. Before anyone reboots the board, read the Diagnostics "Cranks recorded" count and capture the board's log during a sync. A reboot will probably clear it and let the starts sync, but the evidence goes with it. If the fix is an OTA, cfae's flash dump (E44) comes first.
+
+## E52. Asked for by Chris, 2026-12-05 (while annotating the final report): the state of charge uses the resting-voltage prediction with the best in-car error; the idle current draw comes out; can low currents be read? BUILT, NOT PUBLISHED: #165 and #166 wait for Chris's go
+
+"Reading and annotating the final report now. Could you possibly pick the resting voltage prediction method with the best error and have the soc guess utilize that? The idle current draw should also be removed since we cannot measure that effectively"
+
+"Can you look through all the state of charge methodologies that we utilized and see which one has the best error for predicting the rested voltage of the battery in use? Like, in a car, not, on a bench. And are we still able to, can we accurately read the current draw? Is there any additional filtering, drift bias, or calibration, or anything that can utilize to, retain our functionality with cranking and high amperage, but for low currents, we're able to read consistent low current measurements?"
+
+"you can utilize the database to, in whatever extent you need to, with all of the testing that we've and samples that we've done to derive this predictor for the data charge."
+
+The work:
+1. Score every resting-voltage (OCV) method the app has used against the settled voltage, on rests of batteries in use in a car, not on a bench. Pick the method with the best error.
+2. Make the state-of-charge figure use that method. Its qualifier and its refusal guard stay as strict as they are.
+3. Remove the idle (parked) current draw.
+4. Answer: can the current channel read low currents? Is there filtering, bias or drift correction, or calibration that gives consistent low-current readings while keeping starts and high currents?
+5. Batch rule: build, review and show first. Nothing is published until Chris says go.
+
+What was found and built (2026-12-05):
+- **The method (#165).** Every resting-voltage method was scored against the 12-hour resting voltage of 49 in-car rests (47 with a board temperature at 12 h): three batteries in two cars, the Camry's old and new battery and the Corolla's, boards 733a, cfae and ce4a, flooded and AGM. The old Camry battery's rests are in-car too. The best is the reading less the TYPICAL settling still to come at that hour since the engine stopped (`SETTLING_TYPICAL_KNOTS`, the median fall of the 47, 107 mV at 65 min to 0 at 12 h). Scored with each battery left out of its own fit, the RMS error falls from 122 to 51 mV at 1-2 h after the stop, and from 29 to 18 mV at 8-10 h. No method scored clearly lower at any hour. A fitted linear variant was nominally lower by up to 12 mV and is not used: it pulls every reading toward the fleet's typical voltage, so a weak battery would read healthier. The CDR three-window fit's relaxation guard refused every in-car rest (without the guard: 220 mV RMS on the 31 it could fit). The physics fits scored 1.5 to 7 times worse, the raw reading 2 to 3 times.
+- **How the figure uses it (#165).** The correction moves the number and the low edge down, nothing else. The tier, caps, reason, "to improve" list and top edge are the uncorrected figure's, so no SoC alert raises later or clears sooner and the tier the screen shows is the same as before. Only a quiet reading (under 0.5 A) after 10 minutes without a load is corrected, and only minutes the log or the phone's live frames actually saw count (a log hole over 2 minutes, a gap over 5 s in the phone's frames, a reconnect or a stalled link restarts the count); a reading under a 0.5-1.0 A parked load, or in the 10 minutes after a wake-up (when it still reads 20-130 mV low), keeps the old figure. Two clocks: the range counts from the latest the engine can have stopped, the correction from the earliest. The methods panel shows the corrected row beside the raw one. In-car replay (in sample): the shown charge's RMS error against the 12-hour truth falls from 4.92 to 2.96 points and its mean error from +3.2 to +0.5, with no figure changing tier and no SoC alert raised on these cars before or after; the 6 ranges that miss the truth are main's 6, all read under a 0.5-1.0 A parked load.
+- **The idle draw is out (#166).** The parasitic_drain alert is retired (rows already open are closed and hidden), and no parked-draw figure is shown on the vehicle, drive, How, Diagnostics, live or WiFi screens or written to the export (the raw park integrals stay for research). The live and WiFi cards are a separate commit Chris can drop.
+- **The current answer.** Cranking (hundreds of amps): yes, the error is the gain's ±1-3 %, and R = dV/dI does not depend on the offset. Alternator current: yes to a few percent on a properly zeroed board. Parked draw (tens of mA): no, not as an absolute number. Noise averages away below 1 mA; the limit is the zero. The MAX40056U's offset is ±20 µV max at 25 °C (±200 mA through the 100 µΩ shunt) and ±300 µV over -40..125 °C (±3 A), with no drift maximum, and no board in a car has been zeroed with the cable off. What would fix it, cheapest first: a per-board zero with the cable off plus an offset calibration at several temperatures (firmware and a procedure); on the next board, a switch that shorts the amplifier inputs so the board re-zeroes itself while parked; a gain-10 amplifier with a guaranteed drift maximum (TI INA241A1). None of them touches the high-current path or the simultaneous sampling.
+
+Decisions for Chris:
+- **Go.** Merge #165 and #166, publish the OTA (bump `JS_BUILD`), then run the cloud parasitic_drain UPDATE once every phone has the OTA (the SQL is on the E52 page and in #166).
+- **The live and WiFi cards** (#166's last commit): keep it or drop it.
+- **Which rests the knots come from.** They are fitted on all 47 in-car rests, the old Camry battery's included. Fitted on the two batteries in use now only, they would be 101 / 94 / 87 / 74 / 66 / 60 / 44 / 38 / 27 / 20 / 13 / 7 / 0 mV (up to 8 mV smaller). Keep the 47, or switch.
+
+Not done:
+- No screen was opened on a phone or simulator.
+- The six replay ranges that missed the truth, all read under a 0.5-1.0 A parked load, miss as on main. A 0.5 A gate on the voltage tier fixed them but lost the low-charge alerts such a draining load raises, so it was dropped.
+- CLAUDE.md's "worst-case offset ... ±200 mA" is the 25 °C maximum; over temperature it is ±3 A. Left for Chris.
+- The corners where the correction is withheld though it could apply (all fail-safe: the pre-E52 figure is shown), and the pre-0.34 logs that cannot see a wake shorter than 60 s, are listed in #165 under Not done.
+
+## E51. Asked for by Chris, 2026-12-04: the expo screenshots with the cars named Luke's Camry and Madison's Corolla, the same names in the app itself, phone only. DONE (data change, no code)
+
+"Did you take all the screen shots of the new mobile app redesign? IF so, where are they stored" / "Can you fix the name on the screen shots so it just says Lukes Camry and Madisons Corolla instead of the current names" / "Can you also rename them on the actual mobile app itself. idk if you can do this through the database or what but I want the names updated on the actual mobile app as well" / "no need for ipad. just phone"
+
+- **Renamed in the cloud, 2026-12-04 at 15:38:54Z.** One guarded UPDATE through the Supabase MCP, which Chris approved: "Luke v2.2" became "Luke’s Camry" and "Silverback Corolla" became "Madison’s Corolla".
+  - Each row matched on its id AND its old name, so nothing else could change; `updated_at` was set to now.
+  - Phones adopt the newer cloud row on their next pull: last write wins on `updated_at`, and `guard_stale_row_update` refuses an older write.
+  - bb-read showed both names right after the update, and again at about 16:00Z.
+  - Undo: the statement, with the pre-image, is in `/Users/claw/bb-work/e46/rename-2026-12-04.sql` on the Mac mini. It was not run.
+  - The apostrophes are typographic (’), as in the app's own text. Chris typed none; drop them if he prefers.
+  - A phone that edits one of these vehicles before its next pull would put the old name back (last write wins). If a name reverts, look there first.
+- **Screenshots retaken on the published app (JS 82),** iPhone 17 simulator only, light and dark, real data with the new names:
+  - 8 screens × 2 = 16 PNGs at 1206 × 2622, plus a contact sheet, in `/Users/claw/battery-buddy-expo-shots/out-js82/` on the Mac mini.
+  - Alerts and Settings are set aside in `simulator-only/`: the simulator has no Bluetooth and nothing to check.
+  - Shown to Chris on a private page with the drive's route map covered. The files keep the map.
+  - The iPad shots were taken, then deleted on "just phone". Both simulators were restored to their state before the capture.
+  - This retake comes before answer 5 (repeated words). If that answer changes a screen, retake it.
+- **Needs Chris:** the JS 81 set on the public branch `assets/expo-screenshots-2026-12-02` is now stale: it has the old names, and a real route map. Delete the branch?
+- **Still to do:** delete the local real-data folders once Chris has the new set.
+
+## E50. Asked for by Chris, 2026-12-03 (evening, while JS 82 was being published): remove the "No recent readings" and "Still learning" lines from My Vehicles. SHIPPED in JS 82
+
+"Can you get rid of those no recent readings or still learning part on the vehicles page"
+
+**Decided with it:**
+- "The vehicles page" is My Vehicles, the Vehicles tab. The vehicle screen keeps its status line, with "Why this status".
+- On a My Vehicles card, the status line is not drawn for R12 ("Still learning this battery's health"), R13 ("No recent readings") or R13b ("Health was good when last measured", R13's 14-day form). Every other status stays: the warnings, "Battery looks healthy", "Waiting for the first reading" and "History only".
+- What the figures say stays on the card: "Updated 2 days ago", a charge's "last rest, 2 days ago", and the health figure's "early estimate" or "No number yet". The card's VoiceOver label drops the hidden line too.
+
+## E49. Asked for by Chris, 2026-12-03 (about 11:30 CST): rename a vehicle in the app. SHIPPED in JS 82
+
+"When youre done with everything, can you add the ability to change the name of a vehicle in the mobile app"
+
+**Known at the start:**
+- Phase 1 of E46 found it impossible today: Edit opens Set up battery at the battery step, and the vehicle step is skipped (commission.tsx).
+- The E46 plan split it in two (design-spec §A.8.2 "Edit vehicle details", §C.7 / P5): P5 makes `/commission` with `step: 'vehicle'` an "Edit vehicle" step for an existing vehicle, pre-filled with name, make, model and year, saving through `DB.updateVehicle`; P1a adds the entry in the vehicle screen's Manage.
+- On the release branch, P5's half is built. Nothing opens it: the vehicle screen's Edit still goes to the battery step.
+- The rename writes `vehicles.updated_at`, so the sync carries it. The data-parity fix and the 12-02 server rules (created_at only earlier; archived_at kept) are in place, so a rename cannot disturb the restored dates.
+
+**Built (2026-12-03, `e46/qa-fixes-a`, in `batch/js-build-82`):**
+- Manage this vehicle has an "Edit vehicle details" row (`vehicle-edit-details`). It opens `/commission` with `step: 'vehicle'`: an "Edit vehicle" sheet pre-filled with name, make, model and year.
+- `__tests__/e49RenameVehicle.test.tsx`: the row opens the sheet, and a rename reaches My Vehicles, the vehicle screen and the next push.
+- Seen on the iPhone 17 simulator (QA pass 2): the row, and the pre-filled sheet.
+
+## E48. Found by E47's investigation, 2026-12-02: another car's route filed under the Corolla. SHIPPED in JS 82; two older wrong routes need Chris
+
+**Built (`e48/route-attribution`, merged into `batch/js-build-82`):**
+- `judgeHeldRoute` (`src/domain/routeAttribution.ts`): a held route is filed under a car only with positive evidence that this phone was in it. Otherwise it stays off the car, and the Drive says "No route recorded for this drive".
+- A refused route is remembered as a `ROUTE_NOT_THIS_CAR` annotation that stores hashes, never positions. Phone database step v27, the release's only new step.
+- **Needs Chris:** hiding the two older wrong routes (one drive on each car, from before this rule) needs two database rows. They would also hide some of those cars' own points on those drives.
+
+**What happened:** on 12-02, Chris's phone had the Corolla's parking-spot geofence armed. It left in a DIFFERENT car at 19:50Z, drove west, and stood still from 20:16. Its held route (`1c8f5733ce4a:1796241001`, 19:50:01-20:22:01, `driven_while_linked=false engine_heard=false`) was released as the Corolla's at 20:43:23 (`trip.route_kept`), because the Corolla's board log showed the engine running in that window.
+
+That rule is E45 A1's "a geofence route is held until the board's own log shows the engine ran". The Corolla's engine was running only because someone else was driving it, from 20:06:14 to 20:37:29, with their own phone linked the whole time (20:02:52-20:58:12) and recording the true route.
+
+**Result:** the cloud's `location_points` for 1c8f5733ce4a hold two phones' fixes, interleaved 3 to 12 km apart. The Drive map showed Chris's own trip ending, and so the drive looked complete to him (E47).
+
+**Goal:**
+- A held route is released as a car's only with positive evidence that the phone was in that car. Consider: its timing matching the engine run, its motion matching the board's, no other phone linked to the board during the drive, or the phone hearing the board.
+- Today's mis-filed fixes stop showing on the Corolla, without deleting any row.
+
+## E47. Asked for by Chris, 2026-12-02 (14:28 CST): the Drive screen's false "The rest of this drive is not here yet". SHIPPED in JS 82 (PR #153)
+
+"When you're done with everything, can you fix this rest of the driver is not here? I see the entire drive. Fix this for all and make sure if the drive is there it's not showing this false warning"
+
+His screenshot: Silverback Corolla, today 2:06 PM, about 6.4 mi, 13 min, 1 start, "Battery gained charge". The card reads "The board's readings stop at 2:19 PM with the engine still running. Either the rest has not been downloaded yet - it appears once a phone next connects - or the board stopped recording there (a restart). Until then the totals and the end are partial." The map shows the whole route, to where the car parked.
+
+**Chris, minutes later:** "Can you just remove the warnings period". Decided with that:
+- No warning cards on the Drive screen or in the Drives list, ever, including the amber "Amp-hours are approximate" card.
+- Each drive gets an end state from the evidence:
+  - **ended:** shown plainly, no label;
+  - **in progress:** a neutral "In progress";
+  - **cut short** (the car kept moving after the board's last reading, or nothing shows that it ended): no card, but the figures carry their own truthful labels ("at least 13 min", "last reading 2:19 PM", "so far"), with the reason one tap away.
+- That keeps the honesty rule without a banner. Chris can drop even the labels if he wants.
+
+**Built (PR #153, `e47/drive-complete`, head 3e8981f, reviewed; gate green except the known `bgReconnect` load timeout, which passes alone; fingerprint 1bacf11d):**
+- `src/domain/driveEnd.ts` gives each drive one end state, from board evidence only, loaded by `src/lib/driveEndData.ts` for both screens:
+  - **ended:** two engine-off log rows, OR the new `board.engine_off_heard` event (the phone heard the engine off for 30 s), OR the board's park open for 30 s;
+  - **in progress:** the last reading was under 5 min old when this phone last received data;
+  - **cut short:** anything else.
+- No cards. Cut-short and in-progress figures (duration, distance, starts, charge) read "at least" or "so far". The map pin says "Parked" only on an ended drive.
+- On 30 days of data, 138 of 141 drives are plainly ended.
+  - Before 11-15 there was no heard-stop record, so 5 old false alarms stay "at least" / "so far". That is honest, not a warning.
+- **The screenshot drive was really still going.** The Corolla drove until 20:37 with another phone linked, and Chris's phone held a cloud copy about 9 min stale. It looked finished because his own trip in another car had been filed under the Corolla: that is E48.
+
+**Chris, 14:31 CST, with a screenshot of the Trips tab's amber "Amp-hours are approximate" card** (per-vehicle zeroing caveats: "Zeroed at 27 °C ... out by up to 584 mA", "never been zeroed ... up to 2.07 A", "zeroed with the force option ... not trusted"): "Can you also remove this".
+- It goes, as part of E47. The amp-hour figures keep their own "about" and ± band, and the drive verdicts already account for the band.
+- The zeroing state and the "run the zero with the vehicle cable off the busbar" instruction move to the monitor's technical details, where whoever services the monitor looks. They are never dropped: CLAUDE.md's unzeroed-current warning still holds.
+
+**Known at the start:** the warning fires whenever the board's newest downloaded reading still shows the engine running. A phone that downloads the log as the car parks and then leaves gets every reading up to the last moment, except the engine-off row, which the board writes after the phone has gone.
+
+**Goal:** warn only when the evidence shows the totals or the end really are partial: the car kept moving after the board's last reading (a mid-drive restart), or the drive may still be going. Never warn when the route or other evidence shows the drive ended at the last reading. The honesty rule still holds: a genuinely partial total must never look complete.
+
+**Plan:**
+- Investigate the code path, plus every flagged drive in the 30-day window on both boards, classified as true or false;
+- design and implement the rule (domain/lib; the E46 Drive screen package consumes it);
+- adversarial review;
+- ship in the E46 batch.
+
+## E46. Asked for by Chris, 2026-12-02: iPad and iPad Pro support, a consumer-grade UI/UX for the Senior Design Expo (Dec 10), and iPad data matching the phone. SHIPPED in JS 82 (2026-12-04); Chris's open questions are in State
+
+**State, 2026-12-04 (supersedes "Build progress" and "Needs Chris" below):**
+- **PUBLISHED as JS build 82** on 2026-12-04 at about 04:26 UTC (22:26 CST on 12-03), on Chris's "Go ahead and push that update out". Release PR #163 (`batch/js-build-82`, head 4b3886a, merged as 4cb3fed), merged by `bb-ota --merge-pr 163`; record PR #164 (merged 04:37 UTC, main 59ea204). EAS update group `b12004b2-d51a-4c06-869c-eeef01afff7c`. Runtime 1bacf11d, TestFlight build 11's, so it is an OTA. It holds:
+  - PR #149 (data parity), F0, F1, P1a, P1b, P2, P3, P4, P5, P6, P7, D1, E47, E48, E49 and E50;
+  - QA fix rounds A to D, and Chris's answer to question 4.
+- **Gate at 4b3886a:** 350 suites; 6,717 tests passed, 9 skipped, none failed. CI on #163 green (6,714 passed, 12 skipped), and `bb-ota` ran the suite again on the merge (6,717 passed).
+  - 4b3886a gives `bgReconnect.screens` (f) a 30 s time limit and changes nothing else. CI on bc53fcc had failed on that test alone, at jest's default 5 s (5.2 s on the runner); it takes about 1 s alone. None of its assertions changed.
+- **Simulator QA:** three passes on real data, with the cloud address blanked: iPhone 17 (light, dark, largest text), iPad Pro 13" and iPad Pro 11". After round D, the iPad Pro 13" was checked again: My Vehicles, the vehicle screen with both charts under the dials and above the fold, and an engine start. After question 4 and E50: My Vehicles on the iPhone 17 with no status line on a car with two-day-old data, and the vehicle screen's "No recent readings" in the good tone.
+- **Round D (`e46/qa-fixes-d`):**
+  - The engine start's "Total recorded", "Raw samples" and "Trace resolution" move under "How this was measured". The lowest-point-before-the-trigger caption is now in plain words.
+  - My Vehicles counts this device's live frame as a reading, as the vehicle screen does (`syncHealth.liveReadingS`), so a streaming car no longer says "No recent readings".
+- **Needs Chris:**
+  1. **The GitHub repository is public** (renamed `BatteryBuddy_MobileApp`, still public) and holds real data: two GPS fixtures, and board ids in about 35 test fixtures. Make it private? It no longer blocks a release: JS 82 went out on Chris's word while the question stays open.
+  2. Scrub that data from the history too (a force-push rewrite)?
+  3. Hide E48's two older wrong routes?
+  4. ~~Should a good health figure turn grey when the data is over a day old? Today it stays green under a grey "No recent readings" status.~~ **Chris, 2026-12-03 evening: "Nothing should turn grey after day old".** Shipped in JS 82: R13 (data over a day old) and R13b (health not re-measured in 14 days) keep the good tone of the health they report. The clock glyph and the past tense ("No recent readings · Last data 2 days ago. Health was good then.") still say the data is old; only fresh data says "looks healthy" (`batteryStatus.ts` header, `e46NoGreyWhenOld.test.tsx`).
+  5. Trim repeated words? For example, "Healthy" under the dial and again as a pill, and "Early estimate" twice.
+  6. Keep or veto P7's new-battery wording? It replaces "Plan to replace this battery" on a battery under about 60 days old.
+  7. Keep or veto two dropped strings: "No password - there is nothing for this app to store or leak." and "Nearby monitors".
+  8. Keep or veto P5: a failed connection's raw error sits under a closed "Details" for everyone, not only in Developer Mode.
+  9. Hide the status line on the vehicle screen too? E50 took it off My Vehicles only; the vehicle screen keeps it, with "Why this status".
+- **TestFlight build 12: BLOCKED ON CHRIS, nothing uploaded.** It builds: `bb-testflight --skip-sim-check` made it twice from main 59ea204 (JS 82 embedded, runtime 2b34e059) on Xcode 27.2, whose pending first-launch install breaks only the Simulator. Apple refused the upload:
+  - "A required agreement is missing or has expired. (403) This request requires an in-effect agreement that has not been signed or has expired." Only the Account Holder can accept it, in App Store Connect. The Apple team is shared with GoHustlr, so its uploads are blocked too.
+  - The first run had said "Unable to find Apple ID for Bundle ID 'com.batterybuddy.app'". `bb-testflight` now passes eas.json's `ascAppId` to altool (`--apple-id`), and the second run named the real cause. Backup: `bb-testflight.bak-20261204-appleid`.
+  - Nothing was recorded, so main still targets build 11's runtime (1bacf11d) and OTAs keep working. The two unuploaded IPAs are set aside as `~/.cache/eas-local/BatteryBuddy-0.1.0-b12.ipa.not-uploaded-*`, so the next run is build 12 again.
+  - After Chris accepts: `bb-testflight --skip-sim-check`, then merge its `release/ios-build-12` PR before the next OTA. Chris and Luke install build 12 from TestFlight; later OTAs target its runtime.
+  - The stale `NSLocalNetworkUsageDescription` stays for a later native build. Merging that app.json change ahead of build 12 would have moved main off build 11's runtime, and every OTA would be refused while the build cannot upload.
+- **Still to do:**
+  - ~~retake the expo screenshots after answer 5~~ Retaken on JS 82, 2026-12-04, on Chris's ask (E51), before answer 5. The JS 81 set (`/Users/claw/battery-buddy-expo-shots/out/`, and the images-only branch `assets/expo-screenshots-2026-12-02`) is stale;
+  - delete the local real-data folders once Chris has the new set (E51).
+
+**Phase 1 findings (2026-12-02, five parallel investigations; reports in `/Users/claw/bb-work/e46/phase1-*.md` on the Mac mini):**
+- **Items 3 and 4 have one cause: the iPad ran JS build 50 on its first launch.** JS 50 is the bundle embedded in TestFlight build 11 (built from 35dfefc). Evidence:
+  - `app_events` row 454ec2d2 at 17:51:28Z, `cloud.push_partial` "No cloud session";
+  - the same install's restore stamped `created_at = updated_at = 1796233920` (17:52:00Z) on all 8 of Chris's vehicles, and `archived_at` on the 6 archived ones.
+
+  JS 50 has no "Charge and health over time" card (it arrived in JS 74). Its restore also leaves rows that JS 81 never repairs:
+  - Luke's removed battery d836d453 is open locally;
+  - crank `capture_rev`, estimator `anchor_byte`/`flags`/`firmware`, OCV `soc_method` and battery `rated_cca_source` are NULL.
+
+  So after a relaunch on JS 81 the charts appear, but Luke v2.2's health reads 70 % watch against 100 % Good on a clean restore. JS 81's first sync would also set d836d453 `removed_at` to NULL in the cloud (reproduced against the cloud stand-in). At 18:40Z the cloud still had it removed. Chris was told to delete the app from the iPad rather than relaunch it.
+- **Correction: build 11 is NOT portrait-locked on iPad.**
+  - `UISupportedInterfaceOrientations~ipad` lists all four orientations and `UIRequiresFullScreen` is false. Expo's plugin adds them because `supportsTablet` is true and `requireFullScreen` is unset.
+  - Apple TN3192 says windows resize anyway with the iOS 27 SDK.
+  - So layouts must adapt to any width from 320 to 1376 pt. Portrait stays the design target, with Rotation Lock at the booth.
+- **Layout today:**
+  - there is no responsive code anywhere;
+  - charts are the window width minus 64, at a fixed 160 tall (968x160 on an iPad Pro 13");
+  - gauges are capped at 150 pt;
+  - axis text is 9 pt, with only first and last date labels.
+- **Other ways two devices differ on the same rows:**
+  - the sample log: a fresh install pulls 14 days, while a phone keeps 30+ days for its own board, so the Trips tab shows 67 drives on one and 138 on the other;
+  - the phone-only coulomb count;
+  - the device-local "Updated" time;
+  - alerts closed by a build that does not evaluate them (JS 80 closed JS 81's `agm_undercharge`).
+- **Plan:**
+  - design: three directions, one spec, four critics;
+  - then a layout foundation, then screen packages in parallel, review, and simulator QA on iPhone 17, iPad mini, iPad Pro 11" and iPad Pro 13";
+  - show Chris, and publish one JS 82 OTA on his word;
+  - the data fix runs in parallel on `fix/e46-data-parity`.
+- **Chris, same day, on the list below:** "I give you permission to proceed with all the decisions you gave to me. I trust your judgement." What follows from it:
+  - **Sticky battery removal:** migration `20261120150000` gets applied with `supabase db push`, after an adversarial check. It was the only unapplied migration (`migration list`, 2026-12-02).
+  - **Vehicle dates:** migration `20261202200000_e46_restore_vehicle_dates.sql` puts back `created_at`/`archived_at` from the 18:01:49Z read.
+    - It is guarded by owner and by the 1796233920 stamp, and sets `updated_at` to now so every phone pulls it.
+    - Its branch merges to main straight after the push, so main matches the database.
+  - **Native build 12, after the E46 update:**
+    - It embeds the E46 JS, so a fresh install never runs October code.
+    - It carries the app.json items left for a native build (the stale `NSLocalNetworkUsageDescription`).
+    - `.expected-runtime` is updated in its own commit.
+    - Chris and Luke install it from TestFlight. Later OTAs target its runtime.
+  - **At the booth, the iPad holds the monitor's single Bluetooth link,** so the big screen shows the live card. The phones leave that monitor alone: Disconnect on that vehicle sticks for up to 12 h.
+- **Database, applied 2026-12-02 20:11:30Z (PR #150, merged as ecc9f04)** with `scripts/supabase.sh --workdir <worktree> db push --include-all --project-ref nykujnarummkpzvabcqc`. A dry run first listed exactly these two files:
+  - `20261120150000_battery_removal_sticky.sql`: a battery's `removed_at` is never cleared.
+  - `20261202210000_e46_keep_earliest_stamps.sql`:
+    - Vehicles: `created_at` only moves earlier; while archived, `archived_at` only moves earlier; a push with an equal `updated_at` cannot archive or unarchive.
+    - Devices and batteries: `created_at` only moves earlier.
+    - It restored Chris's 8 vehicles to the earliest stamp any copy had held. Archive times are the five 11-04 taps, 13:19:06-13:19:28Z, plus Bat test 11-30 18:00:44Z.
+  - Why "earliest wins": the stamps were rewritten three times on 12-02 under one `updated_at` (iPad JS 50 at 17:52Z; a JS 81 phone at ~18:55Z with its 11-11 restore stamps; a third device at ~19:50Z). Every rewrite stamped a LATER time than the truth.
+  - Three adversarial review rounds shaped it:
+    - round 1: the first restore matched 0 rows, and phones would undo any restore;
+    - round 2: the 18:01Z "originals" were themselves re-stamps, so use `least()`; and pass `--workdir`;
+    - round 3: two earlier archive taps were found in a saved 11-05 read, and PR #149's weaker duplicate of the rule had to go.
+  - Verified live: `pg_trigger` shows all seven triggers enabled, `migration list` shows nothing pending, bb-read 20:12:08Z shows all 8 restored, and d836d453 is still removed.
+  - Not invented: Millennium Falcon's `created_at` stays 453 s after its first-mirror time, because no copy holds anything earlier.
+  - PR #149 must drop its `20261202190000` before merging. A test on main now fails while it is there.
+- **Data parity (PR #149, head 0363c0e), decided under Chris's delegation on 2026-12-02:**
+  - 30 days of raw log on every device;
+  - a withheld health figure carries its word on My Vehicles (in the E46 fleet card);
+  - End-of-life gives no verdict beside a withheld health figure (`eolGate`).
+  - **Open:** the resting card's drive search stays at 14 days. Reaching the full 30 needs a log-gap rule first, or `rowsBackToLastDrive` counts a 480 h "rest" across a silent log (`screens.smoke` B4.1). For a 15-30-day rest, the card and the rests list can therefore differ.
+- **Cranking-voltage factor (D1, being built):** "Health evidence: Cranking voltage" warns on the inrush instant, which every healthy car fails, so it put an amber item on every vehicle. It is moving to the sustained voltage that `isWeakCrank` uses. This needs real-data proof that it hides no weak battery; its own PR, flagged for Chris.
+- **Build progress, 2026-12-02:**
+  - **Foundation done, each package built, adversarially reviewed and fixed:**
+    - F0, layout, theme and charts: PR #151;
+    - F1, components and status helpers: #155;
+    - P3, charts: #156;
+    - P6, expert screens: #154;
+    - D1, cranking-voltage factor: #152.
+  - **Release branch `batch/js-build-82` (4e6092a)** merges #149, F0, F1, P3, P6, D1 and E47 (#153).
+    - The `fastStartRefresh` golden was regenerated on the merged tree. Against main it changes only by the End-of-life gate and D1's factor.
+    - Gate green: 325 suites, 6,243 tests. Fingerprint 1bacf11d.
+  - **Decisions under Chris's delegation:**
+    - charts read by tap, keeping full-screen swipe-back;
+    - old v1 records keep their start verdicts;
+    - P6's prose cap and a chart's VoiceOver label go to P7.
+  - **Screen packages P1a, P1b, P2, P4 and P5** are building in parallel off the release branch.
+- **Needs Chris:**
+  - delete the iPad app now;
+  - decide on native build 12, so a fresh install never runs October code;
+  - pick one device to hold the monitor's single Bluetooth link at the booth.
+
 ## E45. Asked for by Chris, 2026-11-20 (after the E44 audit): plan and build every change, firmware and app, and test it. APP SHIPPED in JS build 81 (2026-11-24 17:30Z, update group fead2c5c, release PR #145, record PR #146); firmware 0.47.0 NOT RELEASED (PR #59)
 
 "Plan out everything, all the changes that we need to make in the firmware and in the mobile app, and go ahead and start doing that. Make sure you test everything ... figure out what went wrong with the incorrect Corolla reading. I believe it's because I was connected to the Corolla and then I went on a drive, but the Corolla never went anywhere ... correct the issues with Luke's new battery and everything that happens and occurs when we click a new battery. But ... we should still be able to see like the state of charge change over time, the state of health over time ... and then maybe indicate when a new battery was placed in those charts. Do whatever you need to with the resistance temperature coefficients, the Corolla AGM ... and what should we do when it comes to the calibration and all of the temperature and current and voltage readings."
@@ -46,12 +316,12 @@ Work packages, one branch and draft PR each, then one batch:
 **Shipped 2026-11-24, on Chris's go ("make sure everything is good to go ... then push the update out"):**
 - JS build 81 published by `bb-ota --skip-sim-check` from main a63dd5b: bb-ota's own fresh-tree jest passed (293 suites, 5,723 tests), fingerprint 1bacf11d = TestFlight build 11, EAS confirmed group fead2c5c; record PR #146 merged.
 - Why `--skip-sim-check`: bb-ota's Simulator launch check calls `xcrun simctl`, which on this Mac hangs indefinitely on `xcodebuild -runFirstLaunch` (an admin prompt; measured 2026-11-24, the real simctl binary answers at once), so the first run died after 3,000 s with nothing published. The same check was done by hand instead: a63dd5b's bundle (blank Supabase config, 0 occurrences of the project ref) on the installed TestFlight binary in the Simulator - alive at 25 s and 45 s, vehicle screen opened, 0 crash reports; originals restored by checksum. bb-ota's sim check needs the first-launch prompt cleared (Chris, once, at the Mac) before it can run again.
-- Migration `e45_visibility` applied through the Supabase connector (recorded as version 20261124142515; the file is renamed to match, content unchanged). Migration `battery_removal_sticky` (20261120150000) was NOT applied - Chris declined it on 2026-11-24; the app does not need it (it only stops a stale phone reopening a retired battery in the mirror), and a future `supabase db push` would apply that file, so decide before the next push.
+- Migration `e45_visibility` applied through the Supabase connector (recorded as version 20261124142515; the file is renamed to match, content unchanged). Migration `battery_removal_sticky` (20261120150000) was NOT applied then - Chris declined it on 2026-11-24. **Applied 2026-12-02 20:11Z on his go (E46, PR #150).**
 - Still to do from the list below: 1 (cfae dump), 4 (firmware, also blocked on GitHub Actions billing: the release workflow holds the service key), 5 (dismiss two alerts, then the data-fix SQL - not run), 6, 7.
 
 **Needs Chris, in this order:**
 1. Dump 1c8f5733cfae's flash over USB before any firmware OTA reaches it (E44): `esptool.py read_flash 0x310000 0xE0000 cfae_old_store.bin`.
-2. `supabase db push` of `20261120120000_e45_visibility.sql` and `20261120150000_battery_removal_sticky.sql` (the app is safe before or after; push them with the batch).
+2. ~~`supabase db push` of `20261120120000_e45_visibility.sql` and `20261120150000_battery_removal_sticky.sql`~~ Both applied: e45_visibility on 2026-11-24, battery_removal_sticky on 2026-12-02 (E46).
 3. Publish the app batch (`bb-ota --merge-pr <batch PR>`). It must ship with or before firmware 0.47.0.
 4. Merge firmware PR #59 (a merge to main publishes to both stable channels). Nothing technical keeps 0.47.0 off 1c8f5733cfae once it is published: Luke must not tap Update on that board before step 1.
 5. After both phones run JS 81: dismiss two stale alerts in the app - Luke v2.2 "battery is weakening" (11-17) and Bat test "engine bay hot" (11-17, the chamber); a dismissal merges across phones and no second alert of a kind is raised while one is open. Then run `scripts/datafix/e45_dq/1_interleaved_retract.sql`, `2_clock_floor_stamp.sql` (promptly - if it RAISEs on ids a phone already wrote, drop those ids from its list), `3_temp_invalid_retract.sql`, and `supabase/oneoff/20261120_bench_ce6a.sql`. None deletes a row.
