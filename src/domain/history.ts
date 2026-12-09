@@ -1089,7 +1089,7 @@ export function sohHistoryCaption(
 function socSummaryCaveat(h: SocHistory, zeroed: number | boolean | null | undefined): string | null {
   const zeroedNow = h.caveats ? h.caveats.zeroedNow : isZeroed(zeroed);
   if (zeroedNow) return null;
-  const head = h.caveats?.zeroForced === true ? "The current sensor's zero was forced, so it is not trusted"
+  const head = h.caveats?.zeroForced === true ? "The current sensor's zero was forced and is not trusted"
     : 'The current sensor has never been zeroed';
   return h.offsetPtsPerDay != null && Number.isFinite(h.offsetPtsPerDay)
     ? `${head}, so the line can drift up to ${h.offsetPtsPerDay.toFixed(1)} points a day between resting readings.`

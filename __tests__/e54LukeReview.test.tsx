@@ -98,7 +98,7 @@ describe('the history charts open with three sentences at most (Luke 2)', () => 
 
   it('charge, a forced zero is said as forced; a trusted zero says what the shading is instead', () => {
     expect(socHistorySummary({ ...base, caveats: { zeroedNow: false, currentCaveat: null, driftCaveat: null, zeroForced: true } }, true))
-      .toContain("The current sensor's zero was forced, so it is not trusted");
+      .toContain("The current sensor's zero was forced and is not trusted, so the line can drift up to 8.3 points a day");
     const zeroed = socHistorySummary({ ...base, caveats: { zeroedNow: true, currentCaveat: null, driftCaveat: null } }, true);
     expect(zeroed).not.toContain('zeroed');
     expect(zeroed).toContain('The shading is how far the count may be off');
