@@ -134,14 +134,15 @@ describe('the rules, first match wins', () => {
   });
 
   it('R7a-R7c: a low charge - "may" when wide, "was" at a rest, "is" only when firm and current', () => {
-    const hint = '20–70% · estimate, reads high · 5h after engine off';
-    // RE-PINNED (OPEN_WORK E56): the detail was the whole hint, range first. It is the figure's age without the range
-    // (the figure under the status line keeps the range beside its number).
-    const label = 'estimate, reads high · 5h after engine off';
-    expect(batteryStatus(base({ charge01: 0.45, chargeWide: true, chargeAgeHint: hint, chargeWideLabel: label }))).toMatchObject({
-      rule: 'R7a', tone: 'watch', glyph: 'triangle', headline: 'Charge may be low', detail: label,
+    // RE-PINNED (OPEN_WORK E56): the detail was the whole hint, range first. It is the figure's age without the range.
+    // RE-PINNED (E59, Chris 2026-12-09: "I said get rid of these"): chargeClosedHint gives a wide figure its age alone,
+    // so the hint IS that age (the separate chargeWideLabel input it needed under E56 is gone).
+    const hint = 'estimate, reads high · 5h after engine off';
+    expect(batteryStatus(base({ charge01: 0.45, chargeWide: true, chargeAgeHint: hint }))).toMatchObject({
+      rule: 'R7a', tone: 'watch', glyph: 'triangle', headline: 'Charge may be low', detail: hint,
     });
-    expect(batteryStatus(base({ charge01: 0.45, chargeWide: true, chargeAgeHint: hint })).detail).toBeNull();
+    expect(batteryStatus(base({ charge01: 0.45, chargeWide: true, chargeAgeHint: hint })).detail).not.toMatch(/\d+–\d+%/);
+    expect(batteryStatus(base({ charge01: 0.45, chargeWide: true })).detail).toBeNull();
     const rest = 'last rest, 3 days ago · has been driven since';
     expect(batteryStatus(base({ charge01: 0.4, chargeFromRest: true, chargeAgeHint: rest }))).toMatchObject({
       rule: 'R7b', tone: 'watch', headline: 'Charge was low at the last rest', detail: `Drive or charge it soon · ${rest}`,
@@ -217,11 +218,13 @@ describe('the rules, first match wins', () => {
     expect(batteryStatus(base({ charge01: 0.6, chargeAgeHint: rest })).detail).toBe(`Partly charged · ${rest}`);
     expect(batteryStatus(base({ charge01: null, chargeAgeHint: 'no reading yet' }))).toMatchObject({ rule: 'R16', tone: 'good', headline: 'Battery health looks good', detail: 'No charge reading yet' });
     expect(batteryStatus(base({ charge01: null, chargeAgeHint: 'withheld' })).detail).toBe('State of charge: no number yet');
-    const wide = '35–100% · last rest, 21 h ago';
+    // E59: a wide figure's hint is its age alone (chargeClosedHint).
+    const wide = 'last rest, 21 h ago';
     // RE-PINNED (OPEN_WORK E56, Chris 2026-12-09: "Get rid of the wide range part. Get rid of it on the my vehicles
     // screen too"). The detail was `State of charge has a wide range: ${wide}`. A wide charge now adds no line: the
-    // figure under the status line prints its number with the range beside it. Still R16, still never "Well charged".
-    const w = batteryStatus(base({ charge01: 0.95, chargeWide: true, chargeAgeHint: wide, chargeWideLabel: 'last rest, 21 h ago' }));
+    // figure under the status line prints its number with its age (its range one tap away, E59). Still R16, still
+    // never "Well charged".
+    const w = batteryStatus(base({ charge01: 0.95, chargeWide: true, chargeAgeHint: wide }));
     expect(w).toMatchObject({ rule: 'R16', tone: 'good', headline: 'Battery health looks good', detail: null });
     expect(batteryStatus(base({ charge01: 0.95, chargeWide: true, chargeAgeHint: wide })).detail).toBeNull();
   });
@@ -613,7 +616,8 @@ describe('the ten A.7 fixtures, on real rows', () => {
   // status read "State of charge has a wide range: 40–100% · last rest, 35 h ago · has been driven since" on both
   // screens: a stored 65-minute reading, 35 h old, withheld for width and shown with its range (E40). Luke's real
   // summary with its last rest moved to that shape; the status line now adds nothing about a wide charge, on the
-  // vehicle screen (statusInputFor) and on My Vehicles' card (fleetCardModel), while the figure keeps its range.
+  // vehicle screen (statusInputFor) and on My Vehicles' card (fleetCardModel). Since E59 the figure keeps its age and
+  // its range is one tap away.
   it('E56: a last rest past the Rough bar -> R16 with no charge line on both screens; low -> R7a with its age, never its range', () => {
     const f = luke();
     const wideRest = (volts: number) => ({ ...f, lastRest: { ...f.lastRest, epochS: NOW - 35 * 3600, volts, restedS: 65 * 60, drivenSince: true, prior: null, sinceEarliestStopS: undefined } });
@@ -623,15 +627,19 @@ describe('the ten A.7 fixtures, on real rows', () => {
     const good = wideRest(12.66);
     const { input, s } = statusOf(good);
     expect(input).toMatchObject({ healthLabel: 'Good', chargeWide: true, chargeFromRest: false });
-    // The figure itself still carries its range beside its number (E12/E40), and its age.
-    expect(input.chargeAgeHint).toMatch(/^\d+–\d+% · last rest, 35 h ago · has been driven since$/);
-    expect(input.chargeWideLabel).toBe('last rest, 35 h ago · has been driven since');
+    // RE-PINNED (E59, Chris 2026-12-09: "I said get rid of these"): the figure's line is its age alone; its range is
+    // behind "How sure is this?" / Details (screens.smoke, fleetChargeMatchesVehicle).
+    expect(input.chargeAgeHint).toBe('last rest, 35 h ago · has been driven since');
+    // E59: Why this status (inside "How sure is this?", under the charge row's "Withheld · Range") gives the number
+    // and its age, no range a second time.
+    expect(s.why).toContain(`State of charge ${Math.round(input.charge01! * 100)}% · last rest, 35 h ago · has been driven since`);
+    expect(s.why.join(' ')).not.toMatch(/\d+–\d+%/);
     expect(s).toMatchObject({ rule: 'R16', tone: 'good', glyph: 'check', headline: 'Battery health looks good', detail: null });
     const m = card.fleetCardModel(theme.lightTheme, good, { nowS: NOW, alerts: [], alertsCheckedAtS: null });
     expect(m.showStatus).toBe(true);
     expect(m.status).toMatchObject({ rule: 'R16', headline: 'Battery health looks good', detail: null });
     expect(m.a11yLabel).not.toMatch(/wide range/i);
-    // My Vehicles' figure: its number, the range beside it, no words.
+    // My Vehicles' figure: its number and its age, no range (E59), no words (E56).
     expect(m.charge.hint).toBe(input.chargeAgeHint);
     expect(m.charge.words).toBeNull();
     expect(vv.wideFigureRange(vv.gaugeView(require('../src/domain/shownCharge').shownChargeFigure(good, NOW).q))).toBeTruthy();

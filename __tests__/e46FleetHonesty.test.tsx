@@ -233,7 +233,11 @@ describe.each(QA_WIDTHS.map((w) => [w]))('at %i pt', (w) => {
     expect(open).not.toContain('≈');
   });
 
-  it('a charge figure past the Rough bar keeps its range beside its number (E40)', async () => {
+  // RE-PINNED (OPEN_WORK E59, Chris 2026-12-09, of "40–100% · last rest, 2 days ago" on this card: "I said get rid of
+  // these"). This was "keeps its range beside its number (E40)" and pinned the range under the number and in VoiceOver's
+  // label. The number and its age stay; the range moves into Details after "Withheld", as a wide health figure's did
+  // in E21.
+  it('a charge figure past the Rough bar shows its number and age with no range beside it; the range is in Details (E59)', async () => {
     const nowS = NOW();
     const base = fixtureStore.getState().fleet[0] as VehicleSummary;
     const c = await cardAt(w, {
@@ -247,15 +251,21 @@ describe.each(QA_WIDTHS.map((w) => [w]))('at %i pt', (w) => {
       : textOf(host(c.tree, 'fleet-card-charge-number')[0].props.children);
     expect(fig).toMatch(/^\d+%$/);
     const hint = textOf(host(c.tree, 'fleet-card-charge-hint')[0].props.children);
-    expect(hint).toMatch(/^\d+–\d+% · estimate, reads high/);
-    // Directly under the number, in the same figure: nothing between the number and its range.
-    expect(c.closed).toMatch(new RegExp(`State of charge ${fig}( [^ ]+){0,6} ${hint.split(' · ')[0]}`));
+    expect(hint).toMatch(/^estimate, reads high · /);
+    expect(hint).not.toMatch(/\d+–\d+%/);
+    // Directly under the number, in the same figure: its age, and no range anywhere on the closed card.
+    expect(c.closed).toMatch(new RegExp(`State of charge ${fig}( [^ ]+){0,6} estimate, reads high`));
+    expect(c.closed).not.toMatch(/\d+–\d+%/);
     expect(c.closed).not.toContain('Well charged');
     expect(c.closed).not.toContain('≈');
-    // VoiceOver reads the card's label, not the captions inside it: the range is in the label too (E40, A.2.3).
+    // VoiceOver reads the card's label, not the captions inside it: the number and its age, and no range (A.2.3).
     const label = c.tree.root.findAll((n) => n.props?.testID === 'fleet-card-open' && typeof n.props?.onPress === 'function')[0]
       .props.accessibilityLabel as string;
-    expect(label).toContain(`State of charge ${fig.replace('%', '')} percent, ${hint.split(' · ')[0]}`);
+    expect(label).toContain(`State of charge ${fig.replace('%', '')} percent, estimate, reads high`);
+    expect(label).not.toMatch(/\d+–\d+ ?(%|percent)/);
+    // One tap away: Details says Withheld and why, then the range.
+    const open = await c.open();
+    expect(open).toMatch(/State of charge Withheld · [^·]+? Range \d+–\d+%/);
   });
 
   it('good health and a full charge is green (R14) with the "Healthy" pill and the edge bar; an info alert changes nothing; a warn makes it "Check soon"', async () => {

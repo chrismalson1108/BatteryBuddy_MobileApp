@@ -875,7 +875,7 @@ describe('the closed view', () => {
     expect(chargeEmptyHint('estimate, reads high · 1.3h after engine off')).toBe('withheld');
     expect(chargeEmptyHint(null)).toBe('withheld');
   });
-  it('wideFigureRange keeps the range only beside a number that failed the Rough bar (E12)', () => {
+  it('wideFigureRange gives the range only of a number that failed the Rough bar (E12; printed behind the tap since E59)', () => {
     expect(wideFigureRange({ tier: 'withheld', value01: 0.5, range: '15–80%' })).toBe('15–80%');
     expect(wideFigureRange({ tier: 'rough', value01: 0.5, range: '40–60%' })).toBeNull();
     expect(wideFigureRange({ tier: 'withheld', value01: null, range: null })).toBeNull();

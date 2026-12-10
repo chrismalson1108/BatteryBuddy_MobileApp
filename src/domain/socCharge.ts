@@ -930,8 +930,9 @@ export function chargeFigureImpl(a: ChargeFigureArgs): QualifiedChargeFigure {
         // Withheld: kind 'none' and pct null (a withheld figure is always 'none' here), with the voltage tier's label
         // and why. ⚠️ E40 (Chris, 2026-11-11: "Why is it being withheld now? It should always be showing the latest
         // SOC"): one withheld for width alone keeps its number for display only (q.wideRangeFigure, E12's rule), and
-        // the screens show it with its range beside it; its tier stays Withheld, so no alert or order reads it.
-        // (Its tier sentence says "Shown only with its range: <reason>", so the detail does not say it twice.)
+        // the screens show it with its age (its range one tap away since E59); its tier stays Withheld, so no alert or
+        // order reads it. (Its tier sentence says "Worse than Rough: <reason>", so the detail does not say it
+        // twice.)
         withheldVoltage = { pct: null, kind: 'none', label, detail: q.wideRangeFigure ? detail : `${detail} Not shown: ${q.reason}.`, q, ...extra() };
       }
     }
@@ -962,7 +963,8 @@ export function chargeFigureImpl(a: ChargeFigureArgs): QualifiedChargeFigure {
       ? ` It was read ${into} into that rest${corrFrom} the ${corrMv} mV it would typically still have fallen by 12 hours is taken off.` : ''}`;
     if (q.tier !== 'withheld' && q.value != null) return { shown: { pct: pctOf(q.value), kind: 'last-rest', label, detail, q, ...extra() } };
     // E40: withheld for width alone - its number for display only (q.wideRangeFigure), with its age in the label. Kind
-    // 'none' and pct null as every withheld figure (the screens print the range and the label beside the number).
+    // 'none' and pct null as every withheld figure (the screens print the label beside the number; the range is one
+    // tap away since E59).
     if (q.wideRangeFigure) return { wide: { pct: null, kind: 'none', label, detail, q, ...extra() } };
     return { refused: q };
   };
@@ -1006,7 +1008,7 @@ export function chargeFigureImpl(a: ChargeFigureArgs): QualifiedChargeFigure {
     }
   }
 
-  // E40 (E12's rule): a figure past the Rough bar that HAS a number is shown, with its range beside it, before any
+  // E40 (E12's rule): a figure past the Rough bar that HAS a number is shown (its range one tap away, E59) before any
   // figure that has none - the newest first: the parked reading, the last rest, then an older rest.
   if (withheldVoltage?.q.wideRangeFigure) return withheldVoltage;
   if (wideRest) return wideRest;

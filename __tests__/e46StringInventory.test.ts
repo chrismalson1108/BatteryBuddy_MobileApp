@@ -475,8 +475,18 @@ const GONE: readonly Gone[] = [
   { was: /^cranks like \d+–\d+ CCA$/, why: 'E54 (the rating beside the CCA range)', now: /^cranks like \d+–\d+ CCA \(rated \d+ CCA\)/ },
   // E56 (OPEN_WORK.md, Chris 2026-12-09: "Get rid of the wide range part. Get rid of it on the my vehicles screen too"):
   // a charge past the Rough bar has no words under its number on the vehicle screen (My Vehicles never printed them).
-  // What stays in their place is the range beside the number (E40), checked here in every scene they went from.
-  { was: /^(Well charged|Partly charged|Low - drive or charge it soon) \(wide range\)$/, why: 'E56 (no wide-range wording)', now: /^\d+–\d+% · / },
+  // What stays in their place is the figure's age line under the number (since E59 without the range E40 put there),
+  // checked here in every scene they went from.
+  { was: /^(Well charged|Partly charged|Low - drive or charge it soon) \(wide range\)$/, why: 'E56 (no wide-range wording)', now: /^estimate, reads high · / },
+  // E59 (OPEN_WORK.md, Chris 2026-12-09, of "40–100% · last rest, 2 days ago" on both screens: "I said get rid of these"):
+  // a charge past the Rough bar has no range beside its number. The number and its age stay, checked here; the range is
+  // one tap away under "How sure is this?" (Withheld, Range N–M%) and in the card's Details, as health's has been since E21.
+  { was: /^\d+–\d+% · estimate, reads high · engine-off time unknown \(taken as 65 min\)$/, why: 'E59 (no charge range beside the number)',
+    now: 'estimate, reads high · engine-off time unknown (taken as 65 min)' },
+  // E59, the same ask: the tier sentence under "How sure is this?" said the figure was shown only with its range, untrue
+  // once the range left the number's side. It now says what the number is: worse than Rough.
+  { was: 'Shown only with its range: the range is wider than the Rough bar.', why: 'E59 (the range is not beside the number)',
+    now: 'Worse than Rough: the range is wider than the Rough bar.' },
   // E58 (OPEN_WORK.md, Chris 2026-12-09: "remove that text jargon and the extra text that we don't need to see", after
   // Luke's "Why is this here again? I thought we use the offset no matter what"): the "Resting voltage, two ways" panel
   // on the vehicle and rest screens - the board's uncorrected 65-minute reading beside the EMA tracking average and the
