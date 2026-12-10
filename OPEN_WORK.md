@@ -19,36 +19,65 @@ section Z for the current state.
 
 ---
 
-## E60. Asked for by Chris, 2026-12-10 00:27 UTC (two screenshots of Luke's Camry drives today: "Today 11:20 AM, about 2.2 mi, 2 h 47 min, 1 start (#109)" and "Today 3:06 PM, about 3868 ft, 51 min, no start recorded"): "Why are these trips saying so long. Fix these. Not just these, many trips". BUILT (fix/e60-drive-idle, stacked on E59), not published
+## E60. Asked for by Chris, 2026-12-10 00:27 UTC (two screenshots of Luke's Camry drives today: "Today 11:20 AM, about 2.2 mi, 2 h 47 min, 1 start (#109)" and "Today 3:06 PM, about 3868 ft, 51 min, no start recorded"): "Why are these trips saying so long. Fix these. Not just these, many trips". BUILT (PR #172, stacked on E59 #171), not published
+
+Follow-up, the same evening: "Okay, but what about the trip data? The trip data kept saying that they were super long trips, even though they were short. They were saying like 2-3 hours, 50 minutes. Like, look at more than just those 2 trips. Why is that occurring? Can you fix that issue permanently? And can you fix those trips that are on there that have the incorrect duration? Do you see any difference?"
 
 **Cause: the engine really ran that long; the car stood still.** A drive is a run of charging rows, so its duration is engine-on time, and an alternator charges the same at a kerb as on a road. On 1c8f5733cfae's 12-09 11:20 AM drive:
-- The voltage held at 13.6-13.9 V on the 10 s cadence until 20:07 UTC, then fell to 12.77 V. The bay temperature heat-soaked from 33 to 41 °C, as it does with no air moving through it.
-- The phone moved only from 17:20:39 to 17:26:21 UTC (3.3 km), then stayed in one spot. The board's link was up at 17:19:58 and stayed up until 20:07:38.
-- The 3:06 PM drive: moved from 21:07:47 to 21:09:45 UTC; link held 21:05:59-21:57:49.
-- The board was right. Nothing in the firmware or in deriveTrips is wrong. The screens showed engine-on time as if it were driving time.
+- The phone moved for the first six minutes, then stayed in one spot.
+- The voltage held at 13.6-13.7 V for the last half hour, until 2:07:15 PM, then fell to 12.95 V.
+- The phone's link dropped 23 s later, at 2:07:38 PM: engine off, driver walked away.
+
+Every drive the fix splits ends the same way: charging voltage to the last row, then the link dropping 15-45 s later (4 min on 11-25). The board was right. Nothing in the firmware or in deriveTrips is wrong. The screens showed engine-on time as if it were driving time. (An earlier draft of this entry said the bay heat-soaked from 33 to 41 °C; the fresh rows do not support that, and it is withdrawn.)
+
+**Survey, 16 days to 12-09.** 1c8f5733cfae: 46 drives. On 10 of them the GPS shows the car moving at least 10 min less than the engine ran. 6 are split:
+
+| Drive | Before | After |
+|---|---|---|
+| 12-09 11:20 AM | 2 h 47 min | 6 min + 2 h 41 min idling |
+| 12-09 3:06 PM | 51 min | 4 min + 48 min idling |
+| 12-07 3:30 PM | 1 h 47 min | 8 min + 1 h 39 min idling |
+| 12-02 3:16 PM | 1 h 54 min | 42 min + 73 min idling |
+| 12-02 11:46 AM | 2 h 21 min | 37 min + 1 h 44 min idling |
+| 11-25 3:34 PM | 3 h 43 min | 3 h 33 min + 10 min idling |
+
+12-02 3:16 PM also stood 35 min mid-drive. The link dropped for 80 s during that stop (4:09:11-4:10:31 PM), so that stop stays as driving.
+
+4 keep their engine-on time, because the proof is missing:
+- 12-07 1:03 PM (78 min, never moved): a reconnect at 1:22 PM with no 'down' before it.
+- 12-09 4:39 PM (35 min, about 4 moving): reconnects at 5:02, 5:10 and 5:13 PM with no 'down'.
+- 12-07 11:12 AM (34 min): stood about 8 min, then moved about 700 m during a 6-min GPS gap. It is mostly real driving.
+- 12-08 12:28 PM (19 min): stood 9.5 min before moving, under the 10-min floor.
+
+11-30 4:24 PM (51 min) has no fixes at all. 1c8f5733ce4a: 0 of 33.
+
+**Nothing stores a duration.** There is no trips table or duration column, locally or in Supabase; every drive is derived again from the readings. So publishing corrects every past drive on every phone, and no data fix is needed.
 
 **Built:** src/domain/driveMotion.ts takes off only an idle the evidence PROVES:
 - the stop lasts at least 10 min (lights, queues and a drive-through are driving);
-- the phone put the car in one spot at both ends, every fix in it within 150 m (accuracy-aware: a 67 m fix inside its own error is jitter, not a move);
-- a fix within 3 min of the engine start or stop, for an idle at the start or the end;
-- the board's link held throughout: an 'up' at or before it (looking back at most 6 h), no event inside it. A reconnect with no 'down' before it is a span nobody can account for and refuses the idle.
+- the phone put the car in one spot at both ends, every fix in it within 150 m (accuracy-aware moves: a 67 m fix inside its own error is jitter);
+- a fix within 3 min of the engine stop for an idle at the end. At the start, the idle begins at the engine start only if a fix at or before it put the car there, else at the first fix;
+- the board's link held throughout:
+  - an 'up' at or before it, looking back at most 6 h;
+  - no 'down' inside it, except the engine-off drop in the last 3 min;
+  - no reconnect without a 'down' anywhere;
+  - a same-second up/down read as down;
+- the phone recording in the background: a logged route start for the board with location "Always" (trip.started_engine `location=always`, or trip.started_geofence) within 1 h before the drive or during it, and no "While Using" start. Every route start this phone has logged since 11-16 says "Always".
 
 What the screens show (only on a drive whose end is settled; an open or provisional one is unchanged):
-- Drive screen: the tile reads "Driving 6 min" with "+ 2 h 41 min idling" under it. A car that never moved reads "Idling 78 min, didn't move".
+- Drive screen: the tile reads "Driving 6 min" with "+ 2 h 41 min idling" under it. A car idle for its whole run reads "Idling 78 min, didn't move", never "Driving 0 s".
 - Drives list: "6 min" in the card's header, "+ 2 h 41 min idling" under the car's name, both in the VoiceOver label.
 - The start, end, engine-on time, totals and bands are untouched; the end is still E47's, never the GPS.
 
-One rule, both screens: the list (lib/tripsData, through lib/driveMotionData) and the Drive screen each call driveMotion on the attributed fixes and the board's link events. The list's cache key now also covers the board's fixes, link events, hourly rollups and retirement time.
+One rule, both screens: the list (lib/tripsData, through lib/driveMotionData) and the Drive screen each call driveMotion on the attributed fixes, the board's link events and its route starts. The list's cache key and the Drive screen's reload key cover all three.
 
-On 1c8f5733cfae's 21 days to 12-09: 6 of 57 drives split, the same in the TypeScript rule as in the Python check. 12-09 11:20 AM 6 min + 2 h 41 min; 12-09 3:06 PM 4 min + 48 min; 12-07 3:30 PM 8 min + 99 min; 12-02 3:16 PM 7 min + 108 min; 12-02 11:46 AM 37 min + 104 min; 11-25 3:34 PM 212 min + 11 min. 1c8f5733ce4a: 0 of 44.
+Independent review (Opus, xhigh) of the first commit found one BLOCKING hole: on "While Using" a locked phone stops recording while the link stays up, so a round trip could read as idling. It also found four smaller ones: a reconnect within 3 min of an edge, the same-second tie, the time before the first fix, and "Driving 0 s". All five are fixed and tested in the third commit. Left as minor: up to 3 h of difference between the two screens' attribution windows, the 500-crank key, the 150 m test not using fix accuracy, and the "barely moved" caption's wording.
 
-Two candidates are refused, and their engine-on time stands:
-- 12-07 1:03 PM (78 min, never moved): a reconnect at 19:22 UTC with no 'down' before it.
-- 12-09 4:39 PM (35 min): reconnects at 23:02 and 23:10 UTC with no 'down'.
+Known limits:
+- A phone on "Always" whose background task iOS refused still logs location=always while it records on the foreground watcher.
+- A drive whose route start has been pruned from the phone's event log (90 days or 5,000 rows, about a month now) goes back to its engine-on time.
 
-Known limit, stated: if the phone stayed connected but stopped recording fixes, and the car drove a loop back to the same spot, this would call it idling. A linked route session keeps updates on (pausesUpdatesAutomatically false), so this needs the tracker to have died while the link stayed up.
-
-Needs Chris: the publish go (JS 85 with E59).
+Needs Chris: the publish go (JS 85 with E59). His phone runs JS 84, so he sees no difference until then.
 
 ## E59. Asked for by Chris, 2026-12-10 00:30 UTC (two screenshots of Luke's Camry, the vehicle gauge and the My Vehicles card, each "100%" over "40–100% · last rest, 2 days ago · has been driven since"): "I said get rid of these". BUILT (PR #171, CI green), not published
 
