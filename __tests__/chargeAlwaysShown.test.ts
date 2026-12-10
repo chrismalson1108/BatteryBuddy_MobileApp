@@ -96,7 +96,10 @@ describe('chargeFigure (E40): a number past the Rough bar, and an older rest whe
     const g = gaugeView(f.q);
     expect(g.value01).not.toBeNull();
     expect(chargeClosedHint(g, f, false)).toBe(`${g.range} · estimate, reads high · 2h after engine off`);
-    expect(chargeWords(0.8, true)).toBe('Well charged (wide range)');
+    // RE-PINNED (OPEN_WORK E56, Chris 2026-12-09: "Get rid of the wide range part"). This was
+    // chargeWords(0.8, true) === 'Well charged (wide range)'. Neither screen prints words under a wide figure now (My
+    // Vehicles never did); screens.smoke pins the vehicle gauge. The words themselves are unchanged.
+    expect(chargeWords(0.8)).toBe('Well charged');
   });
 
   test('a newest rest past the Rough bar has a number: it is shown, not the older rest', () => {

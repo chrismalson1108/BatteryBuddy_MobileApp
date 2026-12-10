@@ -573,7 +573,10 @@ describe('rests/[id] and rest/[id] (OCV-1, OCV-2 caller)', () => {
     expect(restChargeText(r.best)).toBe(`≈${shown}%`);
     expect(text).toMatch(/Rough 13\.0 h after engine stop/);
     expect(text).toMatch(/1\.1 h after engine stop · /);
-    expect(text).toContain('Projected 12-hour voltage (EMA slope at 6 h)');
+    // GONE by E58 (Chris, 2026-12-09: "remove ... the extra text that we don't need to see"; Luke: "Why is this here
+    // again?"): the projection row lived in the "Resting voltage, two ways" panel, which is gone from this screen.
+    expect(text).not.toContain('Resting voltage, two ways');
+    expect(text).not.toContain('Projected 12-hour voltage');
   });
 
   it('when the temperature annotations cannot be read, every Best is refused - buildRests gets the fail-closed verdict (review round 3)', async () => {
@@ -602,8 +605,8 @@ describe('rests/[id] and rest/[id] (OCV-1, OCV-2 caller)', () => {
     expect(text).toContain('Implies — no charge figure yet - still settling (the range is wider than the Rough bar)');
     // No withheld figure printed in its place ("— (reason)") anywhere on the page.
     expect(text).not.toMatch(/— \(/);
-    // The 6-hour projection row is there for a rest under 6 h, with no value (its "Not shown: <refusal>" opens on a tap).
-    expect(text).toMatch(/Projected 12-hour voltage \(EMA slope at 6 h\) — /);
+    // GONE by E58: the 6-hour projection row (shown here with no value under 6 h) went with the two-ways panel.
+    expect(text).not.toContain('Projected 12-hour voltage');
   });
 
   it('the pill labels for the states today\'s data cannot reach (synthetic qualifiers)', () => {

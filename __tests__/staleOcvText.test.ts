@@ -88,7 +88,9 @@ describe('2. the replacement texts (plan B1.7 items 1-7)', () => {
   it('item 1: the 65-minute row carries the data review\'s ranges, with or without a reading', () => {
     // B1.7 review item b (B3.1): the comparison is 4 / 8 / 12 h after the quiet stretch began, not "4 h later"
     // than the 65-minute reading; and the basis no longer repeats "Taken once, at 65 minutes."
-    expect(REST_65MIN_CAVEAT).toBe('Taken once, at 65 minutes. On this car it read 17-42 mV above the voltage 4 h after the rest began, 42-116 mV above it at 8 h and 75-186 mV above it at 12 h (10 rests, data review 2026-10-20).');
+    // RE-PINNED by E58 review: "On one car", not "On this car" - the ranges are 733a's, and the caveat now sits in the
+    // 65-minute workings on every vehicle's rest screen.
+    expect(REST_65MIN_CAVEAT).toBe('Taken once, at 65 minutes. On one car it read 17-42 mV above the voltage 4 h after the rest began, 42-116 mV above it at 8 h and 75-186 mV above it at 12 h (10 rests, data review 2026-10-20).');
     expect(restVoltageMethods(null, null)[0].basis).not.toContain('Taken once');
     for (const m of [restVoltageMethods(null, null), restVoltageMethods({ volts: 12.6, source: 'log', verdict: { kind: 'settled' } } as any, null)]) {
       expect(m.find((x) => x.id === 'rest-65min')!.caveat).toBe(REST_65MIN_CAVEAT);

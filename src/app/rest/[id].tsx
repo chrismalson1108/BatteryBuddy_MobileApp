@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { ScrollView, View, Text, Pressable, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 
@@ -7,14 +7,12 @@ import { boardsOf, summaryForBoard } from '../../state/fleetSort';
 import { Chemistry } from '../../device/contract';
 import { impliedSocPct } from '../../domain/estimation';
 import { OCV_MAX_DECAY_RATIO, OCV_WINDOWS_MIN, restPointsFrom, type RestPoint } from '../../domain/ocvFit';
-import { ocvMethods, restVoltageMethods } from '../../domain/methods';
-import { restEma } from '../../domain/ocvEma';
+import { ocvMethods, REST_65MIN_CAVEAT } from '../../domain/methods';
 import {
   clock, directLabel, findRest, hoursText, mainReading65, noReadingReason, REFUSAL_TEXT, restInProgress, restSummaryLine, settledFully, unsettledHint,
   type DirectReading, type Reading65, type Rest, type Verdict,
 } from '../../domain/restReadings';
 import { loadRestsQualified, type QualifiedRests } from '../../lib/restsData';
-import { projectionsForRests } from '../../domain/ocvProjection';
 import { hoursAfterStopText, restChargeHint, restChargeText, restSocQ, restTierPill } from '../../ui/restTier';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { measuredTempText, TEMP_NOT_MEASURED_TEXT } from '../../domain/measuredTemp';
@@ -61,19 +59,6 @@ export default function RestDetailScreen() {
     setRest(findRest(q.rests, restId, atS));
   }, [deviceId, restId, atS, chem, summary?.battery, untilS]);
   useEffect(() => { void load(); }, [load, fleet]);
-  // The tracking average (ocvEma.ts): shown beside the 65-minute reading,
-  // never picked. Memoised before the early returns - it walks the whole log.
-  const ema = useMemo(() => (rest ? restEma(rest) : null), [rest]);
-  // The 6-hour projection (plan B3.1 OCV-2, wired here by B4.2): prequential over every rest of this
-  // board, neighbours never across a trend boundary. A comparison row only - never primary, never a percentage.
-  const proj = useMemo(() => {
-    if (!rest || !loaded) return undefined;
-    const i = loaded.rests.findIndex((r) => r.id === rest.id);
-    if (i < 0) return null;
-    try {
-      return projectionsForRests(loaded.rests, { annotations: loaded.annotations, deviceId, tempRows: loaded.tempRows })[i] ?? null;
-    } catch { return null; }
-  }, [rest, loaded, deviceId]);
 
   useEffect(() => {
     nav.setOptions({ title: rest ? `Rest · ${new Date(rest.startS * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })}` : 'Rest' });
@@ -263,19 +248,6 @@ export default function RestDetailScreen() {
           )}
         </Card>
 
-        {/* ---- the 65-minute reading beside the tracking average -------- *
-         * ⚠️ TWO METHODS, NO WINNER PICKED - the tempMethods precedent. The
-         * board's reading is frozen at 65 minutes; the EMA follows the
-         * battery to its last quiet reading. "The reading that counts" above
-         * is chosen by its own rule and this panel does not change it. */}
-        {main?.volts != null || ema ? (
-          <MethodComparison
-            title="Resting voltage, two ways"
-            methods={restVoltageMethods(main, ema, proj, qctx)}
-            hint={emaHint(main, ema)}
-          />
-        ) : null}
-
         {/* ---- every reading ------------------------------------------- */}
         <SectionHeader title="Every reading in this rest" />
         <Card>
@@ -371,7 +343,6 @@ export default function RestDetailScreen() {
                     ticks={rest.loads.map((l) => ({ x: (l.atS - rest.startS) / 3600, color: t.bad }))}
                     lines={[
                       ...(main?.volts != null ? [{ v: main.volts, color: t.watch, label: '65-min reading', dashed: true }] : []),
-                      ...(ema ? [{ v: ema.volts, color: t.textDim, label: 'Tracking average', dashed: true }] : []),
                       ...(best && best.kind === 'direct' ? [{ v: best.volts, color: t.good, label: 'The reading that counts' }] : []),
                     ]}
                   />
@@ -415,20 +386,6 @@ export default function RestDetailScreen() {
       </ScrollView>
     </Screen>
   );
-}
-
-/** Under the two-way panel: when the average was read, what disturbed it, and the gap between the two. */
-function emaHint(r65: Reading65 | null, ema: ReturnType<typeof restEma>): string {
-  if (!ema) return 'No tracking average: this phone holds no quiet logged readings for this rest.';
-  const parts = [`The tracking average is as of ${clock(ema.atS)}, ${hoursText(ema.parkedS)} after the engine stopped`];
-  if (ema.restarts) parts.push(`started again at ${clock(ema.sinceS)} after a wake-up too big to pause across`);
-  else if (ema.paused) parts.push(`paused across ${ema.paused === 1 ? 'one short wake-up' : `${ema.paused} short wake-ups`}`);
-  let s = parts.join('; ') + '.';
-  if (r65?.volts != null) {
-    const mv = (ema.volts - r65.volts) * 1000;
-    s += ` It reads ${Math.abs(mv).toFixed(0)} mV ${mv < 0 ? 'below' : 'above'} the 65-minute reading.`;
-  }
-  return s + ' Tap a row for how each is worked out.';
 }
 
 /** One 65-minute reading's workings: the three windows, the steps, the verdict. */
@@ -478,6 +435,9 @@ function Workings({ r }: { r: Reading65 }) {
       {r.windowsAgree === true ? (
         <Caption style={{ marginTop: space.xs }}>The logged readings give the same windows to within 3 mV.</Caption>
       ) : null}
+      {/* E58: the two-ways panel that carried this went (Chris, 2026-12-09); the 65-minute number is still on this
+          screen, so how far it read high stays with its workings - under a reading that has a number. */}
+      {r.volts != null ? <Caption style={{ marginTop: space.xs }}>{REST_65MIN_CAVEAT}</Caption> : null}
     </View>
   );
 }

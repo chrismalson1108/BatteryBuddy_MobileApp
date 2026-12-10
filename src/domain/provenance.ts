@@ -458,7 +458,7 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   'v-gain-uncal': {
     value: V_GAIN.uncalibrated, unit: 'fraction of V', kind: 'assumption',
     citation: 'v_gain_ppm = 0 on all 86 calibration reads (never fitted). ±0.5 % is the upper end of the analyst\'s ±0.25-0.5 % estimate (DATA_REVIEW section 2, "not sourced"): ±31-63 mV, 4-8 points. Thin-film divider (VoltScale.h) and ADS131M02 gain error ±0.1 % typ (SBASAE7) sit inside it.',
-    remedy: 'Check the voltage against a 4.5-digit meter at the board\'s B+ input and S- lug (`cal volts`, procedure P4).', date: DATE,
+    remedy: 'Check the voltage against a 4.5-digit meter at the board\'s B+ input and S- lug (`cal volts`).', date: DATE,
   },
   'v-gain-cal': {
     value: V_GAIN.calibrated, unit: 'fraction of V', kind: 'design',
@@ -486,13 +486,13 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
     value: BEYOND_12H_V, unit: 'V', kind: 'data-fit',
     citation: '1.25 x (148 - 19) mV, rounded up: the largest 12-to-36 h fall at 25 °C on 3 parks, less 24 h of 0.05 A drain (plan 4.5, D3). Unresolved: drain and relaxation cannot be separated before the zero.',
     n: 3, fixture: `${DATASET} rests.json (36 h horizons)`, metric: 'ocv.beyond12hFall', validated: OCV_BOX,
-    remedy: 'Resolved per battery only after the current zero and two parks of 36 h or more (ledger row g).', date: DATE,
+    remedy: 'Zero the current channel, then record two parks of 36 h or more.', date: DATE,
   },
   'ocv-tempco': {
     value: OCV_TEMPCO_BOX, unit: 'V/°C and °C', kind: 'data-fit',
     citation: 'K in [0, 4.3] mV/°C: literature 0.6-1.8, late-park fits 2.0-4.3 (board-air fits 1-9 are confounded by lag); battery-board gap box by time since stop (D24). Point value 1.3 mV/°C unchanged.',
     fixture: `${DATASET} rests.json`, metric: 'ocv.tempcoLatePark', validated: OCV_BOX,
-    remedy: 'A battery-case temperature probe (D35) or a two-temperature tempco measurement on one battery.', date: DATE,
+    remedy: 'A temperature probe on the battery case, or one battery measured at two temperatures.', date: DATE,
   },
   'ocv-table-flooded': {
     value: CHEM_TABLE_V[Chemistry.Flooded], unit: 'V', kind: 'literature',
@@ -542,7 +542,7 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   'offset-zeroed-floor': {
     value: OFFSET_UV.zeroedFloor, unit: 'µV at the shunt', kind: 'assumption',
     citation: '50 mA at 100 µΩ: the zeroed floor until the post-zero clamp-meter check measures it (plan 4.5, D23).',
-    remedy: 'A clamp-meter reading of the parked draw after the zero (P7).', date: DATE,
+    remedy: 'A clamp-meter reading of the parked draw after the zero.', date: DATE,
   },
   'offset-itc-residual': {
     value: OFFSET_UV.itcResidualPerC, unit: 'µV/°C at the shunt', kind: 'assumption',
@@ -552,12 +552,12 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   'self-current': {
     value: SELF_CURRENT_A, unit: 'A', kind: 'assumption',
     citation: 'C15: the shunt topology is not recorded (hardware SWEEP-FINDINGS :505), so whether the board\'s own draw bypasses the shunt is unknown. One-sided low 0.030 A until `cal self` after the P7 path test; ±0.003 A afterwards.',
-    remedy: 'Run the P7 path test, then measure the board\'s own draw (`cal self`).', date: DATE,
+    remedy: 'Compare a series meter with the monitor\'s own reading, streaming and idle, to see whether its own draw passes through the shunt; then measure it (`cal self`).', date: DATE,
   },
   'current-gain': {
     value: CURRENT_GAIN, unit: 'fraction of throughput', kind: 'assumption',
     citation: 'D41: 3 % of throughput, 2 % once SHUNT_VERIFIED. The shunt is external and its value is assumed (AdcSense.cpp "CHANGE TO MATCH YOUR SHUNT"); MAX40056 gain error 0.5 % max sits inside it.',
-    remedy: 'Check the shunt against a reference clamp meter (`cal shunt --ref`, P3).', date: DATE,
+    remedy: 'Check the shunt against a reference clamp meter (`cal shunt --ref`).', date: DATE,
   },
   'charge-eff': {
     value: CHARGE_EFF_FRACTION, unit: 'fraction of charge Ah', kind: 'assumption',
@@ -567,7 +567,7 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   'capacity': {
     value: CAPACITY_RANGE, unit: 'fraction of capacity used', kind: 'assumption',
     citation: 'True capacity in [0.60, 1.05] x rated (an aged battery near its 65 % replace line, up to a 5 % rating margin); CCA/10 in [0.5, 1.5] (plan 4.5, D48).',
-    remedy: 'Enter the battery\'s rated Ah, or run the controlled capacity test (D34).', date: DATE,
+    remedy: 'Enter the battery\'s rated Ah, or run a controlled capacity test.', date: DATE,
   },
   'capacity-cold': {
     value: CAPACITY_COLD_FRACTION, unit: 'fraction of (1 - capacityFactor)', kind: 'assumption',

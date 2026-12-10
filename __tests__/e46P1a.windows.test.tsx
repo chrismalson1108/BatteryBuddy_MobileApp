@@ -110,9 +110,16 @@ const flatStyle = (s: unknown) => (StyleSheet.flatten(s as any) ?? {}) as Record
  */
 /** E52: removed on purpose with the Parked current row; must resolve at no width. */
 const E52_GONE_IDS = ['vehicle-parked-toggle'];
+/**
+ * E56 (OPEN_WORK.md, Chris 2026-12-09: "Get rid of the wide range part"): this fixture's charge is past the Rough bar
+ * (E40: its number with its range beside it), and a figure like that has no words under it now - they read "Well
+ * charged (wide range)". So gauge-charge-words resolves at no width on this fixture; screens.smoke pins it, and its
+ * words, under a charge figure that is not wide.
+ */
+const E56_WIDE_NO_WORDS_IDS = ['gauge-charge-words'];
 
 const PRE_E46_IDS = [
-  'gauge-charge', 'gauge-health', 'gauge-charge-words',
+  'gauge-charge', 'gauge-health',
   'vehicle-gauge-details-toggle', 'vehicle-gauge-details',
   'vehicle-history-card', 'vehicle-soc-history', 'vehicle-soh-history', 'vehicle-soc-chart', 'vehicle-soh-chart',
   'vehicle-soc-history-about-toggle', 'vehicle-soh-history-about-toggle',
@@ -178,6 +185,7 @@ describe('every pre-E46 vehicle testID resolves at 390 and 1032', () => {
     const missing = PRE_E46_IDS.filter((id) => !shown.has(id));
     expect(missing).toEqual([]);
     expect(E52_GONE_IDS.filter((id) => shown.has(id))).toEqual([]);
+    expect(E56_WIDE_NO_WORDS_IDS.filter((id) => shown.has(id))).toEqual([]);
   });
 });
 
@@ -260,6 +268,7 @@ describe('the grid (spec A.3.2)', () => {
     const shown = ids(tree);
     expect(PRE_E46_IDS.filter((id) => !shown.has(id))).toEqual([]);
     expect(E52_GONE_IDS.filter((id) => shown.has(id))).toEqual([]);
+    expect(E56_WIDE_NO_WORDS_IDS.filter((id) => shown.has(id))).toEqual([]);
     const soc = composite(tree, 'vehicle-soc-chart');
     expect([soc.props.width, soc.props.height]).toEqual([L.innerWidth('dashboard'), L.chart.trend]);
     expect(composite(tree, 'gauge-charge').props.size).toBe(L.gauge.size);

@@ -249,7 +249,7 @@ export const LINEAR_FALLBACK: readonly Quantity[] = ['health_pct'];
 
 /** What each cap says, and what lifts it. */
 export const CAP_TEXT: Readonly<Record<Cap, { reason: string; remedy: string }>> = {
-  'uncalibrated-volts': { reason: 'the voltage has not been checked against a meter', remedy: 'Check the voltage against a meter (`cal volts`, procedure P4).' },
+  'uncalibrated-volts': { reason: 'the voltage has not been checked against a meter', remedy: 'Check the voltage against a meter (`cal volts`).' },
   'unresolved-term': { reason: 'the voltage keeps falling after 12 h by an amount not yet measured after a zero', remedy: 'Zero the current channel, then record two parks of 36 h or more.' },
   'rest-under-24h': { reason: 'read less than 24 h after the engine stopped', remedy: 'Leave the vehicle parked for 24 h.' },
   'unzeroed-current': { reason: 'the current channel has not been zeroed (a zero made with the force option does not count), or its zero temperature was not recorded', remedy: 'Zero the current channel with the vehicle cable off the busbar (`zero`).' },

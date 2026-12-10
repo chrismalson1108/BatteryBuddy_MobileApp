@@ -212,7 +212,11 @@ describe('vehicle/[id]', () => {
     expect(text).toContain('Shown only with its range: the range is wider than the Rough bar');
     // E46 P1a (spec A.8.2 "Under State of charge: chargeWords, then the age hint. Plain words first"): the plain words
     // now sit between the number and its range; the range is still beside the number at Glance (E40).
-    expect(text.replace(/\s+/g, ' ')).toMatch(/State of charge \d+% (Well charged|Partly charged|Low - drive or charge it soon) \(wide range\) \d+–\d+% · estimate, reads high · engine-off time unknown \(taken as 65 min\)/);
+    // RE-PINNED (OPEN_WORK E56, Chris 2026-12-09: "Get rid of the wide range part"): the words "<words> (wide range)"
+    // sat between the number and its range. A wide figure has no words now (My Vehicles never printed them), and the
+    // status line no longer says "State of charge has a wide range". The range is still beside the number (E40).
+    expect(text.replace(/\s+/g, ' ')).toMatch(/State of charge \d+% \d+–\d+% · estimate, reads high · engine-off time unknown \(taken as 65 min\)/);
+    expect(text).not.toMatch(/wide range/i);
   });
 
   it('B3.2 review: the methods panel\'s phone row is the SOC-7 count, never the legacy fields (alerts only, D51)', async () => {
@@ -1023,7 +1027,10 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     // withheld for width alone. E40 shows that number with its range beside it (E12's rule); the tier, the reason and
     // "To improve" stay. The '—' with "No number:" is pinned on a figure that has no number, in the next test.
     // E46 P1a (spec A.8.2: plain words first, then the age hint with E40's range).
-    expect(flat).toMatch(/State of charge \d+% [A-Z][^·%]* \(wide range\) \d+–\d+% · estimate, reads high/);
+    // RE-PINNED (OPEN_WORK E56): no "<words> (wide range)" between the number and its range, and no wide-range
+    // wording anywhere on the screen; the range is still beside the number.
+    expect(flat).toMatch(/State of charge \d+% \d+–\d+% · estimate, reads high/);
+    expect(flat).not.toMatch(/wide range/i);
     expect(flat).toContain('Withheld');
     expect(flat).toContain('Shown only with its range: the range is wider than the Rough bar.');
     expect(flat).not.toContain('No number: the range is wider than the Rough bar.');
@@ -1701,14 +1708,14 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     expect(flat).toContain('The logged readings give the same windows to within 3 mV');
     expect(flat).toContain('The first 70 minutes');
     expect(flat).toContain('Other ways to predict it');
-    // The board's frozen reading beside the tracking average, neither replacing the other.
-    expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction/);
-    // 5 h after the engine stopped: the EMA is labelled still settling until 12 h (data review 2026-10-20 3.7).
-    // B3.1: the EMA row says it is a reading, not a forecast.
-    // RE-PINNED by B4.1 review (no figure without its tier): every compared row now carries its qualifier's
-    // tier word after its label, so the row reads "... · still settling · <Tier> 12.xxx V".
-    expect(flat).toMatch(/Tracking average, 10-min EMA \(a reading, not a forecast\) · still settling · (Rough|Estimated|Good) 12\.\d{3} V/);
-    expect(flat).toMatch(/The tracking average is as of .*, 5\.0 h after the engine stopped\. It reads \d+ mV below the 65-minute reading\./);
+    // GONE by E58 (Chris, 2026-12-09, after Luke asked "Why is this here again?"): the "Resting voltage, two ways"
+    // panel - the board's 65-minute reading beside the EMA tracking average and the EMA-slope projection. It led
+    // with the uncorrected 65-minute reading, which E52 found reads high in a car. The 65-minute reading stays in
+    // the list above with its workings (and how far it reads high, below); the reading that counts is unchanged.
+    expect(flat).not.toContain('Resting voltage, two ways');
+    expect(flat).not.toMatch(/EMA|tracking average|Tracking average/);
+    // E58 (moved from that panel): the 65-minute number keeps how far it read high, in its own workings (open on arrival).
+    expect(flat).toContain('Taken once, at 65 minutes. On one car it read 17-42 mV above the voltage 4 h after the rest began, 42-116 mV above it at 8 h and 75-186 mV above it at 12 h (10 rests, data review 2026-10-20).');
   });
 
   /**
@@ -1755,9 +1762,15 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     await DB.insertSamples(FIX.deviceId, rows as any);
     setParams({ id: `${FIX.deviceId}:${rest0}` });
     const D = require('../src/app/rest/[id]').default;
+    // RE-PINNED by E58: the two-ways panel that printed the data review's ranges under its dash is gone. The blank is
+    // explained by the reading's own row (why the board's rules refused it); the ranges are about a 65-minute number,
+    // so they sit in the workings of a reading that has one (the detail-page test above), never under a blank.
     const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
-    expect(flat).toContain('Taken once, at 65 minutes. On this car it read 17-42 mV above the voltage 4 h after the rest began, 42-116 mV above it at 8 h and 75-186 mV above it at 12 h (10 rests, data review 2026-10-20).');
+    expect(flat).toMatch(/Every reading in this rest No 65-min reading .* · it was not slowing down enough to predict where it would settle —/);
+    expect(flat).toContain('How the 65-minute reading works No 65-min reading');
+    expect(flat).not.toContain('Taken once, at 65 minutes');
     expect(flat).not.toContain('20-115');
+    expect(flat).not.toContain('Resting voltage, two ways');
   });
 
   it('control: a rest the board never reported is rebuilt from its log, and says so', async () => {
@@ -1789,8 +1802,10 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     // This seeded rest's temperature is one flat 28 °C for 5 h - a stuck sensor under B1.6's parked rule - so
     // the percentage is refused for the temperature before its width is even asked.
     expect(flat).toMatch(/Implies — (withheld - |temperature not measured)/);
-    // RE-PINNED by B4.1 review: the compared row carries its tier word (no figure without its tier).
-    expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction .*Tracking average, 10-min EMA \(a reading, not a forecast\) · still settling · (Rough|Estimated|Good) 12\.\d{3} V/);
+    // GONE by E58 (Luke, 2026-12-09: "Why is this here again?"): the two-ways panel under the card. The card above
+    // (the reading that counts, and the 65-minute reading's measured gap) is what stays.
+    expect(flat).not.toContain('Resting voltage, two ways');
+    expect(flat).not.toMatch(/EMA/);
     const card = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
       && textOf((n as any).children ?? null).includes('Every reading in this rest'))[0];
     await act(async () => { card.props.onPress(); });
@@ -1799,6 +1814,28 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     expect(require('expo-router').__router.push).toHaveBeenCalledWith({
       pathname: '/rest/[id]', params: { vehicle: FIX.vehicleId, id: `${FIX.deviceId}:${rest0}`, at: expect.stringMatching(/^\d+$/) },
     });
+  });
+
+  /**
+   * E58 (OPEN_WORK.md, Chris 2026-12-09: "remove that text jargon and the extra text that we don't need to see"): with
+   * every section open, the method panels hold no superseded row (each was withheld with a decision number as its
+   * reason) and there is no two-ways panel. The rows that stay are still there. SYNTHETIC rest.
+   */
+  it('E58: every section open - no superseded method row, no two-ways panel, the other rows kept', async () => {
+    await seedRest(Math.floor(Date.now() / 1000) - 6 * 3600, 5, true);
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    const { tree, text } = await render(<V />);
+    const panels = tree.root.findAll((n) => typeof n.type !== 'string' && Array.isArray(n.props?.methods) && typeof n.props?.title === 'string');
+    const byTitle = new Map(panels.map((p) => [p.props.title as string, (p.props.methods as { id: string }[]).map((m) => m.id)]));
+    expect([...byTitle.keys()]).toEqual(expect.arrayContaining(['State of charge', 'State of health', 'End of life']));
+    expect(byTitle.has('Resting voltage, two ways')).toBe(false);
+    const ids = [...byTitle.values()].flat();
+    for (const gone of ['ocv-cdr-line', 'r0-sae-endpoint', 'soh-regression', 'r0-endpoint-arrhenius', 'temp-arrhenius']) expect(ids).not.toContain(gone);
+    expect(byTitle.get('State of charge')).toEqual(expect.arrayContaining(['ocv', 'ocv-settling-corrected', 'terminal']));
+    expect(byTitle.get('End of life')).toEqual(['wear-trend']);
+    const flat = text.replace(/\s+/g, ' ');
+    expect(flat).not.toMatch(/superseded|decision D\d|ledger row|\(D3[45]\)/);
   });
 
   /**
@@ -1925,8 +1962,12 @@ describe('B4.1 - the resting-voltage card by the time since the stop', () => {
    * B4.1 review round 2: a calibration made AFTER a reading never calibrates it. The reviewer's case: a
    * voltage calibration 5 days ago, the shown rest a settled board 65-minute reading 10 days ago, and a 24 h
    * log (whose oldest row the screen used to judge every reading by). SYNTHETIC wiring check.
+   * RE-PINNED by E58: this read the caps off the two-ways panel, which is gone (Chris, 2026-12-09). The same rule now
+   * reaches the screen only through the resting-voltage card's restVoltsCalibrated call on the shown rest, so the
+   * check reads that call's verdict for the rest holding the board's 12.58 V reading (the rule's own cases are in
+   * vehicleView.test.ts).
    */
-  const twoWaysCaps = async (calAgeDays: number) => {
+  const cardCalibrated = async (calAgeDays: number) => {
     const realNow = Date.now();
     const later = realNow + (60 + calAgeDays) * 86400 * 1000;
     const nowS = Math.floor(later / 1000);
@@ -1952,16 +1993,38 @@ describe('B4.1 - the resting-voltage card by the time since the stop', () => {
         } as any,
       }],
     });
+    const VV = require('../src/domain/vehicleView');
+    const spy = jest.spyOn(VV, 'restVoltsCalibrated');
+    // And what the card shows from it: the qualified reading the card builds for the board's 12.58 V.
+    const OQ = require('../src/domain/ocvQuality');
+    const qr = jest.spyOn(OQ, 'qualifiedReading');
     try {
       setParams({ id: FIX.vehicleId });
       const Vs = V();
-      const { tree } = await render(<Vs />);
-      const panel = tree.root.findAll((n) => n.props?.title === 'Resting voltage, two ways' && Array.isArray(n.props?.methods))[0];
-      expect(panel).toBeDefined();
-      const row = panel.props.methods.find((m: any) => m.id === 'rest-65min');
-      expect(row.value).toBeCloseTo(12.58, 6);
-      return row.qualified.caps as string[];
+      const { tree, text } = await render(<Vs />);
+      expect(tree.root.findAll((n) => n.props?.title === 'Resting voltage, two ways')).toHaveLength(0);
+      // The card shows the board's reading (the shown rest), so its verdict is the one on screen.
+      expect(text.replace(/\s+/g, ' ')).toMatch(/Resting voltage 12\.58 V/);
+      const verdicts = spy.mock.calls
+        .map((c, i) => ({ rest: c[1] as any, out: spy.mock.results[i].value as boolean }))
+        .filter((x) => (x.rest?.readings65 ?? []).some((r: any) => r.volts === 12.58))
+        .map((x) => x.out);
+      expect(verdicts.length).toBeGreaterThan(0);
+      expect(new Set(verdicts).size).toBe(1);
+      const shown = qr.mock.calls
+        .map((c, i) => ({ volts: c[0] as number, opts: c[1] as any, out: qr.mock.results[i].value as any }))
+        // The card's own call carries the battery's domain with its device id; the rest builder's paired calls
+        // (shownCharge.shownRests builds every rest both uncalibrated and calibrated, then keeps one per rest) do not.
+        .filter((x) => x.volts === 12.58 && x.opts?.source === 'board-65' && x.opts?.domain?.device === FIX.deviceId);
+      expect(shown.length).toBeGreaterThan(0);
+      for (const x of shown) {
+        expect(x.opts.voltsCalibrated).toBe(verdicts[0]);
+        expect((x.out.voltsQ.caps as string[]).includes('uncalibrated-volts')).toBe(!verdicts[0]);
+      }
+      return verdicts[0];
     } finally {
+      qr.mockRestore();
+      spy.mockRestore();
       b1.mockRestore();
       b2.mockRestore();
       fixtureStore.setState({ fleet: [base] });
@@ -1969,12 +2032,12 @@ describe('B4.1 - the resting-voltage card by the time since the stop', () => {
     }
   };
 
-  it('B4.1 review round 2: a calibration 5 days ago does not calibrate a board reading 10 days old (the two-ways panel)', async () => {
-    expect(await twoWaysCaps(5)).toContain('uncalibrated-volts');
+  it('B4.1 review round 2: a calibration 5 days ago does not calibrate a board reading 10 days old (the resting-voltage card)', async () => {
+    expect(await cardCalibrated(5)).toBe(false);
   });
 
   it('B4.1 review round 2, control: a calibration 11 days ago, before the reading, is credited', async () => {
-    expect(await twoWaysCaps(11)).not.toContain('uncalibrated-volts');
+    expect(await cardCalibrated(11)).toBe(true);
   });
 
   /*
@@ -2678,7 +2741,9 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     setParams({ id: FIX.vehicleId });
     const V = require('../src/app/vehicle/[id]').default;
     const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
-    expect(flat).toContain('Not evaluated on this screen');
+    // RE-PINNED by E58: the not-connected line is now one plain sentence, under the row's own "Not evaluated".
+    expect(flat).toContain('Resistance-jump check Not evaluated A clear result is read only while the monitor is connected.');
+    expect(flat).not.toContain('Not evaluated on this screen');
     expect(flat).not.toContain('No sharp rise reported');
   });
 

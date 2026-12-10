@@ -186,6 +186,7 @@ export function statusInputFor(t: Theme, s: SummaryForStatus, o: {
     chargeWide: !!wideFigureRange(cv),
     chargeFromRest: charge.kind === 'last-rest',
     chargeAgeHint: chargeClosedHint(cv, charge, !!movedBoard),
+    chargeWideLabel: wideFigureRange(cv) ? charge.label || null : null,
     updatedAtS: newerReadingS(lastUpdatedAt(s, o.nowS), movedBoard ? null : o.liveS),
     rinRise: o.rinRise ?? false,
     newBatteryRated: newBattery,

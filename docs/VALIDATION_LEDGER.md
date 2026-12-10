@@ -685,18 +685,18 @@ B4.8 perturbation range: ambient temperature -20 to 45 °C (the board reaches ab
 
 | Entry | Kind | Value | Unit | To improve | Ledger rows |
 |---|---|---|---|---|---|
-| `v-gain-uncal` | assumption | 0.005 | fraction of V | Check the voltage against a 4.5-digit meter at the board's B+ input and S- lug (`cal volts`, procedure P4). | (d) |
+| `v-gain-uncal` | assumption | 0.005 | fraction of V | Check the voltage against a 4.5-digit meter at the board's B+ input and S- lug (`cal volts`). | (d) |
 | `ocv-table-efb` | assumption | 0.03 | V | A capacity-referenced OCV curve for EFB. | (h) |
 | `ocv-table-agm` | assumption | 0.05 | V | A capacity-referenced OCV curve for AGM. | (h) |
 | `ocv-table-gel` | assumption | 0.05 | V | A capacity-referenced OCV curve for Gel. | (h) |
 | `offset-adc-max` | datasheet-typical | 17.5 | µV at the shunt | Zero the current channel with the vehicle cable off the busbar (`zero`), then measure the offset tempco (`cal itc`). | (c) |
 | `offset-drift-envelope` | assumption | 4.337692307692308 | µV/°C at the shunt | Zero the current channel with the vehicle cable off the busbar (`zero`), then measure the offset tempco (`cal itc`). | (h) |
-| `offset-zeroed-floor` | assumption | 5 | µV at the shunt | A clamp-meter reading of the parked draw after the zero (P7). | (c) |
+| `offset-zeroed-floor` | assumption | 5 | µV at the shunt | A clamp-meter reading of the parked draw after the zero. | (c) |
 | `offset-itc-residual` | assumption | 0.24 | µV/°C at the shunt | A second parked-offset regression after `cal itc`. | (c) |
-| `self-current` | assumption | {"unmeasured":0.03,"measured":0.003} | A | Run the P7 path test, then measure the board's own draw (`cal self`). | (l) |
-| `current-gain` | assumption | {"unverified":0.03,"verified":0.02} | fraction of throughput | Check the shunt against a reference clamp meter (`cal shunt --ref`, P3). | (e) |
+| `self-current` | assumption | {"unmeasured":0.03,"measured":0.003} | A | Compare a series meter with the monitor's own reading, streaming and idle, to see whether its own draw passes through the shunt; then measure it (`cal self`). | (l) |
+| `current-gain` | assumption | {"unverified":0.03,"verified":0.02} | fraction of throughput | Check the shunt against a reference clamp meter (`cal shunt --ref`). | (e) |
 | `charge-eff` | assumption | 0.1 | fraction of charge Ah | Post-zero identification against 20 or more 12-hour readings. | (m) |
-| `capacity` | assumption | {"rated":{"lo":0.6,"hi":1.05},"fromCca":{"lo":0.5,"hi":1.5}} | fraction of capacity used | Enter the battery's rated Ah, or run the controlled capacity test (D34). | (m) |
+| `capacity` | assumption | {"rated":{"lo":0.6,"hi":1.05},"fromCca":{"lo":0.5,"hi":1.5}} | fraction of capacity used | Enter the battery's rated Ah, or run a controlled capacity test. | (m) |
 | `capacity-cold` | assumption | 0.5 | fraction of (1 - capacityFactor) | Winter data with a battery-case probe. | (n) |
 | `unobserved-gap` | assumption | 0.15 | A (one-sided, x hours unobserved) | Keep the phone connected while parked, or flash firmware 0.34.0+ so the board's own count (which never stops) is the headline. | (o) |
 | `derate` | assumption | {"lo":0.35,"hi":0.5,"point":0.42} | CCA derate | Record a baseline resistance on a new battery, or test one battery of known CCA. | (f) (x) |
