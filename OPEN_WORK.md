@@ -19,6 +19,10 @@ section Z for the current state.
 
 ---
 
+## E60. Asked for by Chris, 2026-12-10 00:27 UTC (two screenshots of Luke's Camry drives today: "Today 11:20 AM, about 2.2 mi, 2 h 47 min, 1 start (#109)" and "Today 3:06 PM, about 3868 ft, 51 min, no start recorded"): "Why are these trips saying so long. Fix these. Not just these, many trips". OPEN
+
+Short drives are shown lasting hours, on many drives, not just these two. Diagnosis from the data first.
+
 ## E59. Asked for by Chris, 2026-12-10 00:30 UTC (two screenshots of Luke's Camry, the vehicle gauge and the My Vehicles card, each "100%" over "40–100% · last rest, 2 days ago · has been driven since"): "I said get rid of these". IN PROGRESS (fix/e59-no-charge-range)
 
 He overrules E56's "kept on purpose": the range beside the charge number goes too, on both screens. Built:
