@@ -13,6 +13,8 @@
  *     whole (their JSON), so an edit to any field of any row is a different key;
  *   - the board's moved-on bound and this phone's zeroed flag (devices.zeroed, which zeroState weighs against the
  *     snapshots).
+ *   - E60: each drive's idles (lib/driveMotionData.ts), by the board's fixes, link events, hourly rollups and when
+ *     it left its car (driveMotionStamp, over every epoch).
  * Any change recomputes exactly what the tab computed before; nothing is approximated. What depends on the
  * clock (the caveat's current temperature) is NOT cached: the caller works it out on every load from the newest
  * row, which is all currentMeasuredTempC reads.
@@ -24,7 +26,9 @@ import { dqKindsAt } from '../domain/sohEstimation';
 import { tripBands, type TripBands, type TripCal } from '../domain/tripBands';
 import { deriveTrips, type Trip } from '../domain/trips';
 import { rowsAfter, type RowsAfter } from '../domain/driveEnd';
+import type { DriveMotion } from '../domain/driveMotion';
 import { boardInputs, boardInputsKey } from './boardInputs';
+import { boardDriveMotion, driveMotionStamp } from './driveMotionData';
 import { tempInvalidAtFor } from './tempHealth';
 import { offsetCalFrom } from './tripParkData';
 
@@ -43,6 +47,11 @@ export interface BoardTrips {
   afterBy: Record<string, RowsAfter>;
   /** The newest row of the log (the only one currentMeasuredTempC reads), or null when the log is empty. */
   newest: { epoch_s: number; temp_c: number | null } | null;
+  /**
+   * E60: each drive's proven idles (domain/driveMotion.ts), by trip id; a drive with none is absent. The caller shows
+   * them only on a drive whose end is settled.
+   */
+  motionBy: Record<string, DriveMotion>;
 }
 
 /** The first index whose epoch_s is at or after `t` (rows sorted by epoch_s, as DB.listSamples returns them). */
@@ -70,8 +79,11 @@ export async function boardTrips(
   const nowS = Math.floor(Date.now() / 1000);
   const inputs = await boardInputs(dev, nowS);
   const { cranks, snaps, anns, annsFailed } = inputs;
+  // E60: and the idles' inputs, stamped before anything is read, as the rest.
+  let motionStamp: string | null = null;
+  try { motionStamp = await driveMotionStamp(dev); } catch { motionStamp = null; }
   // A stamp that cannot be read keeps nothing (a null key): the board is computed afresh, as it always was.
-  const key = boardInputsKey(inputs, opts.madeUntil, opts.zeroed ?? null);
+  let key = motionStamp == null ? null : boardInputsKey(inputs, opts.madeUntil, opts.zeroed ?? null, motionStamp);
   const hit = cache.get(dev);
   if (key != null && hit && hit.key === key) return hit.value;
 
@@ -104,9 +116,14 @@ export async function boardTrips(
   }
   let newest: BoardTrips['newest'] = null;
   for (const r of log) if (Number.isFinite(r.epoch_s) && (newest == null || r.epoch_s > newest.epoch_s)) newest = r;
+  // E60: a read that failed shows no idle anywhere (the durations as they were), and is not kept.
+  let motion: Awaited<ReturnType<typeof boardDriveMotion>>;
+  try { motion = await boardDriveMotion(dev, trips, log); } catch { motion = { by: {}, failed: true }; }
+  if (motion.failed) key = null;
   const value: BoardTrips = {
     trips, bandBy, afterBy, cranks, annotations: anns, annotationsFailed: annsFailed, tempValidAt,
     newest: newest ? { epoch_s: newest.epoch_s, temp_c: newest.temp_c } : null,
+    motionBy: motion.by,
   };
   if (key != null) cache.set(dev, { key, value }); else cache.delete(dev);
   return value;

@@ -13,6 +13,7 @@ import { currentMeasuredTempC } from '../../domain/measuredTemp';
 import { bandText, type TripBands } from '../../domain/tripBands';
 import { boardTrips } from '../../lib/tripsData';
 import { driveEndWords, type DriveEnd } from '../../domain/driveEnd';
+import { driveMotionWords, type DriveMotion } from '../../domain/driveMotion';
 import { driveEndsFor } from '../../lib/driveEndData';
 import { looseCrankVerdict, looseStartsCaption, NOT_STARTS_CAPTION, type LooseVerdict } from '../../domain/looseStarts';
 import {
@@ -126,6 +127,8 @@ export default function TripsScreen() {
   // E47: each drive's end (domain/driveEnd.ts), by trip id - the Drive screen's own decision, from the same evidence.
   const [endBy, setEndBy] = useState<Record<string, DriveEnd>>({});
   const endByRef = useRef<Record<string, DriveEnd>>({});
+  // E60: each drive's proven idles (domain/driveMotion.ts), by trip id - the Drive screen's rule on the same inputs.
+  const [motionBy, setMotionBy] = useState<Record<string, DriveMotion>>({});
   // ⚠️ "NO DRIVES YET" ONLY ONCE A LOAD HAS SAID SO (perf/smooth-screens). Before the first load landed the empty
   // lists printed "No drives yet" over a board with 28 of them, for as long as the load took.
   // E46 A.6: 'failed' when the first load threw and none has landed since ("Couldn't load drives." + Try again); a
@@ -152,6 +155,7 @@ export default function TripsScreen() {
       const bandBy: Record<string, TripBands> = {};
       const cavBy: Record<string, string> = {};
       const endsBy: Record<string, DriveEnd> = {};
+      const idlesBy: Record<string, DriveMotion> = {};
       const nowS = Math.floor(Date.now() / 1000);
       const checked = useApp.getState().cloudSyncedAt;
       const seenBoards = new Set<string>();
@@ -163,8 +167,9 @@ export default function TripsScreen() {
         // The board's drives and their bands (lib/tripsData.ts): the log read, the temperature verdicts, deriveTrips
         // and tripBands, computed as they always were but only when the log, the cranks, the annotations or the
         // calibration have changed since the last load - not on every focus (perf/smooth-screens).
-        const { trips: ts, bandBy: boardBands, afterBy, cranks, annotations: anns, annotationsFailed: annsFailed, tempValidAt, newest } =
+        const { trips: ts, bandBy: boardBands, afterBy, cranks, annotations: anns, annotationsFailed: annsFailed, tempValidAt, newest, motionBy: boardIdles } =
           await boardTrips(dev, { madeUntil, zeroed });
+        Object.assign(idlesBy, boardIdles);
         // E47: each drive's end, by the Drive screen's own loader (lib/driveEndData.ts) - no fixes here, so no GPS
         // reason on the list (the Drive screen gives it). An end that says what it said last load keeps its object,
         // so the cards' memo holds.
@@ -203,6 +208,7 @@ export default function TripsScreen() {
       setCaveatBy(cavBy);
       endByRef.current = endsBy;
       setEndBy(endsBy);
+      setMotionBy(idlesBy);
       setLoaded(true);
     } catch {
       // Only the newest load may say so, and never over a list that loaded before (stale-while-revalidate).
@@ -314,7 +320,7 @@ export default function TripsScreen() {
             <Caption testID="trips-day-header" style={{ color: t.textDim, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.7 }}>{d.label}</Caption>
             <GridRows columns={perRow} gap={L.gap} rowTestID="trips-columns">
               {d.trips.map((trip) => (
-                <DriveCard key={trip.id} trip={trip} bands={bandsBy[trip.id]} end={endBy[trip.id]} caveat={caveatBy[trip.id] ?? null}
+                <DriveCard key={trip.id} trip={trip} bands={bandsBy[trip.id]} end={endBy[trip.id]} motion={motionBy[trip.id]} caveat={caveatBy[trip.id] ?? null}
                   name={names[trip.deviceId] ?? trip.deviceId} today={today} onOpen={openDrive} fill={perRow > 1}
                   detailsOpen={openSections.has(`drive:${trip.id}`)} caveatOpen={openSections.has(`caveat:${trip.id}`)}
                   setOpenSections={setOpenSections} />
@@ -378,8 +384,11 @@ export default function TripsScreen() {
  * ⚠️ Details IS NOT INSIDE THE CARD'S PRESSABLE (the fleet card's rule): a Pressable is one element to VoiceOver,
  * so a control nested in it cannot be reached. The top of the card opens the drive; the row under it opens Details.
  */
-const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name, today, onOpen, fill = false, detailsOpen, caveatOpen, setOpenSections }: {
-  trip: Trip; bands: TripBands | undefined; end: DriveEnd | undefined; caveat: string | null; name: string; today: string;
+const DriveCard = React.memo(function DriveCard({ trip, bands, end, motion, caveat, name, today, onOpen, fill = false, detailsOpen, caveatOpen, setOpenSections }: {
+  trip: Trip; bands: TripBands | undefined; end: DriveEnd | undefined;
+  /** E60: the drive's proven idles; shown only once its end is settled, as the Drive screen shows them. */
+  motion: DriveMotion | undefined;
+  caveat: string | null; name: string; today: string;
   onOpen: (id: string) => void;
   /** In a row of two (expanded): fill the cell, so the cards in a row are the same height (A.8.5). */
   fill?: boolean;
@@ -405,7 +414,11 @@ const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name
   // E47: an open end's figures say so ("so far", "at least"); an ended drive's carry no label (domain/driveEnd.ts).
   const endWords = end ? driveEndWords(end) : null;
   const soFar = endWords?.soFar ?? '';
-  const duration = endWords ? endWords.duration(humanDuration(trip.durationS)) : humanDuration(trip.durationS);
+  // E60 (Chris, 2026-12-09: "Why are these trips saying so long"): a settled drive shows the time it moved, and its
+  // proven idling under the name - the Drive screen's words (domain/driveMotion.ts driveMotionWords).
+  const idle = motion && end?.state === 'ended' && !end.provisional ? driveMotionWords(motion, humanDuration) : null;
+  const duration = idle ? humanDuration(idle.shownS)
+    : endWords ? endWords.duration(humanDuration(trip.durationS)) : humanDuration(trip.durationS);
   const netWords = driveNetWords(verdict);
   const words = netWords ? `${netWords}${soFar}` : netWords;
   const excluded = driveExcludedText(bands);
@@ -413,7 +426,7 @@ const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name
     <Card style={fill ? { padding: 0, overflow: 'hidden', flex: 1 } : { padding: 0, overflow: 'hidden' }}>
       <Pressable onPress={() => onOpen(trip.id)}
         accessibilityRole="button"
-        accessibilityLabel={`Drive on ${whenLabel(trip.startedAt, today)}, ${duration}${endWords?.status ? `, ${endWords.status.toLowerCase()}` : ''}`}
+        accessibilityLabel={`Drive on ${whenLabel(trip.startedAt, today)}, ${duration}${idle ? idle.spoken : ''}${endWords?.status ? `, ${endWords.status.toLowerCase()}` : ''}`}
         style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1, padding: space.lg, paddingBottom: 0 })}>
         <Row style={{ justifyContent: 'space-between' }} gap={space.sm}>
           <Heading numberOfLines={1} style={{ flexShrink: 1 }}>{whenLabel(trip.startedAt, today)}</Heading>
@@ -423,6 +436,7 @@ const DriveCard = React.memo(function DriveCard({ trip, bands, end, caveat, name
           </Row>
         </Row>
         <Caption numberOfLines={1}>{name}</Caption>
+        {idle ? <Caption testID="trips-drive-idle">{idle.line}</Caption> : null}
       </Pressable>
       <View style={{ paddingHorizontal: space.lg, paddingBottom: space.lg }}>
         <Row style={{ marginTop: space.md, justifyContent: 'space-between', alignItems: 'flex-start' }}>

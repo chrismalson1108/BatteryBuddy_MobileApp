@@ -119,10 +119,14 @@ async function crankEpochsOf(deviceId: string): Promise<(number | null)[]> {
  * car's route would be shown as this car's. The callers fail closed - no fixes shown, the export fails, nothing pushed.
  */
 export async function boardRouteContext(deviceId: string): Promise<BoardRouteContext> {
-  let retired: number | null = null;
-  try { const { device, vehicle } = await boardRows(deviceId); retired = retiredFromS(device, vehicle); } catch { /* none */ }
+  const retired = await boardRetiredFromS(deviceId);
   const annotations = await DB.listAnnotations(deviceId);
   return { retiredFromS: retired, annotations, crankEpochs: await crankEpochsOf(deviceId) };
+}
+
+/** When the board left its car (routeAttribution.retiredFromS), as boardRouteContext reads it; null when unreadable. */
+export async function boardRetiredFromS(deviceId: string): Promise<number | null> {
+  try { const { device, vehicle } = await boardRows(deviceId); return retiredFromS(device, vehicle); } catch { return null; }
 }
 
 /**

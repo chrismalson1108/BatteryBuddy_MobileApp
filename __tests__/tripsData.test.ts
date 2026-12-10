@@ -157,3 +157,26 @@ test('a crank, a calibration row rewritten in place and a sample rewritten under
   expect(rewritten.bandBy).toEqual(wantRewritten.bandBy);
   expect(rewritten.trips.find((x) => x.id === tr.id)!.netAh).not.toBe(recal.trips.find((x) => x.id === tr.id)!.netAh);
 });
+
+test('E60: a fix or a link event stored with no new sample recomputes - the idles read them - and nothing else does', async () => {
+  const { DB, td, dev } = await setup();
+  const first = await td.boardTrips(dev, { madeUntil: null, zeroed: 0 });
+  const computed = td.boardTripsComputeCount();
+  const tr = first.trips[0];
+  const stamp = await DB.sampleContentStamp(dev, 0, Math.floor(Date.now() / 1000));
+
+  await DB.recordLocation(dev, { epochS: tr.startedAt + 30, lat: 32.9, lng: -96.7, accuracyM: 5 });
+  await td.boardTrips(dev, { madeUntil: null, zeroed: 0 });
+  expect(td.boardTripsComputeCount()).toBe(computed + 1);
+
+  await DB.recordLinkEvent(dev, 'up', 'test', tr.startedAt - 10);
+  const linked = await td.boardTrips(dev, { madeUntil: null, zeroed: 0 });
+  expect(td.boardTripsComputeCount()).toBe(computed + 2);
+  expect(await DB.sampleContentStamp(dev, 0, Math.floor(Date.now() / 1000))).toBe(stamp);
+  // The drives themselves are what they were: only the idles' inputs changed.
+  expect(linked.trips).toEqual(first.trips);
+
+  // Nothing changed since: kept.
+  expect(await td.boardTrips(dev, { madeUntil: null, zeroed: 0 })).toBe(linked);
+  expect(td.boardTripsComputeCount()).toBe(computed + 2);
+});

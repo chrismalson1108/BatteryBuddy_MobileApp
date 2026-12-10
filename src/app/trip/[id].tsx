@@ -26,6 +26,7 @@ import type { OffsetCal } from '../../domain/bands';
 import { tripStory, END_FIX_AFTER_S, PARKED_MAX_AGE_S, type TripStory } from '../../domain/tripStory';
 import { driveEndWords, LIVE_ENGINE_S, rowsAfter, type DriveEnd } from '../../domain/driveEnd';
 import { driveEndsFor } from '../../lib/driveEndData';
+import { driveMotion, driveMotionWords, LINK_LOOKBACK_S, type DriveMotion } from '../../domain/driveMotion';
 import { enablePermission, readPermission, type Access } from '../../lib/permissions';
 import { ALTERNATOR_LOW_NOT_CHARGING_A, tripAlternatorLow, tripAlternatorWatchV } from '../../domain/alerts';
 import { useLocalDay, useOnResume } from '../../lib/clock';
@@ -173,11 +174,16 @@ interface DriveView {
    * 'another-car'): the map says there is no route, never draws that one, and never says no phone recorded one.
    */
   routeRefused: boolean;
+  /**
+   * E60: the drive's proven idles (domain/driveMotion.ts), from the same fixes and link events the Drives list gives
+   * it; null when there are none. Shown only once the drive's end is settled.
+   */
+  motion: DriveMotion | null;
 }
 
 const emptyView = (id: string): DriveView => ({
   id, trip: null, points: [], cranks: [], route: [], story: null, end: null, bands: null, cal: null,
-  tempNow: null, chgTempC: null, gaps: [], vehicleName: '', routeRefused: false,
+  tempNow: null, chgTempC: null, gaps: [], vehicleName: '', routeRefused: false, motion: null,
 });
 
 /** What the map and the Route row say when the drive's only route was another car's (E48). */
@@ -435,8 +441,9 @@ export default function TripScreen() {
       // precedes the board's last charging sample (second review).
       const from = Math.max((prevEnd ?? -Infinity) - 600, found.startedAt - PARKED_MAX_AGE_S);
       const to = Math.min(nextStart ?? Infinity, found.endedAt + END_FIX_AFTER_S + 300);
-      // The link-event window runs past the drive's end on purpose (see its read below).
-      windows = { fixes: [Math.floor(from), Math.floor(to)], links: [found.startedAt - 60, found.endedAt + 6 * 3600] };
+      // The link-event window runs past the drive's end on purpose (see its read below), and from LINK_LOOKBACK_S
+      // before its start for the idles (E60: the link's last 'up' before the drive).
+      windows = { fixes: [Math.floor(from), Math.floor(to)], links: [found.startedAt - LINK_LOOKBACK_S, found.endedAt + 6 * 3600] };
       windowKey = await driveWindowKey(deviceId, windows);   // before the two reads, as boardKey
       // E45: only the fixes that are this car's - a phone that left the parked spot in another car is not this drive's
       // start or end (lib/routeHolds attributedLocations; the board's own log decides).
@@ -478,7 +485,11 @@ export default function TripScreen() {
       // an arrival. The reconnect that proves otherwise lands after that
       // apparent end, so a window clipped to the trip would never see it.
       const events = await DB.listLinkEvents(deviceId, windows.links[0], windows.links[1]);
-      next.gaps = pairLinkGaps(events).filter((g) => gapOverlaps(g, found.startedAt, found.endedAt + 60));
+      // The gaps from a minute before the start, as they always were: the longer window is for the idles only.
+      next.gaps = pairLinkGaps(events.filter((e) => e.epoch_s >= found.startedAt - 60))
+        .filter((g) => gapOverlaps(g, found.startedAt, found.endedAt + 60));
+      // E60: the time it stood still with the engine running, proven by the fixes and the held link; never the end.
+      next.motion = driveMotion(found, fixes, events);
     }
     next.vehicleName = summaryForBoard(fleet, deviceId)?.vehicle.name ?? deviceId;
     // ⚠️ NO RAW TEMPERATURE ON A START ROW (B4.2 review round 5): a stuck sensor (733a #85 on) printed
@@ -537,7 +548,7 @@ export default function TripScreen() {
       </Screen>
     );
   }
-  const { trip, points, cranks, route, story, end, bands, cal, tempNow, chgTempC, gaps, vehicleName, routeRefused } = view;
+  const { trip, points, cranks, route, story, end, bands, cal, tempNow, chgTempC, gaps, vehicleName, routeRefused, motion } = view;
   if (!trip) {
     return (
       <Screen>
@@ -577,10 +588,13 @@ export default function TripScreen() {
     const w = statFigureWidth(figure, statFontScale);
     return <View key={key} testID={`trip-summary-stat-${key}`} style={{ flexDirection: 'row', flexGrow: 1, flexBasis: w, maxWidth: '100%' }}>{node}</View>;
   };
-  const duration = durationParts(trip.durationS);
   // E47: the end's words - none on an ended drive; "so far", "at least" and "last reading" on an open one.
   const endWords = end ? driveEndWords(end) : null;
   const ended = end?.state === 'ended';
+  // E60 (Chris, 2026-12-09: "Why are these trips saying so long"): on a drive whose end is settled, the time it moved,
+  // with its proven idling beside it - never on one still open, whose engine-on time is itself "so far".
+  const idle = motion && ended && !end?.provisional ? driveMotionWords(motion, humanDuration) : null;
+  const duration = durationParts(idle ? idle.shownS : trip.durationS);
   const soFar = endWords?.soFar ?? '';
   // E37: the drive's direction in words and its colour, from ONE verdict (ui/driveVerdict.ts, the Trips tab's): the
   // pill on the summary and the net figure under "Charge in and out" never disagree, and both follow the printed
@@ -678,8 +692,8 @@ export default function TripScreen() {
                 ? <Stat label="Distance" value={distance.value} unit={distance.unit} hint={`barely moved${soFar}`} />
                 : <Stat label="Distance" prefix="about" value={distance.value} unit={distance.unit} hint={soFar ? 'so far' : undefined} />)}
             {statCell('duration', { prefix: endWords?.durationPrefix, value: duration.value, unit: duration.unit },
-              <Stat label="Duration" value={duration.value} unit={duration.unit}
-                prefix={endWords?.durationPrefix} hint={endWords?.durationHint} />)}
+              <Stat label={idle ? idle.label : 'Duration'} value={duration.value} unit={duration.unit}
+                prefix={endWords?.durationPrefix} hint={idle ? idle.hint : endWords?.durationHint} />)}
             {/* None recorded is not none: the engine started, the monitor did not catch it ("No start was recorded"). */}
             {statCell('starts', { value: cranks.length ? String(cranks.length) : '—' }, cranks.length
               ? <Stat label="Starts" value={String(cranks.length)} hint={soFar ? 'so far' : undefined} />
