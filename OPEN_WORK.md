@@ -19,7 +19,7 @@ section Z for the current state.
 
 ---
 
-## E58. Asked for by Chris, 2026-12-09 (late evening, after E57): "Can you fix all the issues and remove that text jargon and the extra text that we don't need to see? Once everything's done, go ahead and publish everything." BUILT (#169 with E56, JS build 84)
+## E58. Asked for by Chris, 2026-12-09 (late evening, after E57): "Can you fix all the issues and remove that text jargon and the extra text that we don't need to see? Once everything's done, go ahead and publish everything." SHIPPED in JS build 84 (#169 with E56, published 2026-12-10 00:23 UTC)
 
 His go for E55's data fix and E56, and a new ask: cut the jargon and the extra text on the vehicle screen. Rule kept: anything that qualifies a number stays (its range, its confidence word, why it is withheld). Internal references, superseded methods, method-comparison panels and duplicated prose go.
 
@@ -32,6 +32,7 @@ Built (#169):
   - each history chart's "Full details", two taps deep, because it holds the notes that stop a battery change or a capture change being read as wear;
   - the derivation under each method row, because Luke asked for derivations.
 - The vehicle screen as it opens was already about 170 words on the Camry. The cuts are all behind taps: about 150 words on the Camry fully opened.
+- An independent read-only review found nothing blocking. Its points are in c87ae80: the not-connected line no longer implies the board stops checking, and the 65-minute caveat says "On one car" and shows only under a reading with a number.
 - Not done: Luke's "use the offset no matter what". The settling correction applies only to log readings with the engine stop seen. A board 65-minute reading is used as is, and correcting those needs a backtest like E52's.
 
 ## E57. Forwarded by Chris from Luke, 2026-12-09 (evening): "the syncing is not working"; "Could you do all of the text reduction as well please"; a screenshot of "Resting voltage, two ways" - "Why is this here again? I thought we use the offset no matter what"; "Parked current too". DIAGNOSED; waiting on Chris
@@ -41,7 +42,7 @@ Built (#169):
 - **"Resting voltage, two ways" is still in JS 83.** It predates E52 and leads with the board's 65-minute reading, which E52 found reads high in a car, beside the EMA tracking average and the EMA-slope projection. It never shows the settling-corrected value (E52's "offset"). On Luke's rest: the 65-minute reading rebuilt from the log was 12.643 V, the battery read 12.558 V at 14 h, and the offset method at 65 min gives about 12.54 V. Separately, the charge figure applies the offset only to readings it takes from the log with the engine stop seen; a board 65-minute reading is used uncorrected (E52 review round 4: treated as already a 12-hour estimate), which is why the Camry's fallback in E55 was 40-100 %. "The offset no matter what" would mean correcting those too, which needs a backtest like E52's.
 - **The wide-range wording** is E56 (#169); its cause on the Camry is E55.
 
-## E56. Asked for by Chris, 2026-12-09 (after E55): "Get rid of the wide range part. Get rid of it on the my vehicles screen too". BUILT (#169, JS build 84); Chris said go (E58)
+## E56. Asked for by Chris, 2026-12-09 (after E55): "Get rid of the wide range part. Get rid of it on the my vehicles screen too". SHIPPED in JS build 84 (#169, published 2026-12-10 00:23 UTC)
 
 The status line under the vehicle's name (vehicle screen and My Vehicles card) read "State of charge has a wide range: 40-100% · last rest, 35 h ago · has been driven since" when the charge figure was withheld for width and shown with its range (E40). The ask: that wide-range wording goes from the status line on both screens.
 
