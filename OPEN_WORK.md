@@ -19,6 +19,20 @@ section Z for the current state.
 
 ---
 
+## E59. Asked for by Chris, 2026-12-10 00:30 UTC (two screenshots of Luke's Camry, the vehicle gauge and the My Vehicles card, each "100%" over "40–100% · last rest, 2 days ago · has been driven since"): "I said get rid of these". IN PROGRESS (fix/e59-no-charge-range)
+
+He overrules E56's "kept on purpose": the range beside the charge number goes too, on both screens. Built:
+- A charge figure past the Rough bar keeps its number and its age line ("last rest, 2 days ago · has been driven since"), with no range beside it. That covers the closed view, the VoiceOver label and the status Why line. Health has followed this rule since E21.
+- The range and Withheld stay one tap away. On the vehicle screen: "How sure is this?" → "Withheld · Range 40–100%". On the My Vehicles card: Details → "Withheld · why", then "Range 40–100%".
+- The tier sentence said "Shown only with its range: the range is wider than the Rough bar", which was untrue once the range left the number's side. It now reads "Treat it as Rough or worse: …", in the same form as the health sentence.
+- What a reader loses on the closed view: nothing on screen now says that the 100% failed the Rough bar. The age line still says how old it is.
+
+Why the Camry still showed the old figure after E55's 23:41 UTC retraction:
+- The cloud is right. The row is still retracted, and no phone has re-created or un-retracted it.
+- The phone in the screenshots had not synced with the cloud since then. A direct UPDATE on data_annotations sends no realtime cue, so a phone picks it up only at its next launch, its 60 s poll while open, or a pull-to-refresh.
+- Replayed on the Camry's rows, both steps through the real sync: first a sync with the row live (100%, "last rest, 35 h ago"), then the cloud retracts it and the phone syncs again. The pull retracts the local row and repaints the fleet. Both screens then read 90% (Rough), "last rest, 8 h ago · has been driven since".
+- If a phone still shows 100% after a pull-down on My Vehicles, that is a real bug, not this.
+
 ## E58. Asked for by Chris, 2026-12-09 (late evening, after E57): "Can you fix all the issues and remove that text jargon and the extra text that we don't need to see? Once everything's done, go ahead and publish everything." SHIPPED in JS build 84 (#169 with E56, published 2026-12-10 00:23 UTC)
 
 His go for E55's data fix and E56, and a new ask: cut the jargon and the extra text on the vehicle screen. Rule kept: anything that qualifies a number stays (its range, its confidence word, why it is withheld). Internal references, superseded methods, method-comparison panels and duplicated prose go.
