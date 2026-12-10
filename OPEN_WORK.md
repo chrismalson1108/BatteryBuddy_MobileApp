@@ -19,16 +19,43 @@ section Z for the current state.
 
 ---
 
-## E60. Asked for by Chris, 2026-12-10 00:27 UTC (two screenshots of Luke's Camry drives today: "Today 11:20 AM, about 2.2 mi, 2 h 47 min, 1 start (#109)" and "Today 3:06 PM, about 3868 ft, 51 min, no start recorded"): "Why are these trips saying so long. Fix these. Not just these, many trips". OPEN
+## E60. Asked for by Chris, 2026-12-10 00:27 UTC (two screenshots of Luke's Camry drives today: "Today 11:20 AM, about 2.2 mi, 2 h 47 min, 1 start (#109)" and "Today 3:06 PM, about 3868 ft, 51 min, no start recorded"): "Why are these trips saying so long. Fix these. Not just these, many trips". BUILT (fix/e60-drive-idle, stacked on E59), not published
 
-Short drives are shown lasting hours, on many drives, not just these two. Diagnosis from the data first.
+**Cause: the engine really ran that long; the car stood still.** A drive is a run of charging rows, so its duration is engine-on time, and an alternator charges the same at a kerb as on a road. On 1c8f5733cfae's 12-09 11:20 AM drive:
+- The voltage held at 13.6-13.9 V on the 10 s cadence until 20:07 UTC, then fell to 12.77 V. The bay temperature heat-soaked from 33 to 41 °C, as it does with no air moving through it.
+- The phone moved only from 17:20:39 to 17:26:21 UTC (3.3 km), then stayed in one spot. The board's link was up at 17:19:58 and stayed up until 20:07:38.
+- The 3:06 PM drive: moved from 21:07:47 to 21:09:45 UTC; link held 21:05:59-21:57:49.
+- The board was right. Nothing in the firmware or in deriveTrips is wrong. The screens showed engine-on time as if it were driving time.
 
-## E59. Asked for by Chris, 2026-12-10 00:30 UTC (two screenshots of Luke's Camry, the vehicle gauge and the My Vehicles card, each "100%" over "40–100% · last rest, 2 days ago · has been driven since"): "I said get rid of these". IN PROGRESS (fix/e59-no-charge-range)
+**Built:** src/domain/driveMotion.ts takes off only an idle the evidence PROVES:
+- the stop lasts at least 10 min (lights, queues and a drive-through are driving);
+- the phone put the car in one spot at both ends, every fix in it within 150 m (accuracy-aware: a 67 m fix inside its own error is jitter, not a move);
+- a fix within 3 min of the engine start or stop, for an idle at the start or the end;
+- the board's link held throughout: an 'up' at or before it (looking back at most 6 h), no event inside it. A reconnect with no 'down' before it is a span nobody can account for and refuses the idle.
+
+What the screens show (only on a drive whose end is settled; an open or provisional one is unchanged):
+- Drive screen: the tile reads "Driving 6 min" with "+ 2 h 41 min idling" under it. A car that never moved reads "Idling 78 min, didn't move".
+- Drives list: "6 min" in the card's header, "+ 2 h 41 min idling" under the car's name, both in the VoiceOver label.
+- The start, end, engine-on time, totals and bands are untouched; the end is still E47's, never the GPS.
+
+One rule, both screens: the list (lib/tripsData, through lib/driveMotionData) and the Drive screen each call driveMotion on the attributed fixes and the board's link events. The list's cache key now also covers the board's fixes, link events, hourly rollups and retirement time.
+
+On 1c8f5733cfae's 21 days to 12-09: 6 of 57 drives split, the same in the TypeScript rule as in the Python check. 12-09 11:20 AM 6 min + 2 h 41 min; 12-09 3:06 PM 4 min + 48 min; 12-07 3:30 PM 8 min + 99 min; 12-02 3:16 PM 7 min + 108 min; 12-02 11:46 AM 37 min + 104 min; 11-25 3:34 PM 212 min + 11 min. 1c8f5733ce4a: 0 of 44.
+
+Two candidates are refused, and their engine-on time stands:
+- 12-07 1:03 PM (78 min, never moved): a reconnect at 19:22 UTC with no 'down' before it.
+- 12-09 4:39 PM (35 min): reconnects at 23:02 and 23:10 UTC with no 'down'.
+
+Known limit, stated: if the phone stayed connected but stopped recording fixes, and the car drove a loop back to the same spot, this would call it idling. A linked route session keeps updates on (pausesUpdatesAutomatically false), so this needs the tracker to have died while the link stayed up.
+
+Needs Chris: the publish go (JS 85 with E59).
+
+## E59. Asked for by Chris, 2026-12-10 00:30 UTC (two screenshots of Luke's Camry, the vehicle gauge and the My Vehicles card, each "100%" over "40–100% · last rest, 2 days ago · has been driven since"): "I said get rid of these". BUILT (PR #171, CI green), not published
 
 He overrules E56's "kept on purpose": the range beside the charge number goes too, on both screens. Built:
 - A charge figure past the Rough bar keeps its number and its age line ("last rest, 2 days ago · has been driven since"), with no range beside it. That covers the closed view, the VoiceOver label and the status Why line. Health has followed this rule since E21.
 - The range and Withheld stay one tap away. On the vehicle screen: "How sure is this?" → "Withheld · Range 40–100%". On the My Vehicles card: Details → "Withheld · why", then "Range 40–100%".
-- The tier sentence said "Shown only with its range: the range is wider than the Rough bar", which was untrue once the range left the number's side. It now reads "Treat it as Rough or worse: …", in the same form as the health sentence.
+- The tier sentence said "Shown only with its range: the range is wider than the Rough bar", which was untrue once the range left the number's side. It now reads "Worse than Rough: …".
 - What a reader loses on the closed view: nothing on screen now says that the 100% failed the Rough bar. The age line still says how old it is.
 
 Why the Camry still showed the old figure after E55's 23:41 UTC retraction:
