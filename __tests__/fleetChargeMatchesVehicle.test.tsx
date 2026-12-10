@@ -381,7 +381,7 @@ describe('OPEN_WORK E40 on the real rows (in-sample regression pins)', () => {
     expect(vd).toContain('Withheld');
     expect(vd).toContain('Range 30–85%');
     expect(vd).toContain('estimate, corrected for settling · 5h after engine off');
-    expect(vd).toContain('Treat it as Rough or worse: the range is wider than the Rough bar.'); // E59 re-pin (tierText)
+    expect(vd).toContain('Worse than Rough: the range is wider than the Rough bar.'); // E59 re-pin (tierText)
     expect(vd).not.toContain('Shown only with its range');
     expect(vd).not.toContain('No number');
     expect(vd).toMatch(/To improve: Wait until 12 h after the engine stopped\./);
@@ -545,7 +545,7 @@ describe('My Vehicles and the vehicle screen show the same charge in every state
     expect(vehicle.hint).toBe('estimate, corrected for settling · 5h after engine off');
     expect(list).toEqual(vehicle);
     const vd = await vehicleChargeDetails(vid);
-    expect(vd).toContain('Treat it as Rough or worse: the range is wider than the Rough bar.'); // E59 re-pin (tierText)
+    expect(vd).toContain('Worse than Rough: the range is wider than the Rough bar.'); // E59 re-pin (tierText)
     expect(vd).not.toContain('Shown only with its range');
     expect(vd).toMatch(/Withheld Range \d+–\d+%/);
     const ld = await listChargeDetails('Wide car');

@@ -76,11 +76,6 @@ export interface BatteryStatusInput {
   chargeFromRest: boolean;
   /** chargeClosedHint(cv, charge, !!movedBoard) */
   chargeAgeHint: string | null;
-  /**
-   * E56: for a figure past the Rough bar (chargeWide), its label without the range ("last rest, 35 h ago · has been
-   * driven since"); null otherwise. The status line never prints that range: the figure under it does (E12/E40).
-   */
-  chargeWideLabel?: string | null;
   /** lastUpdatedAt(summary, nowS) */
   updatedAtS: number | null;
   /** Vehicle screen only: rinJump?.state === 'rise'. */
@@ -263,8 +258,8 @@ function verdict(i: BatteryStatusInput, open: { critical: StatusAlert[]; warn: S
 
   if (chargePct != null && chargePct < SOC_LOW_PCT) {
     // A wide figure says "may"; a rest says when; only a firm, current figure says "is". E56: "may" with the figure's
-    // age, never its range (E59: the range is under "How sure is this?", not on the closed view).
-    if (i.chargeWide) return v('R7a', 'watch', 'triangle', 'Charge may be low', i.chargeWideLabel ?? null);
+    // age, never its range; since E59 chargeAgeHint is that age alone (the range is under "How sure is this?").
+    if (i.chargeWide) return v('R7a', 'watch', 'triangle', 'Charge may be low', hint ?? null);
     if (i.chargeFromRest) return v('R7b', 'watch', 'triangle', 'Charge was low at the last rest', withHint('Drive or charge it soon', hint));
     return v('R7c', 'bad', 'triangle', 'Charge is low', withHint('Drive or charge it soon', hint));
   }
@@ -304,8 +299,8 @@ function verdict(i: BatteryStatusInput, open: { critical: StatusAlert[]; warn: S
       `Last measured ${dayText(i.healthAsOfS, i.nowS)}. No engine start since then has been used for health.`);
   }
 
-  // ⚠️ A REST OF ANY AGE IS NOT A CURRENT CHARGE (E35): whenever chargeClosedHint has something to say (a rest's age,
-  // a range), it is said beside "charged".
+  // ⚠️ A REST OF ANY AGE IS NOT A CURRENT CHARGE (E35): whenever chargeClosedHint has something to say (a rest's age),
+  // it is said beside "charged".
   if (chargePct != null && !i.chargeWide && chargePct >= SOC_GOOD_FROM_PCT) {
     return v('R14', 'good', 'check', 'Battery looks healthy', withHint('Well charged', hint));
   }

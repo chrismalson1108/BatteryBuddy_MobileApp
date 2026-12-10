@@ -210,7 +210,7 @@ describe('vehicle/[id]', () => {
     // to charge: a figure withheld for width alone shows its number with its range beside it, its tier still Withheld
     // and the same reason stated. A withheld figure with NO number is still '—' (the B4.1 test below).
     // RE-PINNED (OPEN_WORK E59, Chris 2026-12-09: "I said get rid of these"): was "Shown only with its range: ...", untrue once the range left the number's side.
-    expect(text).toContain('Treat it as Rough or worse: the range is wider than the Rough bar');
+    expect(text).toContain('Worse than Rough: the range is wider than the Rough bar');
     expect(text).not.toContain('Shown only with its range');
     // E46 P1a (spec A.8.2 "Under State of charge: chargeWords, then the age hint. Plain words first"): the plain words
     // now sit between the number and its range; the range is still beside the number at Glance (E40).
@@ -1022,7 +1022,7 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).not.toContain('at the current temperature (');
   });
 
-  it('charge: withheld for width alone shows its number with its range (E40), Withheld, the reason and what would unlock it', async () => {
+  it('charge: withheld for width alone shows its number (E40), with Withheld, its range (E59), the reason and what would unlock it behind the tap', async () => {
     fixtureStore.setState({
       liveSoc: { ...(fixtureStore.getState().liveSoc as object), anchored: false, soc: 0.5 } as any,
       telemetry: { ...(fixtureStore.getState().telemetry as object), volts: 12.61, amps: -0.097 } as any,
@@ -1044,7 +1044,7 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).toMatch(/State of charge Withheld Range \d+–\d+%/);
     expect(flat).not.toMatch(/wide range/i);
     expect(flat).toContain('Withheld');
-    expect(flat).toContain('Treat it as Rough or worse: the range is wider than the Rough bar.'); // E59 re-pin (tierText)
+    expect(flat).toContain('Worse than Rough: the range is wider than the Rough bar.'); // E59 re-pin (tierText)
     expect(flat).not.toContain('Shown only with its range');
     expect(flat).not.toContain('No number: the range is wider than the Rough bar.');
     expect(flat).toMatch(/To improve: \S/);
@@ -1316,7 +1316,7 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     });
     const Fs = F();
     const home = flatOf((await render(<Fs />)).text);
-    const m = home.match(/State of charge Withheld · ([^·]+?) (estimate, reads high|State of health)/);
+    const m = home.match(/State of charge Withheld · ([^·]+?) Range \d+–\d+% (estimate, reads high|State of health)/);
     expect(m).not.toBeNull();
     expect(m![1].length).toBeGreaterThan(5);
     // RE-PINNED (OPEN_WORK E40). This asserted no number on the card (not /State of charge \d/). The figure is

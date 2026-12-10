@@ -484,9 +484,9 @@ const GONE: readonly Gone[] = [
   { was: /^\d+–\d+% · estimate, reads high · engine-off time unknown \(taken as 65 min\)$/, why: 'E59 (no charge range beside the number)',
     now: 'estimate, reads high · engine-off time unknown (taken as 65 min)' },
   // E59, the same ask: the tier sentence under "How sure is this?" said the figure was shown only with its range, untrue
-  // once the range left the number's side. It now says how to read the number, as the health one does.
+  // once the range left the number's side. It now says what the number is: worse than Rough.
   { was: 'Shown only with its range: the range is wider than the Rough bar.', why: 'E59 (the range is not beside the number)',
-    now: 'Treat it as Rough or worse: the range is wider than the Rough bar.' },
+    now: 'Worse than Rough: the range is wider than the Rough bar.' },
   // E58 (OPEN_WORK.md, Chris 2026-12-09: "remove that text jargon and the extra text that we don't need to see", after
   // Luke's "Why is this here again? I thought we use the offset no matter what"): the "Resting voltage, two ways" panel
   // on the vehicle and rest screens - the board's uncorrected 65-minute reading beside the EMA tracking average and the

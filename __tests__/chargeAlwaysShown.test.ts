@@ -58,7 +58,7 @@ describe('qualify: a charge figure withheld for width keeps its number only when
     expect(wideRangeDisplay(q)).toEqual({ text: '≈60%', range: '20–100%' });
     expect(gaugeView(q)).toMatchObject({ label: '≈60%', value01: 0.6, range: '20–100%', tier: 'withheld', tierWord: 'Withheld' });
     // RE-PINNED (OPEN_WORK E59, Chris 2026-12-09: "I said get rid of these"): was "Shown only with its range: ...", untrue once the range left the number's side.
-    expect(tierText(q)).toBe('Treat it as Rough or worse: the range is wider than the Rough bar.');
+    expect(tierText(q)).toBe('Worse than Rough: the range is wider than the Rough bar.');
   });
 
   test('showWide never keeps a number withheld for any other reason (a withholding cap)', () => {

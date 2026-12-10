@@ -302,7 +302,7 @@ export function healthFigureColor(t: Theme, value01: number | null | undefined):
  * The one plain-English line under the charge gauge (Chris, 2026-11-05: "easy to read for customers that know
  * nothing about batteries"). ⚠️ THE SAME LINES AS chargeColor, so the words and the colour never disagree. No
  * number, no line: a dash on the dial is explained by the captions already under it.
- * ⚠️ NOT FOR A NUMBER PAST THE ROUGH BAR (E40's wide figure, shown with its range): the callers print no words for it,
+ * ⚠️ NOT FOR A NUMBER PAST THE ROUGH BAR (E40's wide figure; its range one tap away, E59): the callers print no words for it,
  * so the line never reads firmer than the figure. It used to add " (wide range)"; E56 (Chris, 2026-12-09) took that
  * wording off the screens, so both screens now do what My Vehicles always did.
  */

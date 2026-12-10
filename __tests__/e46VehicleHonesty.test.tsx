@@ -327,6 +327,16 @@ describe.each(QA_WIDTHS)('at %i pt', (W) => {
     const after = column.children.slice(column.children.indexOf(arc) + 1).map((c) => under(c as ReactTestInstance)).join(' ');
     expect(after).toMatch(/^estimate, reads high · /);
     expect(after).not.toMatch(/\d+–\d+%/);
+    // VoiceOver reads the gauge's own label: the number and its age, no range (E59).
+    const a11y = tree.root.findAll((n) => typeof n.props?.accessibilityLabel === 'string'
+      && n.props.accessibilityLabel.startsWith('State of charge') && typeof n.type === 'string')
+      .map((n) => n.props.accessibilityLabel as string);
+    expect(a11y.length).toBeGreaterThan(0);
+    for (const l of a11y) {
+      expect(l).toMatch(/^State of charge, \d+ percent, /);
+      expect(l).not.toMatch(/\d+–\d+ ?(%|percent)/);
+    }
+    expect(a11y.some((l) => l.includes('estimate, reads high'))).toBe(true);
     // Closed: no tier word and no range anywhere on the screen.
     expect(flat(textOf(tree.toJSON()))).not.toMatch(TIER_WORD);
     expect(flat(textOf(tree.toJSON()))).not.toMatch(/\d+–\d+%/);

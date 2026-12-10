@@ -91,7 +91,7 @@ export function healthFigureShade(t: Theme, printed01: number | null, label: Hea
 }
 
 /**
- * The Glance text for chargeClosedHint's no-number outputs (A.9 row 12a); any other hint (an age, a range) is returned
+ * The Glance text for chargeClosedHint's no-number outputs (A.9 row 12a); any other hint (an age) is returned
  * unchanged. The domain strings stay batteryStatus's inputs and are not changed.
  */
 export function chargeHintWords(hint: string | null): string | null {
@@ -186,7 +186,6 @@ export function statusInputFor(t: Theme, s: SummaryForStatus, o: {
     chargeWide: !!wideFigureRange(cv),
     chargeFromRest: charge.kind === 'last-rest',
     chargeAgeHint: chargeClosedHint(cv, charge, !!movedBoard),
-    chargeWideLabel: wideFigureRange(cv) ? charge.label || null : null,
     updatedAtS: newerReadingS(lastUpdatedAt(s, o.nowS), movedBoard ? null : o.liveS),
     rinRise: o.rinRise ?? false,
     newBatteryRated: newBattery,
