@@ -1833,6 +1833,8 @@ adversarial review, the gate and a Simulator check. Built, not yet reviewed:**
   EMA 12.151 V "Estimated"), as the resting card shows its 12.151 V: volts, not
   a charge. Whether an 'ocv' window should also withhold those voltage tiers is
   a product call (the brief asked for the charge and the OCV estimates only).
+  **Moot for the panel since E58 (JS build 84): the panel is gone from both
+  screens.** The resting card's volts question stands.
 - Visible on 733a (no pin moved): its newest settled rest (10-20 17:52Z, 17 h
   rested) began inside the provisional GROUND_TEST window, which excludes
   'charge', so its vehicle-screen gauge and resting card now give that window
@@ -1856,7 +1858,8 @@ adversarial review, the gate and a Simulator check. Built, not yet reviewed:**
   rests" (review round 6 finding 6): on the Falcon it is averaged over the
   CLOCK_UNRELIABLE rests, whose 12-hour time depends on the unreliable clock.
   Decide together whether an 'ocv' window also withholds voltage tiers and
-  these statistics.
+  these statistics. (The panel itself went in E58; the rests-list statistic
+  is still open.)
 **Done in B5.5 review round 6 (orchestrator round; each only withholds, refuses
 or corrects wording):**
 - "In progress" is one rule: `restReadings.restInProgress` (the newest rest,
