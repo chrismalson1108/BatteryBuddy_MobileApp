@@ -32,6 +32,7 @@ Why the Camry still showed the old figure after E55's 23:41 UTC retraction:
 - The phone in the screenshots had not synced with the cloud since then. A direct UPDATE on data_annotations sends no realtime cue, so a phone picks it up only at its next launch, its 60 s poll while open, or a pull-to-refresh.
 - Replayed on the Camry's rows, both steps through the real sync: first a sync with the row live (100%, "last rest, 35 h ago"), then the cloud retracts it and the phone syncs again. The pull retracts the local row and repaints the fleet. Both screens then read 90% (Rough), "last rest, 8 h ago · has been driven since".
 - If a phone still shows 100% after a pull-down on My Vehicles, that is a real bug, not this.
+- Confirmed by Chris at 00:26 UTC ("I think it's fixed"): both screens on his phone read 90%, "last rest, 8 h ago · has been driven since". This is the replay's figure. It is Rough, not wide, so it has no range beside it on any build. The range comes back on JS 84 the next time a figure is wide, until E59 ships.
 
 ## E58. Asked for by Chris, 2026-12-09 (late evening, after E57): "Can you fix all the issues and remove that text jargon and the extra text that we don't need to see? Once everything's done, go ahead and publish everything." SHIPPED in JS build 84 (#169 with E56, published 2026-12-10 00:23 UTC)
 
