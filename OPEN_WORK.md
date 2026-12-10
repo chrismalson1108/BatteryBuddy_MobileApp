@@ -19,7 +19,9 @@ section Z for the current state.
 
 ---
 
-## E60. Asked for by Chris, 2026-12-10 00:27 UTC (two screenshots of Luke's Camry drives today: "Today 11:20 AM, about 2.2 mi, 2 h 47 min, 1 start (#109)" and "Today 3:06 PM, about 3868 ft, 51 min, no start recorded"): "Why are these trips saying so long. Fix these. Not just these, many trips". BUILT (PR #172, stacked on E59 #171), not published
+## E60. Asked for by Chris, 2026-12-10 00:27 UTC (two screenshots of Luke's Camry drives today: "Today 11:20 AM, about 2.2 mi, 2 h 47 min, 1 start (#109)" and "Today 3:06 PM, about 3868 ft, 51 min, no start recorded"): "Why are these trips saying so long. Fix these. Not just these, many trips". DROPPED by Chris (PR #172 closed, never published)
+
+**Dropped, 2026-12-10.** Luke confirmed to Chris that his car was running for about 55 min on the 3:06 PM drive (the board said 51). Chris: "Never mind, don't fix anything." The durations are engine-on time, which is what he wants shown. PR #172 is closed unmerged. The review-tightened version (Always-recording proof, stricter link rule) was left uncommitted in the batch-js83 worktree. If this ever comes back, start from the review findings below, not from the first commit.
 
 Follow-up, the same evening: "Okay, but what about the trip data? The trip data kept saying that they were super long trips, even though they were short. They were saying like 2-3 hours, 50 minutes. Like, look at more than just those 2 trips. Why is that occurring? Can you fix that issue permanently? And can you fix those trips that are on there that have the incorrect duration? Do you see any difference?"
 
@@ -77,7 +79,6 @@ Known limits:
 - A phone on "Always" whose background task iOS refused still logs location=always while it records on the foreground watcher.
 - A drive whose route start has been pruned from the phone's event log (90 days or 5,000 rows, about a month now) goes back to its engine-on time.
 
-Needs Chris: the publish go (JS 85 with E59). His phone runs JS 84, so he sees no difference until then.
 
 ## E59. Asked for by Chris, 2026-12-10 00:30 UTC (two screenshots of Luke's Camry, the vehicle gauge and the My Vehicles card, each "100%" over "40–100% · last rest, 2 days ago · has been driven since"): "I said get rid of these". BUILT (PR #171, CI green), not published
 
