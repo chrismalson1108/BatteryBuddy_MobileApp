@@ -117,13 +117,18 @@ export function driveMotion(
   if (!fx.length) return null;
   const ev = links.filter((e) => Number.isFinite(e.epoch_s) && (e.event === 'up' || e.event === 'down')).sort(byTime);
   const held = (s: number, t: number) => linkHeldThrough(ev, s, t, a - LINK_LOOKBACK_S);
-  /** Every fix in [from, to] is within the radius of `at`. */
-  const stayed = (from: number, to: number, at: MotionFix) =>
-    fx.every((f) => f.epoch_s < from || f.epoch_s > to || metresBetween(f, at) <= STILL_RADIUS_M);
+  /** Every fix from index i to index j (inclusive) is within the radius of fx[at]. Only the fixes in the span are read. */
+  const stayed = (i: number, j: number, at: number) => {
+    for (let k = i; k <= j; k++) if (metresBetween(fx[k], fx[at]) > STILL_RADIUS_M) return false;
+    return true;
+  };
   const fixNear = (t: number) => fx.some((f) => Math.abs(f.epoch_s - t) <= EDGE_S);
+  /** Long enough, once clamped to the engine run - checked before any fix is read, so a drive costs one pass. */
+  const longEnough = (fromS: number, toS: number) => Math.min(toS, b) - Math.max(fromS, a) >= STILL_MIN_S;
 
-  const moves: [MotionFix, MotionFix][] = [];
-  for (let i = 1; i < fx.length; i++) if (isMove(fx[i - 1], fx[i])) moves.push([fx[i - 1], fx[i]]);
+  // Each move as the indices of its two fixes, in order.
+  const moves: [number, number][] = [];
+  for (let i = 1; i < fx.length; i++) if (isMove(fx[i - 1], fx[i])) moves.push([i - 1, i]);
 
   const found: StillStretch[] = [];
   const add = (fromS: number, toS: number, where: StillWhere) => {
@@ -133,20 +138,20 @@ export function driveMotion(
   };
   if (!moves.length) {
     // Never moved: the car was in one spot at the engine start, at the stop, and at every fix in between.
-    if (fixNear(a) && fixNear(b) && stayed(a - EDGE_S, b + EDGE_S, fx[0])) add(a, b, 'whole');
+    if (longEnough(a, b) && fixNear(a) && fixNear(b) && stayed(0, fx.length - 1, 0)) add(a, b, 'whole');
   } else {
     // Before it moved off: in one spot from a fix at the engine start until the first move began there.
     const first = moves[0][0];
-    if (fixNear(a) && stayed(a - EDGE_S, first.epoch_s, first)) add(a, first.epoch_s, 'start');
+    if (longEnough(a, fx[first].epoch_s) && fixNear(a) && stayed(0, first, first)) add(a, fx[first].epoch_s, 'start');
     // Between two moves: the first ended where the next began, and nothing in between left that spot.
-    for (let i = 1; i < moves.length; i++) {
-      const stop = moves[i - 1][1], go = moves[i][0];
-      if (stayed(stop.epoch_s, go.epoch_s, stop)) add(stop.epoch_s, go.epoch_s, 'middle');
+    for (let k = 1; k < moves.length; k++) {
+      const stop = moves[k - 1][1], go = moves[k][0];
+      if (longEnough(fx[stop].epoch_s, fx[go].epoch_s) && stayed(stop, go, stop)) add(fx[stop].epoch_s, fx[go].epoch_s, 'middle');
     }
     // After it last stopped: still there at a fix near the engine stop, and at every fix after it.
     const last = moves[moves.length - 1][1];
-    if (fx.some((f) => f.epoch_s >= last.epoch_s && f.epoch_s >= b - EDGE_S) && stayed(last.epoch_s, b + EDGE_S, last)) {
-      add(last.epoch_s, b, 'end');
+    if (longEnough(fx[last].epoch_s, b) && fx[fx.length - 1].epoch_s >= b - EDGE_S && stayed(last, fx.length - 1, last)) {
+      add(fx[last].epoch_s, b, 'end');
     }
   }
   if (!found.length) return null;
