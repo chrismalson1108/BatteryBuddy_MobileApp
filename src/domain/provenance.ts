@@ -552,7 +552,7 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   'self-current': {
     value: SELF_CURRENT_A, unit: 'A', kind: 'assumption',
     citation: 'C15: the shunt topology is not recorded (hardware SWEEP-FINDINGS :505), so whether the board\'s own draw bypasses the shunt is unknown. One-sided low 0.030 A until `cal self` after the P7 path test; ±0.003 A afterwards.',
-    remedy: 'Check with a series meter whether the board\'s own draw passes through the shunt, then measure it (`cal self`).', date: DATE,
+    remedy: 'Compare a series meter with the monitor\'s own reading, streaming and idle, to see whether its own draw passes through the shunt; then measure it (`cal self`).', date: DATE,
   },
   'current-gain': {
     value: CURRENT_GAIN, unit: 'fraction of throughput', kind: 'assumption',

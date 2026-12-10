@@ -1713,7 +1713,9 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     // with the uncorrected 65-minute reading, which E52 found reads high in a car. The 65-minute reading stays in
     // the list above with its workings (and how far it reads high, below); the reading that counts is unchanged.
     expect(flat).not.toContain('Resting voltage, two ways');
-    expect(flat).not.toMatch(/EMA|tracking average is as of/);
+    expect(flat).not.toMatch(/EMA|tracking average|Tracking average/);
+    // E58 (moved from that panel): the 65-minute number keeps how far it read high, in its own workings (open on arrival).
+    expect(flat).toContain('Taken once, at 65 minutes. On one car it read 17-42 mV above the voltage 4 h after the rest began, 42-116 mV above it at 8 h and 75-186 mV above it at 12 h (10 rests, data review 2026-10-20).');
   });
 
   /**
@@ -1760,11 +1762,13 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     await DB.insertSamples(FIX.deviceId, rows as any);
     setParams({ id: `${FIX.deviceId}:${rest0}` });
     const D = require('../src/app/rest/[id]').default;
-    // RE-PINNED by E58: the two-ways panel that printed this under its dash is gone; the caveat now sits in the
-    // 65-minute reading's own workings under "How the 65-minute reading works" (the first one is open on arrival).
+    // RE-PINNED by E58: the two-ways panel that printed the data review's ranges under its dash is gone. The blank is
+    // explained by the reading's own row (why the board's rules refused it); the ranges are about a 65-minute number,
+    // so they sit in the workings of a reading that has one (the detail-page test above), never under a blank.
     const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
-    expect(flat).toMatch(/How the 65-minute reading works No 65-min reading .*Taken once, at 65 minutes\./);
-    expect(flat).toContain('Taken once, at 65 minutes. On this car it read 17-42 mV above the voltage 4 h after the rest began, 42-116 mV above it at 8 h and 75-186 mV above it at 12 h (10 rests, data review 2026-10-20).');
+    expect(flat).toMatch(/Every reading in this rest No 65-min reading .* · it was not slowing down enough to predict where it would settle —/);
+    expect(flat).toContain('How the 65-minute reading works No 65-min reading');
+    expect(flat).not.toContain('Taken once, at 65 minutes');
     expect(flat).not.toContain('20-115');
     expect(flat).not.toContain('Resting voltage, two ways');
   });
@@ -1991,6 +1995,9 @@ describe('B4.1 - the resting-voltage card by the time since the stop', () => {
     });
     const VV = require('../src/domain/vehicleView');
     const spy = jest.spyOn(VV, 'restVoltsCalibrated');
+    // And what the card shows from it: the qualified reading the card builds for the board's 12.58 V.
+    const OQ = require('../src/domain/ocvQuality');
+    const qr = jest.spyOn(OQ, 'qualifiedReading');
     try {
       setParams({ id: FIX.vehicleId });
       const Vs = V();
@@ -2004,8 +2011,19 @@ describe('B4.1 - the resting-voltage card by the time since the stop', () => {
         .map((x) => x.out);
       expect(verdicts.length).toBeGreaterThan(0);
       expect(new Set(verdicts).size).toBe(1);
+      const shown = qr.mock.calls
+        .map((c, i) => ({ volts: c[0] as number, opts: c[1] as any, out: qr.mock.results[i].value as any }))
+        // The card's own call carries the battery's domain with its device id; the rest builder's paired calls
+        // (shownCharge.shownRests builds every rest both uncalibrated and calibrated, then keeps one per rest) do not.
+        .filter((x) => x.volts === 12.58 && x.opts?.source === 'board-65' && x.opts?.domain?.device === FIX.deviceId);
+      expect(shown.length).toBeGreaterThan(0);
+      for (const x of shown) {
+        expect(x.opts.voltsCalibrated).toBe(verdicts[0]);
+        expect((x.out.voltsQ.caps as string[]).includes('uncalibrated-volts')).toBe(!verdicts[0]);
+      }
       return verdicts[0];
     } finally {
+      qr.mockRestore();
       spy.mockRestore();
       b1.mockRestore();
       b2.mockRestore();
@@ -2724,7 +2742,7 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     const V = require('../src/app/vehicle/[id]').default;
     const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
     // RE-PINNED by E58: the not-connected line is now one plain sentence, under the row's own "Not evaluated".
-    expect(flat).toContain('Resistance-jump check Not evaluated Checked only while the monitor is connected.');
+    expect(flat).toContain('Resistance-jump check Not evaluated A clear result is read only while the monitor is connected.');
     expect(flat).not.toContain('Not evaluated on this screen');
     expect(flat).not.toContain('No sharp rise reported');
   });

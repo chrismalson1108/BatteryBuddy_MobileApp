@@ -693,7 +693,7 @@ B4.8 perturbation range: ambient temperature -20 to 45 °C (the board reaches ab
 | `offset-drift-envelope` | assumption | 4.337692307692308 | µV/°C at the shunt | Zero the current channel with the vehicle cable off the busbar (`zero`), then measure the offset tempco (`cal itc`). | (h) |
 | `offset-zeroed-floor` | assumption | 5 | µV at the shunt | A clamp-meter reading of the parked draw after the zero. | (c) |
 | `offset-itc-residual` | assumption | 0.24 | µV/°C at the shunt | A second parked-offset regression after `cal itc`. | (c) |
-| `self-current` | assumption | {"unmeasured":0.03,"measured":0.003} | A | Check with a series meter whether the board's own draw passes through the shunt, then measure it (`cal self`). | (l) |
+| `self-current` | assumption | {"unmeasured":0.03,"measured":0.003} | A | Compare a series meter with the monitor's own reading, streaming and idle, to see whether its own draw passes through the shunt; then measure it (`cal self`). | (l) |
 | `current-gain` | assumption | {"unverified":0.03,"verified":0.02} | fraction of throughput | Check the shunt against a reference clamp meter (`cal shunt --ref`). | (e) |
 | `charge-eff` | assumption | 0.1 | fraction of charge Ah | Post-zero identification against 20 or more 12-hour readings. | (m) |
 | `capacity` | assumption | {"rated":{"lo":0.6,"hi":1.05},"fromCca":{"lo":0.5,"hi":1.5}} | fraction of capacity used | Enter the battery's rated Ah, or run a controlled capacity test. | (m) |

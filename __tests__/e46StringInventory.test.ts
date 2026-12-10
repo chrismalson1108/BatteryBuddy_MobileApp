@@ -481,8 +481,9 @@ const GONE: readonly Gone[] = [
   // Luke's "Why is this here again? I thought we use the offset no matter what"): the "Resting voltage, two ways" panel
   // on the vehicle and rest screens - the board's uncorrected 65-minute reading beside the EMA tracking average and the
   // EMA-slope projection. Nothing replaces it: the resting-voltage card above it (the reading that counts, unchanged)
-  // and, on the rest screen, the 65-minute reading's own row and workings (with how far it reads high) stay.
-  { was: /^(Resting voltage, two ways|Board's 65-minute prediction · Rough|12\.618 V|Tracking average, 10-min EMA \(a reading, not a forecast\)( · still settling · Estimated)?|Projected 12-hour voltage \(EMA slope at 6 h\)|Not shown: (the engine stop was not seen in the log|not yet 6 h since the engine stopped|A smoothed reading of the terminal, not a prediction - it follows the car's own parked draw and the engine bay cooling as well as the battery settling)\.|Same rest as above\. No tracking average: this phone holds no quiet logged readings for this rest\.|The tracking average is as of .*\. Tap a row for how each is worked out\.)$/,
+  // and, on the rest screen, the 65-minute reading's own row and workings (with how far it reads high) stay. The bare
+  // "Tracking average" is that average's dashed line on the whole-rest chart: the panel was its only explanation.
+  { was: /^(Resting voltage, two ways|Board's 65-minute prediction · Rough|12\.618 V|Tracking average(, 10-min EMA \(a reading, not a forecast\)( · still settling · Estimated)?)?|Projected 12-hour voltage \(EMA slope at 6 h\)|Not shown: (the engine stop was not seen in the log|not yet 6 h since the engine stopped|A smoothed reading of the terminal, not a prediction - it follows the car's own parked draw and the engine bay cooling as well as the battery settling)\.|Same rest as above\. No tracking average: this phone holds no quiet logged readings for this rest\.|The tracking average is as of .*\. Tap a row for how each is worked out\.)$/,
     why: 'E58 (the two-ways panel)', now: null },
   // E58, the same ask: the three superseded rows of "How this is calculated", each withheld with a decision number as
   // its reason. Still computed and tested (methodsSoc.ts, methodsSoh.ts); hidden as the Arrhenius rows are.

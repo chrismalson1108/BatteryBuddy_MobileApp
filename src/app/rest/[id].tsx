@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { ScrollView, View, Text, Pressable, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 
@@ -8,7 +8,6 @@ import { Chemistry } from '../../device/contract';
 import { impliedSocPct } from '../../domain/estimation';
 import { OCV_MAX_DECAY_RATIO, OCV_WINDOWS_MIN, restPointsFrom, type RestPoint } from '../../domain/ocvFit';
 import { ocvMethods, REST_65MIN_CAVEAT } from '../../domain/methods';
-import { restEma } from '../../domain/ocvEma';
 import {
   clock, directLabel, findRest, hoursText, mainReading65, noReadingReason, REFUSAL_TEXT, restInProgress, restSummaryLine, settledFully, unsettledHint,
   type DirectReading, type Reading65, type Rest, type Verdict,
@@ -60,9 +59,6 @@ export default function RestDetailScreen() {
     setRest(findRest(q.rests, restId, atS));
   }, [deviceId, restId, atS, chem, summary?.battery, untilS]);
   useEffect(() => { void load(); }, [load, fleet]);
-  // The tracking average (ocvEma.ts): a reference line on the whole-rest chart,
-  // never picked. Memoised before the early returns - it walks the whole log.
-  const ema = useMemo(() => (rest ? restEma(rest) : null), [rest]);
 
   useEffect(() => {
     nav.setOptions({ title: rest ? `Rest · ${new Date(rest.startS * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })}` : 'Rest' });
@@ -347,7 +343,6 @@ export default function RestDetailScreen() {
                     ticks={rest.loads.map((l) => ({ x: (l.atS - rest.startS) / 3600, color: t.bad }))}
                     lines={[
                       ...(main?.volts != null ? [{ v: main.volts, color: t.watch, label: '65-min reading', dashed: true }] : []),
-                      ...(ema ? [{ v: ema.volts, color: t.textDim, label: 'Tracking average', dashed: true }] : []),
                       ...(best && best.kind === 'direct' ? [{ v: best.volts, color: t.good, label: 'The reading that counts' }] : []),
                     ]}
                   />
@@ -441,8 +436,8 @@ function Workings({ r }: { r: Reading65 }) {
         <Caption style={{ marginTop: space.xs }}>The logged readings give the same windows to within 3 mV.</Caption>
       ) : null}
       {/* E58: the two-ways panel that carried this went (Chris, 2026-12-09); the 65-minute number is still on this
-          screen, so how far it reads high stays with its workings. */}
-      <Caption style={{ marginTop: space.xs }}>{REST_65MIN_CAVEAT}</Caption>
+          screen, so how far it read high stays with its workings - under a reading that has a number. */}
+      {r.volts != null ? <Caption style={{ marginTop: space.xs }}>{REST_65MIN_CAVEAT}</Caption> : null}
     </View>
   );
 }

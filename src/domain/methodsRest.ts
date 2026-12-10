@@ -143,7 +143,7 @@ export function ocvMethods(rest: RestPoint[], ctx: MethodQualityContext = {}): M
  * 10 rests. __tests__/staleOcvText.test.ts reproduces them through buildRests
  * on the backtest fixture (an in-sample regression pin, not accuracy evidence).
  */
-export const REST_65MIN_CAVEAT = 'Taken once, at 65 minutes. On this car it read 17-42 mV above the voltage 4 h after the rest began, 42-116 mV above it at 8 h and 75-186 mV above it at 12 h (10 rests, data review 2026-10-20).';
+export const REST_65MIN_CAVEAT = 'Taken once, at 65 minutes. On one car it read 17-42 mV above the voltage 4 h after the rest began, 42-116 mV above it at 8 h and 75-186 mV above it at 12 h (10 rests, data review 2026-10-20).';
 
 /** The 6-hour projection row's basis (plan B3.1 PRE-5). */
 export const PROJECTION_BASIS = 'EMA(6 h) + 6 h × [EMA(6 h) − EMA(5 h)]: the 10-minute average 6 h after the engine stopped, carried on to 12 h at the rate it fell over the last hour. Raw terminal volts; nothing is fitted.';
