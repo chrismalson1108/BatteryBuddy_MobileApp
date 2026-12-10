@@ -209,13 +209,21 @@ describe('vehicle/[id]', () => {
     // shown: the range is wider than the Rough bar": the percentage withheld, '—' on the dial. E40 applies E12's rule
     // to charge: a figure withheld for width alone shows its number with its range beside it, its tier still Withheld
     // and the same reason stated. A withheld figure with NO number is still '—' (the B4.1 test below).
-    expect(text).toContain('Shown only with its range: the range is wider than the Rough bar');
+    // RE-PINNED (OPEN_WORK E59, Chris 2026-12-09: "I said get rid of these"): was "Shown only with its range: ...", untrue once the range left the number's side.
+    expect(text).toContain('Treat it as Rough or worse: the range is wider than the Rough bar');
+    expect(text).not.toContain('Shown only with its range');
     // E46 P1a (spec A.8.2 "Under State of charge: chargeWords, then the age hint. Plain words first"): the plain words
     // now sit between the number and its range; the range is still beside the number at Glance (E40).
     // RE-PINNED (OPEN_WORK E56, Chris 2026-12-09: "Get rid of the wide range part"): the words "<words> (wide range)"
     // sat between the number and its range. A wide figure has no words now (My Vehicles never printed them), and the
     // status line no longer says "State of charge has a wide range". The range is still beside the number (E40).
-    expect(text.replace(/\s+/g, ' ')).toMatch(/State of charge \d+% \d+–\d+% · estimate, reads high · engine-off time unknown \(taken as 65 min\)/);
+    // RE-PINNED (OPEN_WORK E59, Chris 2026-12-09, of "40–100% · last rest, 2 days ago": "I said get rid of these"): no
+    // range beside the number either. The number and its age stay; the range is under "How sure is this?" (Withheld,
+    // Range N–M%), as a wide health figure's has been since E21.
+    const flatText = text.replace(/\s+/g, ' ');
+    expect(flatText).toMatch(/State of charge \d+% estimate, reads high · engine-off time unknown \(taken as 65 min\)/);
+    expect(flatText).toMatch(/How sure is this\? State of charge Withheld Range \d+–\d+%/);
+    expect(flatText.split('How sure is this?')[0]).not.toMatch(/\d+–\d+%/);
     expect(text).not.toMatch(/wide range/i);
   });
 
@@ -1029,10 +1037,15 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     // E46 P1a (spec A.8.2: plain words first, then the age hint with E40's range).
     // RE-PINNED (OPEN_WORK E56): no "<words> (wide range)" between the number and its range, and no wide-range
     // wording anywhere on the screen; the range is still beside the number.
-    expect(flat).toMatch(/State of charge \d+% \d+–\d+% · estimate, reads high/);
+    // RE-PINNED (OPEN_WORK E59, Chris 2026-12-09: "I said get rid of these"): no range beside the number; it is under
+    // "How sure is this?" with the tier.
+    expect(flat).toMatch(/State of charge \d+% estimate, reads high/);
+    expect(flat.split('How sure is this?')[0]).not.toMatch(/\d+–\d+%/);
+    expect(flat).toMatch(/State of charge Withheld Range \d+–\d+%/);
     expect(flat).not.toMatch(/wide range/i);
     expect(flat).toContain('Withheld');
-    expect(flat).toContain('Shown only with its range: the range is wider than the Rough bar.');
+    expect(flat).toContain('Treat it as Rough or worse: the range is wider than the Rough bar.'); // E59 re-pin (tierText)
+    expect(flat).not.toContain('Shown only with its range');
     expect(flat).not.toContain('No number: the range is wider than the Rough bar.');
     expect(flat).toMatch(/To improve: \S/);
   });
@@ -1309,7 +1322,10 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     // RE-PINNED (OPEN_WORK E40). This asserted no number on the card (not /State of charge \d/). The figure is
     // withheld for width alone, so E40 shows its number with its range under it; Details still says Withheld and why
     // (above). A card with no number to show is pinned in the next test.
-    expect(home).toMatch(/State of charge \d+% \d+–\d+% · estimate, reads high · engine-off time unknown \(taken as 65 min\)/);
+    // RE-PINNED (OPEN_WORK E59, Chris 2026-12-09: "I said get rid of these"): the number and its age, no range beside
+    // it; the range is in Details, after "Withheld" and why.
+    expect(home).toMatch(/State of charge \d+% estimate, reads high · engine-off time unknown \(taken as 65 min\)/);
+    expect(home).toMatch(/State of charge Withheld · [^·]+? Range \d+–\d+% estimate, reads high/);
   });
 
   it('E40: a withheld charge figure with NO number keeps "—" on the fleet card, saying "Withheld" and why', async () => {

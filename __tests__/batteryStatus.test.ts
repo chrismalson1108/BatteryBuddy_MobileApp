@@ -623,15 +623,16 @@ describe('the ten A.7 fixtures, on real rows', () => {
     const good = wideRest(12.66);
     const { input, s } = statusOf(good);
     expect(input).toMatchObject({ healthLabel: 'Good', chargeWide: true, chargeFromRest: false });
-    // The figure itself still carries its range beside its number (E12/E40), and its age.
-    expect(input.chargeAgeHint).toMatch(/^\d+–\d+% · last rest, 35 h ago · has been driven since$/);
+    // RE-PINNED (E59, Chris 2026-12-09: "I said get rid of these"): the figure's line is its age alone; its range is
+    // behind "How sure is this?" / Details (screens.smoke, fleetChargeMatchesVehicle).
+    expect(input.chargeAgeHint).toBe('last rest, 35 h ago · has been driven since');
     expect(input.chargeWideLabel).toBe('last rest, 35 h ago · has been driven since');
     expect(s).toMatchObject({ rule: 'R16', tone: 'good', glyph: 'check', headline: 'Battery health looks good', detail: null });
     const m = card.fleetCardModel(theme.lightTheme, good, { nowS: NOW, alerts: [], alertsCheckedAtS: null });
     expect(m.showStatus).toBe(true);
     expect(m.status).toMatchObject({ rule: 'R16', headline: 'Battery health looks good', detail: null });
     expect(m.a11yLabel).not.toMatch(/wide range/i);
-    // My Vehicles' figure: its number, the range beside it, no words.
+    // My Vehicles' figure: its number and its age, no range (E59), no words (E56).
     expect(m.charge.hint).toBe(input.chargeAgeHint);
     expect(m.charge.words).toBeNull();
     expect(vv.wideFigureRange(vv.gaugeView(require('../src/domain/shownCharge').shownChargeFigure(good, NOW).q))).toBeTruthy();

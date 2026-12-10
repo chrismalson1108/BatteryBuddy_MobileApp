@@ -261,7 +261,9 @@ describe('Luke v2.2 on its real rows, 2026-11-11 (in-sample regression pin)', ()
     // the 12-hour voltage already, with no engine stop seen by the log to count a correction from
     // (shownCharge.sinceEarliestStopOf), so it reads as before E52.
     expect(luke().lastRest!.prior!.sinceEarliestStopS).toBeUndefined();
-    expect(vehicleA).toMatchObject({ text: '90%', hint: '30–100% · last rest, 4 days ago · has been driven since' });
+    // RE-PINNED (OPEN_WORK E59, Chris 2026-12-09, of "40–100% · last rest, 2 days ago": "I said get rid of these"): the
+    // hint was '30–100% · last rest, …'. The range is no longer beside the number; it is under "How sure is this?".
+    expect(vehicleA).toMatchObject({ text: '90%', hint: 'last rest, 4 days ago · has been driven since' });
     expect(figA.detail).not.toMatch(/mV/);
     expect(await listSoc('Luke v2.2')).toEqual(vehicleA);
 
@@ -363,7 +365,9 @@ describe('OPEN_WORK E40 on the real rows (in-sample regression pins)', () => {
     // Before E40 both read { text: '—', hint: 'withheld' }; under E40 before E52, { text: '70%', hint: '35–85% · estimate,
     // reads high · 5h after engine off' }.
     // A number past the Rough bar prints on the Rough 5-point grid (E40): 63.9 % reads 65 %.
-    expect(vehicle).toMatchObject({ text: '65%', hint: '30–85% · estimate, corrected for settling · 5h after engine off' });
+    // RE-PINNED (OPEN_WORK E59, Chris 2026-12-09: "I said get rid of these"): the hint was '30–85% · estimate, …'. The
+    // range is in Details on both screens now (below).
+    expect(vehicle).toMatchObject({ text: '65%', hint: 'estimate, corrected for settling · 5h after engine off' });
     expect(vehicle.fraction).toBeCloseTo(0.6387, 3);
     expect(fig.q.wideRangeFigure.value).toBeCloseTo(63.87, 1);
     // The top edge is the uncorrected figure's (80.3 %, printed as 85 % on the Rough grid).
@@ -377,11 +381,13 @@ describe('OPEN_WORK E40 on the real rows (in-sample regression pins)', () => {
     expect(vd).toContain('Withheld');
     expect(vd).toContain('Range 30–85%');
     expect(vd).toContain('estimate, corrected for settling · 5h after engine off');
-    expect(vd).toContain('Shown only with its range: the range is wider than the Rough bar.');
+    expect(vd).toContain('Treat it as Rough or worse: the range is wider than the Rough bar.'); // E59 re-pin (tierText)
+    expect(vd).not.toContain('Shown only with its range');
     expect(vd).not.toContain('No number');
     expect(vd).toMatch(/To improve: Wait until 12 h after the engine stopped\./);
     const ld = await listChargeDetails('Silverback Corolla');
     expect(ld).toContain('Withheld · the range is wider than the Rough bar');
+    expect(ld).toContain('Range 30–85%');
     expect(ld).toContain('estimate, corrected for settling · 5h after engine off');
   });
 
@@ -521,7 +527,8 @@ describe('My Vehicles and the vehicle screen show the same charge in every state
     expect(list).toEqual(vehicle);
   });
 
-  test('E40: a parked reading 5 h after the stop, past the Rough bar: its number with its range beside it, Withheld in Details', async () => {
+  // RE-PINNED (OPEN_WORK E59, Chris 2026-12-09: "I said get rid of these"): was "its number with its range beside it".
+  test('E40/E59: a parked reading 5 h after the stop, past the Rough bar: its number and age, its range and Withheld in Details', async () => {
     const { h: hh, vid } = await car('Wide car');
     const stopS = NOW - 5 * H;
     const rows: { epochS: number; volts: number; amps: number; tempC: number; soc: null }[] = [];
@@ -535,10 +542,15 @@ describe('My Vehicles and the vehicle screen show the same charge in every state
     expect([fig.kind, fig.pct, fig.q.tier, fig.q.reason]).toEqual(['none', null, 'withheld', 'the range is wider than the Rough bar']);
     expect(fig.q.wideRangeFigure).toBeTruthy();
     expect(vehicle.text).toMatch(/^\d+%$/);
-    expect(vehicle.hint).toMatch(/^\d+–\d+% · estimate, corrected for settling · 5h after engine off$/);
+    expect(vehicle.hint).toBe('estimate, corrected for settling · 5h after engine off');
     expect(list).toEqual(vehicle);
-    expect(await vehicleChargeDetails(vid)).toContain('Shown only with its range: the range is wider than the Rough bar.');
-    expect(await listChargeDetails('Wide car')).toContain('Withheld · the range is wider than the Rough bar');
+    const vd = await vehicleChargeDetails(vid);
+    expect(vd).toContain('Treat it as Rough or worse: the range is wider than the Rough bar.'); // E59 re-pin (tierText)
+    expect(vd).not.toContain('Shown only with its range');
+    expect(vd).toMatch(/Withheld Range \d+–\d+%/);
+    const ld = await listChargeDetails('Wide car');
+    expect(ld).toContain('Withheld · the range is wider than the Rough bar');
+    expect(ld).toMatch(/Range \d+–\d+%/);
   });
 
   test('E40: the newest rest inside a ground test, an older rest usable: both screens show the older one with its age, and say why', async () => {

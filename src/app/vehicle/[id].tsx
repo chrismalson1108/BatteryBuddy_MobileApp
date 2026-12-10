@@ -887,7 +887,7 @@ export default function VehicleScreen() {
   // E40: an older rest is on the dial because the newer one gives no number; what would give the newer one a number.
   const newerRestUnlocks = unlocksForTempCause(topUnlocks(charge.newerRestUnlocks ?? []), chargeTempCause, CAP_TEXT['temperature-invalid'].remedy);
   const chargeDetailText = chargeDetail(charge, boardIn, nowS);
-  // E35/E40: the line under the number, as My Vehicles prints it (a figure past the Rough bar with its range beside it).
+  // E35/E40/E59: the line under the number, as My Vehicles prints it (a figure past the Rough bar with its age, no range).
   const chargeHint = chargeClosedHint(cgv, charge, !!movedBoard);
   const chargeShown01 = shownFraction(plainFigure(cgv.label), cgv.value01);
   // E56: no words under a number past the Rough bar (it read "Well charged (wide range)"); as on My Vehicles, the

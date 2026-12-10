@@ -312,7 +312,10 @@ describe.each(QA_WIDTHS)('at %i pt', (W) => {
     expect(flat(textOf(tree.toJSON()))).toContain('No number: the temperature was not measured.');
   });
 
-  it('a charge past the Rough bar prints its range beside the number at Glance (E40); tiers only after "How sure is this?" (E25)', async () => {
+  // RE-PINNED by E59 (Chris, 2026-12-09, of "40–100% · last rest, 2 days ago": "I said get rid of these"): this printed
+  // the range beside the number at Glance (E40). The number and its age stay; the range moves behind the tap with the
+  // tier, as a wide health figure's has since E21.
+  it('a charge past the Rough bar prints its number and age at Glance, no range (E59); its tier and range only after "How sure is this?" (E25)', async () => {
     fixtureStore.setState({
       liveSoc: { ...(fixtureStore.getState().liveSoc as object), anchored: false, soc: 0.5 } as any,
       telemetry: fixtureTelemetry({ volts: 12.61, amps: -0.097 }),
@@ -322,11 +325,14 @@ describe.each(QA_WIDTHS)('at %i pt', (W) => {
     expect(arc.props.label).toMatch(/^\d+%$/);
     const column = arc.parent as ReactTestInstance;
     const after = column.children.slice(column.children.indexOf(arc) + 1).map((c) => under(c as ReactTestInstance)).join(' ');
-    expect(after).toMatch(/\d+–\d+% · /);
-    // Closed: no tier word anywhere on the screen.
+    expect(after).toMatch(/^estimate, reads high · /);
+    expect(after).not.toMatch(/\d+–\d+%/);
+    // Closed: no tier word and no range anywhere on the screen.
     expect(flat(textOf(tree.toJSON()))).not.toMatch(TIER_WORD);
+    expect(flat(textOf(tree.toJSON()))).not.toMatch(/\d+–\d+%/);
     await press(tree, 'vehicle-gauge-details-toggle');
     expect(under(byId(tree, 'vehicle-gauge-details'))).toMatch(TIER_WORD);
+    expect(under(byId(tree, 'vehicle-gauge-details'))).toMatch(/Withheld Range \d+–\d+%/);
   });
 
   it('no "≈" anywhere, with every disclosure open (E15)', async () => {

@@ -57,7 +57,8 @@ describe('qualify: a charge figure withheld for width keeps its number only when
     expect(q.wideRangeFigure).toEqual({ value: 60, lo: 20, hi: 100 });
     expect(wideRangeDisplay(q)).toEqual({ text: '≈60%', range: '20–100%' });
     expect(gaugeView(q)).toMatchObject({ label: '≈60%', value01: 0.6, range: '20–100%', tier: 'withheld', tierWord: 'Withheld' });
-    expect(tierText(q)).toBe('Shown only with its range: the range is wider than the Rough bar.');
+    // RE-PINNED (OPEN_WORK E59, Chris 2026-12-09: "I said get rid of these"): was "Shown only with its range: ...", untrue once the range left the number's side.
+    expect(tierText(q)).toBe('Treat it as Rough or worse: the range is wider than the Rough bar.');
   });
 
   test('showWide never keeps a number withheld for any other reason (a withholding cap)', () => {
@@ -95,7 +96,11 @@ describe('chargeFigure (E40): a number past the Rough bar, and an older rest whe
     expect(f.detail).not.toMatch(/Not shown/);
     const g = gaugeView(f.q);
     expect(g.value01).not.toBeNull();
-    expect(chargeClosedHint(g, f, false)).toBe(`${g.range} · estimate, reads high · 2h after engine off`);
+    // RE-PINNED (OPEN_WORK E59, Chris 2026-12-09, of "40–100% · last rest, 2 days ago": "I said get rid of these"): the
+    // closed line is its label alone, as a wide health figure has shown no range since E21. The range is still on the
+    // figure (g.range, wideFigureRange) for "How sure is this?" and the card's Details, which the screen tests pin.
+    expect(g.range).toMatch(/^\d+–\d+%$/);
+    expect(chargeClosedHint(g, f, false)).toBe('estimate, reads high · 2h after engine off');
     // RE-PINNED (OPEN_WORK E56, Chris 2026-12-09: "Get rid of the wide range part"). This was
     // chargeWords(0.8, true) === 'Well charged (wide range)'. Neither screen prints words under a wide figure now (My
     // Vehicles never did); screens.smoke pins the vehicle gauge. The words themselves are unchanged.

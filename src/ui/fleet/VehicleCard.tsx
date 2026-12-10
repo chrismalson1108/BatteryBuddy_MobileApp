@@ -14,7 +14,7 @@
  * ⚠️ COARSER, NEVER FIRMER (spec A.1 P2, CLAUDE.md's honesty rule). Every Glance word here is drawn from an existing
  * verdict: the status from batteryStatus (with the SAME derivations as the vehicle hero, statusInputFor), the pill
  * from healthLabel, the number's colour from chargeColor / healthFigureShade (never green while health is Unknown),
- * the charge line from chargeClosedHint (a wide figure keeps its range beside the number, E40). What a figure is NOT
+ * the charge line from chargeClosedHint (its age; a wide figure's range is in Details since E59). What a figure is NOT
  * sure of (the tier, the reason, "Withheld", the exact label) stays one tap away under "How sure is this?".
  *
  * ⚠️ NO "NO RECENT READINGS" OR "STILL LEARNING" LINE HERE (E50, Chris 2026-12-03: "Can you get rid of those no recent
@@ -164,7 +164,8 @@ export function fleetCardModel(t: Theme, summary: VehicleSummary, o: {
   const chargeText = plainFigure(cv.label);
   const chargePrinted = shownFraction(chargeText, cv.value01);
   const chargeWideRange = wideFigureRange(cv);
-  // ⚠️ A REST OF ANY AGE IS NOT A CURRENT CHARGE, and E40: a figure past the Rough bar keeps its range beside it.
+  // ⚠️ A REST OF ANY AGE IS NOT A CURRENT CHARGE: its age is under it. E59: a figure past the Rough bar has its age
+  // and no range beside it (the range is in Details).
   // The domain line (the vehicle gauge prints the same one); only its no-number words are made plain (A.9 row 12a).
   const chargeHintDomain = chargeClosedHint(cv, charge, !!movedBoard);
 
@@ -200,8 +201,8 @@ export function fleetCardModel(t: Theme, summary: VehicleSummary, o: {
     // E24 (Chris, 2026-11-05): coloured by the number, a last rest too; its age stays printed under it.
     color: chargeColor(t, chargePrinted),
     hint: chargeHintWords(chargeHintDomain),
-    // ⚠️ A WIDE CHARGE IS NEVER CALLED "Well charged" (spec A.7, R16), not even "(wide range)": the range beside the
-    // number says what it is.
+    // ⚠️ A WIDE CHARGE IS NEVER CALLED "Well charged" (spec A.7, R16), not even "(wide range)" (E56): its age says
+    // what it is, and Details says Withheld and gives its range.
     words: chargeWideRange ? null : chargeWords(chargePrinted),
     wordsColor: textOn(t, chargeColor(t, chargePrinted)),
   };
@@ -265,10 +266,13 @@ function CardDetails({ summary, nowS }: { summary: VehicleSummary; nowS: number 
       <Caption style={sub}>State of charge</Caption>
       {movedBoard ? <Caption>{movedBoardText(movedBoard)}</Caption> : (
         <>
-          {/* E40: a figure past the Rough bar has its range beside the number already; the Withheld line follows. */}
           {cv.range && !chargeWide ? <Caption>{`${cv.range} · ${cv.tierWord}`}</Caption> : null}
           {/* B4.1 review round 3: a WITHHELD figure says so and why, as the Health block does. */}
           {charge.q && cv.tier === 'withheld' ? <Caption>{`${cv.tierWord} · ${cv.reason}`}</Caption> : null}
+          {/* E59 (Chris, 2026-12-09, of "40–100% · last rest, 2 days ago": "I said get rid of these"): a figure past the
+              Rough bar has no range beside its number any more, so its range is here, after "Withheld" and why - the
+              order the vehicle screen's "How sure is this?" uses. */}
+          {chargeWide ? <Caption testID="fleet-card-charge-range">{`Range ${chargeWide}`}</Caption> : null}
           {/* B5.4: not the reason a second time (chargeLabelLine). */}
           {chargeLabelLine(charge.label, cv, !!charge.q && cv.tier === 'withheld') ? <Caption>{charge.label}</Caption> : null}
           {chargeReason ? <Caption>{chargeReason}</Caption> : null}

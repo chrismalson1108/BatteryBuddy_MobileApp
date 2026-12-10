@@ -945,7 +945,7 @@ export function chargeAgoText(ageS: number): string {
  * Only (1) and (2) are counts; (3) and (4) are figures to SHOW and feed
  * nothing else - not the alerts, not the fleet order, not the integrator.
  * E40: a (3) or (4) withheld for width alone keeps its number for display
- * (q.wideRangeFigure, shown with its range beside it), and a newest rest with
+ * (q.wideRangeFigure; its range one tap away since E59), and a newest rest with
  * no number gives way to lastRest.prior, the newest older rest that has one.
  */
 export function chargeFigure(a: ChargeFigureArgs): QualifiedChargeFigure {

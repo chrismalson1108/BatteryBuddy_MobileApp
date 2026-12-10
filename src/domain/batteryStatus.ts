@@ -263,7 +263,7 @@ function verdict(i: BatteryStatusInput, open: { critical: StatusAlert[]; warn: S
 
   if (chargePct != null && chargePct < SOC_LOW_PCT) {
     // A wide figure says "may"; a rest says when; only a firm, current figure says "is". E56: "may" with the figure's
-    // age, never its range (the figure under the status line keeps the range beside its number).
+    // age, never its range (E59: the range is under "How sure is this?", not on the closed view).
     if (i.chargeWide) return v('R7a', 'watch', 'triangle', 'Charge may be low', i.chargeWideLabel ?? null);
     if (i.chargeFromRest) return v('R7b', 'watch', 'triangle', 'Charge was low at the last rest', withHint('Drive or charge it soon', hint));
     return v('R7c', 'bad', 'triangle', 'Charge is low', withHint('Drive or charge it soon', hint));
@@ -315,7 +315,7 @@ function verdict(i: BatteryStatusInput, open: { critical: StatusAlert[]; warn: S
   // R16: charge unknown or wide. A wide or unknown charge is never "Well charged".
   // ⚠️ E56 (Chris, 2026-12-09: "Get rid of the wide range part. Get rid of it on the my vehicles screen too"): a wide
   // charge adds no line here. It read "State of charge has a wide range: 40–100% · last rest, 35 h ago · ..." on both
-  // screens; the figure under the status line already prints that number with its range beside it.
+  // screens; the figure under the status line already prints that number with its age (its range one tap away, E59).
   const r16 = i.chargeWide ? null
     : hint === 'no reading yet' ? 'No charge reading yet'
       : hint === 'withheld' ? 'State of charge: no number yet'

@@ -69,7 +69,7 @@ export function boardAnchorText(b: Pick<BoardCountInput, 'anchorKind' | 'anchorA
 /**
  * A figure as My Vehicles and the vehicle screen print it, without the approximate sign (Chris, 2026-11-05: "it's obviously
  * rough, just say 95 %"). ⚠️ THE TEXT ONLY: displayText and the qualifier are untouched, so the 5-point grid of a Rough
- * figure, its tier and range in Details, and E12's range beside a figure past the Rough bar all stand. OPEN_WORK E15.
+ * figure and its tier and range in Details stand. OPEN_WORK E15.
  */
 export function plainFigure(text: string): string {
   return text.replace(/^≈/, '');
@@ -94,9 +94,9 @@ export function chargeEmptyHint(label: string | null | undefined): string {
 }
 
 /**
- * The range a shown figure must keep beside its number on the closed view, or null.
- * ⚠️ E12's CONDITION. A health figure that failed the Rough bar is shown anyway only with its range beside it: "we
- * obviously know it's rough" (E13) took the pill off figures that passed, not this one.
+ * The range of a figure shown past the Rough bar (Withheld, with a number), or null. ⚠️ E12's CONDITION: such a figure
+ * is shown, its tier stays Withheld. Its range is NOT printed beside the number on the closed view - health's since
+ * E21, charge's since E59 (Chris, 2026-12-09: "I said get rid of these") - but in "How sure is this?" and Details.
  */
 export function wideFigureRange(g: Pick<GaugeView, 'tier' | 'value01' | 'range'> | null | undefined): string | null {
   return g && g.tier === 'withheld' && g.value01 != null && g.range ? g.range : null;
@@ -106,9 +106,11 @@ export function wideFigureRange(g: Pick<GaugeView, 'tier' | 'value01' | 'range'>
  * The line under the State of charge figure on the closed view, ONE rule for My Vehicles and the vehicle gauge (E35:
  * the two screens show the same thing):
  *  - no number: "monitor moved" for a board that has moved on, else chargeEmptyHint;
- *  - ⚠️ E40 (Chris, 2026-11-11: "It should always be showing the latest SOC"): a number past the Rough bar keeps its
- *    range beside it (E12's rule, wideFigureRange), then its label, which carries its age ("estimate, reads high · 5h
- *    after engine off", "last rest, 23 h ago · has been driven since");
+ *  - ⚠️ E40 (Chris, 2026-11-11: "It should always be showing the latest SOC"): a number past the Rough bar is shown
+ *    with its label, which carries its age ("estimate, reads high · 5h after engine off", "last rest, 23 h ago · has
+ *    been driven since"). E59 (Chris, 2026-12-09, of "40–100% · last rest, 2 days ago" on both screens: "I said get
+ *    rid of these"): its range is no longer beside it - the health figure's rule since E21. The range and the Withheld
+ *    tier stay one tap away: "How sure is this?" on the vehicle screen, Details on the My Vehicles card;
  *  - a rest: its age ("last rest, 21 h ago · has been driven since"), whatever its tier;
  *  - anything else: nothing.
  */
@@ -116,8 +118,7 @@ export function chargeClosedHint(
   cv: Pick<GaugeView, 'tier' | 'value01' | 'range'>, charge: Pick<QualifiedChargeFigure, 'kind' | 'label'>, movedBoard: boolean,
 ): string | null {
   if (cv.value01 == null) return movedBoard ? 'monitor moved' : chargeEmptyHint(charge.label);
-  const wide = wideFigureRange(cv);
-  if (wide) return charge.label ? `${wide} · ${charge.label}` : wide;
+  if (wideFigureRange(cv)) return charge.label || null;
   return charge.kind === 'last-rest' ? charge.label : null;
 }
 

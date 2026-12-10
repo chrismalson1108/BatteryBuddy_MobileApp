@@ -302,11 +302,13 @@ export const TIER_TEXT: Readonly<Record<Tier, string>> = {
  * The tier sentence for a qualified figure. A health figure shown anyway
  * despite a withheld tier (`wideRangeFigure`, E12) says so instead of
  * "No number: ...", since a number is in fact on screen beside this sentence.
- * A charge figure shown the same way (E40) keeps its reason and says the range is beside it.
+ * A charge figure shown the same way (E40) keeps its reason. It said "Shown only with its range: <reason>" until E59
+ * (Chris, 2026-12-09: "I said get rid of these") took the range from beside the number; the number is shown on its own
+ * now, so the sentence says how to read it, as the health one does.
  */
 export function tierText(q: Pick<Qualified, 'tier' | 'reason'> & { quantity?: Quantity; wideRangeFigure?: Qualified['wideRangeFigure'] }): string {
   if (q.tier === 'withheld' && q.wideRangeFigure && q.quantity === 'charge_pct') {
-    return `Shown only with its range: ${q.reason || 'the range is wider than the Rough bar'}.`;
+    return `Treat it as Rough or worse: ${q.reason || 'the range is wider than the Rough bar'}.`;
   }
   if (q.tier === 'withheld' && q.wideRangeFigure) {
     return 'An estimate: what a new battery reads has not been measured. Treat it as Rough or worse.';
