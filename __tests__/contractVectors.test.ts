@@ -1347,7 +1347,12 @@ describe('B3.6: firmware-emitted Config itc and calibration provenance decode', 
     const c = decodeConfig(b);
     expect([c.itcCountsPerC, c.shuntVerified, c.zeroForced, c.selfCurrentSet]).toEqual([77.0, true, false, true]);
     const a = decodeConfig(base);
-    expect({ ...c, itcCountsPerC: null, shuntVerified: null, zeroForced: null, selfCurrentSet: null }).toEqual(a);
+    // Firmware 0.49.0's four auto-zero bits sit behind the same ITC_REPORTED gate: this 0.34 frame reports
+    // them (all clear, so false), the 0.28 frame does not report them (null).
+    expect([c.zeroAuto, c.itcAuto, c.autoZeroOn, c.restLoad]).toEqual([false, false, false, false]);
+    expect([a.zeroAuto, a.itcAuto, a.autoZeroOn, a.restLoad]).toEqual([null, null, null, null]);
+    expect({ ...c, itcCountsPerC: null, shuntVerified: null, zeroForced: null, selfCurrentSet: null,
+      zeroAuto: null, itcAuto: null, autoZeroOn: null, restLoad: null }).toEqual(a);
     // The B1.4 app-first frame (config028 with the same bytes patched) is this frame, byte for byte.
     const synth = unhex(FWV.config028.hex);
     synth[30] |= AdcFlag.ITC_REPORTED; synth[36] = 0x02; synth[37] = 0x03;

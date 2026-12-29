@@ -19,6 +19,27 @@ section Z for the current state.
 
 ---
 
+## E53. Asked for by Luke, 2026-12-28: the app adjusted to firmware 0.48.0-0.50.0 (deep sleep, automatic current zero, starter and charging diagnostics). FIRST PART BUILT on branch `feat/monitor-0.50`, NOT MERGED, NOT SHIPPED
+
+"Include as much info as possible for the mobile app to integrate these features and advertise that the device is sleeping and that it may take a bit longer to connect." "Ready the errors and alerts / plot markings and reports for the added measurements for the charging system." "Include plenty of information and notes so my buddy can use AI to get the app adjusted to this as well." (Luke, in the firmware session that built the three changes.)
+
+The firmware is branch `feat/diagnostics` (5f2ab56) in the firmware repository: 0.48.0 deep sleep, 0.49.0 automatic zero, 0.50.0 diagnostics, together, for one PR. Not merged, not flashed, not run on a board. Deep sleep and the automatic zero are ON BY DEFAULT there.
+
+The guides are in `docs/firmware-0.50/`; start with its README.md and APP_HANDOFF.md.
+
+Built on `feat/monitor-0.50` (pure code and tests only; no screen, store, database or transport change, so the app behaves as before):
+1. The wire additions in `contract.ts` and `codec.ts`: `GATT.SLEEP`, `GATT.DIAG`, `Command.SetSleepConfig` 0x1d, `Command.SleepNow` 0x1e, and four Config bits (`zeroAuto`, `itcAuto`, `autoZeroOn`, `restLoad`).
+2. `src/device/sleep.ts`, `src/device/diag.ts`, `src/domain/startDiagnostics.ts`, `src/domain/chargingDiagnostics.ts`, and the optional `asleepWait` in `connectionWords.ts`.
+3. Tests against the firmware's own bytes and its four real stored starts.
+
+Not built (the list is in `docs/firmware-0.50/README.md`): reading the two new characteristics, the long connection attempt to a sleeping monitor, leaving a parked car alone, the settings screen, the five new alert kinds and the feed into the three alternator kinds, the graph marks, the reports, the two tables and their migration.
+
+**Order matters:** the sleep changes have to reach phones before any monitor takes 0.48.0 or later. A sleeping monitor answers for about 3-4 s a minute, and today's app gives up after 12 s.
+
+**E52, question 4** ("can the current channel read low currents ... drift correction, or calibration"): firmware 0.49.0 is an answer to try. It takes the zero and its temperature drift from six hours of rest, automatically. It cannot tell the car's own standing draw from offset, so "parked draw" becomes "draw above the car's usual"; a parked-draw alert can come back on Config `restLoad`, under a NEW kind id (`parasitic_drain` stays retired, alertKinds.ts).
+
+Batch rule as always: nothing is published until Chris says go.
+
 ## E52. Asked for by Chris, 2026-12-05 (while annotating the final report): the state of charge uses the resting-voltage prediction with the best in-car error; the idle current draw comes out; can low currents be read? IN PROGRESS
 
 "Reading and annotating the final report now. Could you possibly pick the resting voltage prediction method with the best error and have the soc guess utilize that? The idle current draw should also be removed since we cannot measure that effectively"

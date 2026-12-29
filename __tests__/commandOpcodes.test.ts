@@ -40,6 +40,8 @@ describe('Command opcodes are unique', () => {
     expect(Command.ZeroCurrentNoTemp).toBe(0x1a);
     expect(Command.ZeroCurrentBenchOverride).toBe(0x1b);
     expect(Command.CalTemp).toBe(0x1c);
+    expect(Command.SetSleepConfig).toBe(0x1d);
+    expect(Command.SleepNow).toBe(0x1e);
   });
 
   it('BulkOp values are unique too', () => {
@@ -88,12 +90,18 @@ describe('Command opcodes are unique', () => {
  * Opcodes.h on firmware branch cc/20261026-104810-58a9-cal-temp, whose
  * opcodes_vectors.cpp pins it. 0x1a/0x1b are the zero opcodes of app PR #74 /
  * firmware 0.37-0.38, which this value must not reuse.
+ *
+ * 0x1d SetSleepConfig and 0x1e SleepNow (firmware 0.48.0, deep sleep) were
+ * checked on 2026-12-28 against CMD_SET_SLEEP_CONFIG / CMD_SLEEP_NOW in
+ * Opcodes.h on firmware branch feat/diagnostics (7e17afe), whose
+ * test/opcodes_vectors.cpp pins the whole frames 1d070130003c00050a2e78 and
+ * 1e00733d that __tests__/sleepState.test.ts asserts here.
  */
 const numeric = (e: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(e).filter(([, v]) => typeof v === 'number'));
 
 describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
-  it('Command: all twenty-eight', () => {
+  it('Command: all thirty', () => {
     expect(numeric(Command)).toEqual({
       SetTime: 0x01,
       ZeroCoulomb: 0x02,
@@ -123,6 +131,8 @@ describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
       ZeroCurrentNoTemp: 0x1a,
       ZeroCurrentBenchOverride: 0x1b,
       CalTemp: 0x1c,
+      SetSleepConfig: 0x1d,
+      SleepNow: 0x1e,
     });
   });
 
