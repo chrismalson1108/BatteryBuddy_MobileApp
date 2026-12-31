@@ -2,10 +2,14 @@
 
 Branch `feat/monitor-0.50`. Asked for by Luke on 2026-12-28 (OPEN_WORK.md, E53).
 **Nothing here has run on a phone or against a monitor**, and the firmware it supports
-(branch `feat/diagnostics` in the firmware repository, 5f2ab56) is not merged or flashed.
+(branch `feat/diagnostics` in the firmware repository, fd47352) is not merged or flashed.
 
 Start with `APP_HANDOFF.md` in this folder. The four guides here are copies of the firmware
-repository's `docs/` at 5f2ab56; the firmware repository is the source if they ever differ.
+repository's `docs/` at fd47352; the firmware repository is the source if they ever differ.
+
+**The firmware was reviewed four times on 2026-12-30 and 31 and changed in five ways the app must know.**
+`APP_HANDOFF.md` lists them at its top. The one that needs work here before any monitor
+takes the firmware is item 2 of "Not done" below.
 
 ## Done on this branch
 
@@ -21,7 +25,7 @@ so the app behaves exactly as before.
 | "Asleep" and "Waking the monitor" wording (an optional `asleepWait`; every existing case unchanged) | `src/ui/vehicle/connectionWords.ts` |
 | The diagnostics frame decoder | `src/device/diag.ts` |
 | The start analysis for waveforms the app holds, its graph marks, alerts and report | `src/domain/startDiagnostics.ts` |
-| Charging alerts, report and chart spans | `src/domain/chargingDiagnostics.ts` |
+| Charging alerts, report and chart spans. Charging with no engine start seen (a battery charger) is never judged: `driveJudged()` | `src/domain/chargingDiagnostics.ts` |
 | Tests, against the firmware's own bytes and its four real stored starts | `__tests__/sleepState`, `diagFrame`, `autoZeroConfig`, `startDiagnostics`, `chargingDiagnostics` `.test.ts`; `__tests__/fixtures/starts/` |
 
 ## Not done: the work that makes any of it visible
@@ -37,6 +41,15 @@ In the order the guides give. Each needs a person to open the screen afterwards.
    - leave reset reason 8 out of "the monitor keeps restarting" (section 7.1);
    - a settings screen (section 8).
 2. **Automatic zero** (`AUTO_ZERO.md`, section 5). The four fields decode now; nothing reads them.
+   ⚠️ **To be released with the sleep changes, before any monitor takes the firmware:**
+   - `chargeCalFromSnapshots` (`src/domain/socCharge.ts`) starts a new "zeroed since" run at every change of
+     zero temperature. An automatic zero changes it every few days, and the count after it is then banded as
+     hand-zeroed, which hides the car's standing draw. With `zeroAuto`, band for a draw of unknown size
+     since the last voltage anchor instead;
+   - `zeroCoversWindow` and `configZeroed` (`src/domain/diagnosticsView.ts`): with `zeroAuto`, the board's
+     calibration date is not proof that the zero covers a window (an automatic zero does not move it).
+
+   Then, at any time:
    - relabel "parked draw" when `zeroAuto` is true;
    - a parked-draw alert from `restLoad`, under a NEW kind id (`parasitic_drain` is retired);
    - a Developer Mode field that sends `zero auto draw <mA>` through the remote console.

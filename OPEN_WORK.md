@@ -23,7 +23,14 @@ section Z for the current state.
 
 "Include as much info as possible for the mobile app to integrate these features and advertise that the device is sleeping and that it may take a bit longer to connect." "Ready the errors and alerts / plot markings and reports for the added measurements for the charging system." "Include plenty of information and notes so my buddy can use AI to get the app adjusted to this as well." (Luke, in the firmware session that built the three changes.)
 
-The firmware is branch `feat/diagnostics` (5f2ab56) in the firmware repository: 0.48.0 deep sleep, 0.49.0 automatic zero, 0.50.0 diagnostics, together, for one PR. Not merged, not flashed, not run on a board. Deep sleep and the automatic zero are ON BY DEFAULT there.
+The firmware is branch `feat/diagnostics` (fd47352) in the firmware repository: 0.48.0 deep sleep, 0.49.0 automatic zero, 0.50.0 diagnostics, together, for one PR. Not merged, not flashed, not run on a board. Deep sleep and the automatic zero are ON BY DEFAULT there.
+
+**2026-12-30 and 31, the firmware was reviewed four times before merging, and five things changed for the app** (`docs/firmware-0.50/APP_HANDOFF.md` has them; the guides here are the firmware's at fd47352). The reviews found 22 faults in the firmware and the fourth still found five, so it is not ready for a car without time on a bench board:
+1. An automatic zero no longer moves the calibration date (Config bytes 24-27). ⚠️ THE APP RELEASED TODAY TAKES AN AUTOMATIC ZERO FOR ONE MADE BY HAND: `chargeCalFromSnapshots` (socCharge.ts) starts a new "zeroed since" run whenever the zero temperature changes, which an automatic zero does every few days, and bands the count after it as hand-zeroed, which hides the car's standing draw. `zeroCoversWindow` and `configZeroed` (diagnosticsView.ts) must not take the board's date as proof under ZERO_AUTO. **This has to be released with the sleep changes, before any monitor takes the firmware.** Not built.
+2. Charging with no engine start seen (a drive block whose `seq` is null) is never judged: a battery charger on a parked car looks like an alternator to the monitor. `chargingDiagnostics.ts` now has `driveJudged()`, `driveFindings()` returns nothing for such a block, and `chargingReport()` says what it is. Built and tested on this branch.
+3. The state of charge comes back after a sleep as a RESTORED figure, also when a door or the key ended the sleep.
+4. TIME_SYNCED and REST_LOAD survive a sleep.
+5. The park figures (RawState bytes 104-115) go on through a sleep and cover only the time the monitor was awake, so `parkSeconds` is not the length of the park. Every log row carries the state of charge, the one row each timed wake writes included.
 
 The guides are in `docs/firmware-0.50/`; start with its README.md and APP_HANDOFF.md.
 
@@ -34,7 +41,7 @@ Built on `feat/monitor-0.50` (pure code and tests only; no screen, store, databa
 
 Not built (the list is in `docs/firmware-0.50/README.md`): reading the two new characteristics, the long connection attempt to a sleeping monitor, leaving a parked car alone, the settings screen, the five new alert kinds and the feed into the three alternator kinds, the graph marks, the reports, the two tables and their migration.
 
-**Order matters:** the sleep changes have to reach phones before any monitor takes 0.48.0 or later. A sleeping monitor answers for about 3-4 s a minute, and today's app gives up after 12 s.
+**Order matters:** the sleep changes AND the ZERO_AUTO handling (point 1 above) have to reach phones before any monitor takes 0.48.0 or later. A sleeping monitor answers for about 3-4 s a minute, and today's app gives up after 12 s.
 
 **E52, question 4** ("can the current channel read low currents ... drift correction, or calibration"): firmware 0.49.0 is an answer to try. It takes the zero and its temperature drift from six hours of rest, automatically. It cannot tell the car's own standing draw from offset, so "parked draw" becomes "draw above the car's usual"; a parked-draw alert can come back on Config `restLoad`, under a NEW kind id (`parasitic_drain` stays retired, alertKinds.ts).
 

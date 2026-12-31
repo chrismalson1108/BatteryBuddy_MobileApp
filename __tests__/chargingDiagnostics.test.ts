@@ -12,7 +12,7 @@ import { DriveFlag, decodeDiag, type DriveDiag } from '../src/device/diag';
 import { alternatorLowFloorV, alternatorTempAllowanceV } from '../src/domain/alerts';
 import { ALTERNATOR_OK } from '../src/domain/chemistry';
 import {
-  GOOD_MIN_V, HIGH_V, RIPPLE_MV, SAG_A, SAG_V, chargingReport, chargingSpans, driveFindings, highLineV, lowLineV,
+  GOOD_MIN_V, HIGH_V, RIPPLE_MV, SAG_A, SAG_V, chargingReport, chargingSpans, driveFindings, driveJudged, highLineV, lowLineV,
 } from '../src/domain/chargingDiagnostics';
 
 const un = (h: string) => new Uint8Array((h.match(/../g) ?? []).map((x) => parseInt(x, 16)));
@@ -82,6 +82,32 @@ describe('alerts from a finished drive', () => {
     expect(found.map((x) => x.kind)).toEqual(['alternator_low']);
     expect(found[0].body).toContain('13.20 V');
     expect(found[0].body).toContain('13.40 V');
+  });
+});
+
+describe('charging with no start seen: a battery charger looks the same to the monitor', () => {
+  // An hour on a maintainer at 13.3 V. The firmware sets no flag on such a block (ChargeDiag.h judge());
+  // the app does not judge one either, whatever a frame claims.
+  const CHARGER: DriveDiag = { ...HEALTHY, seq: null, chargingS: 3600, notChargingS: 0, meanV: 13.3, maxV: 13.32, underS: 3600, boardTempC: 20, toGoodS: null };
+
+  it('a drive that began with a start is judged; one with no start is not', () => {
+    expect(driveJudged(HEALTHY)).toBe(true);
+    expect(driveJudged(CHARGER)).toBe(false);
+  });
+
+  it('raises nothing, even with every flag set', () => {
+    const all = DriveFlag.VOLT_LOW | DriveFlag.VOLT_HIGH | DriveFlag.RIPPLE | DriveFlag.SAG | DriveFlag.NOT_CHARGING;
+    expect(driveFindings('Camry', { ...CHARGER, flags: all })).toEqual([]);
+    // The same figures after a start are low: the start is the only difference.
+    expect(driveFindings('Camry', { ...CHARGER, seq: 12, flags: DriveFlag.VOLT_LOW }).map((x) => x.kind)).toEqual(['alternator_low']);
+  });
+
+  it('the report says what it is, and does not say what an alternator should reach', () => {
+    const lines = chargingReport(CHARGER);
+    expect(lines[0]).toBe('No engine start was recorded before this: a battery charger, or a start the monitor did not see. The figures are shown, not judged.');
+    expect(lines[1]).toBe('Charging for 60 min.');
+    expect(lines[2]).toBe('Charging voltage: 13.30 V on average, 13.32 V at most, monitor at 20 °C.');
+    expect(lines.join(' ')).not.toContain('Expected at least');
   });
 });
 
