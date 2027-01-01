@@ -12,7 +12,8 @@ import { DriveFlag, decodeDiag, type DriveDiag } from '../src/device/diag';
 import { alternatorLowFloorV, alternatorTempAllowanceV } from '../src/domain/alerts';
 import { ALTERNATOR_OK } from '../src/domain/chemistry';
 import {
-  GOOD_MIN_V, HIGH_V, RIPPLE_MV, SAG_A, SAG_V, chargingReport, chargingSpans, driveFindings, driveJudged, highLineV, lowLineV,
+  GOOD_MIN_V, HIGH_V, RIPPLE_MV, SAG_A, SAG_V, chargingReport, chargingSpans, driveFindings, driveJudged, drivePartial, highLineV,
+  lowLineV,
 } from '../src/domain/chargingDiagnostics';
 
 const un = (h: string) => new Uint8Array((h.match(/../g) ?? []).map((x) => parseInt(x, 16)));
@@ -108,6 +109,38 @@ describe('charging with no start seen: a battery charger looks the same to the m
     expect(lines[1]).toBe('Charging for 60 min.');
     expect(lines[2]).toBe('Charging voltage: 13.30 V on average, 13.32 V at most, monitor at 20 °C.');
     expect(lines.join(' ')).not.toContain('Expected at least');
+  });
+});
+
+describe('a drive the monitor restarted in: partial', () => {
+  // Start 31, twenty minutes of charging, a restart, twenty more at 13.3 V. The block has the start's
+  // number and only what came after the restart (the firmware's kPartialFrame, decoded in diagFrame.test.ts).
+  const PARTIAL: DriveDiag = {
+    ...HEALTHY, seq: 31, chargingS: 1200, notChargingS: 0, toGoodS: null, meanV: 13.3, maxV: 13.41, underS: 1100, boardTempC: 20,
+    flags: DriveFlag.VOLT_LOW | DriveFlag.PARTIAL, amps10: null, amps60: null, amps300: null, ah300: 0,
+  };
+
+  it('is still judged: it began with a start the monitor saw', () => {
+    expect(drivePartial(PARTIAL)).toBe(true);
+    expect(drivePartial(HEALTHY)).toBe(false);
+    expect(driveJudged(PARTIAL)).toBe(true);
+    expect(driveFindings('Camry', PARTIAL).map((x) => x.kind)).toEqual(['alternator_low']);
+  });
+
+  it('is never called "not charging": how long it charged before the restart is not known', () => {
+    // The monitor does not set NOT_CHARGING with PARTIAL; a block that claims both is not believed.
+    const both = { ...PARTIAL, flags: DriveFlag.NOT_CHARGING | DriveFlag.PARTIAL, chargingS: 20, notChargingS: 360 };
+    expect(driveFindings('Camry', both)).toEqual([]);
+    expect(driveFindings('Camry', { ...both, flags: DriveFlag.NOT_CHARGING }).map((x) => x.kind)).toEqual(['alternator_fault']);
+  });
+
+  it('the report says so, and gives no charge acceptance', () => {
+    const lines = chargingReport(PARTIAL);
+    expect(lines[0]).toBe('The monitor restarted during this drive. These figures cover only the part after the restart.');
+    expect(lines).toContain('Charge acceptance: not measured (the monitor restarted during this drive).');
+    expect(lines.join(' ')).not.toContain('Ah back');
+    // Even if a block carried figures there, they would count from the restart, not from when charging began.
+    expect(chargingReport({ ...PARTIAL, amps10: 4, amps60: 4, ah300: 0.3 }).join(' ')).not.toContain('A after 10 s');
   });
 });
 

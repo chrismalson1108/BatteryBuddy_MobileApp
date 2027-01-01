@@ -23,6 +23,13 @@
  * it is. chargingSpans() works on logged rows and cannot know: give it only the
  * rows of a drive the app knows began with a start.
  *
+ * ⚠️ A DRIVE THE MONITOR RESTARTED IN IS PARTIAL (DriveFlag.PARTIAL). The block has
+ * the start's number but only what came after the restart. Its charge acceptance
+ * is not measured (the monitor no longer knows when charging began) and it is
+ * never called "not charging" (how long it charged before the restart is not
+ * known). Its other findings describe the stretch they were measured over and
+ * stand. chargingReport() says so; do not print amps10 or ah300 for one.
+ *
  * Pure: no database, no clock, no React.
  */
 import { CHARGING_VOLTS } from '../device/contract';
@@ -56,6 +63,11 @@ export function driveJudged(d: DriveDiag): boolean {
   return d.seq != null;
 }
 
+/** Did the monitor restart during this drive? Then the block holds only what came after the restart. */
+export function drivePartial(d: DriveDiag): boolean {
+  return (d.flags & DriveFlag.PARTIAL) !== 0;
+}
+
 /** The findings worth an alert. Empty for a healthy drive, and for charging with no start seen. */
 export function driveFindings(v: string, d: DriveDiag): Finding[] {
   const out: Finding[] = [];
@@ -67,7 +79,8 @@ export function driveFindings(v: string, d: DriveDiag): Finding[] {
       body: `On the last drive the charging voltage stayed at ${highLineV(d.boardTempC).toFixed(1)} V or more for over a minute (highest ${d.maxV != null ? d.maxV.toFixed(2) : '?'} V, ${mins(d.highS)} at ${HIGH_V} V or more). A regulator fault at this level overcharges the battery.`,
     });
   }
-  if (d.flags & DriveFlag.NOT_CHARGING) {
+  // Never of a partial drive: the monitor does not set it on one, and an older block is not trusted to.
+  if (d.flags & DriveFlag.NOT_CHARGING && !drivePartial(d)) {
     out.push({
       kind: 'alternator_fault', severity: 'warn',
       title: `${v}: the battery was not being charged`,
@@ -101,7 +114,9 @@ export function driveFindings(v: string, d: DriveDiag): Finding[] {
 export function chargingReport(d: DriveDiag): string[] {
   const out: string[] = [];
   const judged = driveJudged(d);
+  const partial = drivePartial(d);
   if (!judged) out.push('No engine start was recorded before this: a battery charger, or a start the monitor did not see. The figures are shown, not judged.');
+  if (partial) out.push('The monitor restarted during this drive. These figures cover only the part after the restart.');
   out.push(`Charging for ${mins(d.chargingS)}${d.notChargingS ? `, and ${mins(d.notChargingS)} running without charging` : ''}.`);
   if (d.meanV != null) {
     // "Expected at least" is what an alternator should reach: not said of a charger.
@@ -111,7 +126,8 @@ export function chargingReport(d: DriveDiag): string[] {
   if (d.toGoodS != null) out.push(`The alternator reached ${GOOD_MIN_V} V ${d.toGoodS.toFixed(1)} s after the start was recorded.`);
   out.push(d.rippleMv != null ? `Ripple: ${d.rippleMv.toFixed(0)} mV and ${d.rippleA != null ? d.rippleA.toFixed(1) : '?'} A, typical within a sixtieth of a second (limit ${RIPPLE_MV} mV).`
     : 'Ripple: not measured (under 30 s of charging).');
-  out.push(d.amps10 != null
+  out.push(partial ? 'Charge acceptance: not measured (the monitor restarted during this drive).'
+    : d.amps10 != null
     ? `Charge acceptance: ${d.amps10.toFixed(1)} A after 10 s${d.amps60 != null ? `, ${d.amps60.toFixed(1)} A after 1 min` : ''}${d.amps300 != null ? `, ${d.amps300.toFixed(1)} A after 5 min` : ''}; ${d.ah300.toFixed(2)} Ah back in the first 5 min.`
     : 'Charge acceptance: not measured (charging lasted under 10 s).');
   out.push(d.sagS ? `Voltage sag under load: ${mins(d.sagS)}, down to ${d.sagMinV != null ? d.sagMinV.toFixed(2) : '?'} V.` : 'Voltage sag under load: none.');

@@ -2,12 +2,12 @@
 
 Branch `feat/monitor-0.50`. Asked for by Luke on 2026-12-28 (OPEN_WORK.md, E53).
 **Nothing here has run on a phone or against a monitor**, and the firmware it supports
-(branch `feat/diagnostics` in the firmware repository, fd47352) is not merged or flashed.
+(branch `feat/diagnostics` in the firmware repository, e849499) is not merged or flashed.
 
 Start with `APP_HANDOFF.md` in this folder. The four guides here are copies of the firmware
-repository's `docs/` at fd47352; the firmware repository is the source if they ever differ.
+repository's `docs/` at e849499; the firmware repository is the source if they ever differ.
 
-**The firmware was reviewed four times on 2026-12-30 and 31 and changed in five ways the app must know.**
+**The firmware was reviewed six times on 2026-12-30 and 31 and changed in seven ways the app must know.**
 `APP_HANDOFF.md` lists them at its top. The one that needs work here before any monitor
 takes the firmware is item 2 of "Not done" below.
 
@@ -25,7 +25,7 @@ so the app behaves exactly as before.
 | "Asleep" and "Waking the monitor" wording (an optional `asleepWait`; every existing case unchanged) | `src/ui/vehicle/connectionWords.ts` |
 | The diagnostics frame decoder | `src/device/diag.ts` |
 | The start analysis for waveforms the app holds, its graph marks, alerts and report | `src/domain/startDiagnostics.ts` |
-| Charging alerts, report and chart spans. Charging with no engine start seen (a battery charger) is never judged: `driveJudged()` | `src/domain/chargingDiagnostics.ts` |
+| Charging alerts, report and chart spans. Charging with no engine start seen (a battery charger) is never judged: `driveJudged()`. A drive the monitor restarted in is partial (`DriveFlag.PARTIAL`, `drivePartial()`): no charge acceptance, never "not charging" | `src/domain/chargingDiagnostics.ts`, `src/device/diag.ts` |
 | Tests, against the firmware's own bytes and its four real stored starts | `__tests__/sleepState`, `diagFrame`, `autoZeroConfig`, `startDiagnostics`, `chargingDiagnostics` `.test.ts`; `__tests__/fixtures/starts/` |
 
 ## Not done: the work that makes any of it visible

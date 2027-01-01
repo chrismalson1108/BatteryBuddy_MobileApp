@@ -14,8 +14,12 @@ const DRIVE_BYTES = 40;
 
 /** Byte 6: what the start's waveform showed. FEW_STROKES and NOT_RESOLVED are "not looked at", not faults. */
 export const StartFlag = { RESTRIKE: 1, DROPOUTS: 2, UNEVEN: 4, FEW_STROKES: 8, NOT_RESOLVED: 16 } as const;
-/** Byte 21 of a drive block. */
-export const DriveFlag = { VOLT_LOW: 1, VOLT_HIGH: 2, RIPPLE: 4, SAG: 8, NOT_CHARGING: 16 } as const;
+/**
+ * Byte 21 of a drive block. PARTIAL is not a finding: the monitor restarted during
+ * the drive, and the block holds only what came after. Its amps10/60/300 are then
+ * null and ah300 is 0 (not measured), and NOT_CHARGING is never set with it.
+ */
+export const DriveFlag = { VOLT_LOW: 1, VOLT_HIGH: 2, RIPPLE: 4, SAG: 8, NOT_CHARGING: 16, PARTIAL: 32 } as const;
 
 export interface StartDiag {
   /** The crank this describes (crank_events.seq). */
@@ -64,11 +68,11 @@ export interface DriveDiag {
   rippleA: number | null;
   /** The same while running without charging: near 10 mV means nothing was turning. */
   rippleNotChargingMv: number | null;
-  /** Amps into the battery 10, 60 and 300 s after charging began. null: the drive did not get that far. */
+  /** Amps into the battery 10, 60 and 300 s after charging began. null: the drive did not get that far, or it is PARTIAL. */
   amps10: number | null;
   amps60: number | null;
   amps300: number | null;
-  /** Net amp-hours in the first 300 s of charging. */
+  /** Net amp-hours in the first 300 s of charging. 0 and meaningless on a PARTIAL drive. */
   ah300: number;
   /** Seconds under 13.0 V with more than 10 A out of the battery, in stretches of 10 s or more. */
   sagS: number;

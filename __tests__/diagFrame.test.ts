@@ -79,3 +79,32 @@ describe('GATT.DIAG decodes the firmware golden', () => {
     expect(decodeDiag(empty)).toEqual({ start: null, lastDrive: null, drive: null });
   });
 });
+
+/**
+ * A drive the monitor restarted in (firmware fifth review, ChargeDiag.h kFlagPartial).
+ * The firmware's test/chargediag_vectors.cpp pins this same frame as kPartialFrame.
+ */
+const DIAG_PARTIAL =
+  '01040000000000000000000000000000000000000000000000000000'
+  + '1f000000b0040000fffff43362344c0400000000142178009600ffffff7fff7fff7f000000000000'
+  + '00000000000000000000000000000000000000000000000000000000000000000000000000000000'
+  + '5f5d';
+
+describe('GATT.DIAG: a drive the monitor restarted in is PARTIAL', () => {
+  const f = decodeDiag(un(DIAG_PARTIAL));
+
+  it('the mark is bit 5 of the drive flags, beside any finding', () => {
+    expect(DriveFlag.PARTIAL).toBe(32);
+    expect(f.start).toBeNull();
+    expect(f.drive).toBeNull();
+    expect(f.lastDrive!.flags).toBe(DriveFlag.VOLT_LOW | DriveFlag.PARTIAL);
+  });
+
+  it('it keeps its start, and its charge acceptance reads as not measured', () => {
+    expect(f.lastDrive).toEqual({
+      seq: 31, chargingS: 1200, notChargingS: 0, toGoodS: null, meanV: 13.3, maxV: 13.41, underS: 1100, highS: 0, overS: 0,
+      boardTempC: 20, flags: 33, rippleMv: 120, rippleA: 15, rippleNotChargingMv: null, amps10: null, amps60: null, amps300: null,
+      ah300: 0, sagS: 0, sagMinV: null,
+    });
+  });
+});
