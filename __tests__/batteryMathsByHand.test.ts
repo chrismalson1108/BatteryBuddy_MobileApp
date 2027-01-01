@@ -5,7 +5,7 @@
  * recorded log. Mutation testing (2027-01-01) turned formulas inside out and both kinds stayed green: a battery charged at
  * 90 % credited with none of it, a full battery with no voltage at all. Each expected value here is arithmetic from a
  * stated rule (amp-hours = amps x hours, a line between two stated points), worked in the comment beside it. Where the
- * rule is a tuning choice that only the app's own comments state, the test says so. If one fails, either the code is
+ * rule is a tuning choice that only the app itself states, the test says so. If one fails, either the code is
  * wrong or the rule was changed on purpose: never copy the new output in.
  */
 import {
@@ -136,7 +136,7 @@ describe('counting amp-hours', () => {
 describe('the estimate the alerts read (the top-level fields of stepSoc)', () => {
   const NOW = 1_798_800_000;
   const quiet: SocStepInput = { volts: 12.24, amps: 0, tempC: 25, tempValid: true, dtSeconds: 60, chemistry: Flooded, capacityAh: 60 };
-  // The 10 min step, the quarter, the 0.9 and the halving per hour are tuning choices, stated only in stepSoc's comments.
+  // The 10 min step, the quarter, the doubled gain, the 0.9 and the halving per hour are tuning choices, and only stepSoc's code states them.
 
   it('a few quiet minutes do not turn the 50 % placeholder into a reading', () => {
     let s = initialSocState();
@@ -156,7 +156,7 @@ describe('the estimate the alerts read (the top-level fields of stepSoc)', () =>
   });
 
   it('fully rested, its age and its drift start again at 0, at 0.9 confidence or more', () => {
-    // Its charge moves only part of the way to the reading. That does not fit the code's "hard re-anchor" (OPEN_WORK.md E60), so it is not pinned here.
+    // Starting this far from the reading, its charge moves only part of the way. That does not fit the code's "hard re-anchor" (OPEN_WORK.md E60), so it is not pinned here.
     const a = stepSoc({ ...initialSocState(0.9, 0.3), restedSeconds: 4 * HOUR, secondsSinceAnchor: 5000, driftAh: 7 }, quiet);
     expect([a.confidence, a.secondsSinceAnchor, a.driftAh]).toEqual([0.9, 0, 0]);
   });

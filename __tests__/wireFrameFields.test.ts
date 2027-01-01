@@ -143,8 +143,8 @@ describe('WifiLink (packWifiLink, 84 bytes)', () => {
     expect(Object.fromEntries(FLAGS.map((n) => [n, l[n]]))).toEqual(Object.fromEntries(FLAGS.map((n) => [n, n === name])));
   });
 
-  it('a signal strength stands by itself: shown before any request was made, and none when the byte is 0', () => {
-    // Byte 5 is the signal, 0 = not reported; bytes 6-7 are the last HTTP status, 0 = no request yet.
+  it('a signal strength stands by itself: shown when no request has been answered, and none when the byte is 0', () => {
+    // Byte 5 is the signal, 0 = not reported; bytes 6-7 are the HTTP status of the last attempt, 0 = no answer came, or no attempt yet.
     expect(decodeWifiLink(board(84, [[0, 'u8', 1], [5, 'i8', -61]]))).toMatchObject({ rssi: -61, lastHttp: null });
     expect(decodeWifiLink(board(84, [[0, 'u8', 1], [6, 'u16', 200]]))).toMatchObject({ rssi: null, lastHttp: 200 });
   });

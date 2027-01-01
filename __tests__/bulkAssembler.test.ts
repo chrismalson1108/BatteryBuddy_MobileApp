@@ -138,7 +138,7 @@ describe('the device refusing a transfer', () => {
 
   it('each code says what the caller may do: 1 and 3 never, 2 later, 4 once, and a code this app predates later', () => {
     // The firmware's Opcodes.h: 1 no such record, 2 no buffer free, 3 corrupt record, 4 the log moved. 9 is no code of its
-    // own; that the app tries again later is the app's rule.
+    // own. That the app may try again later after 2 and 9 is the app's rule.
     expect([1, 2, 3, 4, 9].map((c) => new BulkRefusedError(c, 'x').retry)).toEqual(['never', 'later', 'never', 'once', 'later']);
   });
 
