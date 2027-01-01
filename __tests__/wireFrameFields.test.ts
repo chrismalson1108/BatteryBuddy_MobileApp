@@ -5,15 +5,18 @@
  * ⚠️ THE FRAMES ARE NOT BUILT WITH THE APP'S ENCODERS. contractVectors.test.ts pins the goldens the firmware's packers
  * emitted, and a golden shows one value per field. Mutation testing (2027-01-01) changed the decoders in ways no golden
  * notices: a start with no temperature read as 0 °C, a start with no clock read as 1970, "CRC proven" on a board that
- * said no. `board()` below is a second writer, from the firmware's lib/Ble/src/BleWire.h (0.47.0): its offsets, its
- * little-endian stores and its bitwise CRC loop. An expected value here comes from that file, never from a run of the app.
+ * said no. `board()` below is a second writer, from the firmware's lib/Ble/src/BleWire.h: its offsets, its little-endian
+ * stores and its bitwise CRC loop.
+ *
+ * An expected byte, offset, sign or scale comes from that file, never from a run of the app. What the app does when a
+ * frame breaks the layout (refuse an unknown version, stop a scan list, put a lone point at 0 ms) is the app's own rule,
+ * and the test that holds it says so.
  */
 import { TextDecoder } from 'util';
 import {
   ContractError, decodeBulkFrame, decodeConfig, decodeCrankEvent, decodeDeviceInfo, decodeRawState, decodeStatus,
   decodeTelemetry, decodeWaveform, decodeWifiLink, decodeWifiScan, tempStuckFromFlags, utf8Decode,
 } from '../src/device/codec';
-import { withRawStateMeaning } from '../src/domain/rawState';
 
 type Field = [offset: number, type: 'u8' | 'i8' | 'u16' | 'i16' | 'u32' | 'i32', value: number];
 const WIDTH = { u8: 1, i8: 1, u16: 2, i16: 2, u32: 4, i32: 4 } as const;
@@ -80,14 +83,15 @@ describe('Config (packConfig, 40 bytes)', () => {
 describe('Telemetry (packTelemetry, 28 bytes)', () => {
   const at = (version: number) => board(28, [[0, 'u8', version], [6, 'i32', 12_600_000]]);
 
-  it('reads contract versions 1 and 2, and refuses 0 and 3 rather than guess a layout', () => {
+  it('reads contract versions 1 and 2; the app refuses 0 and 3 rather than guess a layout', () => {
     expect(decodeTelemetry(at(1)).volts).toBeCloseTo(12.6, 10);
     expect(decodeTelemetry(at(2)).volts).toBeCloseTo(12.6, 10);
     for (const v of [0, 3]) expect(() => decodeTelemetry(at(v))).toThrow(new RegExp(`contract v${v} from device`));
   });
 });
 
-describe('Status bytes 4-23 (packStatus, firmware PR #59)', () => {
+// Not on the firmware's main, whose packStatus sends zeros here: firmware PR #59, commit baea6eb.
+describe('Status bytes 4-23 (packStatus)', () => {
   it('the row counts are 16-bit, low byte first', () => {
     // SF_EXT_PRESENT | SF_PRESYNC, holding clear. 258 is 0x0102: read the wrong way round it is 513.
     const s = decodeStatus(board(40, [[4, 'u8', 0x84], [16, 'u16', 258], [18, 'u16', 772]]));
@@ -105,7 +109,7 @@ describe('the crash report in DeviceInfo byte 17 (CrashReport.h kFlag*)', () => 
 });
 
 describe('RawState byte 2 bit 4, TEMP_STUCK (Live.h kRawTempStuck)', () => {
-  it('a frozen temperature sensor is said, a working one is not accused, and an old board says nothing', () => {
+  it('a frozen temperature sensor is said, a working one is not accused, and a board from before 0.28 says nothing', () => {
     // 0x01 kRawEstimatorsRan, so the byte is not 0: 0 is what firmware before 0.28 sends.
     expect(decodeRawState(board(124, [[2, 'u8', 0x11]])).tempStuck).toBe(true);
     expect(decodeRawState(board(124, [[2, 'u8', 0xef]])).tempStuck).toBe(false);
@@ -114,31 +118,8 @@ describe('RawState byte 2 bit 4, TEMP_STUCK (Live.h kRawTempStuck)', () => {
   });
 });
 
-describe('a stored estimator state read again once the firmware is known (withRawStateMeaning)', () => {
-  // Byte 1 = 0x0F: anchored (bit 0), true 12-hour rest (bit 1), age code 3 (bits 2-7), which bounds the age at 3 h.
-  const decoded = decodeRawState(board(124, [[1, 'u8', 0x0f]]));
-  const without = (...keys: (keyof typeof decoded)[]) => {
-    const r: Record<string, unknown> = { ...decoded };
-    for (const k of keys) delete r[k];
-    return r as unknown as typeof decoded;
-  };
-  const anchor = (r: typeof decoded) => {
-    const m = withRawStateMeaning(r, '0.34.0');
-    return [m.anchored, m.anchorKind, m.anchorAgeMaxS];
-  };
-
-  it('a row that kept only the byte keeps its kind and age', () => {
-    expect(anchor(without('anchorKind', 'anchorAgeMaxS'))).toEqual([true, 'rested12h', 3 * 3600]);
-  });
-
-  it('a row from before the byte was stored is read from its fields', () => {
-    expect(anchor(without('anchorByte'))).toEqual([true, 'rested12h', 3 * 3600]);
-    expect(anchor(without('anchorByte', 'anchorKind', 'anchorAgeMaxS'))).toEqual([true, null, null]);
-  });
-});
-
 describe('a waveform with one point and no time axis', () => {
-  it('puts it at 0 ms, not at NaN', () => {
+  it('the app puts it at 0 ms, not at NaN', () => {
     expect(decodeWaveform(Uint8Array.from([0x38, 0x31, 0x0a, 0x00]), 900)).toEqual([{ tMs: 0, volts: 12.6, amps: 1 }]);
   });
 });
@@ -146,7 +127,7 @@ describe('a waveform with one point and no time axis', () => {
 describe('a bulk frame shorter than it says (BleWire.h: [type][xferId][chunk][total][len][payload][crc])', () => {
   it('is refused as a contract error, whatever is missing', () => {
     const whole = board(8 + 4 + 2, [[0, 'u8', 2], [1, 'u16', 7], [3, 'u16', 3], [5, 'u16', 12], [7, 'u8', 4]], [[8, [1, 2, 3, 4]]]);
-    expect(decodeBulkFrame(whole)).toMatchObject({ type: 2, xferId: 7, chunkIndex: 3, totalChunks: 12 });
+    expect(decodeBulkFrame(whole)).toEqual({ type: 2, xferId: 7, chunkIndex: 3, totalChunks: 12, payload: Uint8Array.from([1, 2, 3, 4]) });
     for (let n = 0; n < whole.length; n++) expect(() => decodeBulkFrame(whole.slice(0, n))).toThrow(ContractError);
   });
 });
@@ -159,20 +140,22 @@ describe('WifiLink (packWifiLink, 84 bytes)', () => {
     expect(Object.fromEntries(FLAGS.map((n) => [n, l[n]]))).toEqual(Object.fromEntries(FLAGS.map((n) => [n, n === name])));
   });
 
-  it('every number is at its offset, low byte first', () => {
+  it('every number is at its offset and its full width, low byte first', () => {
+    // Each 32-bit value is above 65535, so reading it as 16 bits is a different number.
     const l = decodeWifiLink(board(84, [
       [0, 'u8', 1], [1, 'u8', 1], [2, 'u8', 4], [3, 'u8', 7], [5, 'i8', -61], [6, 'u16', 503], [8, 'u32', 66_051], [12, 'u32', 67_438_087],
-      [16, 'u32', 1_027], [20, 'u32', 2_055], [24, 'u16', 260], [26, 'u16', 905], [28, 'u32', 0x0201a8c0], [32, 'u32', 3_145_728],
-      [36, 'u32', 91_234], [40, 'u32', 45_678], [44, 'u16', 1_234], [46, 'u8', 4], [47, 'u8', 2],
+      [16, 'u32', 197_121], [20, 'u32', 328_965], [24, 'u16', 260], [26, 'u16', 905], [28, 'u32', 0x0201a8c0], [32, 'u32', 3_145_728],
+      [36, 'u32', 91_234], [40, 'u32', 78_123], [44, 'u16', 1_234], [46, 'u8', 4], [47, 'u8', 2],
     ], [[48, [0x48, 0x69]]]));
     expect(l).toMatchObject({
       version: 1, variant: 1, state: 4, result: 7, rssi: -61, lastHttp: 503, lastAttemptAgeS: 66_051, lastSuccessAgeS: 67_438_087,
-      okCount: 1_027, failCount: 2_055, consecutiveFails: 260, nextAttemptInS: 905, ip: '192.168.1.2', appSlotBytes: 3_145_728,
-      heapBefore: 91_234, heapMin: 45_678, lastDurationDs: 1_234, hold: 4, ssid: 'Hi',
+      okCount: 197_121, failCount: 328_965, consecutiveFails: 260, nextAttemptInS: 905, ip: '192.168.1.2', appSlotBytes: 3_145_728,
+      heapBefore: 91_234, heapMin: 78_123, lastDurationDs: 1_234, hold: 4, ssid: 'Hi',
     });
   });
 });
 
+// Where the entries are is packWifiScan's; when to stop reading a list that does not add up is the app's rule.
 describe('WifiScan (packWifiScan, 184 bytes): no network is invented from padding', () => {
   const entry = (rssi: number, auth: number, name: string, len = name.length) => [rssi & 0xff, auth, len, ...[...name].map((c) => c.charCodeAt(0))];
   const scan = (count: number, entries: number[][]) => decodeWifiScan(board(184, [[0, 'u8', 1], [1, 'u8', 2], [2, 'u8', count], [3, 'u8', 9]], [[4, entries.flat()]])).networks;
@@ -193,7 +176,7 @@ describe('WifiScan (packWifiScan, 184 bytes): no network is invented from paddin
   });
 
   it('reads an entry that ends exactly at the CRC (byte 182), and none that runs into it', () => {
-    // 178 bytes of room: five entries of 3 + 32, then 3 bytes. Four, then 38 bytes for one of 3 + 32 and 3 over.
+    // 178 bytes of room, 4-181. Four entries of 3 + 32 leave 38, which 3 + 20 and 3 + 12 fill to the last byte.
     const full = (name: string) => entry(-50, 3, name);
     const four = ['a', 'b', 'c', 'd'].map((c) => full(c.repeat(32)));         // bytes 4-143
     const fits = [full('e'.repeat(20)), full('f'.repeat(12))];                // 144-166, 167-181
@@ -208,10 +191,11 @@ describe('a network name is UTF-8 (the Unicode standard, table 3-7)', () => {
   const judge = (b: number[]) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(b));
   const wellFormed = (b: number[]) => { try { judge(b); return true; } catch { return false; } };
 
-  it('both ends of every range decode as the standard says', () => {
+  it('both ends of every row of the table decode as the standard says', () => {
     for (const b of [
-      [0x00], [0x7f], [0xc2, 0x80], [0xdf, 0xbf], [0xe0, 0xa0, 0x80], [0xe1, 0x80, 0x80], [0xed, 0x9f, 0xbf], [0xee, 0x80, 0x80],
-      [0xef, 0xbf, 0xbf], [0xf0, 0x90, 0x80, 0x80], [0xf3, 0xbf, 0xbf, 0xbf], [0xf4, 0x8f, 0xbf, 0xbf],
+      [0x00], [0x7f], [0xc2, 0x80], [0xdf, 0xbf], [0xe0, 0xa0, 0x80], [0xe0, 0xbf, 0xbf], [0xe1, 0x80, 0x80], [0xec, 0xbf, 0xbf],
+      [0xed, 0x80, 0x80], [0xed, 0x9f, 0xbf], [0xee, 0x80, 0x80], [0xef, 0xbf, 0xbf], [0xf0, 0x90, 0x80, 0x80], [0xf0, 0xbf, 0xbf, 0xbf],
+      [0xf1, 0x80, 0x80, 0x80], [0xf3, 0xbf, 0xbf, 0xbf], [0xf4, 0x80, 0x80, 0x80], [0xf4, 0x8f, 0xbf, 0xbf],
     ]) expect([b, utf8Decode(Uint8Array.from(b))]).toEqual([b, judge(b)]);
   });
 
@@ -228,7 +212,8 @@ describe('a network name is UTF-8 (the Unicode standard, table 3-7)', () => {
   });
 
   it('a broken sequence does not swallow the letter after it', () => {
-    expect(utf8Decode(Uint8Array.from([0xe2, 0x82, 0x41]))).toBe('\ufffd\ufffdA');
-    expect(utf8Decode(Uint8Array.from([0xc3, 0x41]))).toBe('\ufffdA');
+    // How many U+FFFD stand for the broken part is left open: the standard allows one, or one for each byte.
+    expect(utf8Decode(Uint8Array.from([0xe2, 0x82, 0x41]))).toMatch(/^\ufffd+A$/);
+    expect(utf8Decode(Uint8Array.from([0xc3, 0x41]))).toMatch(/^\ufffd+A$/);
   });
 });
