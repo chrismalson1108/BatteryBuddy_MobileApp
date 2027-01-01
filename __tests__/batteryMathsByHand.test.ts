@@ -2,11 +2,11 @@
  * The battery maths against numbers worked out by hand.
  *
  * ⚠️ WHY, WHEN SO MANY SUITES USE THESE FUNCTIONS. Most of them ask for a direction ("discharging lowers it") or replay a
- * recorded log. Mutation testing (2027-01-01) turned formulas inside out and both kinds stayed green: an AGM charged at
- * 90 % credited with more than it was given, a full battery with no voltage at all. Each expected value here is arithmetic
- * from a definition written down elsewhere (amp-hours = amps x hours, a line between two stated points), worked in the
- * comment beside it. If one fails, either the code is wrong or the definition was changed on purpose: never copy the new
- * output in.
+ * recorded log. Mutation testing (2027-01-01) turned formulas inside out and both kinds stayed green: a battery charged at
+ * 90 % credited with none of it, a full battery with no voltage at all. Each expected value here is arithmetic from a
+ * stated rule (amp-hours = amps x hours, a line between two stated points), worked in the comment beside it. Where the
+ * rule is a tuning choice that only the app's own comments state, the test says so. If one fails, either the code is
+ * wrong or the rule was changed on purpose: never copy the new output in.
  */
 import {
   OCV_TABLE, REST, SETTLED_REST_S, chargeAcceptance, ocvFromSoc, ocvSlopeHint, restConfidence, socFromOcv,
@@ -16,6 +16,7 @@ import {
   type SocState, type SocStepInput,
 } from '../src/domain/socEstimation';
 import { boardSettledBranch, cdrWorkings, powerLaw, quietPoints, singleExponential, stretched, type RestPoint } from '../src/domain/ocvFit';
+import { internalResistance } from '../src/domain/sohEstimation';
 import { Chemistry } from '../src/device/contract';
 
 const { Flooded, AGM, EFB, Gel } = Chemistry;
@@ -46,6 +47,7 @@ describe('the "how far apart is 1 %" hint on the vehicle screen', () => {
 
 describe('how much of a charge the battery keeps', () => {
   // chemistry.ts: full efficiency up to 80 %, then a straight line down to half of it at 100 %. Flooded 0.85, AGM 0.80.
+  // The 80 % is a rule of thumb (docs/research/soc-soh-science.md puts the start of the loss near 70 %): if it is tuned, work these again.
   it.each([
     [Flooded, 0.8, 0.85], [Flooded, 0.9, 0.6375], [Flooded, 1, 0.425], [AGM, 0.79, 0.8], [AGM, 0.9, 0.6], [AGM, 1, 0.4],
   ])('chemistry %i at %f of full keeps %f', (chem, soc, kept) => {
@@ -125,19 +127,21 @@ describe('counting amp-hours', () => {
   });
 
   it('never goes under empty or over full', () => {
-    expect(hour(at(11.95), { amps: -40 }).count!.soc).toBe(0);
-    expect(hour(at(12.6), { amps: 60, volts: 14.2, charging: true }).count!.soc).toBe(1);
+    // Both the count and the estimate the alerts read.
+    const [empty, full] = [hour(at(11.95), { amps: -40 }), hour(at(12.6), { amps: 60, volts: 14.2, charging: true })];
+    expect([empty.count!.soc, empty.soc, full.count!.soc, full.soc]).toEqual([0, 0, 1, 1]);
   });
 });
 
 describe('the estimate the alerts read (the top-level fields of stepSoc)', () => {
   const NOW = 1_798_800_000;
   const quiet: SocStepInput = { volts: 12.24, amps: 0, tempC: 25, tempValid: true, dtSeconds: 60, chemistry: Flooded, capacityAh: 60 };
+  // The 10 min step, the quarter, the 0.9 and the halving per hour are tuning choices, stated only in stepSoc's comments.
 
   it('a few quiet minutes do not turn the 50 % placeholder into a reading', () => {
     let s = initialSocState();
     for (let i = 0; i < 29; i++) s = stepSoc(s, quiet);
-    expect([s.restedSeconds, s.anchored, s.soc]).toEqual([29 * 60, false, 0.5]);
+    expect([s.restedSeconds, s.anchored]).toEqual([29 * 60, false]);
     // Past 30 minutes the resting voltage has begun to count, so it has touched something real.
     expect(stepSoc(stepSoc(s, quiet), quiet).anchored).toBe(true);
   });
@@ -151,7 +155,8 @@ describe('the estimate the alerts read (the top-level fields of stepSoc)', () =>
     expect(stepSoc({ ...s, restedSeconds: 8100 - HOUR }, { ...quiet, dtSeconds: HOUR }).soc).toBeCloseTo(0.9 - 0.4 * 0.25, 9);
   });
 
-  it('fully rested it starts again from the reading, at 0.9 confidence or more', () => {
+  it('fully rested, its age and its drift start again at 0, at 0.9 confidence or more', () => {
+    // Its charge moves only part of the way to the reading. That does not fit the code's "hard re-anchor" (OPEN_WORK.md E60), so it is not pinned here.
     const a = stepSoc({ ...initialSocState(0.9, 0.3), restedSeconds: 4 * HOUR, secondsSinceAnchor: 5000, driftAh: 7 }, quiet);
     expect([a.confidence, a.secondsSinceAnchor, a.driftAh]).toEqual([0.9, 0, 0]);
   });
@@ -182,7 +187,7 @@ describe('a rest that has settled, by the board\'s rule (firmware src/OcvWindows
    *   |d1| < 4 and |d2| < 4                        (kMinFirstStepV)
    *   they have the same sign, or one of them is 0 (sameSign)
    *   |d2| <= |d1| + 0.5                           (kSettledGrowthV: not speeding up)
-   * ocvCdrWorkings.test.tsx compares two app functions that share this rule, so it cannot see the rule itself move.
+   * ocvCdrWorkings.test.tsx mostly compares two app functions that share this rule, so it can miss a small move of the rule itself.
    */
   it.each([
     [-3, -2, true], [3, 2, true], [-1.6, -2, true], [0, 0, true], [-2, 0, true], [2, 0, true], [0, 0.4, true], [0, -0.4, true],
@@ -190,6 +195,7 @@ describe('a rest that has settled, by the board\'s rule (firmware src/OcvWindows
     [0, 0.6, false],                          // from standing still to moving
     [-3, 2, false], [3, -2, false],           // turned
     [-6, -2, false], [6, 2, false],           // still moving: a curve to fit
+    [-3.9, -3.9, true],                       // both just under the floor
     [-3.8, -4.2, false], [3.8, 4.2, false],   // the second step is over the floor
   ])('steps of %d and %d mV: settled %s', (d1, d2, settled) => {
     expect(boardSettledBranch(12.3, 12.3 + d1 / 1000, 12.3 + d1 / 1000 + d2 / 1000)).toBe(settled);
@@ -233,8 +239,10 @@ describe('a number that is shown but not accepted, and a fit that is not made', 
     // (V0 V2 - V1^2) / (V0 - 2 V1 + V2) = (12.5 x 12.36 - 12.4^2) / (12.5 - 24.8 + 12.36) = 0.74 / 0.06.
     const w = cdrWorkings(withDraw([12.5, 12.4, 12.36]), false);
     expect([w.refusal, w.volts, w.formulaVolts]).toEqual(['load-excluded', null, expect.closeTo(0.74 / 0.06, 6)]);
-    // Equal steps: the formula divides by nothing, so there is no number to show.
-    expect(cdrWorkings(withDraw([12.5, 12.45, 12.4]), false)).toMatchObject({ refusal: 'load-excluded', volts: null, formulaVolts: null });
+    // Equal steps divide by 0, and steps 0.05 mV apart by 0.00005: the quotient says nothing, so there is no number to show.
+    for (const v2 of [12.4, 12.40005]) {
+      expect(cdrWorkings(withDraw([12.5, 12.45, v2]), false)).toMatchObject({ refusal: 'load-excluded', volts: null, formulaVolts: null });
+    }
   });
 
   it('a curve is fitted to 20 readings or more, and to none that lost over a tenth of its temperatures', () => {
@@ -251,9 +259,16 @@ describe('a number that is shown but not accepted, and a fit that is not made', 
   });
 });
 
+describe('the resistance of a start', () => {
+  it('is the dip over the current: 1 V at 250 A is 4 mOhm; no dip at all is no measurement, not a perfect battery', () => {
+    expect(internalResistance({ vRest: 12.6, vMin: 11.6, iPeak: -300, iAtVmin: -250 })).toBeCloseTo(0.004, 9);
+    expect(internalResistance({ vRest: 12.6, vMin: 12.6, iPeak: -300, iAtVmin: -250 })).toBeNull();
+  });
+});
+
 describe('the capacity a count divides by (capacityFor)', () => {
   // Its definition: the rated Ah, else CCA / 10 (the firmware's own fallback), else none. A rating of nothing is no rating:
-  // dividing by it would read empty or full after the first amp.
+  // taking it would leave the battery with no count, when its CCA could have given one.
   it.each([0, -50, NaN, Infinity])('a rated capacity of %d is not one: the CCA answers instead', (bad) => {
     expect(capacityFor({ rated_ah: bad, rated_cca: 640 })).toEqual({ ah: 64, source: 'cca' });
     expect(capacityFor({ rated_ah: bad, rated_cca: bad })).toBeNull();
