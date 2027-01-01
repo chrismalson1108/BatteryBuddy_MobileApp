@@ -11,7 +11,10 @@
 import {
   OCV_TABLE, REST, SETTLED_REST_S, chargeAcceptance, ocvFromSoc, ocvSlopeHint, restConfidence, socFromOcv,
 } from '../src/domain/chemistry';
-import { seedSocFromOcv, stepSoc, type SocState, type SocStepInput } from '../src/domain/socEstimation';
+import {
+  capacityFor, emptyPhoneCount, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, seedSocFromOcv, stepSoc,
+  type SocState, type SocStepInput,
+} from '../src/domain/socEstimation';
 import { Chemistry } from '../src/device/contract';
 
 const { Flooded, AGM, EFB, Gel } = Chemistry;
@@ -82,5 +85,44 @@ describe('counting amp-hours', () => {
   it('never goes under empty or over full', () => {
     expect(hour(at(11.95), { amps: -40 }).count!.soc).toBe(0);
     expect(hour(at(12.6), { amps: 60, volts: 14.2, charging: true }).count!.soc).toBe(1);
+  });
+});
+
+describe('the capacity a count divides by (capacityFor)', () => {
+  // Its definition: the rated Ah, else CCA / 10 (the firmware's own fallback), else none. A rating of nothing is no rating:
+  // dividing by it would read empty or full after the first amp.
+  it.each([0, -50, NaN, Infinity])('a rated capacity of %d is not one: the CCA answers instead', (bad) => {
+    expect(capacityFor({ rated_ah: bad, rated_cca: 640 })).toEqual({ ah: 64, source: 'cca' });
+    expect(capacityFor({ rated_ah: bad, rated_cca: bad })).toBeNull();
+  });
+});
+
+describe('a count carried over time the phone did not see', () => {
+  const NOW = 1_798_800_000;
+  const reading = (ageS: number) => ({ epoch_s: NOW - ageS, volts: 12.24, temp_c: 25, rested_s: 12 * HOUR });
+
+  it('is older by the gap: 10 minutes since its reading, then an hour away, is 70 minutes', () => {
+    const s = freshenLoadedSocState(seedSocFromOcv(reading(600), Flooded, NOW), NOW + HOUR, NOW)!;
+    expect([s.count!.anchored, s.count!.sinceAnchorS, s.count!.gapS]).toEqual([true, 4200, 4200]);
+  });
+
+  it('the quiet clock starts again at 0, whether or not the count has a reading behind it', () => {
+    const quiet = (s: SocState): SocState => ({ ...s, count: { ...(s.count ?? emptyPhoneCount()), quietS: 5 * HOUR } });
+    for (const s of [quiet(initialSocState()), quiet(seedSocFromOcv(reading(0), Flooded, NOW)!)]) {
+      expect(freshenLoadedSocState(s, NOW + 60, NOW)!.count!.quietS).toBe(0);
+      expect(noteUnobservedTime(s, 60).count!.quietS).toBe(0);
+    }
+    // A state saved before the count existed gets an empty one.
+    expect(freshenLoadedSocState(initialSocState(), NOW + 60, NOW)!.count).toEqual(emptyPhoneCount());
+  });
+
+  it('of two counts the one with the newer reading is used, in either order', () => {
+    const [older, newer] = [seedSocFromOcv(reading(7200), Flooded, NOW), seedSocFromOcv(reading(600), Flooded, NOW)];
+    for (const c of [freshestCount(older, newer), freshestCount(newer, older)]) expect(c.anchorEpochS).toBe(NOW - 600);
+  });
+
+  it('a reading is called calibrated only when the board is known to be: unknown counts as not', () => {
+    const stamp = (voltsCalibrated?: boolean) => seedSocFromOcv(reading(0), Flooded, NOW, { voltsCalibrated })!.count!.anchorVoltsCalibrated;
+    expect([stamp(true), stamp(false), stamp(undefined)]).toEqual([true, false, false]);
   });
 });

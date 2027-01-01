@@ -23,12 +23,38 @@ const ALLOWED: Record<string, { reads: number; why: string }> = {
   'src/app/developer.tsx': { reads: 2, why: 'the Developer Mode strip, which shows the raw frame on purpose' },
 };
 
-/** Lines that read .soc or .soh from something called telemetry, or take them out of it by name. */
-function rawReads(file: string, source: string): number[] {
+/** A one-file program: enough for TypeScript to say which declaration a name refers to, and fast because it loads nothing else. */
+function parse(file: string, source: string): { sf: ts.SourceFile; checker: ts.TypeChecker } {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-  const isFrame = (e: ts.Node): boolean => {
+  const host: ts.CompilerHost = {
+    getSourceFile: (f) => (f === file ? sf : undefined), fileExists: (f) => f === file, readFile: () => undefined, writeFile: () => {},
+    getDefaultLibFileName: () => 'lib.d.ts', getCurrentDirectory: () => '', getCanonicalFileName: (f) => f, useCaseSensitiveFileNames: () => true, getNewLine: () => '\n',
+  };
+  return { sf, checker: ts.createProgram([file], { noLib: true, noResolve: true, jsx: ts.JsxEmit.Preserve, allowJs: true }, host).getTypeChecker() };
+}
+
+/**
+ * Lines that read .soc or .soh from the board's frame, or take them out of it by name. The frame is anything called
+ * `telemetry`, and any name it was given in the same file: `const t = telemetry`, `const { telemetry: s } = view` (the
+ * vehicle screen does this), `useApp((s) => s.telemetry)`. A frame handed to another component under another prop name is
+ * NOT followed; keep the name when you pass it on.
+ */
+function rawReads(file: string, source: string): number[] {
+  const { sf, checker } = parse(file, source);
+  const called = (el: ts.BindingElement) => (el.propertyName ?? el.name).getText(sf);
+  const isFrame = (e: ts.Node, seen: ts.Node[] = []): boolean => {
     while (ts.isNonNullExpression(e) || ts.isParenthesizedExpression(e) || ts.isAsExpression(e)) e = e.expression;
-    return ts.isIdentifier(e) ? e.text === 'telemetry' : ts.isPropertyAccessExpression(e) && e.name.text === 'telemetry';
+    if (ts.isPropertyAccessExpression(e)) return e.name.text === 'telemetry';
+    if (ts.isConditionalExpression(e)) return isFrame(e.whenTrue, seen) || isFrame(e.whenFalse, seen);
+    if (ts.isBinaryExpression(e)) return isFrame(e.left, seen) || isFrame(e.right, seen);
+    // A selector: the hook returns what its function returns.
+    if (ts.isCallExpression(e)) return e.arguments.some((a) => ts.isArrowFunction(a) && !ts.isBlock(a.body) && isFrame(a.body, seen));
+    if (!ts.isIdentifier(e)) return false;
+    if (e.text === 'telemetry') return true;
+    const d = checker.getSymbolAtLocation(e)?.valueDeclaration;
+    if (!d || seen.includes(d)) return false;
+    if (ts.isBindingElement(d)) return called(d) === 'telemetry';
+    return ts.isVariableDeclaration(d) && !!d.initializer && isFrame(d.initializer, [...seen, d]);
   };
   const isFigure = (name: string) => name === 'soc' || name === 'soh';
   const lines: number[] = [];
@@ -36,8 +62,9 @@ function rawReads(file: string, source: string): number[] {
     const at = () => lines.push(sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1);
     if (ts.isPropertyAccessExpression(n) && isFigure(n.name.text) && isFrame(n.expression)) at();
     if (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression) && isFigure(n.argumentExpression.text) && isFrame(n.expression)) at();
-    if (ts.isVariableDeclaration(n) && ts.isObjectBindingPattern(n.name) && n.initializer && isFrame(n.initializer)) {
-      for (const el of n.name.elements) if (isFigure((el.propertyName ?? el.name).getText(sf))) at();
+    if (ts.isBindingElement(n) && isFigure(called(n))) {
+      const from = n.parent.parent;
+      if (ts.isBindingElement(from) ? called(from) === 'telemetry' : ts.isVariableDeclaration(from) && !!from.initializer && isFrame(from.initializer)) at();
     }
     ts.forEachChild(n, visit);
   };
@@ -79,12 +106,19 @@ describe('the board\'s raw charge and health reach a screen only where the list 
   it.each([
     ['telemetry.soc'], ['telemetry?.soh'], ['telemetry!.soc'], ['useApp.getState().telemetry?.soc'], ["telemetry['soh']"],
     ['const { soc } = telemetry'], ['const { soh: health } = s.telemetry!'],
+    // The frame under another name.
+    ['const { telemetry: s } = view; s.soc'], ['const t = telemetry; t?.soh'], ['const f = useApp((s) => s.telemetry); f?.soc'],
+    ['const t = isLive ? telemetry : null; const u = t; u?.soc'], ['function Card({ telemetry: s }) { return s.soc; }'],
+    ['const { telemetry: { soc } } = view'],
   ])('finds %s', (source) => {
     expect(rawReads('planted.tsx', `\n${source}`)).toEqual([2]);
     expect(problems({ 'src/app/new.tsx': [2] }, {})[0]).toMatch(/^src\/app\/new\.tsx reads the board's raw soc or soh 1 times \(lines 2\), and 0 are allowed\./);
   });
 
-  it.each([['telemetry.volts'], ['socState.soc'], ['summary.soh'], ['// telemetry.soc'], ['const { volts } = telemetry']])('leaves %s alone', (source) => {
+  it.each([['telemetry.volts'], ['socState.soc'], ['summary.soh'], ['// telemetry.soc'], ['const { volts } = telemetry'],
+    // The same short name for two things: only the frame's is a raw read.
+    ['const { telemetry: s } = view; s.volts; rows.map((s) => s.soc)'], ['const a = b, b = a; a.soc'],
+  ])('leaves %s alone', (source) => {
     expect(rawReads('planted.tsx', source)).toEqual([]);
   });
 

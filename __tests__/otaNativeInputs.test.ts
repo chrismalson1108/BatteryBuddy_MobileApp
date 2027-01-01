@@ -42,6 +42,17 @@ function hasNativeCode(dir: string): boolean {
   });
 }
 
+/** Packages whose installed version is not the one package-lock.json names. Pure, for the case below. */
+function notInstalledAsLocked(locked: Record<string, string>, installed: Record<string, string>): string[] {
+  return Object.keys(locked).sort().filter((k) => locked[k] !== installed[k])
+    .map((k) => `${k} is ${installed[k] ?? 'missing'} in node_modules and ${locked[k]} in package-lock.json. Run npm ci first: the real `
+      + 'fingerprint is measured on node_modules, so a lock written now would vouch for a version nobody measured.');
+}
+
+function installedVersions(names: string[]): Record<string, string> {
+  return Object.fromEntries(names.map((k) => [k, JSON.parse(read(`node_modules/${k}/package.json`).toString()).version as string]));
+}
+
 function currentInputs(): Inputs {
   const files: Record<string, string> = {};
   const app = JSON.parse(read('app.json').toString()).expo;
@@ -88,6 +99,9 @@ function runtimeProblem(lock: Pick<Lock, 'fingerprint' | 'pendingNativeBuild'>, 
 describe('the inputs of the OTA runtime do not move unnoticed', () => {
   if (WRITE) {
     it('writes the lock from the real fingerprint', () => {
+      const now = currentInputs();
+      const stale = notInstalledAsLocked(now.packages, installedVersions(Object.keys(now.packages)));
+      if (stale.length) throw new Error(stale.join('\n'));
       const raw = execFileSync('npx', ['expo-updates', 'fingerprint:generate', '--platform', 'ios'],
         { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
       const fingerprint = JSON.parse(raw).hash as string;
@@ -96,7 +110,7 @@ describe('the inputs of the OTA runtime do not move unnoticed', () => {
         throw new Error(`The fingerprint is now ${fingerprint}, and the build on the phones is ${expectedRuntime()}: an OTA from this `
           + 'tree reaches nobody. Undo the edit, or set NATIVE_BUILD_REASON="why it waits for the next native build" and run this again.');
       }
-      const lock: Lock = { fingerprint, pendingNativeBuild: fingerprint === expectedRuntime() ? null : reason, ...currentInputs() };
+      const lock: Lock = { fingerprint, pendingNativeBuild: fingerprint === expectedRuntime() ? null : reason, ...now };
       fs.writeFileSync(LOCK, `${JSON.stringify(lock, null, 2)}\n`);
     }, 120_000);
     return;
@@ -106,6 +120,11 @@ describe('the inputs of the OTA runtime do not move unnoticed', () => {
 
   it('no fingerprint input this repo owns, and no native package, differs from the lock', () => {
     expect(changedInputs(lock, currentInputs())).toEqual([]);
+  });
+
+  it('node_modules holds the native packages package-lock.json names', () => {
+    const { packages } = currentInputs();
+    expect(notInstalledAsLocked(packages, installedVersions(Object.keys(packages)))).toEqual([]);
   });
 
   it('the lock belongs to the build on the phones, or says which change waits for the next one', () => {
@@ -140,6 +159,11 @@ describe('the inputs of the OTA runtime do not move unnoticed', () => {
       const found = changedInputs(base, now);
       expect(found).toHaveLength(1);
       expect(found[0]).toMatch(message);
+    });
+
+    it('a package-lock.json that was pulled without npm ci is not measured', () => {
+      expect(notInstalledAsLocked({ 'expo-camera': '57.0.5', 'expo-gl': '1' }, { 'expo-camera': '57.0.4', 'expo-gl': '1' }))
+        .toEqual([expect.stringMatching(/^expo-camera is 57\.0\.4 in node_modules and 57\.0\.5 in package-lock\.json\. Run npm ci first/)]);
     });
 
     it('a lock ahead of the installed build needs a reason', () => {
