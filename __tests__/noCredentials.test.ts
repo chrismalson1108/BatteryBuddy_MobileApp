@@ -23,7 +23,8 @@ const NAMES: [RegExp, string][] = [
 ];
 const SHAPES: [RegExp, string][] = [
   [/-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----/, 'a private key'],
-  [/\bsbp_[a-f0-9]{40}\b/, 'a Supabase access token'],
+  // The three forms the Supabase CLI accepts.
+  [/\bsbp_(?:oauth_|v0_)?[a-f0-9]{40}\b/, 'a Supabase access token'],
   [/\bsb_secret_[A-Za-z0-9_-]{20,}/, 'a Supabase secret key'],
   [/\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})/, 'a GitHub token'],
   [/\bAKIA[0-9A-Z]{16}\b/, 'an AWS access key'],
@@ -72,6 +73,8 @@ describe('no credential is tracked in git', () => {
     ['a.ts', ['-----BEGIN', 'PRIVATE KEY-----'].join(' '), 'a private key'],
     ['a.ts', ['-----BEGIN', 'EC', 'PRIVATE KEY-----'].join(' '), 'a private key'],
     ['a.sh', `TOKEN=${'sb'}p_${'0a'.repeat(20)}`, 'a Supabase access token'],
+    ['a.sh', `TOKEN=${'sb'}p_v0_${'0a'.repeat(20)}`, 'a Supabase access token'],
+    ['a.sh', `TOKEN=${'sb'}p_oauth_${'0a'.repeat(20)}`, 'a Supabase access token'],
     ['a.ts', `'${'sb'}_secret_${'x1'.repeat(12)}'`, 'a Supabase secret key'],
     ['a.ts', `${'gh'}p_${'aB3'.repeat(12)}`, 'a GitHub token'],
     ['a.ts', `const k = '${jwt('service_role')}'`, 'a Supabase service-role key'],
