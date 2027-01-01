@@ -15,6 +15,7 @@ import {
   capacityFor, emptyPhoneCount, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, seedSocFromOcv, stepSoc,
   type SocState, type SocStepInput,
 } from '../src/domain/socEstimation';
+import { boardSettledBranch, cdrWorkings, quietPoints, type RestPoint } from '../src/domain/ocvFit';
 import { Chemistry } from '../src/device/contract';
 
 const { Flooded, AGM, EFB, Gel } = Chemistry;
@@ -52,6 +53,10 @@ describe('how much of a charge the battery keeps', () => {
   });
 });
 
+it('a chemistry the app has no figures for is an error, not a charge of NaN', () => {
+  expect(() => chargeAcceptance(0.5, 9 as Chemistry)).toThrow(RangeError);
+});
+
 describe('how far a rest is trusted', () => {
   it('not at all under 30 min, half way at 2 h 15 min, fully from 4 h', () => {
     expect([SETTLED_REST_S, REST.goodSeconds]).toEqual([4 * HOUR, 4 * HOUR]);
@@ -82,9 +87,139 @@ describe('counting amp-hours', () => {
     expect([s.count!.chargeAh, s.count!.dischargeAh]).toEqual([expect.closeTo(10, 6), 0]);
   });
 
+  it('records the temperatures it was counted at, because its error band is sized from them', () => {
+    let s = at(12.24);
+    // All below zero, and the last is neither the coldest nor the warmest. -3.4 and -3.9 share the degree from -4 to -3.
+    for (const tempC of [-3.9, -3.4, -8.1, -5]) s = stepSoc(s, { ...frame, tempC, amps: -1 });
+    s = stepSoc(s, { ...frame, tempC: 60, tempValid: false, amps: -1 });
+    expect(s.count).toMatchObject({ tempBins: { '-4': 120, '-9': 60, '-5': 60 }, validS: 240, invalidS: 60, tMinC: -8.1, tMaxC: -3.4, countedS: 300 });
+  });
+
+  it('counts nothing without a reading behind it, without a rating, or over a time that is not one', () => {
+    const empty = stepSoc(initialSocState(), { ...frame, amps: -10 }).count!;
+    expect([empty.anchored, empty.countedS, empty.dischargeAh]).toEqual([false, 0, 0]);
+    for (const counterCapacityAh of [null, 0, NaN]) {
+      expect(stepSoc(at(12.24), { ...frame, amps: -10, counterCapacityAh }).count!.anchored).toBe(false);
+    }
+    for (const dtSeconds of [-60, NaN]) expect(stepSoc(at(12.24), { ...frame, amps: -10, dtSeconds }).count!.soc).toBe(0.5);
+  });
+
+  it('a frame whose battery could not be looked up is time nobody watched, not a count', () => {
+    const c = stepSoc(hour(at(12.24), { amps: -10 }), { ...frame, amps: -10, countSkip: true }).count!;
+    expect([c.soc, c.quietS, c.gapS, c.sinceAnchorS, c.countedS]).toEqual([expect.closeTo(1 / 3, 6), 0, 60, HOUR + 60, HOUR]);
+    expect(stepSoc(initialSocState(), { ...frame, countSkip: true }).count).toEqual(emptyPhoneCount());
+  });
+
+  it('12 hours of quiet the phone watched is a new reading, stamped with what is known about it', () => {
+    const rest = (x: Partial<SocStepInput>) => {
+      let s = hour(at(12.24), { amps: -10 });
+      for (let i = 0; i < 12; i++) s = stepSoc(s, { ...frame, volts: 12.45, dtSeconds: HOUR, ...x });
+      return s.count!;
+    };
+    // 12.45 V is the table's 75 %, and everything counted since the old reading starts again.
+    expect(rest({ nowS: NOW, voltsCalibrated: true })).toMatchObject({
+      soc: expect.closeTo(0.75, 6), anchorKind: 'rested12h', anchorEpochS: NOW, anchorVoltsCalibrated: true, dischargeAh: 0, sinceAnchorS: 0,
+    });
+    expect(rest({})).toMatchObject({ anchorKind: 'rested12h', anchorEpochS: null, anchorVoltsCalibrated: false });
+    expect(rest({ nowS: NaN, voltsCalibrated: false })).toMatchObject({ anchorEpochS: null, anchorVoltsCalibrated: false });
+  });
+
   it('never goes under empty or over full', () => {
     expect(hour(at(11.95), { amps: -40 }).count!.soc).toBe(0);
     expect(hour(at(12.6), { amps: 60, volts: 14.2, charging: true }).count!.soc).toBe(1);
+  });
+});
+
+describe('the estimate the alerts read (the top-level fields of stepSoc)', () => {
+  const NOW = 1_798_800_000;
+  const quiet: SocStepInput = { volts: 12.24, amps: 0, tempC: 25, tempValid: true, dtSeconds: 60, chemistry: Flooded, capacityAh: 60 };
+
+  it('a few quiet minutes do not turn the 50 % placeholder into a reading', () => {
+    let s = initialSocState();
+    for (let i = 0; i < 29; i++) s = stepSoc(s, quiet);
+    expect([s.restedSeconds, s.anchored, s.soc]).toEqual([29 * 60, false, 0.5]);
+    // Past 30 minutes the resting voltage has begun to count, so it has touched something real.
+    expect(stepSoc(stepSoc(s, quiet), quiet).anchored).toBe(true);
+  });
+
+  it('half trusted, a minute moves it a twentieth of the way to the resting voltage, and never more than a quarter', () => {
+    // 2 h 15 min of rest is trusted 0.5; a minute is a tenth of the 10 min step: gain 0.5 x 0.1. 12.24 V is 50 %.
+    const s: SocState = { ...initialSocState(0.9, 0.5), restedSeconds: 8100 - 60 };
+    const a = stepSoc(s, quiet);
+    expect([a.soc, a.confidence]).toEqual([expect.closeTo(0.9 - 0.4 * 0.05, 9), expect.closeTo(0.5 + 2 * 0.5 * 0.05, 4)]);
+    expect([a.secondsSinceAnchor, a.anchored]).toEqual([60, true]);
+    expect(stepSoc({ ...s, restedSeconds: 8100 - HOUR }, { ...quiet, dtSeconds: HOUR }).soc).toBeCloseTo(0.9 - 0.4 * 0.25, 9);
+  });
+
+  it('fully rested it starts again from the reading, at 0.9 confidence or more', () => {
+    const a = stepSoc({ ...initialSocState(0.9, 0.3), restedSeconds: 4 * HOUR, secondsSinceAnchor: 5000, driftAh: 7 }, quiet);
+    expect([a.confidence, a.secondsSinceAnchor, a.driftAh]).toEqual([0.9, 0, 0]);
+  });
+
+  it('confidence falls with the hours since a reading or the amp-hours moved, whichever is further along', () => {
+    // An hour loses half of max(age / 1 day, amp-hours moved / capacity). 10 of 60 Ah against 1 of 24 h: the amp-hours.
+    const drained = stepSoc(initialSocState(0.8, 0.8), { ...quiet, amps: -10, dtSeconds: HOUR });
+    expect([drained.driftAh, drained.confidence]).toEqual([expect.closeTo(10, 9), expect.closeTo(0.8 * (1 - 0.5 * (10 / 60)), 9)]);
+    // 12 h old, 0.6 of 60 Ah moved: the age.
+    const aged = stepSoc({ ...initialSocState(0.8, 0.8), secondsSinceAnchor: 11 * HOUR }, { ...quiet, amps: -0.6, dtSeconds: HOUR });
+    expect(aged.confidence).toBeCloseTo(0.8 * (1 - 0.5 * (12 / 24)), 9);
+  });
+
+  it('"temperature unavailable since" is when the sensor stopped, not when this phone connected', () => {
+    const bad = { ...quiet, tempValid: false, nowS: NOW };
+    expect(stepSoc(initialSocState(), { ...bad, invalidSinceS: NOW - HOUR }).tempInvalidSinceS).toBe(NOW - HOUR);
+    expect(stepSoc(initialSocState(), bad).tempInvalidSinceS).toBe(NOW);
+    const s = stepSoc(initialSocState(), { ...bad, invalidSinceS: NOW - HOUR });
+    expect(stepSoc(s, { ...bad, invalidSinceS: NOW - 60 }).tempInvalidSinceS).toBe(NOW - HOUR);
+    // Not judged yet: the earlier verdict stands.
+    expect(stepSoc(s, { ...quiet, holdCorrection: true })).toMatchObject({ tempValid: false, tempInvalidSinceS: NOW - HOUR });
+  });
+});
+
+describe('a rest that has settled, by the board\'s rule (firmware src/OcvWindows.h, evaluate())', () => {
+  /*
+   * d1 and d2 are the steps between the three windows, in millivolts. The board publishes the last window as settled when
+   *   |d1| < 4 and |d2| < 4                        (kMinFirstStepV)
+   *   they have the same sign, or one of them is 0 (sameSign)
+   *   |d2| <= |d1| + 0.5                           (kSettledGrowthV: not speeding up)
+   * ocvCdrWorkings.test.tsx compares two app functions that share this rule, so it cannot see the rule itself move.
+   */
+  it.each([
+    [-3, -2, true], [3, 2, true], [-1.6, -2, true], [0, 0, true], [-2, 0, true], [2, 0, true], [0, 0.4, true], [0, -0.4, true],
+    [-1.6, -2.6, false], [1.6, 2.6, false],   // speeding up; the first is the rest of 2026-09-26
+    [0, 0.6, false],                          // from standing still to moving
+    [-3, 2, false], [3, -2, false],           // turned
+    [-6, -2, false], [6, 2, false],           // still moving: a curve to fit
+    [-3.8, -4.2, false], [3.8, 4.2, false],   // the second step is over the floor
+  ])('steps of %d and %d mV: settled %s', (d1, d2, settled) => {
+    expect(boardSettledBranch(12.3, 12.3 + d1 / 1000, 12.3 + d1 / 1000 + d2 / 1000)).toBe(settled);
+  });
+});
+
+describe('which readings of a rest may be used (quietPoints)', () => {
+  const p = (t: number, amps: number | null = 0, more: Partial<RestPoint> = {}): RestPoint => ({ t, volts: 12.4, tempC: 20, amps, ...more });
+  const kept = (rest: RestPoint[]) => quietPoints(rest).map((x) => x.t);
+
+  it('the load is left out, and so are the 30 minutes after it, and then readings count again', () => {
+    expect(kept([p(9), p(10, -2), p(11), p(39.9), p(40), p(41)])).toEqual([9, 40, 41]);
+    expect(kept([p(9), p(10, 0.49), p(10.5, null), p(11)])).toEqual([9, 10, 10.5, 11]);
+  });
+
+  it('whatever order they come in', () => {
+    expect(kept([p(41), p(11), p(10, -2), p(40), p(9)])).toEqual([9, 40, 41]);
+  });
+
+  it('the car\'s own shutdown draw starts no such wait before 5 minutes, and does from 5 minutes on', () => {
+    expect(kept([p(4.9, -3, { shutdown: true }), p(6)])).toEqual([6]);
+    expect(kept([p(5, -3, { shutdown: true }), p(6)])).toEqual([]);
+  });
+
+  it('a 25 °C window may lose a tenth of its temperatures, and has no value when it loses more', () => {
+    // Ten readings in each of 5-25, 25-45 and 45-65 min, on a falling curve.
+    const rest = (missing: number) => Array.from({ length: 30 }, (_, i) => p(6 + 2 * i, 0, { volts: [12.5, 12.4, 12.36][Math.floor(i / 10)], tempC: i < missing ? null : 25 }));
+    expect(cdrWorkings(rest(1), true).refusal).toBeNull();
+    const two = cdrWorkings(rest(2), true);
+    expect([two.refusal, two.volts, two.windows[0].volts]).toEqual(['temperature-invalid', null, null]);
   });
 });
 
