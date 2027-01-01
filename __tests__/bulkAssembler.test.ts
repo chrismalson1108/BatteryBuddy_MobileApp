@@ -84,6 +84,27 @@ describe("the verifier's scenario: the previous transfer's tail arrives first", 
   });
 });
 
+describe('a second Header after the lock', () => {
+  it('from another transfer is dropped: it cannot change how many chunks this one waits for', () => {
+    const a = new BulkAssembler('x', null);
+    a.feed(header(7, 2));
+    a.feed(chunk(7, 0, [1]));
+    // Taken as ours, this would make one chunk look like the whole record.
+    expect(a.feed(header(8, 1))).toBeNull();
+    expect([a.lockedXferId, a.expected, a.staleFrames]).toEqual([7, 2, 1]);
+    expect(a.feed(end(7, 2))?.error?.message).toMatch(/missing chunk 1 of 2/);
+  });
+
+  it('for the same transfer is harmless: the chunks already here stay', () => {
+    const a = new BulkAssembler('x', null);
+    a.feed(header(7, 2));
+    a.feed(chunk(7, 0, [1]));
+    expect(a.feed(header(7, 2))).toEqual({ progress: 0 });
+    a.feed(chunk(7, 1, [2]));
+    expect(Array.from(a.feed(end(7, 2))?.done ?? [])).toEqual([1, 2]);
+  });
+});
+
 describe('a gap is still a gap', () => {
   it('a missing chunk names the index and the total', () => {
     const a = new BulkAssembler('Downloading waveform', null);
@@ -113,6 +134,11 @@ describe('the device refusing a transfer', () => {
     a.feed(header(7, 2));
     expect(a.feed(error(9, 3))).toBeNull();
     expect((a.feed(error(7, 3))?.error as BulkRefusedError).code).toBe(3);
+  });
+
+  it('each code says what the caller may do: 1 and 3 never, 2 later, 4 once, and a code this app predates later', () => {
+    // bulkAssembler.ts, from the shared contract: 1 no such record, 2 no buffer free, 3 corrupt record, 4 the log moved.
+    expect([1, 2, 3, 4, 9].map((c) => new BulkRefusedError(c, 'x').retry)).toEqual(['never', 'later', 'never', 'once', 'later']);
   });
 
   it('each FRAME_ERROR code has the message the shared contract gives it', () => {
