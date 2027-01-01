@@ -15,7 +15,7 @@ import {
   capacityFor, emptyPhoneCount, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, seedSocFromOcv, stepSoc,
   type SocState, type SocStepInput,
 } from '../src/domain/socEstimation';
-import { boardSettledBranch, cdrWorkings, quietPoints, type RestPoint } from '../src/domain/ocvFit';
+import { boardSettledBranch, cdrWorkings, powerLaw, quietPoints, singleExponential, stretched, type RestPoint } from '../src/domain/ocvFit';
 import { Chemistry } from '../src/device/contract';
 
 const { Flooded, AGM, EFB, Gel } = Chemistry;
@@ -220,6 +220,34 @@ describe('which readings of a rest may be used (quietPoints)', () => {
     expect(cdrWorkings(rest(1), true).refusal).toBeNull();
     const two = cdrWorkings(rest(2), true);
     expect([two.refusal, two.volts, two.windows[0].volts]).toEqual(['temperature-invalid', null, null]);
+  });
+});
+
+describe('a number that is shown but not accepted, and a fit that is not made', () => {
+  /** Ten readings in each window, and a draw at 62 min: it and the reading after it are left out, 2 of the last window's 10. */
+  const withDraw = (v: [number, number, number]): RestPoint[] => Array.from({ length: 30 }, (_, i) => ({
+    t: 6 + 2 * i, volts: v[Math.floor(i / 10)], tempC: 25, amps: i === 28 ? -2 : 0,
+  }));
+
+  it('a draw inside a window refuses the value and keeps the formula on what is left', () => {
+    // (V0 V2 - V1^2) / (V0 - 2 V1 + V2) = (12.5 x 12.36 - 12.4^2) / (12.5 - 24.8 + 12.36) = 0.74 / 0.06.
+    const w = cdrWorkings(withDraw([12.5, 12.4, 12.36]), false);
+    expect([w.refusal, w.volts, w.formulaVolts]).toEqual(['load-excluded', null, expect.closeTo(0.74 / 0.06, 6)]);
+    // Equal steps: the formula divides by nothing, so there is no number to show.
+    expect(cdrWorkings(withDraw([12.5, 12.45, 12.4]), false)).toMatchObject({ refusal: 'load-excluded', volts: null, formulaVolts: null });
+  });
+
+  it('a curve is fitted to 20 readings or more, and to none that lost over a tenth of its temperatures', () => {
+    // A rest that settles to 12.4 V: 12.4 + 0.2 e^(-t/60), a reading every 3 minutes from 5 on.
+    const rest = (n: number, missing = 0): RestPoint[] => Array.from({ length: n }, (_, i) => {
+      const t = 5 + 3 * i;
+      return { t, volts: 12.4 + 0.2 * Math.exp(-t / 60), tempC: i < missing ? null : 25, amps: 0 };
+    });
+    for (const fit of [powerLaw, stretched, singleExponential]) {
+      expect([fit(rest(19)), fit(rest(20)) == null]).toEqual([null, false]);
+      expect([fit(rest(30, 3)) == null, fit(rest(30, 4))]).toEqual([false, null]);
+    }
+    expect(singleExponential(rest(20))).toEqual({ vInf: expect.closeTo(12.4, 6), a: expect.closeTo(0.2, 6), shape: 60, rmsMv: expect.closeTo(0, 6) });
   });
 });
 
