@@ -118,9 +118,12 @@ describe('RawState byte 2 bit 4, TEMP_STUCK (Live.h kRawTempStuck)', () => {
   });
 });
 
-describe('a waveform with one point and no time axis', () => {
-  it('the app puts it at 0 ms, not at NaN', () => {
-    expect(decodeWaveform(Uint8Array.from([0x38, 0x31, 0x0a, 0x00]), 900)).toEqual([{ tMs: 0, volts: 12.6, amps: 1 }]);
+describe('a waveform with no time axis of its own (u16 millivolts, i16 tenths of an amp)', () => {
+  it('the app spreads the points over the duration, first at 0 ms and last at the end, and puts a lone point at 0 ms', () => {
+    const point = [0x38, 0x31, 0x0a, 0x00];   // 0x3138 = 12600 mV, 0x000a = 1.0 A
+    expect(decodeWaveform(Uint8Array.from(point), 900)).toEqual([{ tMs: 0, volts: 12.6, amps: 1 }]);
+    expect(decodeWaveform(Uint8Array.from([...point, ...point]), 900).map((p) => p.tMs)).toEqual([0, 900]);
+    expect(decodeWaveform(Uint8Array.from([...point, ...point, ...point]), 900).map((p) => p.tMs)).toEqual([0, 450, 900]);
   });
 });
 
@@ -138,6 +141,12 @@ describe('WifiLink (packWifiLink, 84 bytes)', () => {
   it.each(FLAGS.map((n, i) => [n, 1 << i] as const))('%s is its own bit: set alone, the other five are false', (name, bit) => {
     const l = decodeWifiLink(board(84, [[0, 'u8', 1], [4, 'u8', bit]]));
     expect(Object.fromEntries(FLAGS.map((n) => [n, l[n]]))).toEqual(Object.fromEntries(FLAGS.map((n) => [n, n === name])));
+  });
+
+  it('a signal strength stands by itself: shown before any request was made, and none when the byte is 0', () => {
+    // Byte 5 is the signal, 0 = not reported; bytes 6-7 are the last HTTP status, 0 = no request yet.
+    expect(decodeWifiLink(board(84, [[0, 'u8', 1], [5, 'i8', -61]]))).toMatchObject({ rssi: -61, lastHttp: null });
+    expect(decodeWifiLink(board(84, [[0, 'u8', 1], [6, 'u16', 200]]))).toMatchObject({ rssi: null, lastHttp: 200 });
   });
 
   it('every number is at its offset and its full width, low byte first', () => {
