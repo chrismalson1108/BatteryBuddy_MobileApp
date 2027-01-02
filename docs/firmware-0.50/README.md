@@ -1,17 +1,18 @@
-# Firmware 0.48.0 to 0.50.0: what this branch adds to the app, and what is left
+# Firmware 0.48.0 to 0.50.0: what the app has for it, and what is left
 
-Branch `feat/monitor-0.50`. Asked for by Luke on 2026-12-28 (OPEN_WORK.md, E61).
-**Nothing here has run on a phone or against a monitor**, and the firmware it supports
-(branch `feat/diagnostics` in the firmware repository, e849499) is not merged or flashed.
+Built on branch `feat/monitor-0.50`, merged to `main` on 2027-01-01. Asked for by Luke on 2026-12-28 (OPEN_WORK.md, E61).
+**Nothing here has run on a phone or against a monitor.** ⚠️ The firmware it supports was pushed to the
+firmware repository's `main` on 2027-01-01 (a03b0df) before any board had run it and before the work under
+"Not done" below. Release run 51 published it to both stable channels (2027-01-02, 00:56 UTC).
 
 Start with `APP_HANDOFF.md` in this folder. The four guides here are copies of the firmware
-repository's `docs/` at e849499; the firmware repository is the source if they ever differ.
+repository's `docs/` at e849499 (unchanged in a03b0df); the firmware repository is the source if they ever differ.
 
 **The firmware was reviewed six times on 2026-12-30 and 31 and changed in seven ways the app must know.**
 `APP_HANDOFF.md` lists them at its top. The one that needs work here before any monitor
 takes the firmware is item 2 of "Not done" below.
 
-## Done on this branch
+## Done (branch `feat/monitor-0.50`, in `main` since 2027-01-01)
 
 All of it is pure code and tests. No screen, store, database or transport code has changed,
 so the app behaves exactly as before.
