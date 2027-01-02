@@ -1,6 +1,6 @@
 # Firmware 0.48.0 to 0.50.0: what this branch adds to the app, and what is left
 
-Branch `feat/monitor-0.50`. Asked for by Luke on 2026-12-28 (OPEN_WORK.md, E53).
+Branch `feat/monitor-0.50`. Asked for by Luke on 2026-12-28 (OPEN_WORK.md, E61).
 **Nothing here has run on a phone or against a monitor**, and the firmware it supports
 (branch `feat/diagnostics` in the firmware repository, e849499) is not merged or flashed.
 
