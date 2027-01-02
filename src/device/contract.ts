@@ -128,6 +128,16 @@ export const GATT = {
    * failure must not fail the connection (bleTransport.startConsoleOut).
    */
   CONSOLE_OUT: B('000e'),
+  /**
+   * READ - the sleep cycle, 26 bytes (device/sleep.ts). Firmware 0.48.0.
+   * ⚠️ ABSENT BEFORE 0.48.0: its presence is the capability check, as GATT.WIFI's is.
+   */
+  SLEEP: B('000f'),
+  /**
+   * READ - diagnostics, 110 bytes (device/diag.ts): the newest start, the last
+   * drive and the drive in progress. Firmware 0.50.0. Absent before it.
+   */
+  DIAG: B('0010'),
 } as const;
 
 /**
@@ -785,7 +795,15 @@ export const CalFlag = {
    * through the shunt).
    */
   SELF_CURRENT_SET: 1 << 5,
-  // Bits 6-7 reserved.
+  /**
+   * Firmware 0.49.0+: the stored zero was taken automatically from the car's own
+   * rest, not by hand with the cable off. ⚠️ THE REST READING WAS SET, SO IT SAYS
+   * NOTHING ABOUT THE CAR'S STANDING DRAW: with this bit a parked-draw figure is
+   * the draw ABOVE the car's usual, and a healthy car reads about 0.
+   */
+  ZERO_AUTO: 1 << 6,
+  /** Firmware 0.49.0+: the tempco in bytes 36-37 was fitted from rest, not typed in. */
+  ITC_AUTO: 1 << 7,
 } as const;
 
 /**
@@ -801,6 +819,14 @@ export const AdcFlag = {
    * 28 bits 3-5 are meaningful. Read only together with FIELDS_PRESENT.
    */
   ITC_REPORTED: 1 << 2,
+  /** Firmware 0.49.0+: automatic zero is switched on (`zero auto on`, the default). Read only with ITC_REPORTED. */
+  AUTO_ZERO_ON: 1 << 3,
+  /**
+   * Firmware 0.49.0+: at the last long rest the car drew MORE than the automatic
+   * zero allows (about 60 mA), and the board did NOT absorb it. This is the
+   * evidence a parked-draw alert can stand on. Read only with ITC_REPORTED.
+   */
+  REST_LOAD: 1 << 4,
   FIELDS_PRESENT: 1 << 7,
 } as const;
 
@@ -1019,6 +1045,18 @@ export enum Command {
    * Telemetry.tempC. Fire-and-forget like every calibration opcode.
    */
   CalTemp = 0x1c,
+  /**
+   * The automatic sleep settings, 7 bytes (sleep.argSleepConfig). Firmware
+   * 0.48.0. ONLY to a board that publishes GATT.SLEEP. The board ignores the
+   * whole command if any field is out of range and sends no reply: read
+   * GATT.SLEEP back and compare.
+   */
+  SetSleepConfig = 0x1d,
+  /**
+   * No argument. Firmware 0.48.0. The link drops about 1.5 s later if the board
+   * accepts it; if it is still up after 5 s, it was refused.
+   */
+  SleepNow = 0x1e,
 }
 
 export enum BulkOp {
@@ -1499,6 +1537,14 @@ export interface DeviceConfig {
   zeroForced?: boolean | null;
   /** Byte 28 bit 5 (CalFlag.SELF_CURRENT_SET). */
   selfCurrentSet?: boolean | null;
+  /** Byte 28 bit 6 (CalFlag.ZERO_AUTO), firmware 0.49.0+. false on 0.34-0.48, null before 0.34. */
+  zeroAuto?: boolean | null;
+  /** Byte 28 bit 7 (CalFlag.ITC_AUTO). */
+  itcAuto?: boolean | null;
+  /** Byte 30 bit 3 (AdcFlag.AUTO_ZERO_ON). */
+  autoZeroOn?: boolean | null;
+  /** Byte 30 bit 4 (AdcFlag.REST_LOAD). */
+  restLoad?: boolean | null;
 }
 
 /**

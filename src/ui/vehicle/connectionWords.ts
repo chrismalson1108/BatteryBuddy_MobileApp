@@ -35,7 +35,7 @@ export function rowError(lastError: string | null, ownFailed: boolean): string |
 }
 
 export type ConnectionKind = 'live' | 'connecting' | 'reconnecting' | 'bluetooth-off' | 'bluetooth-denied' | 'bluetooth-unavailable'
-  | 'failed' | 'idle' | 'no-monitor';
+  | 'failed' | 'idle' | 'no-monitor' | 'asleep' | 'waking';
 export type ConnectionAction = 'stop' | 'open-settings' | 'try-again' | 'connect' | 'add-monitor' | null;
 
 export interface ConnectionWords {
@@ -61,11 +61,19 @@ export interface ConnectionInput {
   isLive: boolean; phase: string; reconnecting: boolean; hasMonitor: boolean; lastError: string | null;
   /** The monitor's own label, never its hardware ID (that is under Technical details > For testers). */
   monitorLabel: string | null;
+  /** wakeWaitWords(periodS) when likelyAsleep() says so or a scan showed the mark; null otherwise. */
+  asleepWait?: string | null;
 }
 
 export function connectionWords(o: ConnectionInput): ConnectionWords {
   if (o.isLive) {
     return { kind: 'live', chip: 'Live', action: null, actionLabel: null, line: o.monitorLabel ? `Live from ${o.monitorLabel}` : 'Live from the monitor' };
+  }
+  if (o.asleepWait && o.hasMonitor && (o.phase === 'connecting' || o.phase === 'scanning' || o.reconnecting)) {
+    return {
+      kind: 'waking', chip: 'Waking the monitor…', action: 'stop', actionLabel: 'Stop',
+      line: `It is asleep to save the battery. This can take ${o.asleepWait}. Stay near the car.`,
+    };
   }
   if (CONNECTING_PHASES.has(o.phase)) return { kind: 'connecting', chip: 'Connecting…', action: null, actionLabel: null, line: null };
   if (o.reconnecting) {
@@ -89,6 +97,12 @@ export function connectionWords(o: ConnectionInput): ConnectionWords {
     return {
       kind: 'bluetooth-unavailable', chip: 'No Bluetooth', action: null, actionLabel: null,
       line: "This device can't use Bluetooth, so it can't read the monitor.",
+    };
+  }
+  if (o.asleepWait) {
+    return {
+      kind: 'asleep', chip: err ? "Couldn't connect" : 'Asleep', action: err ? 'try-again' : 'connect', actionLabel: err ? 'Try again' : 'Connect',
+      line: `The monitor is probably asleep to save the battery. Connecting can take ${o.asleepWait}, near the car.`,
     };
   }
   if (err) {

@@ -348,6 +348,11 @@ export function decodeConfig(bytes: Uint8Array): DeviceConfig {
     shuntVerified: itcReported ? (cal & CalFlag.SHUNT_VERIFIED) !== 0 : null,
     zeroForced: itcReported ? (cal & CalFlag.ZERO_FORCED) !== 0 : null,
     selfCurrentSet: itcReported ? (cal & CalFlag.SELF_CURRENT_SET) !== 0 : null,
+    // Firmware 0.49.0 (automatic zero): four bits that were spare and 0 until then.
+    zeroAuto: itcReported ? (cal & CalFlag.ZERO_AUTO) !== 0 : null,
+    itcAuto: itcReported ? (cal & CalFlag.ITC_AUTO) !== 0 : null,
+    autoZeroOn: itcReported ? (adc & AdcFlag.AUTO_ZERO_ON) !== 0 : null,
+    restLoad: itcReported ? (adc & AdcFlag.REST_LOAD) !== 0 : null,
   };
 }
 
