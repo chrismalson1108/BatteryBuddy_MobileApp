@@ -19,6 +19,31 @@ section Z for the current state.
 
 ---
 
+## E60. Asked for by Chris, 2027-01-01: more of the rules enforced by checks, tests proven by planting bugs, and a feature map. IN PROGRESS (the checks and the map are built; the bugs below are NOT FIXED)
+
+Built, with no app source, dependency or wire change (the fingerprint is still 1bacf11d...): five checks (`otaNativeInputs`, `testsAllRun`, `noCredentials`, `rawBoardFigures`, `everyScreenOpened`), new tests for the wire format and the battery maths where mutation testing found gaps, and `docs/FEATURE_MAP.md`.
+
+Bugs found on the way. None is fixed here: each changes what the app does. Every anchor is as of 0bb5f87.
+
+Reproduced in a throwaway test:
+1. **A monitor that was once replaced can never be used again.** "Replaced the monitor" sets `devices.replaced_at` (`src/db/index.ts:502`) and nothing clears it, so after pairing that board again no screen finds it (`getDeviceForVehicle`, `src/db/index.ts:630`).
+2. **With Bluetooth off, "Add a monitor" says "Scanning..." for ever.** The wait for the radio has no end (`src/device/bleTransport.ts:1018-1026`), and the 12 s limit starts after it (`src/app/connect.tsx:108`).
+3. **After a battery swap the rests list still shows the old battery's rests, and can call one of them the reading that counts now** (`src/app/rests/[id].tsx:66,122`; also `src/app/vehicle/[id].tsx:1058`). The charge figure itself does stop at the swap.
+4. **A phone clock that moves back counts a discharge as a charge, in the estimate the low-charge alert can read.** The time step is capped at 60 s but not at 0 (`src/state/store.ts:2481`), and `stepSoc` uses it as given (`src/domain/socEstimation.ts:616-748`). In `stepSoc` alone, 10 A out of a 60 Ah battery with the clock 5 hours back takes 50 % to 100 %. The count on the charge screens refuses such a step. Not seen on a phone.
+5. **After a rest of 4 hours or more with no valid temperature, or not yet judged, the same estimate calls itself re-anchored while its charge is still far from the reading.** The resting voltage is not applied during such a rest, but the rest clock runs. The first good frame then resets age and drift and sets confidence to 0.9 or more (`src/domain/socEstimation.ts:671-680`), while the charge moves only a tenth of the way per minute: from 90 % with a reading of 50 %, 86 % at confidence 0.9. On a normal rest it is right: 50 % by 4 hours. D51 keeps these fields for the alerts as they are, so a change is Chris's decision and needs recorded data first.
+
+Read in the code, not reproduced:
+6. A firmware update whose last step failed is reported as "transferred and verified, but did not start cleanly" (`src/device/bleTransport.ts:838-842`, `src/app/firmware.tsx:278-302`).
+7. Editing the battery's chemistry or install date, or moving the monitor, leaves the vehicle and start-history screens on the old values until they are opened again: `load` lists only the battery's id as a dependency (`src/app/vehicle/[id].tsx:347-535`, `src/app/history/[id].tsx:141-237`). Found by the React hooks lint rule.
+8. Replacing a battery without typing its capacity or CCA writes the OLD battery's values back to the board (`src/app/commission.tsx:398-399`).
+9. A new setup that is refused leaves an extra vehicle behind, one per tap (`src/app/commission.tsx:280,311`).
+10. Starting offline after the sign-in has expired shows the sign-in screen (`src/app/_layout.tsx:95,101`).
+11. A scan can change a battery type already chosen on the screen (`src/app/commission.tsx:216,241`).
+12. Failures that say nothing, or a spinner that never ends: sign-out (`src/lib/account.ts:198`), "Forget WiFi" (`src/app/wifi.tsx:185,230`), firmware "Try again" while disconnected (`src/app/firmware.tsx:226`), and a failed read on Engine starts, Resting voltage, Rest and a drive (`src/app/history/[id].tsx:250,301`, `src/app/rests/[id].tsx:70`, `src/app/rest/[id].tsx:61`, `src/app/trip/[id].tsx:506-521`).
+13. "Could not save" after a battery swap that WAS saved; a second tap would retire the new battery (`src/app/commission.tsx:375,409,434`).
+
+Lint: `npm run lint` is in package.json, but there is no ESLint config or dependency and CI never runs it. The comparison of `expo lint` and oxlint, and the recommendation, are in the PR.
+
 ## E52. Asked for by Chris, 2026-12-05 (while annotating the final report): the state of charge uses the resting-voltage prediction with the best in-car error; the idle current draw comes out; can low currents be read? IN PROGRESS
 
 "Reading and annotating the final report now. Could you possibly pick the resting voltage prediction method with the best error and have the soc guess utilize that? The idle current draw should also be removed since we cannot measure that effectively"

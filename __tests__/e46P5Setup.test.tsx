@@ -335,6 +335,10 @@ describe('Set up battery', () => {
     expect(textOf(byId(tree, 'commission-steps-current')[0])).toBe('Details');
     await type(tree, 'Cold cranking amps (CCA)', '760');
     await press(tree, 'AGM');
+    // Last year, so that March is always on offer: this year's later months are hidden (a battery cannot have been
+    // installed in the future), and pressing 'Mar' alone failed this test every January and February.
+    const lastYear = String(new Date().getFullYear() - 1);
+    await press(tree, lastYear);
     await press(tree, 'Mar');
     expect(control(tree, 'Finish setup')).toBeDefined();
 
@@ -353,6 +357,7 @@ describe('Set up battery', () => {
     expect(control(tree, 'AGM').props.accessibilityState).toEqual({ selected: true });
     expect(control(tree, 'Flooded / wet cell').props.accessibilityState).toEqual({ selected: false });
     expect(control(tree, 'Mar').props.accessibilityState).toEqual({ selected: true });
+    expect(control(tree, lastYear).props.accessibilityState).toEqual({ selected: true });
     expect(control(tree, 'Finish setup')).toBeDefined();
   });
 
